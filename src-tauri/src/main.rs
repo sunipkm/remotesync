@@ -1,0 +1,13 @@
+// Release Windows builds are GUI-subsystem executables (no console window
+// when launched from Explorer); CLI subcommands attach to the parent
+// terminal instead (see `filesync_core::cli`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod commands;
+mod dto;
+mod media;
+
+fn main() {
+    filesync_core::cli::main(Box::new(app::run));
+}

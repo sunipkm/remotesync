@@ -1,3 +1,7 @@
 /target
 .DS_Store
 /dist
+node_modules
+/ui/dist
+/ui-screenshots
+/src-tauri/gen

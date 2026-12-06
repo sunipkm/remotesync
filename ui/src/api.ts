@@ -1,0 +1,115 @@
+// The backend: Tauri commands and events, or (in a plain browser, for UI
+// work and screenshots) the in-memory mock in ./mock.ts.
+
+import type { DirEntry, Message, SearchResult, Settings, Snapshot, Target } from "./types";
+import { mock } from "./mock";
+
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+export const isMac = /Mac/.test(navigator.platform) || /Mac OS X/.test(navigator.userAgent);
+const isWindows = /Win/.test(navigator.platform);
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri) return mock.call<T>(cmd, args ?? {});
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+type Unlisten = () => void;
+
+async function on<T>(event: string, cb: (payload: T) => void): Promise<Unlisten> {
+  if (!inTauri) return mock.on(event, cb as (p: unknown) => void);
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<T>(event, (e) => cb(e.payload));
+}
+
+const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { addr: t.addr });
+
+export const api = {
+  state: () => call<Snapshot>("get_state"),
+  ready: () => call<void>("ui_ready"),
+
+  pair: (target: Target) => call<string>("pair", { target: targetArg(target) }),
+  unpair: (id: string) => call<void>("unpair", { id }),
+  setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
+
+  sendFiles: (target: Target, paths: string[], dest: string | null, del: boolean) =>
+    call<number>("send_files", { target: targetArg(target), paths, dest, delete: del }),
+  pull: (peer: string, paths: string[], dest: string, del: boolean) =>
+    call<number>("pull", { peer, paths, dest, delete: del }),
+  cancel: (id: number) => call<void>("cancel_transfer", { id }),
+  resume: (id: number) => call<void>("resume_transfer", { id }),
+  discard: (id: number) => call<number>("discard_transfer", { id }),
+  clearFinished: () => call<void>("clear_finished"),
+  answer: (id: number, accept: boolean, dest: string | null = null) =>
+    call<void>("answer_prompt", { id, accept, dest }),
+
+  listDir: (peer: string, path: string) => call<DirEntry[]>("list_dir", { peer, path }),
+  search: (peer: string, path: string, query: string, hidden: boolean) =>
+    call<SearchResult>("search", { peer, path, query, hidden }),
+
+  messages: (peer: string) => call<Message[]>("chat_messages", { peer }),
+  sendText: (peer: string, text: string) => call<void>("chat_send_text", { peer, text }),
+  sendAttachments: (peer: string, paths: string[]) => call<number>("chat_send_files", { peer, paths }),
+  retry: (peer: string, id: string) => call<void>("chat_retry", { peer, id }),
+  deleteMessage: (peer: string, id: string) => call<void>("chat_delete", { peer, id }),
+  clearChat: (peer: string) => call<void>("chat_clear", { peer }),
+  markRead: (peer: string) => call<void>("chat_mark_read", { peer }),
+  openFile: (peer: string, id: string) => call<void>("chat_open_file", { peer, id }),
+  revealFile: (peer: string, id: string) => call<void>("chat_reveal_file", { peer, id }),
+
+  /** Which local paths are folders. */
+  pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
+  saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+  setIntegration: (install: boolean) => call<string>("set_integration", { install }),
+
+  /** URL the webview loads a chat attachment from (images, video, audio). */
+  mediaUrl(peer: string, id: string): string {
+    if (!inTauri) return mock.mediaUrl(peer, id);
+    return isWindows ? `http://fsmedia.localhost/${peer}/${id}` : `fsmedia://localhost/${peer}/${id}`;
+  },
+
+  async openUrl(url: string) {
+    if (!inTauri) return void window.open(url, "_blank");
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  },
+
+  async pickFiles(): Promise<string[]> {
+    if (!inTauri) return mock.pick(false);
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ multiple: true });
+    return r ? (Array.isArray(r) ? r : [r]) : [];
+  },
+  async pickFolders(): Promise<string[]> {
+    if (!inTauri) return mock.pick(true);
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ multiple: true, directory: true });
+    return r ? (Array.isArray(r) ? r : [r]) : [];
+  },
+  async pickFolder(defaultPath?: string): Promise<string | null> {
+    if (!inTauri) return (await mock.pick(true))[0] ?? null;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ directory: true, defaultPath });
+    return typeof r === "string" ? r : null;
+  },
+
+  // Backend events.
+  onState: (cb: (s: Snapshot) => void) => on<Snapshot>("state", cb),
+  onSendFiles: (cb: (paths: string[]) => void) => on<string[]>("send-files", cb),
+  onPickAndSend: (cb: () => void) => on<null>("pick-and-send", () => cb()),
+  onNavigate: (cb: (n: { view: string; peer: string | null }) => void) => on("navigate", cb),
+  onChatMessage: (cb: (m: { peer: string; name: string; preview: string }) => void) =>
+    on("chat-message", cb),
+
+  /** Files dragged over / dropped on the window (real paths). */
+  async onDragDrop(cb: (e: { type: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten> {
+    if (!inTauri) return () => {};
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    return getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter" || p.type === "over") cb({ type: "over", paths: "paths" in p ? p.paths : [] });
+      else if (p.type === "drop") cb({ type: "drop", paths: p.paths });
+      else cb({ type: "leave", paths: [] });
+    });
+  },
+};

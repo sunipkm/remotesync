@@ -1,0 +1,372 @@
+//! The desktop app: window, tray, events to the frontend, notifications.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use filesync_core::node::{Node, PromptKind, UiEvent};
+use filesync_core::notify::{self, Action};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+
+use crate::commands::{self, AppState};
+use crate::{dto, media};
+
+pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    filesync_core::integration::spawn_desktop_registration();
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let dirty = Arc::new(AtomicBool::new(true));
+    {
+        let dirty = dirty.clone();
+        node.set_notifier(move |_| dirty.store(true, Ordering::Relaxed));
+    }
+    let media_node = node.clone();
+    let setup_node = node.clone();
+    let window_node = node.clone();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState {
+            node: node.clone(),
+            ready: ready.clone(),
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::ui_ready,
+            commands::paths_info,
+            commands::pair,
+            commands::unpair,
+            commands::set_address,
+            commands::send_files,
+            commands::pull,
+            commands::cancel_transfer,
+            commands::resume_transfer,
+            commands::discard_transfer,
+            commands::clear_finished,
+            commands::answer_prompt,
+            commands::list_dir,
+            commands::search,
+            commands::chat_messages,
+            commands::chat_send_text,
+            commands::chat_send_files,
+            commands::chat_retry,
+            commands::chat_delete,
+            commands::chat_clear,
+            commands::chat_mark_read,
+            commands::chat_open_file,
+            commands::chat_reveal_file,
+            commands::save_settings,
+            commands::set_integration,
+        ])
+        .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
+            let node = media_node.clone();
+            // Off the main thread: files can be large.
+            std::thread::spawn(move || responder.respond(media::handle(&node, &req)));
+        })
+        .setup(move |app| {
+            build_tray(app.handle())?;
+            // Native notifications: registered on the main thread.
+            if let Some(permission) = notify::init(&setup_node) {
+                drive_on_main_thread(app.handle().clone(), permission);
+            }
+            start_pump(
+                app.handle().clone(),
+                setup_node.clone(),
+                dirty.clone(),
+                ready.clone(),
+            );
+            // Dev-only: FILESYNC_OPEN_CHAT=<device id> opens that chat at start.
+            #[cfg(debug_assertions)]
+            if let Ok(peer) = std::env::var("FILESYNC_OPEN_CHAT") {
+                setup_node.push_ui_event(UiEvent::OpenChat(peer));
+            }
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window_node.config.lock().unwrap().close_to_tray
+            {
+                // Keep running (and receiving) in the tray.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())?;
+
+    app.run(|app, event| {
+        // macOS: clicking the Dock icon while the window is hidden.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            show_window(app);
+        }
+        let _ = (app, event);
+    });
+    Ok(())
+}
+
+pub fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Whether the window is visible and focused: then the frontend's own
+/// pop-ups are enough, otherwise notifications go through the OS.
+fn in_front(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "show", "Show FileSync", true, None::<&str>)?,
+            &MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "quit", "Quit FileSync", true, None::<&str>)?,
+        ],
+    )?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .tooltip("FileSync")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_window(app),
+            "send" => {
+                show_window(app);
+                let _ = app.emit("pick-and-send", ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// The macOS permission request must be polled from the main thread; poll
+/// it there every 200 ms until the user answers.
+fn drive_on_main_thread(
+    app: AppHandle,
+    fut: std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+) {
+    let slot = Arc::new(Mutex::new(Some(fut)));
+    std::thread::spawn(move || {
+        while slot.lock().unwrap().is_some() {
+            let s = slot.clone();
+            let _ = app.run_on_main_thread(move || {
+                let mut g = s.lock().unwrap();
+                if let Some(f) = g.as_mut()
+                    && notify::poll_permission(f)
+                {
+                    *g = None;
+                }
+            });
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ChatEvent {
+    peer: String,
+    name: String,
+    preview: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Navigate {
+    view: &'static str,
+    peer: Option<String>,
+}
+
+/// Pushes state to the frontend (on change, and continuously while
+/// transfers run so progress and rates move), and turns core UI events
+/// into window actions, frontend events or OS notifications.
+fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Arc<AtomicBool>) {
+    std::thread::Builder::new()
+        .name("ui-pump".into())
+        .spawn(move || {
+            let mut seen_prompts: HashSet<u64> = HashSet::new();
+            let mut tick: u64 = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                tick += 1;
+                let busy = node
+                    .transfers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|t| !t.is_finished());
+                if dirty.swap(false, Ordering::Relaxed) || (busy && tick.is_multiple_of(2)) {
+                    let _ = app.emit("state", dto::snapshot(&node));
+                }
+                if !ready.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let events: Vec<UiEvent> = std::mem::take(&mut *node.ui_events.lock().unwrap());
+                for ev in events {
+                    handle_ui_event(&app, &node, ev);
+                }
+                announce_prompts(&app, &node, &mut seen_prompts);
+            }
+        })
+        .expect("spawn ui pump");
+}
+
+fn alert(
+    app: &AppHandle,
+    node: &Node,
+    title: &str,
+    body: &str,
+    action: Action,
+    thread: Option<&str>,
+) {
+    if notify::available() {
+        notify::send(node, title, body, action, thread);
+    } else if let Some(w) = app.get_webview_window("main") {
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
+fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
+    log::debug!("ui event: {ev:?}");
+    match ev {
+        UiEvent::Show => show_window(app),
+        UiEvent::Send(paths) => {
+            show_window(app);
+            let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            let _ = app.emit("send-files", paths);
+        }
+        UiEvent::Chat(peer) => {
+            let name = node.device_name(&peer).unwrap_or_default();
+            let preview = node
+                .chat
+                .lock()
+                .unwrap()
+                .last(&peer)
+                .map(|m| m.preview())
+                .unwrap_or_default();
+            if in_front(app) {
+                // The frontend shows a pop-up unless that chat is open.
+                let _ = app.emit(
+                    "chat-message",
+                    ChatEvent {
+                        peer,
+                        name,
+                        preview,
+                    },
+                );
+            } else {
+                alert(
+                    app,
+                    node,
+                    &name,
+                    &preview,
+                    Action::Chat(peer.clone()),
+                    Some(&peer),
+                );
+            }
+        }
+        UiEvent::OpenChat(peer) => {
+            show_window(app);
+            let _ = app.emit(
+                "navigate",
+                Navigate {
+                    view: "chat",
+                    peer: Some(peer),
+                },
+            );
+        }
+        UiEvent::OpenTransfers => {
+            show_window(app);
+            let _ = app.emit(
+                "navigate",
+                Navigate {
+                    view: "transfers",
+                    peer: None,
+                },
+            );
+        }
+        UiEvent::TransferFinished { title, body } => {
+            // In front, the Transfers view and its badge say it all.
+            if !in_front(app) {
+                alert(app, node, &title, &body, Action::Transfers, None);
+            }
+        }
+    }
+}
+
+/// A pair request or an incoming offer needs an answer within two minutes:
+/// notify when the window isn't in front (or pop it if the OS can't).
+fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
+    let prompts: Vec<(u64, PromptKind)> = node
+        .prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| (p.id, p.kind.clone()))
+        .collect();
+    seen.retain(|id| prompts.iter().any(|(p, _)| p == id));
+    for (id, kind) in prompts {
+        if !seen.insert(id) {
+            continue;
+        }
+        let (title, body) = match &kind {
+            PromptKind::IncomingPair {
+                peer_name, code, ..
+            } => (
+                format!("{peer_name} wants to pair"),
+                format!("Verification code {code}"),
+            ),
+            PromptKind::IncomingOffer {
+                peer_name,
+                items,
+                total_bytes,
+                code,
+                ..
+            } => (
+                format!("{peer_name} wants to send you files"),
+                format!(
+                    "{} item{} · {} · code {code}",
+                    items.len(),
+                    if items.len() == 1 { "" } else { "s" },
+                    filesync_core::fsutil::human_bytes(*total_bytes)
+                ),
+            ),
+            // Raised by this device's own action: the window is up.
+            PromptKind::OutgoingPair { .. } => continue,
+        };
+        if in_front(app) {
+            continue; // the dialog itself is showing
+        }
+        if notify::available() {
+            notify::send(node, &title, &body, Action::Show, None);
+        } else {
+            show_window(app);
+        }
+    }
+}

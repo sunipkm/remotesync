@@ -1,62 +1,12 @@
-[package]
-name = "filesync"
+[workspace]
+resolver = "3"
+members = ["core", "src-tauri"]
+
+[workspace.package]
 version = "0.0.1"
 edition = "2024"
-description = "AirDrop-style file sending and rsync-style folder sync between paired machines"
 license = "MIT"
-
-[dependencies]
-ab_glyph = "0.2.32"
-anyhow = "1.0.105"
-blake3 = "1.8.9"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-clap = { version = "4.6.10", features = ["derive"] }
-dirs = "7.0.0"
-eframe = "0.38.0"
-egui = "0.38.0"
-egui-phosphor = "0.15.0"
-env_logger = "0.11.12"
-fast_rsync = "0.2.0"
-hostname = "0.4.2"
-image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg", "gif", "webp"] }
-interprocess = "2.4.11"
-log = "0.4.35"
-mdns-sd = "0.22.1"
-opener = { version = "0.9.0", features = ["reveal"] }
-postcard = { version = "1.2.0", features = ["use-std"] }
-quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
-rand = "0.10.4"
-rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
-rfd = "0.18.0"
-rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "logging"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_bytes = "0.11.19"
-serde_json = "1.0.154"
-thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["full"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
-toml = "1.2.3"
-tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
-user-notify = "0.4.2"
-walkdir = "2.5.1"
-
-[target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }
-winreg = "0.56.0"
-
-[dev-dependencies]
-egui_kittest = { version = "0.38", features = ["eframe"] }
-tempfile = "3.27.0"
-
-[target."cfg(windows)".build-dependencies]
-ab_glyph = "0.2.32"
-egui-phosphor = "0.15.0"
-image = { version = "0.25", default-features = false, features = ["png", "ico"] }
-winresource = "0.1"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject", "NSBundle"] }
+authors = ["Sunip K. Mukherjee"]
 
 [profile.release]
 lto = "thin"

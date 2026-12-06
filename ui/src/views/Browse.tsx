@@ -1,0 +1,78 @@
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import type { Shell } from "../App";
+import { RemoteBrowser } from "../components/RemoteBrowser";
+import { defaultView, type Row, type ViewOpts } from "../lib/arrange";
+import { bytes, plural } from "../lib/format";
+
+// Kept across visits to the tab (and across devices) for the session.
+let savedView: ViewOpts = defaultView;
+
+export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string) => void }) {
+  const { snap } = shell;
+  const [opts, setOptsState] = useState<ViewOpts>(savedView);
+  const setOpts = (o: ViewOpts) => { savedView = o; setOptsState(o); };
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [rows, setRows] = useState<Row[]>([]);
+  const [mirror, setMirror] = useState(false);
+
+  // Default to the first paired device, preferring one that's online.
+  const current = peer && snap.peers.some((p) => p.id === peer)
+    ? peer
+    : (snap.peers.find((p) => p.online) ?? snap.peers[0])?.id ?? null;
+  useEffect(() => { if (current && current !== peer) setPeer(current); }, [current, peer, setPeer]);
+  const info = snap.peers.find((p) => p.id === current);
+
+  const n = selected.size;
+  const size = rows.filter((r) => selected.has(r.full)).reduce((s, r) => s + r.entry.size, 0);
+  const download = (dest: string) => {
+    if (!current) return;
+    api.pull(current, [...selected], dest, mirror);
+    setSelected(new Set());
+    shell.go("transfers");
+  };
+
+  return (
+    <>
+      <div className="view-header">
+        <h1>Browse</h1>
+        {snap.peers.length > 0 && (
+          <select value={current ?? ""} style={{ width: 200 }} onChange={(e) => setPeer(e.target.value)}>
+            {snap.peers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.online ? "" : " (offline)"}</option>)}
+          </select>
+        )}
+      </div>
+      {!info && <div className="empty">No paired devices</div>}
+      {info && (
+        <>
+          <RemoteBrowser
+            key={info.id}
+            peer={info.id}
+            peerName={info.name}
+            mode="browse"
+            opts={opts}
+            setOpts={setOpts}
+            selected={selected}
+            setSelected={setSelected}
+            onRows={setRows}
+          />
+          <div className="actionbar">
+            <span className="dim">
+              {n === 0 ? "Nothing selected" : `${plural(n, "item")} selected${size ? ` · ${bytes(size)}+` : ""}`}
+            </span>
+            <label className="check" title="Delete local files that no longer exist on the remote (rsync --delete), within the downloaded folders">
+              <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
+            </label>
+            <span className="grow" />
+            <button className="btn" disabled={!n} onClick={async () => {
+              const d = await api.pickFolder(snap.settings.downloadDir);
+              if (d) download(d);
+            }}>Download To…</button>
+            <button className="btn primary" disabled={!n} title={snap.settings.downloadDir}
+              onClick={() => download(snap.settings.downloadDir)}>Download</button>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

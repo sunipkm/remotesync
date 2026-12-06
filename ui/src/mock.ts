@@ -1,0 +1,139 @@
+// In-browser stand-in for the backend, used outside Tauri: lets the UI be
+// developed and screenshotted (see scripts/ui-screenshots.mjs) without the
+// network stack. URL query parameters pick scenarios, e.g. `?prompt=offer`.
+
+import type { DirEntry, Message, Snapshot, Transfer } from "./types";
+
+const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+const now = Date.now();
+const MB = 1024 * 1024;
+
+const BRAVO = "fbdd86d55e9db6e6f35f9f68faa20cf1470de921dd0b5c18c41e070d2192aa64";
+const ATLAS = "a17c42e09b3d5f61c8e2a4b7d9f0c1e3a5b7d9f1c3e5a7b9d1f3c5e7a9b1d3f5";
+
+const transfers: Transfer[] = [
+  {
+    id: 4, direction: "outgoing", peer: "bravo", label: "Thesis drafts", state: "running", message: null,
+    transport: "QUIC", fraction: 0.62, doneBytes: 1.24e9, totalBytes: 2.0e9, doneFiles: 31, totalFiles: 48,
+    rate: 86.4 * MB, etaSecs: 9.2, current: "Thesis drafts/figures/fig-07.pdf", elapsedSecs: 14.1,
+    averageRate: null, summary: null, canResume: false, canDiscard: false,
+  },
+  {
+    id: 3, direction: "incoming", peer: "bravo", label: "Vacation 2026", state: "done", message: null,
+    transport: "QUIC", fraction: 1, doneBytes: 3.1e9, totalBytes: 3.1e9, doneFiles: 214, totalFiles: 214,
+    rate: null, etaSecs: null, current: "", elapsedSecs: 31.4, averageRate: 98.7 * MB,
+    summary: { filesTotal: 214, filesTransferred: 214, filesFailed: 0, bytesSent: 3.1e9, bytesLogical: 3.1e9, deleted: 0 },
+    canResume: false, canDiscard: false,
+  },
+  {
+    id: 2, direction: "outgoing", peer: "atlas", label: "dataset.tar", state: "failed", message: "Cancelled",
+    transport: "TCP", fraction: 0.41, doneBytes: 420 * MB, totalBytes: 1024 * MB, doneFiles: 0, totalFiles: 1,
+    rate: null, etaSecs: null, current: "", elapsedSecs: 6.2, averageRate: null, summary: null,
+    canResume: true, canDiscard: false,
+  },
+  {
+    id: 1, direction: "incoming", peer: "ignify", label: "Scans", state: "failed", message: "Connection to ignify lost",
+    transport: "QUIC", fraction: 0.2, doneBytes: 40 * MB, totalBytes: 200 * MB, doneFiles: 3, totalFiles: 12,
+    rate: null, etaSecs: null, current: "", elapsedSecs: 3.0, averageRate: null, summary: null,
+    canResume: false, canDiscard: true,
+  },
+];
+
+let messages: Record<string, Message[]> = {
+  [BRAVO]: [
+    { id: "m1", ts: now - 26 * 3600e3, outgoing: false, text: "Did the backup finish last night?", file: null, status: "received", error: null, progress: null, rate: null },
+    { id: "m2", ts: now - 25.9 * 3600e3, outgoing: true, text: "Yes, all 214 files. Details: https://example.com/backups/2026-12-04", file: null, status: "sent", error: null, progress: null, rate: null },
+    { id: "m3", ts: now - 3600e3, outgoing: false, text: null, file: { name: "harbor.png", size: 2.4 * MB, kind: "image", available: true }, status: "received", error: null, progress: null, rate: null },
+    { id: "m4", ts: now - 3500e3, outgoing: false, text: "From the walk this morning 🌅", file: null, status: "received", error: null, progress: null, rate: null },
+    { id: "m5", ts: now - 600e3, outgoing: true, text: null, file: { name: "demo-recording.mp4", size: 48 * MB, kind: "video", available: true }, status: "sent", error: null, progress: null, rate: null },
+    { id: "m6", ts: now - 120e3, outgoing: true, text: null, file: { name: "Q3-report.pdf", size: 1.2 * MB, kind: "document", available: true }, status: "sending", error: null, progress: 0.45, rate: 12.5 * MB },
+    { id: "m7", ts: now - 60e3, outgoing: true, text: "Sending the report now — let me know if the numbers on page 4 look off.", file: null, status: "failed", error: "bravo is offline", progress: null, rate: null },
+  ],
+  [ATLAS]: [],
+};
+
+function snapshot(): Snapshot {
+  const prompts: Snapshot["prompts"] = [];
+  if (params.get("prompt") === "offer")
+    prompts.push({ kind: "offer", id: 9, peerName: "ignify", shortId: "F609-DD20", code: "251 585", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
+  if (params.get("prompt") === "pair")
+    prompts.push({ kind: "pairIn", id: 8, peerName: "ignify", shortId: "F609-DD20", code: "617 035" });
+  return {
+    me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47821 },
+    settings: {
+      name: "studio", port: 47821, downloadDir: "/Users/you/Downloads", acceptUnpaired: true,
+      closeToTray: true, transport: "auto",
+      shares: [
+        { name: "Home", path: "/Users/you", writable: true },
+        { name: "Projects", path: "/Users/you/Projects", writable: false },
+      ],
+    },
+    peers: [
+      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.1.5:47821", manualAddr: null },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47821", manualAddr: "vpn.example.net" },
+    ],
+    nearby: [{ id: "f609".padEnd(64, "b"), shortId: "F609-DD20", name: "ignify", address: "192.168.40.164:47821" }],
+    transfers,
+    prompts,
+    chats: [
+      { peer: BRAVO, unread: params.get("view") === "chat" ? 0 : 2, last: { preview: "Sending the report now — let me know…", ts: now - 60e3, outgoing: true } },
+      { peer: ATLAS, unread: 0, last: null },
+    ],
+    log: ["studio (3484-3BF9) listening on port 47821", "Received Vacation 2026 (214 of 214 files updated)"],
+    integrationInstalled: true,
+  };
+}
+
+function listing(path: string): DirEntry[] {
+  const d = (name: string, isDir: boolean, size: number, hoursAgo: number, hidden = false): DirEntry =>
+    ({ name, isDir, size, mtime: Math.floor((now - hoursAgo * 3600e3) / 1000), hidden });
+  if (path === "") return [d("Home", true, 0, 0), d("Projects", true, 0, 0)];
+  return [
+    d("Documents", true, 0, 5), d("Photos", true, 0, 30), d("Projects", true, 0, 2), d(".config", true, 0, 1, true),
+    d("Q3-report.pdf", false, 1.2 * MB, 3), d("harbor.png", false, 2.4 * MB, 26), d("demo-recording.mp4", false, 48 * MB, 0.2),
+    d("backup.zip", false, 310 * MB, 72), d("notes.md", false, 4200, 400), d("main.rs", false, 12_000, 1),
+    d(".DS_Store", false, 6148, 1, true),
+  ];
+}
+
+const listeners: Record<string, ((p: unknown) => void)[]> = {};
+
+export const mock = {
+  async call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+    await new Promise((r) => setTimeout(r, 30));
+    switch (cmd) {
+      case "get_state": return snapshot() as T;
+      case "chat_messages": return (messages[args.peer as string] ?? []) as T;
+      case "list_dir": return listing(args.path as string) as T;
+      case "search": {
+        const q = (args.query as string).toLowerCase();
+        const hits = listing("Home").filter((e) => e.name.toLowerCase().includes(q))
+          .map((entry) => ({ path: `Home/Documents/${entry.name}`, entry }));
+        return { hits, truncated: false } as T;
+      }
+      case "chat_send_text": {
+        const peer = args.peer as string;
+        messages = { ...messages, [peer]: [...(messages[peer] ?? []), {
+          id: `x${Date.now()}`, ts: Date.now(), outgoing: true, text: args.text as string, file: null,
+          status: "sent", error: null, progress: null, rate: null,
+        }] };
+        listeners["state"]?.forEach((cb) => cb(snapshot()));
+        return undefined as T;
+      }
+      case "pair": return "bravo" as T;
+      case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
+      case "chat_send_files": return 0 as T;
+      default: return undefined as T;
+    }
+  },
+  on(event: string, cb: (p: unknown) => void): () => void {
+    (listeners[event] ??= []).push(cb);
+    return () => { listeners[event] = listeners[event].filter((c) => c !== cb); };
+  },
+  mediaUrl(_peer: string, id: string): string {
+    return id === "m5" ? "" : "/mock/harbor.png";
+  },
+  async pick(_dirs: boolean): Promise<string[]> {
+    return ["/Users/you/Documents/Q3-report.pdf"];
+  },
+};

@@ -1,0 +1,760 @@
+//! Command-line entry point: GUI/daemon start-up (with single-instance
+//! forwarding) and the one-shot commands (`pair`, `push`, `pull`, `msg`, ...).
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+
+use crate::node::{self, Answer, Node, PromptKind, Target};
+use crate::{chat, config, discovery, fsutil, identity, integration, ipc};
+
+/// The desktop UI, supplied by the app binary: runs on the main thread
+/// until the app quits.
+pub type GuiRunner = Box<dyn FnOnce(Arc<Node>) -> Result<()>>;
+
+#[derive(Parser)]
+#[command(
+    name = "filesync",
+    version,
+    about = "AirDrop-style file sending and rsync-style folder sync between your machines",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Files or folders to send (opens the send dialog).
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Open the app window (the default).
+    Gui,
+    /// Open the send dialog for these files/folders (used by the context menu).
+    Send { paths: Vec<PathBuf> },
+    /// Run headless: accept pairings, offers and syncs without a window.
+    /// `--port` is saved to the config.
+    Daemon {
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Show this device's name, ID and listening port.
+    Id,
+    /// List paired and nearby devices.
+    Devices {
+        /// Seconds to listen for nearby devices.
+        #[arg(long, default_value_t = 2.0)]
+        wait: f32,
+    },
+    /// Pair with a device (name/ID from `devices`, or host[:port]).
+    Pair { target: String },
+    /// Forget a paired device.
+    Unpair { device: String },
+    /// List a directory on a paired device ("" lists its shares).
+    Ls {
+        device: String,
+        #[arg(default_value = "")]
+        path: String,
+        /// Include hidden files.
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Search a paired device's shared folders by name.
+    Find {
+        device: String,
+        query: String,
+        /// Only below this remote folder, e.g. "Home/Documents".
+        #[arg(long = "in", default_value = "")]
+        path: String,
+        /// Include hidden files and folders.
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Send files/folders to a device. Paired devices take `--to`; unpaired
+    /// ones are asked to accept and pick where the files go.
+    Push {
+        target: String,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Remote destination directory, e.g. "Home/Documents".
+        #[arg(long)]
+        to: Option<String>,
+        /// Delete files in the destination that the source doesn't have.
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Fetch files/folders from a paired device, rsync style.
+    Pull {
+        device: String,
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Local destination directory (default: current directory).
+        #[arg(long)]
+        to: Option<PathBuf>,
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Send a chat message and/or attachments to a paired device.
+    Msg {
+        device: String,
+        text: Option<String>,
+        /// Attach a file (repeatable).
+        #[arg(long)]
+        file: Vec<PathBuf>,
+    },
+    /// Show recent chat history with a paired device.
+    History {
+        device: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show pending pair requests and incoming offers (daemon mode).
+    Prompts,
+    /// Accept a pending request.
+    Accept {
+        id: u64,
+        /// For incoming offers: save here instead of the download folder.
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// Decline a pending request.
+    Reject { id: u64 },
+    /// Manage the folders paired devices can browse and write to.
+    Share {
+        #[command(subcommand)]
+        cmd: ShareCmd,
+    },
+    /// Install or remove "Send with FileSync" in the file manager's context menu.
+    Integrate {
+        #[command(subcommand)]
+        cmd: IntegrateCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShareCmd {
+    List,
+    Add {
+        name: String,
+        path: PathBuf,
+        #[arg(long)]
+        read_only: bool,
+    },
+    Rm {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum IntegrateCmd {
+    Install,
+    Uninstall,
+}
+
+/// Program entry point. `gui` runs the desktop UI when FileSync starts in
+/// GUI mode (no subcommand, `gui`, or `send`).
+pub fn main(gui: GuiRunner) {
+    let cli = Cli::parse();
+    let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
+    if !gui_mode {
+        attach_console();
+    }
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("filesync_core=info,filesync=info"),
+    )
+    .format_target(false)
+    .init();
+
+    if let Err(e) = run(cli, gui) {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// Release Windows builds are GUI-subsystem executables (no console
+/// window flashing up when launched from Explorer), so CLI subcommands
+/// have to attach to the parent terminal to print anything.
+fn attach_console() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("filesync-rt")
+        .build()?)
+}
+
+fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
+    let home = config::home_dir();
+    match cli.cmd {
+        None | Some(Cmd::Gui) => run_primary(home, cli.paths, Some(gui), None),
+        Some(Cmd::Send { paths }) => run_primary(home, paths, Some(gui), None),
+        Some(Cmd::Daemon { port }) => run_primary(home, Vec::new(), None, port),
+        Some(Cmd::Prompts) => {
+            let resp = ipc::request(&home, &ipc::IpcRequest::Prompts)?
+                .context("FileSync isn't running")?;
+            println!("{}", resp.message);
+            Ok(())
+        }
+        Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
+        Some(Cmd::Reject { id }) => answer(&home, id, false, None),
+        Some(Cmd::Integrate { cmd }) => {
+            match cmd {
+                IntegrateCmd::Install => println!("{}", integration::install()?),
+                IntegrateCmd::Uninstall => println!("{}", integration::uninstall()?),
+            }
+            Ok(())
+        }
+        Some(cmd) => {
+            let rt = runtime()?;
+            let node = Node::new(home, rt.handle().clone())?;
+            rt.block_on(one_shot(node, cmd))
+        }
+    }
+}
+
+fn answer(home: &std::path::Path, id: u64, accept: bool, dest: Option<PathBuf>) -> Result<()> {
+    let dest = dest.map(std::path::absolute).transpose()?;
+    let resp = ipc::request(home, &ipc::IpcRequest::Answer { id, accept, dest })?
+        .context("FileSync isn't running")?;
+    println!("{}", resp.message);
+    if !resp.ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The long-running instance: GUI or headless daemon. Exactly one runs per
+/// app home directory; later launches forward their request to it.
+fn run_primary(
+    home: PathBuf,
+    paths: Vec<PathBuf>,
+    gui: Option<GuiRunner>,
+    port: Option<u16>,
+) -> Result<()> {
+    let paths: Vec<PathBuf> = paths
+        .into_iter()
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+        .collect();
+    let listener = match ipc::claim(&home) {
+        ipc::Claim::Primary(l) => Some(l),
+        ipc::Claim::Secondary => {
+            let req = if paths.is_empty() {
+                ipc::IpcRequest::Show
+            } else {
+                ipc::IpcRequest::Send { paths }
+            };
+            ipc::request(&home, &req)?;
+            if gui.is_none() {
+                bail!("FileSync is already running for {}", home.display());
+            }
+            return Ok(());
+        }
+        ipc::Claim::Unavailable(e) => {
+            log::warn!("single-instance socket unavailable ({e}); continuing without it");
+            None
+        }
+    };
+
+    let rt = runtime()?;
+    let node = Node::new(home, rt.handle().clone())?;
+    if let Some(port) = port {
+        // Persisted, so CLI commands sharing this home (which announce the
+        // port when pairing) and later launches agree on it.
+        node.config.lock().unwrap().port = port;
+        node.save_config()?;
+    }
+    if let Some(l) = listener {
+        ipc::serve(l, node.clone());
+    }
+    let port = rt.block_on(node.start_server())?;
+    if let Err(e) = discovery::start(&node, Some(port)) {
+        node.log(format!("mDNS discovery unavailable: {e:#}"));
+    }
+    node.log(format!(
+        "{} ({}) listening on port {port}",
+        node.name(),
+        identity::short_id(node.id())
+    ));
+
+    if let Some(gui) = gui {
+        if !paths.is_empty() {
+            node.push_ui_event(node::UiEvent::Send(paths));
+        }
+        gui(node.clone())?;
+        discovery::shutdown(&node);
+        return Ok(());
+    }
+
+    // Headless: announce prompts on stderr; answer them with
+    // `filesync prompts` / `accept` / `reject` from another terminal.
+    node.set_prompt_hook(|p| {
+        eprintln!(
+            "\n>>> [{}] {}\n    Answer with: filesync accept {} [--to DIR]   or   filesync reject {}\n",
+            p.id,
+            ipc::describe_prompt(&p.kind),
+            p.id,
+            p.id
+        );
+    });
+    rt.block_on(async {
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    discovery::shutdown(&node);
+    Ok(())
+}
+
+/// Answers prompts for one-shot CLI commands on stdin.
+fn stdin_prompts(node: &Arc<Node>) {
+    let weak = Arc::downgrade(node);
+    node.set_prompt_hook(move |p| {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let question = match &p.kind {
+                PromptKind::OutgoingPair {
+                    peer_name, code, ..
+                } => format!(
+                    "Pairing with {peer_name}.\nDoes {peer_name} show the code  {code}  ? [y/N] "
+                ),
+                other => format!("{} — accept? [y/N] ", ipc::describe_prompt(other)),
+            };
+            eprint!("{question}");
+            let _ = std::io::stderr().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut line);
+            let yes = matches!(line.trim().to_lowercase().as_str(), "y" | "yes");
+            if let Some(node) = weak.upgrade() {
+                node.answer(
+                    p.id,
+                    if yes {
+                        Answer::Accept(None)
+                    } else {
+                        Answer::Reject
+                    },
+                );
+            }
+        });
+    });
+}
+
+/// Turns a CLI device argument into a target: a paired device by name or
+/// ID prefix, else a device seen on the LAN (waiting briefly for mDNS),
+/// else a literal `host[:port]`.
+async fn resolve_target(node: &Arc<Node>, query: &str) -> Target {
+    if let Some(id) = node.find_device(query)
+        && node.config.lock().unwrap().is_paired(&id)
+    {
+        // Give mDNS a moment to supply a fresh address if we have none.
+        let known = node
+            .config
+            .lock()
+            .unwrap()
+            .peer(&id)
+            .is_some_and(|p| p.manual_addr.is_some() || !p.last_addrs.is_empty());
+        if !known {
+            wait_for(node, &id, 3.0).await;
+        }
+        return Target::Device(id);
+    }
+    for _ in 0..30 {
+        if let Some(id) = node.find_device(query) {
+            return Target::Device(id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Target::Addr(query.to_string())
+}
+
+async fn wait_for(node: &Arc<Node>, id: &str, secs: f32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs_f32(secs);
+    while tokio::time::Instant::now() < deadline {
+        if node.discovered.lock().unwrap().contains_key(id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn paired_id(node: &Node, query: &str) -> Result<String> {
+    match node.find_device(query) {
+        Some(id) if node.config.lock().unwrap().is_paired(&id) => Ok(id),
+        _ => bail!("no paired device matches {query:?} (see `filesync devices`)"),
+    }
+}
+
+async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
+    stdin_prompts(&node);
+    let needs_discovery = matches!(
+        cmd,
+        Cmd::Devices { .. }
+            | Cmd::Pair { .. }
+            | Cmd::Ls { .. }
+            | Cmd::Push { .. }
+            | Cmd::Pull { .. }
+            | Cmd::Msg { .. }
+            | Cmd::Find { .. }
+    );
+    if needs_discovery && let Err(e) = discovery::start(&node, None) {
+        log::warn!("mDNS unavailable: {e:#}");
+    }
+    let is_msg = matches!(cmd, Cmd::Msg { .. });
+    let changes_config = matches!(
+        cmd,
+        Cmd::Pair { .. } | Cmd::Unpair { .. } | Cmd::Share { .. } | Cmd::Msg { .. }
+    );
+    let result = one_shot_inner(&node, cmd).await;
+    discovery::shutdown(&node);
+    // `msg` writes chat history even when delivery fails, and a running
+    // instance must learn about undelivered messages to retry them.
+    if changes_config && (result.is_ok() || is_msg) {
+        // Let a running GUI/daemon sharing this home pick up the change.
+        let _ = ipc::request(&node.home, &ipc::IpcRequest::Reload);
+    }
+    result
+}
+
+async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Id => {
+            let cfg = node.config.lock().unwrap();
+            println!("name:  {}", cfg.name);
+            println!("id:    {} ({})", node.id(), identity::short_id(node.id()));
+            println!("port:  {}", cfg.port);
+            println!("home:  {}", node.home.display());
+        }
+        Cmd::Devices { wait } => {
+            tokio::time::sleep(Duration::from_secs_f32(wait)).await;
+            let cfg = node.config.lock().unwrap().clone();
+            let disc = node.discovered.lock().unwrap().clone();
+            println!("Paired:");
+            if cfg.peers.is_empty() {
+                println!("  (none)");
+            }
+            for p in &cfg.peers {
+                let online = disc.get(&p.id).map(|d| format!("online at {}", d.addrs[0]));
+                println!(
+                    "  {:<24} {}  {}",
+                    p.name,
+                    identity::short_id(&p.id),
+                    online.unwrap_or_else(|| match &p.manual_addr {
+                        Some(a) => format!("manual address {a}"),
+                        None => "not seen".into(),
+                    })
+                );
+            }
+            println!("Nearby:");
+            let nearby: Vec<_> = disc.values().filter(|d| !cfg.is_paired(&d.id)).collect();
+            if nearby.is_empty() {
+                println!("  (none)");
+            }
+            for d in nearby {
+                println!(
+                    "  {:<24} {}  {}",
+                    d.name,
+                    identity::short_id(&d.id),
+                    d.addrs[0]
+                );
+            }
+        }
+        Cmd::Pair { target } => {
+            let t = resolve_target(node, &target).await;
+            let name = node.pair(&t).await?;
+            println!("Paired with {name}.");
+        }
+        Cmd::Unpair { device } => {
+            let id = paired_id(node, &device)?;
+            node.unpair(&id)?;
+        }
+        Cmd::Find {
+            device,
+            query,
+            path,
+            all,
+        } => {
+            let id = paired_id(node, &device)?;
+            wait_for(node, &id, 1.0).await;
+            let (hits, truncated) = node.search(&id, &path, &query, all).await?;
+            for h in &hits {
+                let size = if h.entry.is_dir {
+                    String::new()
+                } else {
+                    fsutil::human_bytes(h.entry.size)
+                };
+                let slash = if h.entry.is_dir { "/" } else { "" };
+                println!("{size:>10}  {}{slash}", h.path);
+            }
+            if truncated {
+                eprintln!("(stopped after {} matches)", hits.len());
+            }
+        }
+        Cmd::Ls { device, path, all } => {
+            let id = paired_id(node, &device)?;
+            if !node
+                .config
+                .lock()
+                .unwrap()
+                .peer(&id)
+                .is_some_and(|p| p.manual_addr.is_some() || !p.last_addrs.is_empty())
+            {
+                wait_for(node, &id, 3.0).await;
+            }
+            for e in node
+                .list(&id, &path)
+                .await?
+                .into_iter()
+                .filter(|e| all || !e.hidden)
+            {
+                if e.is_dir {
+                    println!("{:>10}  {}/", "", e.name);
+                } else {
+                    println!("{:>10}  {}", fsutil::human_bytes(e.size), e.name);
+                }
+            }
+        }
+        Cmd::Push {
+            target,
+            paths,
+            to,
+            delete,
+        } => {
+            let t = resolve_target(node, &target).await;
+            let paths = paths
+                .into_iter()
+                .map(std::path::absolute)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let transfer = node.start_push(t, paths, to, delete);
+            report(&transfer).await?;
+        }
+        Cmd::Pull {
+            device,
+            paths,
+            to,
+            delete,
+        } => {
+            let id = paired_id(node, &device)?;
+            wait_for(node, &id, 1.0).await;
+            let dest = std::path::absolute(to.unwrap_or_else(|| PathBuf::from(".")))?;
+            let transfer = node.start_pull(id, paths, dest, delete);
+            report(&transfer).await?;
+        }
+        Cmd::Msg { device, text, file } => {
+            let id = paired_id(node, &device)?;
+            wait_for(node, &id, 1.0).await;
+            if text.is_none() && file.is_empty() {
+                bail!("nothing to send: give a message and/or --file");
+            }
+            if let Some(text) = text {
+                node.chat_send_text(&id, text);
+            }
+            let files = file
+                .into_iter()
+                .map(std::path::absolute)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            if node.chat_send_files(&id, files) > 0 {
+                eprintln!("Skipped folders/missing files (attachments must be files).");
+            }
+            // Wait for every queued message to be delivered or fail.
+            loop {
+                let pending = node
+                    .chat
+                    .lock()
+                    .unwrap()
+                    .messages(&id)
+                    .iter()
+                    .filter(|m| m.status == chat::Status::Sending)
+                    .count();
+                if pending == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let mut failed = 0;
+            for m in node
+                .chat
+                .lock()
+                .unwrap()
+                .messages(&id)
+                .iter()
+                .rev()
+                .take(16)
+            {
+                if let chat::Status::Failed(e) = &m.status {
+                    eprintln!("Not delivered: {} ({e})", m.preview());
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                bail!("{failed} message(s) not delivered");
+            }
+            println!("Delivered.");
+        }
+        Cmd::History { device, limit } => {
+            let id = paired_id(node, &device)?;
+            let name = node.device_name(&id).unwrap_or_default();
+            let msgs = node.chat.lock().unwrap().messages(&id).clone();
+            for m in msgs.iter().rev().take(limit).rev() {
+                let when = chrono::DateTime::from_timestamp_millis(m.ts)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let who = if m.outgoing { "You" } else { name.as_str() };
+                let status = match &m.status {
+                    chat::Status::Failed(e) => format!("  [not delivered: {e}]"),
+                    _ => String::new(),
+                };
+                let path = m
+                    .path
+                    .as_ref()
+                    .filter(|_| !m.outgoing)
+                    .map(|p| format!("  ({})", p.display()))
+                    .unwrap_or_default();
+                println!("{when}  {who}: {}{path}{status}", m.preview());
+            }
+        }
+        Cmd::Share { cmd } => {
+            {
+                let mut cfg = node.config.lock().unwrap();
+                match cmd {
+                    ShareCmd::List => {}
+                    ShareCmd::Add {
+                        name,
+                        path,
+                        read_only,
+                    } => {
+                        if name.contains('/') || name.is_empty() {
+                            bail!("share names can't be empty or contain '/'");
+                        }
+                        let path = std::path::absolute(path)?;
+                        cfg.shares.retain(|s| s.name != name);
+                        cfg.shares.push(config::Share {
+                            name,
+                            path,
+                            writable: !read_only,
+                        });
+                    }
+                    ShareCmd::Rm { name } => cfg.shares.retain(|s| s.name != name),
+                }
+                for s in &cfg.shares {
+                    println!(
+                        "{:<16} {} {}",
+                        s.name,
+                        s.path.display(),
+                        if s.writable { "" } else { "(read-only)" }
+                    );
+                }
+            }
+            node.save_config()?;
+        }
+        Cmd::Gui
+        | Cmd::Send { .. }
+        | Cmd::Daemon { .. }
+        | Cmd::Prompts
+        | Cmd::Accept { .. }
+        | Cmd::Reject { .. }
+        | Cmd::Integrate { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Prints transfer progress on one updating line until it finishes.
+async fn report(t: &node::Transfer) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut last_waiting = String::new();
+    // Ctrl-C cancels gracefully (the other side is told) instead of
+    // killing the process mid-stream.
+    let cancel = t.progress.clone();
+    let ctrl_c = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\nCancelling…");
+            cancel
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let _abort_on_return = AbortOnDrop(ctrl_c);
+    loop {
+        match t.state() {
+            node::TransferState::Waiting(msg) => {
+                if msg != last_waiting {
+                    eprintln!("{msg}");
+                    last_waiting = msg;
+                }
+            }
+            node::TransferState::Running => {
+                let p = &t.progress;
+                let rate = p
+                    .rate()
+                    .map(fsutil::human_rate)
+                    .unwrap_or_else(|| "—".into());
+                let eta = p
+                    .eta()
+                    .map(fsutil::human_duration)
+                    .unwrap_or_else(|| "—".into());
+                eprint!(
+                    "\r{:>5.1}%  {} / {}  {:>11}  ETA {:>7}  {}/{} files  {:<32.32}",
+                    p.fraction() * 100.0,
+                    fsutil::human_bytes(p.done_bytes.load(Relaxed)),
+                    fsutil::human_bytes(p.total_bytes.load(Relaxed)),
+                    rate,
+                    eta,
+                    p.done_files.load(Relaxed),
+                    p.total_files.load(Relaxed),
+                    p.current.lock().unwrap()
+                );
+            }
+            node::TransferState::Done(s) => {
+                let avg = t
+                    .progress
+                    .average_rate()
+                    .map(|r| format!(" at {}", fsutil::human_rate(r)))
+                    .unwrap_or_default();
+                eprintln!(
+                    "\rDone: {} of {} files updated, {} sent{avg}{}{}.{:60}",
+                    s.files_transferred,
+                    s.files_total,
+                    fsutil::human_bytes(s.bytes_sent),
+                    if s.deleted > 0 {
+                        format!(", {} deleted", s.deleted)
+                    } else {
+                        String::new()
+                    },
+                    if s.files_failed > 0 {
+                        format!(", {} failed", s.files_failed)
+                    } else {
+                        String::new()
+                    },
+                    ""
+                );
+                if s.files_failed > 0 {
+                    bail!("{} files failed", s.files_failed);
+                }
+                return Ok(());
+            }
+            node::TransferState::Failed(e) => {
+                eprintln!();
+                bail!("{e}");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}

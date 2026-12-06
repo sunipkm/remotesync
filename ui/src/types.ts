@@ -1,0 +1,134 @@
+// Mirrors src-tauri/src/dto.rs.
+
+export type Transport = "auto" | "quic" | "tcp";
+
+export interface Snapshot {
+  me: { name: string; id: string; shortId: string; port: number };
+  settings: Settings;
+  peers: Peer[];
+  nearby: Nearby[];
+  transfers: Transfer[];
+  prompts: Prompt[];
+  chats: ChatSummary[];
+  log: string[];
+  integrationInstalled: boolean;
+}
+
+export interface Settings {
+  name: string;
+  port: number;
+  downloadDir: string;
+  acceptUnpaired: boolean;
+  closeToTray: boolean;
+  transport: Transport;
+  shares: Share[];
+}
+
+export interface Share {
+  name: string;
+  path: string;
+  writable: boolean;
+}
+
+export interface Peer {
+  id: string;
+  shortId: string;
+  name: string;
+  online: boolean;
+  address: string | null;
+  manualAddr: string | null;
+}
+
+export interface Nearby {
+  id: string;
+  shortId: string;
+  name: string;
+  address: string;
+}
+
+export interface Transfer {
+  id: number;
+  direction: "outgoing" | "incoming";
+  peer: string;
+  label: string;
+  state: "waiting" | "running" | "done" | "failed";
+  message: string | null;
+  transport: string | null;
+  fraction: number;
+  doneBytes: number;
+  totalBytes: number;
+  doneFiles: number;
+  totalFiles: number;
+  rate: number | null;
+  etaSecs: number | null;
+  current: string;
+  elapsedSecs: number | null;
+  averageRate: number | null;
+  summary: Summary | null;
+  canResume: boolean;
+  canDiscard: boolean;
+}
+
+export interface Summary {
+  filesTotal: number;
+  filesTransferred: number;
+  filesFailed: number;
+  bytesSent: number;
+  bytesLogical: number;
+  deleted: number;
+}
+
+export type Prompt =
+  | { kind: "pairIn"; id: number; peerName: string; shortId: string; code: string }
+  | { kind: "pairOut"; id: number; peerName: string; shortId: string; code: string }
+  | {
+      kind: "offer";
+      id: number;
+      peerName: string;
+      shortId: string;
+      code: string;
+      items: string[];
+      totalFiles: number;
+      totalBytes: number;
+      defaultDest: string;
+    };
+
+export interface ChatSummary {
+  peer: string;
+  unread: number;
+  last: { preview: string; ts: number; outgoing: boolean } | null;
+}
+
+export interface Message {
+  id: string;
+  ts: number;
+  outgoing: boolean;
+  text: string | null;
+  file: FileInfo | null;
+  status: "sending" | "sent" | "failed" | "received";
+  error: string | null;
+  progress: number | null;
+  rate: number | null;
+}
+
+export interface FileInfo {
+  name: string;
+  size: number;
+  kind: "image" | "video" | "audio" | "document";
+  available: boolean;
+}
+
+export interface DirEntry {
+  name: string;
+  isDir: boolean;
+  size: number;
+  mtime: number;
+  hidden: boolean;
+}
+
+export interface SearchResult {
+  hits: { path: string; entry: DirEntry }[];
+  truncated: boolean;
+}
+
+export type Target = { device: string } | { addr: string };

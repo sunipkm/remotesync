@@ -1,0 +1,350 @@
+//! Commands the frontend invokes. Network operations run on the node's own
+//! runtime; errors come back as one plain sentence for the UI (see
+//! `node::describe_failure`).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use filesync_core::node::{Answer, Node, Target};
+use filesync_core::{config, discovery, integration};
+use tauri::State;
+
+use crate::dto::{
+    self, DirEntryDto, MessageDto, SearchDto, SearchHitDto, Settings, Snapshot, TargetDto,
+};
+
+pub struct AppState {
+    pub node: Arc<Node>,
+    pub ready: Arc<std::sync::atomic::AtomicBool>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn label(node: &Node, t: &Target) -> String {
+    node.target_label(t)
+}
+
+/// Runs `fut` on the node's runtime and turns failures into a sentence.
+async fn on_node<T: Send + 'static>(
+    node: &Arc<Node>,
+    who: String,
+    fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+) -> Res<T> {
+    match node.rt.spawn(fut).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(filesync_core::node::describe_failure(&e, &who)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn get_state(state: State<AppState>) -> Snapshot {
+    dto::snapshot(&state.node)
+}
+
+// ───────────────────────────── devices ─────────────────────────────
+
+#[tauri::command]
+pub async fn pair(state: State<'_, AppState>, target: TargetDto) -> Res<String> {
+    let node = state.node.clone();
+    let target: Target = target.into();
+    let who = label(&node, &target);
+    let n = node.clone();
+    on_node(&node, who, async move { n.pair(&target).await }).await
+}
+
+#[tauri::command]
+pub fn unpair(state: State<AppState>, id: String) -> Res<()> {
+    state.node.unpair(&id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn set_address(state: State<AppState>, id: String, address: String) -> Res<()> {
+    let node = &state.node;
+    if let Some(p) = node.config.lock().unwrap().peer_mut(&id) {
+        let a = address.trim();
+        p.manual_addr = (!a.is_empty()).then(|| a.to_string());
+    }
+    node.save_config().map_err(|e| format!("{e:#}"))?;
+    node.notify();
+    Ok(())
+}
+
+// ──────────────────────────── transfers ────────────────────────────
+
+#[tauri::command]
+pub fn send_files(
+    state: State<AppState>,
+    target: TargetDto,
+    paths: Vec<String>,
+    dest: Option<String>,
+    delete: bool,
+) -> u64 {
+    let paths = paths.into_iter().map(PathBuf::from).collect();
+    state.node.start_push(target.into(), paths, dest, delete).id
+}
+
+#[tauri::command]
+pub fn pull(
+    state: State<AppState>,
+    peer: String,
+    paths: Vec<String>,
+    dest: String,
+    delete: bool,
+) -> u64 {
+    state
+        .node
+        .start_pull(peer, paths, PathBuf::from(dest), delete)
+        .id
+}
+
+fn find_transfer(node: &Node, id: u64) -> Option<Arc<filesync_core::node::Transfer>> {
+    node.transfers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.id == id)
+        .cloned()
+}
+
+#[tauri::command]
+pub fn cancel_transfer(state: State<AppState>, id: u64) {
+    if let Some(t) = find_transfer(&state.node, id) {
+        t.progress
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+pub fn resume_transfer(state: State<AppState>, id: u64) {
+    if let Some(t) = find_transfer(&state.node, id) {
+        state.node.resume_transfer(&t);
+    }
+}
+
+#[tauri::command]
+pub fn discard_transfer(state: State<AppState>, id: u64) -> usize {
+    find_transfer(&state.node, id).map_or(0, |t| state.node.discard_transfer(&t))
+}
+
+#[tauri::command]
+pub fn clear_finished(state: State<AppState>) {
+    state
+        .node
+        .transfers
+        .lock()
+        .unwrap()
+        .retain(|t| !t.is_finished());
+    state.node.notify();
+}
+
+#[tauri::command]
+pub fn answer_prompt(state: State<AppState>, id: u64, accept: bool, dest: Option<String>) {
+    let answer = if accept {
+        Answer::Accept(dest.map(PathBuf::from))
+    } else {
+        Answer::Reject
+    };
+    state.node.answer(id, answer);
+}
+
+// ───────────────────────────── browse ─────────────────────────────
+
+#[tauri::command]
+pub async fn list_dir(
+    state: State<'_, AppState>,
+    peer: String,
+    path: String,
+) -> Res<Vec<DirEntryDto>> {
+    let node = state.node.clone();
+    let who = node.device_name(&peer).unwrap_or_default();
+    let n = node.clone();
+    let entries = on_node(&node, who, async move { n.list(&peer, &path).await }).await?;
+    Ok(entries.into_iter().map(Into::into).collect())
+}
+
+#[tauri::command]
+pub async fn search(
+    state: State<'_, AppState>,
+    peer: String,
+    path: String,
+    query: String,
+    hidden: bool,
+) -> Res<SearchDto> {
+    let node = state.node.clone();
+    let who = node.device_name(&peer).unwrap_or_default();
+    let n = node.clone();
+    let (hits, truncated) = on_node(&node, who, async move {
+        n.search(&peer, &path, &query, hidden).await
+    })
+    .await?;
+    Ok(SearchDto {
+        hits: hits
+            .into_iter()
+            .map(|h| SearchHitDto {
+                path: h.path,
+                entry: h.entry.into(),
+            })
+            .collect(),
+        truncated,
+    })
+}
+
+// ────────────────────────────── chat ──────────────────────────────
+
+#[tauri::command]
+pub fn chat_messages(state: State<AppState>, peer: String) -> Vec<MessageDto> {
+    let node = &state.node;
+    let progress = node.chat_progress.lock().unwrap().clone();
+    let msgs = node.chat.lock().unwrap().messages(&peer).clone();
+    msgs.iter()
+        .map(|m| dto::message(m, progress.get(&m.id).map(|p| p.as_ref())))
+        .collect()
+}
+
+#[tauri::command]
+pub fn chat_send_text(state: State<AppState>, peer: String, text: String) {
+    let text = text.trim().to_string();
+    if !text.is_empty() {
+        state.node.chat_send_text(&peer, text);
+    }
+}
+
+/// Returns how many paths were skipped (folders can't be attachments).
+#[tauri::command]
+pub fn chat_send_files(state: State<AppState>, peer: String, paths: Vec<String>) -> usize {
+    state
+        .node
+        .chat_send_files(&peer, paths.into_iter().map(PathBuf::from).collect())
+}
+
+#[tauri::command]
+pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
+    state.node.chat_retry(&peer, &id);
+}
+
+#[tauri::command]
+pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
+    let _ = state.node.chat.lock().unwrap().delete(&peer, &id);
+    state.node.notify();
+}
+
+#[tauri::command]
+pub fn chat_clear(state: State<AppState>, peer: String) {
+    let _ = state.node.chat.lock().unwrap().clear(&peer);
+    state.node.notify();
+}
+
+#[tauri::command]
+pub fn chat_mark_read(state: State<AppState>, peer: String) {
+    if state
+        .node
+        .chat
+        .lock()
+        .unwrap()
+        .unread
+        .remove(&peer)
+        .is_some()
+    {
+        state.node.notify();
+    }
+}
+
+/// The local file of a chat attachment: looked up by message, never taken
+/// from the frontend, so the webview can only reach files chat references.
+pub fn message_file(node: &Node, peer: &str, id: &str) -> Option<PathBuf> {
+    node.chat
+        .lock()
+        .unwrap()
+        .messages(peer)
+        .iter()
+        .find(|m| m.id == id)
+        .and_then(|m| m.path.clone())
+        .filter(|p| p.is_file())
+}
+
+#[tauri::command]
+pub fn chat_open_file(state: State<AppState>, peer: String, id: String) -> Res<()> {
+    let path = message_file(&state.node, &peer, &id).ok_or("File not available")?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_reveal_file(state: State<AppState>, peer: String, id: String) -> Res<()> {
+    let path = message_file(&state.node, &peer, &id).ok_or("File not available")?;
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
+// ──────────────────────────── settings ────────────────────────────
+
+#[tauri::command]
+pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
+    let node = &state.node;
+    if settings.name.trim().is_empty() {
+        return Err("Device name can't be empty".into());
+    }
+    let mut names = std::collections::HashSet::new();
+    for s in &settings.shares {
+        if s.name.is_empty() || s.name.contains('/') || !names.insert(s.name.clone()) {
+            return Err("Share names must be unique and can't contain '/'".into());
+        }
+    }
+    let old_name = {
+        let mut c = node.config.lock().unwrap();
+        let old = c.name.clone();
+        c.name = settings.name.trim().to_string();
+        c.port = settings.port;
+        c.download_dir = PathBuf::from(settings.download_dir.trim());
+        c.accept_unpaired = settings.accept_unpaired;
+        c.close_to_tray = settings.close_to_tray;
+        c.transport = settings.transport;
+        c.shares = settings
+            .shares
+            .iter()
+            .map(|s| config::Share {
+                name: s.name.clone(),
+                path: PathBuf::from(&s.path),
+                writable: s.writable,
+            })
+            .collect();
+        old
+    };
+    node.save_config().map_err(|e| format!("{e:#}"))?;
+    if old_name != settings.name.trim() {
+        discovery::readvertise(node, &old_name);
+    }
+    node.notify();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_integration(install: bool) -> Res<String> {
+    let r = if install {
+        integration::install()
+    } else {
+        integration::uninstall()
+    };
+    r.map_err(|e| format!("{e:#}"))
+}
+
+/// The frontend calls this once its event listeners are set up; queued UI
+/// events (e.g. a context-menu Send that started the app) are delivered
+/// from then on, so none are lost while the page loads.
+/// Which of these local paths are folders (for icons in the Send dialog).
+#[tauri::command]
+pub fn paths_info(paths: Vec<String>) -> Vec<bool> {
+    paths
+        .iter()
+        .map(|p| std::path::Path::new(p).is_dir())
+        .collect()
+}
+
+#[tauri::command]
+pub fn ui_ready(state: State<AppState>) {
+    log::info!("frontend ready");
+    state
+        .ready
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    state.node.notify();
+}

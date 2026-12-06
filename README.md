@@ -17,7 +17,8 @@ on Windows, macOS and Linux.
 ## Chat
 
 Paired devices can chat: text (URLs become clickable links) and attachments of any kind. Images
-show inline. Videos, audio and documents appear as cards with **Open** and **Show in Folder**.
+show inline (click to enlarge), videos and audio play inline, and documents appear as cards with
+**Open** and **Show in Folder**.
 Drop files on the Chat tab, or use the paperclip, to attach them to the open conversation.
 Enter sends a message; Shift+Enter starts a new line.
 
@@ -113,7 +114,9 @@ When the window isn't in front, chat messages, pair requests, incoming file offe
 stopped transfers appear as native notifications: Notification Center on macOS, toasts on Windows,
 and the desktop's notification daemon on Linux. Clicking one opens the matching chat, the Transfers
 tab, or the pending request. While the window is in front, in-app pop-ups are used instead. macOS
-asks for permission on first launch and needs the app bundle (`cargo run` uses in-app pop-ups only).
+asks for permission on first launch and needs the app bundle (`npm run tauri dev` uses in-app pop-ups
+only). An ad-hoc signed build may be refused permission by macOS; it then falls back to Dock bouncing
+and in-app pop-ups.
 
 ## Platform notes
 
@@ -130,16 +133,32 @@ asks for permission on first launch and needs the app bundle (`cargo run` uses i
 
 ## Building
 
+FileSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + TypeScript frontend.
+
+| Path | What |
+|---|---|
+| `core/` | The engine (library): discovery, pairing, transport, sync, chat, notifications, CLI |
+| `src-tauri/` | The desktop app: Tauri commands/events over `core`, tray, window, `fsmedia://` media |
+| `ui/` | The frontend (React, Vite). `ui/src/mock.ts` stands in for the backend in a plain browser |
+
+Requirements: Rust, Node.js 20+, and on Linux the WebKitGTK/appindicator packages listed in CI.
+
 ```sh
-cargo build --release
-cargo test
+npm ci
+npm run tauri dev                  # run with hot reload
+npm run tauri build                # release bundles in target/release/bundle/
+cargo test --workspace && npm test # Rust and frontend tests
+node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 ```
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on all three OSes. A `vX.Y.Z`
-tag also builds a macOS DMG, a Windows NSIS installer and a Linux tarball, and
+`scripts/build-macos.sh [--install] [--dmg]` and `scripts/build-windows.ps1 [-Install]` wrap the
+platform builds. The same binary is the CLI: `filesync --help`.
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes. A
+`vX.Y.Z` tag also builds a macOS DMG, a Windows NSIS installer and Linux deb/AppImage packages, and
 publishes them as a GitHub release.
 
 ## Credits
 
 The UI font is [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1), bundled in
-`assets/fonts/` with its license. Icons are [Phosphor](https://phosphoricons.com) (MIT).
+`ui/src/assets/fonts/` with its license. Icons are [Phosphor](https://phosphoricons.com) (MIT).

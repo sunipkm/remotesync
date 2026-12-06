@@ -1,8 +1,8 @@
 name: ci
 
-# Same structure as kicad-auto-importer's test.yml + release.yml, merged:
-# every push/PR runs fmt/clippy/test on all three OSes; a version tag also
-# builds, packages and publishes the release from the same jobs.
+# Every push/PR: fmt, clippy and tests (Rust workspace + frontend) on all
+# three OSes. A version tag also builds the bundles with Tauri (macOS .app
+# + DMG, Windows NSIS installer, Linux deb + AppImage) and publishes them.
 
 on:
   push:
@@ -18,12 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04
+            bundles: deb,appimage
           - os: macos-latest
-            target: aarch64-apple-darwin
+            bundles: app,dmg
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            bundles: nsis
     runs-on: ${{ matrix.os }}
     env:
       RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -32,130 +32,45 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
 
-      # eframe/winit build deps. No GTK/appindicator: the tray uses the
-      # pure-D-Bus KSNI backend (see src/tray.rs).
+      # Tauri on Linux: WebKitGTK, the tray (appindicator), SVG icons.
       - name: Install Linux build dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - run: npm ci
+      # The Tauri crate embeds the built frontend at compile time.
+      - name: Frontend typecheck, tests, build
+        run: npm run build && npm test
 
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test
+        run: cargo test --workspace
 
-      - name: Exclude target/ from Windows Defender scanning
-        if: env.RELEASE == 'true' && matrix.os == 'windows-latest'
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE\target" -ErrorAction SilentlyContinue
-
-      - name: Build release binary
+      - name: Build bundles
         if: env.RELEASE == 'true'
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package (Linux)
-        if: env.RELEASE == 'true' && matrix.os == 'ubuntu-latest'
-        run: |
-          # Bare binary: it self-registers its .desktop entry and icons on
-          # first run (src/integration.rs).
-          tar czf "filesync-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" filesync
-
-      - name: Package (macOS .app + DMG)
-        if: env.RELEASE == 'true' && matrix.os == 'macos-latest'
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          release_dir="target/${{ matrix.target }}/release"
-          app_dir="$release_dir/FileSync.app"
-          mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
-          cp "$release_dir/filesync" "$app_dir/Contents/MacOS/filesync"
-          "$release_dir/filesync" --emit-iconset "$release_dir/AppIcon.iconset"
-          iconutil -c icns "$release_dir/AppIcon.iconset" -o "$app_dir/Contents/Resources/AppIcon.icns"
-
-          plist="$app_dir/Contents/Info.plist"
-          plutil -create xml1 "$plist"
-          plutil -insert CFBundleName -string "FileSync" "$plist"
-          plutil -insert CFBundleDisplayName -string "FileSync" "$plist"
-          plutil -insert CFBundleIdentifier -string "com.sunipkm.filesync" "$plist"
-          plutil -insert CFBundleVersion -string "$version" "$plist"
-          plutil -insert CFBundleShortVersionString -string "$version" "$plist"
-          plutil -insert CFBundlePackageType -string "APPL" "$plist"
-          plutil -insert CFBundleExecutable -string "filesync" "$plist"
-          plutil -insert CFBundleIconFile -string "AppIcon" "$plist"
-          plutil -insert CFBundleInfoDictionaryVersion -string "6.0" "$plist"
-          plutil -insert LSMinimumSystemVersion -string "11.0" "$plist"
-          plutil -insert NSHighResolutionCapable -bool true "$plist"
-          # Asked for on first launch, needed for mDNS discovery and for
-          # connecting to devices on the LAN (macOS 15+ Local Network privacy).
-          plutil -insert NSLocalNetworkUsageDescription -string "FileSync finds and connects to your other devices on the local network." "$plist"
-          plutil -insert NSBonjourServices -array "$plist"
-          plutil -insert NSBonjourServices.0 -string "_filesync._tcp" "$plist"
-
-          # Ad-hoc sign last (see kicad-auto-importer's notes: unsigned arm64
-          # bundles are reported as "damaged").
-          codesign --force --deep --sign - "$app_dir"
-
-          brew install create-dmg
-          "$release_dir/filesync" --emit-dmg-background dmg-background.png
-          staging="target/dmg-staging"
-          rm -rf "$staging" && mkdir -p "$staging"
-          cp -R "$app_dir" "$staging/"
-          create-dmg \
-            --volname "FileSync" \
-            --background dmg-background.png \
-            --window-size 660 400 \
-            --icon-size 128 \
-            --icon "FileSync.app" 180 170 \
-            --app-drop-link 480 170 \
-            --no-internet-enable \
-            "filesync-${{ matrix.target }}.dmg" \
-            "$staging"
-
-      - name: Install NSIS
-        if: env.RELEASE == 'true' && matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          choco install nsis -y --no-progress
-          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files (x86)\NSIS'
-
-      - name: Package (Windows installer)
-        if: env.RELEASE == 'true' && matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          $versionNumeric = $version -replace '-.*$', ''
-          $releaseDir = "$env:GITHUB_WORKSPACE\target\${{ matrix.target }}\release"
-          # GUI-subsystem exe: don't trust $LASTEXITCODE, check the output file.
-          & "$releaseDir\filesync.exe" --emit-ico "$releaseDir\app.ico"
-          Start-Sleep -Seconds 2
-          if (-not (Test-Path "$releaseDir\app.ico")) { Write-Output "::error::app.ico missing"; exit 1 }
-          $outFile = "$env:GITHUB_WORKSPACE\FileSync-Setup-${{ matrix.target }}.exe"
-          makensis `
-            "-DEXE_PATH=$releaseDir\filesync.exe" `
-            "-DICO_PATH=$releaseDir\app.ico" `
-            "-DPRODUCT_VERSION=$version" `
-            "-DFILE_VERSION=$versionNumeric" `
-            "-DOUT_FILE=$outFile" `
-            packaging/windows/installer.nsi
-          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+        run: npx tauri build --bundles ${{ matrix.bundles }}
 
       - uses: actions/upload-artifact@v4
         if: env.RELEASE == 'true'
         with:
-          name: filesync-${{ matrix.os }}
+          name: filesync-${{ runner.os }}
           path: |
-            filesync-*.tar.gz
-            filesync-*.dmg
-            FileSync-Setup-*.exe
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
 
   release:
     needs: build
@@ -170,12 +85,8 @@ jobs:
       - name: Determine prerelease
         id: prerelease
         run: |
-          if [[ "${{ github.ref_name }}" == *-* ]]; then
-            echo "value=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=false" >> "$GITHUB_OUTPUT"
-          fi
+          if [[ "${{ github.ref_name }}" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*/*
+          files: artifacts/**/*
           prerelease: ${{ steps.prerelease.outputs.value }}
