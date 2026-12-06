@@ -164,7 +164,55 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     tc.stream_receive_window(quinn::VarInt::from_u32(32 << 20));
     tc.receive_window(quinn::VarInt::from_u32(64 << 20));
     tc.send_window(64 << 20);
+    // BENCH: temporary knobs for measuring (removed after tuning).
+    match std::env::var("FILESYNC_CC").as_deref() {
+        Ok("bbr") => {
+            tc.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+        }
+        Ok("newreno") => {
+            tc.congestion_controller_factory(Arc::new(quinn::congestion::NewRenoConfig::default()));
+        }
+        _ => {}
+    }
+    if let Some(mtu) = std::env::var("FILESYNC_MTU")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        tc.initial_mtu(mtu);
+    }
     Arc::new(tc)
+}
+
+/// BENCH: UDP socket with optional buffer sizes from FILESYNC_UDPBUF.
+fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(addr),
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    if let Some(n) = std::env::var("FILESYNC_UDPBUF")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        let _ = sock.set_recv_buffer_size(n);
+        let _ = sock.set_send_buffer_size(n);
+    }
+    log::info!(
+        "UDP buffers: recv {:?} send {:?}",
+        sock.recv_buffer_size().ok(),
+        sock.send_buffer_size().ok()
+    );
+    sock.bind(&addr.into())?;
+    Ok(sock.into())
+}
+
+fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) -> Result<quinn::Endpoint> {
+    Ok(quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        server,
+        udp_socket(addr)?,
+        Arc::new(quinn::TokioRuntime),
+    )?)
 }
 
 /// QUIC endpoint state plus the TLS configs for both transports.
@@ -210,9 +258,9 @@ impl Transports {
     /// Binds the QUIC server on `port` (UDP). The same endpoint is then
     /// used for outgoing QUIC connections too.
     pub fn bind_server(&self, port: u16) -> Result<quinn::Endpoint> {
-        let mut ep = quinn::Endpoint::server(
-            self.quic_server.clone(),
+        let mut ep = endpoint(
             SocketAddr::from(([0, 0, 0, 0], port)),
+            Some(self.quic_server.clone()),
         )?;
         // The default client config lives on this handle, not the shared
         // endpoint state, so it must be set before handing out clones.
@@ -226,7 +274,7 @@ impl Transports {
         if let Some(ep) = guard.as_ref() {
             return Ok(ep.clone());
         }
-        let mut ep = quinn::Endpoint::client(SocketAddr::from(([0, 0, 0, 0], 0)))?;
+        let mut ep = endpoint(SocketAddr::from(([0, 0, 0, 0], 0)), None)?;
         ep.set_default_client_config(self.quic_client.clone());
         *guard = Some(ep.clone());
         Ok(ep)

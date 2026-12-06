@@ -236,9 +236,16 @@ where
             } => {
                 let (entry, local) = lookup(&manifest, idx)?;
                 prog.set_current(&entry.path);
-                bytes_sent +=
-                    send_blocks(&mut *stream, idx, local, block_size, &hashes, prog).await?;
-                finish_file(prog, entry.size);
+                bytes_sent += send_blocks(
+                    &mut *stream,
+                    idx,
+                    entry.size,
+                    local,
+                    block_size,
+                    &hashes,
+                    prog,
+                )
+                .await?;
             }
             Msg::NeedsEnd => break,
             other => bail!("unexpected message from receiver: {other:?}"),
@@ -373,9 +380,14 @@ async fn send_delta<S: AsyncWrite + Unpin>(
     Ok(delta.len() as u64)
 }
 
+/// Sends the blocks that differ from the receiver's `hashes`. Progress
+/// advances per block, sent or not: a resumed multi-GB file would
+/// otherwise sit at 0% until it's done.
+#[allow(clippy::too_many_arguments)]
 async fn send_blocks<S: AsyncWrite + Unpin>(
     stream: &mut S,
     idx: u32,
+    size: u64,
     local: &Path,
     block_size: u32,
     hashes: &[[u8; 32]],
@@ -395,6 +407,7 @@ async fn send_blocks<S: AsyncWrite + Unpin>(
                 },
             )
             .await?;
+            finish_file(prog, size);
             return Ok(0);
         }
     };
@@ -436,6 +449,9 @@ async fn send_blocks<S: AsyncWrite + Unpin>(
             sent += n as u64;
         }
         offset += n as u64;
+        let counted = offset.min(size);
+        prog.done_bytes
+            .fetch_add(counted - (offset - n as u64).min(size), Ordering::Relaxed);
         i += 1;
         if n < buf.len() {
             break;
@@ -448,6 +464,10 @@ async fn send_blocks<S: AsyncWrite + Unpin>(
         },
     )
     .await?;
+    // The file may have shrunk or grown since the manifest.
+    prog.done_bytes
+        .fetch_add(size.saturating_sub(offset), Ordering::Relaxed);
+    prog.done_files.fetch_add(1, Ordering::Relaxed);
     Ok(sent)
 }
 
@@ -575,93 +595,104 @@ where
         rename_roots(&opts.dest, &mut entries, &mut journal.roots);
     }
 
-    let mut summary = Summary {
-        files_total: entries.iter().filter(|e| e.kind == EntryKind::File).count() as u64,
-        ..Default::default()
-    };
+    // Path checks, folder creation and the quick check touch every file:
+    // slow on big trees (and on Windows, where metadata calls are costly).
+    // Off the async threads, so the connection keeps being serviced.
+    let (entries, targets, needs, bases, plan_bytes, mut summary) = {
+        let dest = opts.dest.clone();
+        let journal = opts.journal.clone();
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut summary = Summary {
+                files_total: entries.iter().filter(|e| e.kind == EntryKind::File).count() as u64,
+                ..Default::default()
+            };
 
-    // Resolve every path up front; anything unsafe or invalid on this OS is
-    // skipped and counted as failed rather than aborting the transfer.
-    let mut targets: Vec<Option<PathBuf>> = Vec::with_capacity(entries.len());
-    for e in &entries {
-        match fsutil::safe_join(&opts.dest, &e.path) {
-            Ok(p) => targets.push(Some(p)),
-            Err(err) => {
-                log::warn!("skipping {}: {err}", e.path);
-                if e.kind == EntryKind::File {
-                    summary.files_failed += 1;
+            // Resolve every path up front; anything unsafe or invalid on this OS is
+            // skipped and counted as failed rather than aborting the transfer.
+            let mut targets: Vec<Option<PathBuf>> = Vec::with_capacity(entries.len());
+            for e in &entries {
+                match fsutil::safe_join(&dest, &e.path) {
+                    Ok(p) => targets.push(Some(p)),
+                    Err(err) => {
+                        log::warn!("skipping {}: {err}", e.path);
+                        if e.kind == EntryKind::File {
+                            summary.files_failed += 1;
+                        }
+                        targets.push(None);
+                    }
                 }
-                targets.push(None);
             }
-        }
-    }
 
-    // Directories first (the manifest lists parents before children).
-    for (e, t) in entries.iter().zip(&targets) {
-        if let (EntryKind::Dir, Some(t)) = (e.kind, t) {
-            match std::fs::symlink_metadata(t) {
-                Ok(md) if !md.is_dir() => {
-                    log::warn!("{} exists and is not a directory", t.display());
+            // Directories first (the manifest lists parents before children).
+            for (e, t) in entries.iter().zip(&targets) {
+                if let (EntryKind::Dir, Some(t)) = (e.kind, t) {
+                    match std::fs::symlink_metadata(t) {
+                        Ok(md) if !md.is_dir() => {
+                            log::warn!("{} exists and is not a directory", t.display());
+                            continue;
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            std::fs::create_dir_all(t)
+                                .with_context(|| format!("creating {}", t.display()))?;
+                            journal.lock().unwrap().created_dirs.push(t.clone());
+                        }
+                    }
+                }
+            }
+
+            // Quick check, rsync style: same size and mtime means up to date.
+            let mut needs: Vec<(u32, Need)> = Vec::new();
+            // The local file each delta/block transfer is computed against: the
+            // existing destination, or a partial file left by an interrupted run
+            // (that's what makes resuming cheap).
+            let mut bases: std::collections::HashMap<u32, PathBuf> = Default::default();
+            let mut plan_bytes = 0u64;
+            for (i, (e, t)) in entries.iter().zip(&targets).enumerate() {
+                let (EntryKind::File, Some(t)) = (e.kind, t) else {
                     continue;
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    std::fs::create_dir_all(t)
-                        .with_context(|| format!("creating {}", t.display()))?;
-                    opts.journal.lock().unwrap().created_dirs.push(t.clone());
-                }
-            }
-        }
-    }
-
-    // Quick check, rsync style: same size and mtime means up to date.
-    let mut needs: Vec<(u32, Need)> = Vec::new();
-    // The local file each delta/block transfer is computed against: the
-    // existing destination, or a partial file left by an interrupted run
-    // (that's what makes resuming cheap).
-    let mut bases: std::collections::HashMap<u32, PathBuf> = Default::default();
-    let mut plan_bytes = 0u64;
-    for (i, (e, t)) in entries.iter().zip(&targets).enumerate() {
-        let (EntryKind::File, Some(t)) = (e.kind, t) else {
-            continue;
-        };
-        let pick = |base_len: u64| {
-            if base_len == 0 || e.size == 0 {
-                Need::Full
-            } else if base_len <= DELTA_MAX && e.size <= DELTA_MAX {
-                Need::Delta
-            } else {
-                Need::Blocks
-            }
-        };
-        let need = match std::fs::symlink_metadata(t) {
-            Ok(md) if md.is_file() => {
-                if md.len() == e.size && fsutil::mtime(&md).0 == e.mtime_s {
-                    continue;
-                }
-                bases.insert(i as u32, t.clone());
-                pick(md.len())
-            }
-            Ok(_) => {
-                log::warn!("{} is in the way (not a regular file)", t.display());
-                summary.files_failed += 1;
-                continue;
-            }
-            Err(_) => {
-                let partial = partial_path(t);
-                match std::fs::metadata(&partial) {
-                    Ok(md) if md.is_file() && md.len() > 0 => {
-                        log::debug!("resuming {} from {} bytes", e.path, md.len());
-                        bases.insert(i as u32, partial);
+                };
+                let pick = |base_len: u64| {
+                    if base_len == 0 || e.size == 0 {
+                        Need::Full
+                    } else if base_len <= DELTA_MAX && e.size <= DELTA_MAX {
+                        Need::Delta
+                    } else {
+                        Need::Blocks
+                    }
+                };
+                let need = match std::fs::symlink_metadata(t) {
+                    Ok(md) if md.is_file() => {
+                        if md.len() == e.size && fsutil::mtime(&md).0 == e.mtime_s {
+                            continue;
+                        }
+                        bases.insert(i as u32, t.clone());
                         pick(md.len())
                     }
-                    _ => Need::Full,
-                }
+                    Ok(_) => {
+                        log::warn!("{} is in the way (not a regular file)", t.display());
+                        summary.files_failed += 1;
+                        continue;
+                    }
+                    Err(_) => {
+                        let partial = partial_path(t);
+                        match std::fs::metadata(&partial) {
+                            Ok(md) if md.is_file() && md.len() > 0 => {
+                                log::debug!("resuming {} from {} bytes", e.path, md.len());
+                                bases.insert(i as u32, partial);
+                                pick(md.len())
+                            }
+                            _ => Need::Full,
+                        }
+                    }
+                };
+                plan_bytes += e.size;
+                needs.push((i as u32, need));
             }
-        };
-        plan_bytes += e.size;
-        needs.push((i as u32, need));
-    }
+            Ok((entries, targets, needs, bases, plan_bytes, summary))
+        })
+        .await??
+    };
     prog.total_files
         .store(needs.len() as u64, Ordering::Relaxed);
     prog.total_bytes.store(plan_bytes, Ordering::Relaxed);
@@ -750,16 +781,27 @@ where
     };
     let (mut wr, ()) = tokio::try_join!(writer, reader)?;
 
-    // Directory metadata last: writing files into them bumped their mtimes.
-    for (e, t) in entries.iter().zip(targets.iter()).rev() {
-        if let (EntryKind::Dir, Some(t)) = (e.kind, t) {
-            apply_metadata(t, e);
-        }
-    }
-
-    if opts.delete {
-        summary.deleted = delete_extraneous(&opts.dest, &entries, opts.protect_ignored);
-    }
+    // Directory metadata last (writing files into them bumped their
+    // mtimes), then the delete pass: both walk the tree, so off the async
+    // threads like the planning.
+    summary.deleted = {
+        let (dest, delete, protect) = (opts.dest.clone(), opts.delete, opts.protect_ignored);
+        let entries = entries.clone();
+        let targets = targets.clone();
+        tokio::task::spawn_blocking(move || {
+            for (e, t) in entries.iter().zip(targets.iter()).rev() {
+                if let (EntryKind::Dir, Some(t)) = (e.kind, t) {
+                    apply_metadata(t, e);
+                }
+            }
+            if delete {
+                delete_extraneous(&dest, &entries, protect)
+            } else {
+                0
+            }
+        })
+        .await?
+    };
 
     write_msg(&mut wr, &Msg::Summary(summary.clone())).await?;
     Ok(summary)
@@ -991,7 +1033,9 @@ async fn receive_file_inner<R: AsyncRead + Unpin>(
                             Ok(f) => f,
                             Err(e) => return Ok(Err(anyhow!("writing {}: {e}", tmp.display()))),
                         };
-                        if let Err(e) = out.sync_all() {
+                        // Flushing a multi-GB file can take many seconds
+                        // (notably on Windows): never on an async thread.
+                        if let Err(e) = tokio::task::spawn_blocking(move || out.sync_all()).await? {
                             return Ok(Err(e.into()));
                         }
                         if hasher.finalize().as_bytes() != &hash {
@@ -1038,18 +1082,40 @@ async fn receive_file_inner<R: AsyncRead + Unpin>(
             Ok(res.map(|_| wire))
         }
         XferMode::Blocks => {
-            let prepared = (|| -> Result<std::fs::File> {
-                std::fs::copy(base, tmp)?;
+            // The patched copy starts as the base. A partial from an
+            // interrupted run is this transfer's own data: move it (instant)
+            // rather than copy it, which for a multi-GB file takes long
+            // enough to stall the connection. An existing destination file
+            // is copied, so it stays intact until the new one is complete.
+            let (from, to, is_partial) = (
+                base.to_path_buf(),
+                tmp.to_path_buf(),
+                base.file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with(fsutil::PARTIAL_SUFFIX)),
+            );
+            let mut out = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+                if !(is_partial && std::fs::rename(&from, &to).is_ok()) {
+                    std::fs::copy(&from, &to)?;
+                }
                 Ok(std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
-                    .open(tmp)?)
-            })();
-            let mut out = prepared;
+                    .open(&to)?)
+            })
+            .await?;
+            // Progress: unchanged blocks aren't sent, so count up to the
+            // furthest offset written.
+            let mut counted = 0u64;
             let hash = loop {
                 match recv(rd, prog).await? {
                     Msg::Block { offset, data } => {
                         wire += data.len() as u64;
+                        let reached = (offset + data.len() as u64).min(entry.size);
+                        if reached > counted {
+                            prog.done_bytes
+                                .fetch_add(reached - counted, Ordering::Relaxed);
+                            counted = reached;
+                        }
                         if let Ok(f) = out.as_mut() {
                             let r = f
                                 .seek(SeekFrom::Start(offset))
@@ -1063,7 +1129,9 @@ async fn receive_file_inner<R: AsyncRead + Unpin>(
                     other => bail!("unexpected {other:?} during block transfer"),
                 }
             };
-            finish_file(prog, entry.size);
+            prog.done_files.fetch_add(1, Ordering::Relaxed);
+            prog.done_bytes
+                .fetch_add(entry.size - counted, Ordering::Relaxed);
             let mut f = match out {
                 Ok(f) => f,
                 Err(e) => return Ok(Err(e)),
@@ -1198,10 +1266,10 @@ mod tests {
     ) -> Summary {
         let (mut a, mut b) = tokio::io::duplex(1 << 20);
         let manifest = fsutil::build_manifest(src, gitignore).unwrap();
-        let send =
-            tokio::spawn(
-                async move { send(&mut a, manifest, Arc::new(Progress::default())).await },
-            );
+        let send_prog = Arc::new(Progress::default());
+        let recv_prog = Arc::new(Progress::default());
+        let sp = send_prog.clone();
+        let send = tokio::spawn(async move { send(&mut a, manifest, sp).await });
         let recv = receive(
             &mut b,
             ReceiveOptions {
@@ -1211,12 +1279,25 @@ mod tests {
                 rename_existing_roots: rename,
                 protect_ignored: gitignore,
             },
-            Arc::new(Progress::default()),
+            recv_prog.clone(),
         )
         .await
         .unwrap();
         let sent = send.await.unwrap().unwrap();
         assert_eq!(sent.files_transferred, recv.files_transferred);
+        // Progress ends at exactly 100% on both sides, whatever the mode.
+        for (side, p) in [("sender", &send_prog), ("receiver", &recv_prog)] {
+            assert_eq!(
+                p.done_bytes.load(Ordering::Relaxed),
+                p.total_bytes.load(Ordering::Relaxed),
+                "{side} progress bytes"
+            );
+            assert_eq!(
+                p.done_files.load(Ordering::Relaxed),
+                p.total_files.load(Ordering::Relaxed),
+                "{side} progress files"
+            );
+        }
         recv
     }
 
@@ -1469,6 +1550,40 @@ mod tests {
         );
     }
 
+    /// Files over `DELTA_MAX` resume in block mode: the partial is taken
+    /// over (renamed, not copied) and only the missing part is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_file_resumes_in_block_mode() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let dir = src.path().join("set");
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = pseudo_random((DELTA_MAX + 12 * 1024 * 1024) as usize, 9);
+        std::fs::write(dir.join("huge.bin"), &data).unwrap();
+        std::fs::write(dir.join("small.txt"), b"small").unwrap();
+
+        cancelled_run(&dir, dst.path(), 40 * 1024 * 1024).await;
+        let target = dst.path().join("set/huge.bin");
+        let kept = std::fs::metadata(partial_path(&target)).unwrap().len();
+        assert!(kept > 0 && kept < data.len() as u64);
+
+        let s = sync_dirs(std::slice::from_ref(&dir), dst.path(), false).await;
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+        assert!(!partial_path(&target).exists());
+        let remaining = data.len() as u64 - kept;
+        assert!(
+            s.bytes_sent < remaining + 2 * 1024 * 1024,
+            "block resume sent {} bytes for {remaining} missing",
+            s.bytes_sent
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dst.path().join("set"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_transfer_resumes_from_partial() {
         let src = tempfile::tempdir().unwrap();
@@ -1613,7 +1728,7 @@ mod tests {
                 let f = f.clone();
                 tokio::spawn(async move {
                     let p = Progress::default();
-                    send_blocks(&mut a, 0, &f, block_size, &hashes, &p)
+                    send_blocks(&mut a, 0, entry.size, &f, block_size, &hashes, &p)
                         .await
                         .unwrap()
                 })
