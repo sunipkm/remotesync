@@ -9,35 +9,38 @@ import type { Message } from "../types";
 import { ContextMenu, Menu, type MenuItem } from "../components/Menu";
 import { bytes, day, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
+import { conversations, summary, type Convo } from "../lib/convos";
 
 export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string | null) => void }) {
   const { snap } = shell;
-  const [listMenu, setListMenu] = useState<{ at: { x: number; y: number }; peer: string } | null>(null);
-  const lastTs = (id: string) => snap.chats.find((c) => c.peer === id)?.last?.ts ?? null;
+  const [listMenu, setListMenu] = useState<{ at: { x: number; y: number }; key: string } | null>(null);
+  // One conversation per person (all their devices) or ungrouped device.
+  const all = conversations(snap);
+  const lastTs = (c: Convo) => summary(snap, c).last?.ts ?? null;
   // Conversations with history, newest first, plus the one being viewed
   // (opened from Devices or New Chat before its first message).
-  const convos = snap.peers
-    .filter((p) => lastTs(p.id) !== null || p.id === peer)
-    .sort((a, b) => (lastTs(b.id) ?? Infinity) - (lastTs(a.id) ?? Infinity));
-  const current = peer && snap.peers.some((p) => p.id === peer) ? peer : convos[0]?.id ?? null;
+  const convos = all
+    .filter((c) => lastTs(c) !== null || c.key === peer)
+    .sort((a, b) => (lastTs(b) ?? Infinity) - (lastTs(a) ?? Infinity));
+  const current = peer && all.some((c) => c.key === peer) ? peer : convos[0]?.key ?? null;
   useEffect(() => { if (current !== peer) setPeer(current); }, [current, peer, setPeer]);
 
-  if (snap.peers.length === 0) {
+  if (all.length === 0) {
     return (
       <>
         <div className="view-header"><h1>Chat</h1></div>
-        <div className="empty">Pair with a device to chat</div>
+        <div className="empty">Pair with a device or add a contact to chat</div>
       </>
     );
   }
 
-  const others = snap.peers.filter((p) => !convos.some((c) => c.id === p.id));
+  const others = all.filter((c) => !convos.some((x) => x.key === c.key));
   const newChat = others.length > 0 && (
-    <Menu button={<NotePencilIcon size={17} />} items={others.map((p) => ({ label: p.name, onClick: () => setPeer(p.id) }))} />
+    <Menu button={<NotePencilIcon size={17} />} items={others.map((c) => ({ label: c.name, onClick: () => setPeer(c.key) }))} />
   );
 
-  const remove = async (id: string) => {
-    const name = snap.peers.find((p) => p.id === id)?.name ?? "this device";
+  const remove = async (key: string) => {
+    const name = all.find((c) => c.key === key)?.name ?? "this device";
     const ok = await api.confirm(
       `Messages and attachments received from ${name} will be deleted from this device.`,
       `Delete chat with ${name}?`,
@@ -45,8 +48,8 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
     );
     if (!ok) return;
     try {
-      await api.deleteChat(id);
-      if (id === current) setPeer(convos.find((c) => c.id !== id)?.id ?? null);
+      await api.deleteChat(key);
+      if (key === current) setPeer(convos.find((c) => c.key !== key)?.key ?? null);
     } catch (e) {
       shell.toast(String(e), false);
     }
@@ -58,43 +61,49 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
         <div className="view-header"><h1 className="grow">Chat</h1>{newChat}</div>
         <div className="scroll">
           {convos.length === 0 && <div className="empty">No conversations</div>}
-          {convos.map((p) => {
-            const c = snap.chats.find((x) => x.peer === p.id);
-            const preview = c?.last ? (c.last.outgoing ? `You: ${c.last.preview}` : c.last.preview) : "";
+          {convos.map((c) => {
+            const { unread, last } = summary(snap, c);
+            const preview = last ? (last.outgoing ? `You: ${last.preview}` : last.preview) : "";
             return (
               <div
-                key={p.id}
-                className={`row clickable ${current === p.id ? "selected" : ""}`}
+                key={c.key}
+                className={`row clickable ${current === c.key ? "selected" : ""}`}
                 style={{ border: 0, minHeight: 52 }}
-                onClick={() => setPeer(p.id)}
-                onContextMenu={(e) => { e.preventDefault(); setListMenu({ at: { x: e.clientX, y: e.clientY }, peer: p.id }); }}
+                onClick={() => setPeer(c.key)}
+                onContextMenu={(e) => { e.preventDefault(); setListMenu({ at: { x: e.clientX, y: e.clientY }, key: c.key }); }}
               >
-                <span className={`dot ${p.online ? "ok" : ""}`} />
+                <span className={`dot ${c.online ? "ok" : ""}`} />
                 <div className="vstack grow">
-                  <span className="truncate" style={{ fontWeight: 500 }}>{p.name}</span>
+                  <span className="truncate" style={{ fontWeight: 500 }}>{c.name}</span>
                   <span className="faint truncate">{preview}</span>
                 </div>
-                {!!c?.unread && <span style={{ color: "var(--accent)", fontWeight: 600, fontSize: 11 }}>{c.unread}</span>}
+                {unread > 0 && <span style={{ color: "var(--accent)", fontWeight: 600, fontSize: 11 }}>{unread}</span>}
               </div>
             );
           })}
         </div>
       </div>
       {current
-        ? <Conversation key={current} shell={shell} peer={current} onDelete={() => remove(current)} />
+        ? <Conversation key={current} shell={shell} convo={all.find((c) => c.key === current)!} onDelete={() => remove(current)} />
         : <div className="convo"><div className="empty" style={{ margin: "auto" }}>Select a conversation</div></div>}
       {listMenu && (
         <ContextMenu at={listMenu.at} close={() => setListMenu(null)} items={[
-          { label: "Delete Chat", danger: true, onClick: () => remove(listMenu.peer) },
+          { label: "Delete Chat", danger: true, onClick: () => remove(listMenu.key) },
         ]} />
       )}
     </div>
   );
 }
 
-function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; onDelete: () => void }) {
+function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; onDelete: () => void }) {
   const { snap } = shell;
-  const info = snap.peers.find((p) => p.id === peer)!;
+  const peer = convo.key;
+  const onlineDevices = convo.devices.filter((d) => d.online);
+  const status = convo.person
+    ? `${onlineDevices.length ? `online on ${onlineDevices.map((d) => d.name).join(", ")}` : "offline"} · ${convo.devices.length} devices`
+    : convo.online ? "online" : "offline";
+  // Folders go to one device: the online one if there is one.
+  const folderTarget = onlineDevices[0] ?? convo.devices[0];
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
@@ -106,7 +115,7 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
   // Refresh on every state push (new messages, delivery status, upload progress).
   useEffect(() => { api.messages(peer).then(setMessages); }, [peer, snap]);
   // Viewing it reads it.
-  const unread = snap.chats.find((c) => c.peer === peer)?.unread ?? 0;
+  const unread = summary(snap, convo).unread;
   useEffect(() => { if (unread && document.hasFocus()) api.markRead(peer); }, [peer, unread]);
   // Stay pinned to the newest message unless the user scrolled up.
   useLayoutEffect(() => {
@@ -135,8 +144,8 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
   const contextItems = (m: Message): MenuItem[] => [
     ...(m.text ? [{ label: "Copy", onClick: () => navigator.clipboard.writeText(m.text!) }] : []),
     ...(m.file?.available ? [
-      { label: "Open", onClick: () => api.openFile(peer, m.id) },
-      { label: "Show in Folder", onClick: () => api.revealFile(peer, m.id) },
+      { label: "Open", onClick: () => api.openFile(m.device, m.id) },
+      { label: "Show in Folder", onClick: () => api.revealFile(m.device, m.id) },
     ] : []),
     { label: "Delete", danger: true, onClick: () => api.deleteMessage(peer, m.id) },
   ];
@@ -145,11 +154,14 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
   return (
     <div className="convo">
       <div className="convo-head">
-        <span className={`dot ${info.online ? "ok" : ""}`} />
-        <span style={{ fontWeight: 600, fontSize: 15 }}>{info.name}</span>
-        <span className="faint grow">{info.online ? "online" : "offline"}</span>
+        <span className={`dot ${convo.online ? "ok" : ""}`} />
+        <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}</span>
+        <span className="faint grow truncate">{status}</span>
         <Menu button={<DotsThreeIcon size={18} />} items={[
-          { label: "Send Folder…", onClick: async () => { const d = await api.pickFolders(); if (d.length) shell.send(d, { device: peer }); } },
+          {
+            label: convo.person ? `Send Folder to ${folderTarget.name}…` : "Send Folder…",
+            onClick: async () => { const d = await api.pickFolders(); if (d.length) shell.send(d, { device: folderTarget.id }); },
+          },
           { label: "Delete Chat…", danger: true, onClick: onDelete },
         ]} />
       </div>
@@ -170,7 +182,8 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
                 className={`msg ${m.outgoing ? "mine" : "theirs"}`}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, items: contextItems(m) }); }}
               >
-                <Body peer={peer} m={m} zoom={setLightbox} fail={(e) => shell.toast(String(e), false)} />
+                <Body m={m} zoom={setLightbox} fail={(e) => shell.toast(String(e), false)}
+                  from={convo.person && !m.outgoing ? convo.devices.find((d) => d.id === m.device)?.name : undefined} />
                 {m.progress != null && (m.status === "sending" || m.status === "receiving") && (
                   <div style={{ width: 200 }}>
                     <div className="bar"><div style={{ width: `${m.progress * 100}%` }} /></div>
@@ -211,7 +224,19 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
 
 const FILE_ICON = { image: ImageIcon, video: FilmStripIcon, audio: MusicNotesIcon, document: FileTextIcon };
 
-function Body({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (url: string) => void; fail: (e: unknown) => void }) {
+/** One message. `from`: which of a person's devices sent it. Attachments
+ *  are opened, shown and accepted on the device the copy is with. */
+function Body({ m, zoom, fail, from }: { m: Message; zoom: (url: string) => void; fail: (e: unknown) => void; from?: string }) {
+  const peer = m.device;
+  return (
+    <>
+      {from && <span className="faint" style={{ fontSize: 11, marginBottom: 2 }}>{from}</span>}
+      <BodyInner peer={peer} m={m} zoom={zoom} fail={fail} />
+    </>
+  );
+}
+
+function BodyInner({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (url: string) => void; fail: (e: unknown) => void }) {
   if (m.text != null) {
     return (
       <div className="bubble selectable">

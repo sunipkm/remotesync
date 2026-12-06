@@ -224,7 +224,15 @@ fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
     let _ = sizes
         .iter()
         .find(|&&n| sock.set_send_buffer_size(n).is_ok());
-    log::info!(
+    // Info level for the listening endpoint (once per app run), not for
+    // every CLI command's outgoing one.
+    let level = if addr.port() == 0 {
+        log::Level::Debug
+    } else {
+        log::Level::Info
+    };
+    log::log!(
+        level,
         "QUIC: UDP buffers recv {} KB, send {} KB; congestion control {}",
         sock.recv_buffer_size().unwrap_or(0) / 1024,
         sock.send_buffer_size().unwrap_or(0) / 1024,

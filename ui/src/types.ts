@@ -10,6 +10,8 @@ export interface Snapshot {
   transfers: Transfer[];
   prompts: Prompt[];
   chats: ChatSummary[];
+  /** Contacts grouped under one name. */
+  people: Person[];
   log: string[];
   integrationInstalled: boolean;
   autostart: boolean;
@@ -41,6 +43,13 @@ export interface Peer {
   manualAddr: string | null;
   /** Someone else's device: chat and file offers only, no browsing. */
   contact: boolean;
+}
+
+/** Contact devices grouped under one name (one conversation). */
+export interface Person {
+  id: string;
+  name: string;
+  devices: string[];
 }
 
 export interface Nearby {
@@ -107,6 +116,8 @@ export interface ChatSummary {
 
 export interface Message {
   id: string;
+  /** The device this copy is with (where an incoming one came from). */
+  device: string;
   ts: number;
   outgoing: boolean;
   text: string | null;

@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub transfers: Vec<TransferDto>,
     pub prompts: Vec<PromptDto>,
     pub chats: Vec<ChatSummary>,
+    /// Contacts grouped under one name (one conversation each).
+    pub people: Vec<PersonDto>,
     pub log: Vec<String>,
     pub integration_installed: bool,
     /// Starts at login (see `autostart.rs`).
@@ -162,6 +164,14 @@ pub enum PromptDto {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct PersonDto {
+    pub id: String,
+    pub name: String,
+    pub devices: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatSummary {
     pub peer: String,
     pub unread: usize,
@@ -180,11 +190,15 @@ pub struct LastMessage {
 #[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     pub id: String,
+    /// The device this copy is with: where an incoming message came from
+    /// (its attachment is fetched, opened and accepted there).
+    pub device: String,
     pub ts: i64,
     pub outgoing: bool,
     pub text: Option<String>,
     pub file: Option<FileDto>,
-    /// "sending" | "sent" | "failed" | "received"
+    /// "sending" | "sent" | "failed" | "received" | "awaiting" |
+    /// "offered" | "receiving" | "declined"
     pub status: &'static str,
     pub error: Option<String>,
     /// Upload progress of an attachment being sent.
@@ -451,13 +465,26 @@ pub fn snapshot(node: &Node) -> Snapshot {
         transfers,
         prompts,
         chats,
+        people: cfg
+            .people
+            .iter()
+            .map(|p| PersonDto {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                devices: p.devices.clone(),
+            })
+            .collect(),
         log: node.log.lock().unwrap().iter().rev().cloned().collect(),
         integration_installed: filesync_core::integration::is_installed(),
         autostart: filesync_core::autostart::is_enabled(),
     }
 }
 
-pub fn message(m: &chat::Message, progress: Option<&filesync_core::sync::Progress>) -> MessageDto {
+pub fn message(
+    m: &chat::Message,
+    progress: Option<&filesync_core::sync::Progress>,
+    device: &str,
+) -> MessageDto {
     let (status, error) = match &m.status {
         chat::Status::Sending => ("sending", None),
         chat::Status::Sent => ("sent", None),
@@ -488,6 +515,7 @@ pub fn message(m: &chat::Message, progress: Option<&filesync_core::sync::Progres
     let sending = matches!(m.status, chat::Status::Sending | chat::Status::Receiving);
     MessageDto {
         id: m.id.clone(),
+        device: device.to_string(),
         ts: m.ts,
         outgoing: m.outgoing,
         text,

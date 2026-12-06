@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use filesync_core::config::Relation;
-use filesync_core::node::{Answer, Node, SyncOpts, Target};
+use filesync_core::node::{Answer, Node, SyncOpts, Target, progress_key};
 use filesync_core::{config, discovery, identity, integration, profile};
 use tauri::State;
 
@@ -229,63 +229,177 @@ pub async fn search(
 
 // ────────────────────────────── chat ──────────────────────────────
 
+/// A conversation: a device ID, or `person:<id>` for every device of a
+/// person (see `config::Person`).
+const PERSON: &str = "person:";
+
+/// The devices a conversation goes to.
+fn devices_of(node: &Node, conv: &str) -> Vec<String> {
+    let cfg = node.config.lock().unwrap();
+    match conv.strip_prefix(PERSON) {
+        Some(id) => cfg
+            .people
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.devices.clone())
+            .unwrap_or_default(),
+        None => vec![conv.to_string()],
+    }
+}
+
+/// How far along an outgoing message is, for merging the copies sent to
+/// each of a person's devices: shown as delivered once any device has it,
+/// failed only if every copy failed.
+fn rank(status: &str) -> u8 {
+    match status {
+        "sending" => 5,
+        "sent" => 4,
+        "awaiting" => 3,
+        "declined" => 2,
+        _ => 1,
+    }
+}
+
 #[tauri::command]
 pub fn chat_messages(state: State<AppState>, peer: String) -> Vec<MessageDto> {
     let node = &state.node;
     let progress = node.chat_progress.lock().unwrap().clone();
-    let msgs = node.chat.lock().unwrap().messages(&peer).clone();
-    msgs.iter()
-        .map(|m| dto::message(m, progress.get(&m.id).map(|p| p.as_ref())))
-        .collect()
+    let mut out: Vec<MessageDto> = Vec::new();
+    let mut outgoing: std::collections::HashMap<String, usize> = Default::default();
+    for device in devices_of(node, &peer) {
+        let msgs = node.chat.lock().unwrap().messages(&device).clone();
+        for m in &msgs {
+            let p = progress.get(&progress_key(&device, &m.id));
+            let dto = dto::message(m, p.map(|p| p.as_ref()), &device);
+            if m.outgoing {
+                if let Some(&i) = outgoing.get(&m.id) {
+                    if rank(dto.status) > rank(out[i].status) {
+                        out[i] = dto;
+                    }
+                    continue;
+                }
+                outgoing.insert(m.id.clone(), out.len());
+            }
+            out.push(dto);
+        }
+    }
+    out.sort_by_key(|m| m.ts);
+    out
 }
 
 #[tauri::command]
 pub fn chat_send_text(state: State<AppState>, peer: String, text: String) {
     let text = text.trim().to_string();
     if !text.is_empty() {
-        state.node.chat_send_text(&peer, text);
+        let devices = devices_of(&state.node, &peer);
+        state.node.chat_send_text(&devices, text);
     }
 }
 
 /// Returns how many paths were skipped (folders can't be attachments).
 #[tauri::command]
 pub fn chat_send_files(state: State<AppState>, peer: String, paths: Vec<String>) -> usize {
+    let devices = devices_of(&state.node, &peer);
     state
         .node
-        .chat_send_files(&peer, paths.into_iter().map(PathBuf::from).collect())
+        .chat_send_files(&devices, paths.into_iter().map(PathBuf::from).collect())
 }
 
+/// Retries the copies that weren't delivered.
 #[tauri::command]
 pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
-    state.node.chat_retry(&peer, &id);
+    let node = &state.node;
+    for device in devices_of(node, &peer) {
+        let failed = node
+            .chat
+            .lock()
+            .unwrap()
+            .get(&device, &id)
+            .is_some_and(|m| matches!(m.status, filesync_core::chat::Status::Failed(_)));
+        if failed {
+            node.chat_retry(&device, &id);
+        }
+    }
 }
 
 #[tauri::command]
 pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
-    let _ = state.node.chat.lock().unwrap().delete(&peer, &id);
+    for device in devices_of(&state.node, &peer) {
+        let _ = state.node.chat.lock().unwrap().delete(&device, &id);
+    }
     state.node.notify();
 }
 
 #[tauri::command]
 pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
-    let r = state.node.chat.lock().unwrap().delete_chat(&peer);
+    let mut r = Ok(());
+    for device in devices_of(&state.node, &peer) {
+        if let Err(e) = state.node.chat.lock().unwrap().delete_chat(&device) {
+            r = Err(format!("{e:#}"));
+        }
+    }
     state.node.notify();
-    r.map_err(|e| format!("{e:#}"))
+    r
 }
 
 #[tauri::command]
 pub fn chat_mark_read(state: State<AppState>, peer: String) {
-    if state
-        .node
-        .chat
-        .lock()
-        .unwrap()
-        .unread
-        .remove(&peer)
-        .is_some()
-    {
+    let mut changed = false;
+    for device in devices_of(&state.node, &peer) {
+        changed |= state
+            .node
+            .chat
+            .lock()
+            .unwrap()
+            .unread
+            .remove(&device)
+            .is_some();
+    }
+    if changed {
         state.node.notify();
     }
+}
+
+/// Groups a contact under a person (by name; created if new), or ungroups
+/// it (`person: null`).
+#[tauri::command]
+pub fn set_person(state: State<AppState>, device: String, person: Option<String>) -> Res<()> {
+    let node = &state.node;
+    {
+        let mut cfg = node.config.lock().unwrap();
+        if person.is_some() && cfg.relation(&device) != Some(Relation::Contact) {
+            return Err("Only contacts can be grouped under a person".into());
+        }
+        cfg.set_person(&device, person.as_deref());
+    }
+    node.save_config().map_err(|e| format!("{e:#}"))?;
+    node.notify();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rename_person(state: State<AppState>, id: String, name: String) -> Res<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The name can't be empty".into());
+    }
+    let node = &state.node;
+    {
+        let mut cfg = node.config.lock().unwrap();
+        if cfg
+            .people
+            .iter()
+            .any(|p| p.id != id && p.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("There's already someone called {name}"));
+        }
+        if let Some(p) = cfg.people.iter_mut().find(|p| p.id == id) {
+            p.name = name.to_string();
+        }
+    }
+    node.save_config().map_err(|e| format!("{e:#}"))?;
+    node.notify();
+    Ok(())
 }
 
 /// The local file of a chat attachment: looked up by message, never taken

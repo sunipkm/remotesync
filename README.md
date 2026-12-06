@@ -107,6 +107,11 @@ over TCP, through keepalive probes.
     larger ones wait in the chat until you accept (the file is then fetched from them) or
     decline. *Make Contact* on a device takes its access away; regaining it takes pairing
     again, confirmed on both sides.
+  - **People**: contacts can be grouped under a person (*Devices → ⋯ → Group Under Person*,
+    or `filesync person <device> <name>`). This is only on your device: the person's
+    devices share one conversation, and a message to them goes to every device, each
+    delivered (and retried while offline) on its own; it shows as delivered once any device
+    has it. `filesync msg <person> …` works too.
 - **Unpaired devices** can only *offer* files. Nothing is written until you accept,
   and they can never delete anything or chat. You can turn their offers off entirely.
 - Remote paths are validated: no `..`, absolute paths or drive prefixes, and no

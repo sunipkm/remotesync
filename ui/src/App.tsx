@@ -3,6 +3,7 @@ import {
   ArrowsDownUpIcon, ChatCircleIcon, DevicesIcon, FolderOpenIcon, GearSixIcon, PaperPlaneTiltIcon,
 } from "@phosphor-icons/react";
 import { api, inTauri, isMac } from "./api";
+import { convoOf } from "./lib/convos";
 import type { Snapshot, Target } from "./types";
 import { Devices } from "./views/Devices";
 import { Chat } from "./views/Chat";
@@ -42,8 +43,10 @@ export default function App() {
   // Listeners are registered once; they read current state through refs.
   const viewRef = useRef(view);
   const chatRef = useRef(chatPeer);
+  const snapRef = useRef(snap);
   viewRef.current = view;
   chatRef.current = chatPeer;
+  snapRef.current = snap;
 
   const toast = useCallback((text: string, ok = true, chat?: string) => {
     const id = Math.random();
@@ -60,8 +63,10 @@ export default function App() {
     if (paths.length) send(paths, target);
   }, [send]);
 
+  /** Opens the conversation of a device (or person:<id>): a device that's
+   *  grouped under a person opens the person's conversation. */
   const openChat = useCallback((peer: string) => {
-    setChatPeer(peer);
+    setChatPeer(peer.startsWith("person:") ? peer : convoOf(snapRef.current, peer));
     setView("chat");
   }, []);
 
@@ -77,7 +82,8 @@ export default function App() {
         else setView(view as View);
       }),
       api.onChatMessage(({ peer, name, preview }) => {
-        if (!(viewRef.current === "chat" && chatRef.current === peer)) toast(`${name}: ${preview}`, true, peer);
+        const convo = convoOf(snapRef.current, peer);
+        if (!(viewRef.current === "chat" && chatRef.current === convo)) toast(`${name}: ${preview}`, true, convo);
       }),
       api.onDragDrop((e) => {
         if (e.type === "over") setDragging(true);

@@ -34,6 +34,9 @@ export const api = {
   pair: (target: Target, contact: boolean) => call<string>("pair", { target: targetArg(target), contact }),
   /** Treat a paired device as a contact from now on (no access to files here). */
   makeContact: (id: string) => call<void>("make_contact", { id }),
+  /** Group a contact under a person (by name; created if new), or ungroup it (null). */
+  setPerson: (device: string, person: string | null) => call<void>("set_person", { device, person }),
+  renamePerson: (id: string, name: string) => call<void>("rename_person", { id, name }),
   unpair: (id: string) => call<void>("unpair", { id }),
   setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
 

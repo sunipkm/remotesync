@@ -63,6 +63,18 @@ pub struct Peer {
     pub last_addrs: Vec<SocketAddr>,
 }
 
+/// A person: contact devices grouped under one name, purely on this
+/// device. Their devices share one conversation, and messages to the
+/// person go to all of them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// Device IDs (contacts); each device belongs to at most one person.
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub name: String,
@@ -91,6 +103,8 @@ pub struct Config {
     pub shares: Vec<Share>,
     #[serde(default)]
     pub peers: Vec<Peer>,
+    #[serde(default)]
+    pub people: Vec<Person>,
 }
 
 fn yes() -> bool {
@@ -119,6 +133,7 @@ impl Default for Config {
                 writable: true,
             }],
             peers: Vec::new(),
+            people: Vec::new(),
         }
     }
 }
@@ -189,6 +204,37 @@ impl Config {
         self.relation(id) == Some(Relation::Device)
     }
 
+    /// The person a device is grouped under, if any.
+    pub fn person_of(&self, device: &str) -> Option<&Person> {
+        self.people
+            .iter()
+            .find(|p| p.devices.iter().any(|d| d == device))
+    }
+
+    /// Groups `device` under the person called `name` (created if new;
+    /// names match case-insensitively), or ungroups it (`None`). People
+    /// left without devices are removed.
+    pub fn set_person(&mut self, device: &str, name: Option<&str>) {
+        for p in &mut self.people {
+            p.devices.retain(|d| d != device);
+        }
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            match self
+                .people
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+            {
+                Some(p) => p.devices.push(device.to_string()),
+                None => self.people.push(Person {
+                    id: crate::chat::new_id(),
+                    name: name.to_string(),
+                    devices: vec![device.to_string()],
+                }),
+            }
+        }
+        self.people.retain(|p| !p.devices.is_empty());
+    }
+
     pub fn is_paired(&self, id: &str) -> bool {
         self.peer(id).is_some()
     }
@@ -221,5 +267,25 @@ mod relation_tests {
         assert_eq!(Relation::Device.min(Relation::Contact), Relation::Contact);
         let saved = toml::to_string(&cfg).unwrap();
         assert!(saved.contains("relation = \"device\""));
+    }
+
+    #[test]
+    fn people_group_devices() {
+        let mut cfg = Config::default();
+        cfg.set_person("laptop", Some("Maya"));
+        cfg.set_person("phone", Some("maya")); // same person, any case
+        cfg.set_person("tablet", Some("Sam"));
+        assert_eq!(cfg.people.len(), 2);
+        assert_eq!(cfg.person_of("phone").unwrap().devices, ["laptop", "phone"]);
+        // Moving a device takes it out of its old person.
+        cfg.set_person("tablet", Some("Maya"));
+        assert_eq!(cfg.person_of("tablet").unwrap().name, "Maya");
+        assert!(
+            cfg.people.iter().all(|p| p.name != "Sam"),
+            "empty person removed"
+        );
+        cfg.set_person("laptop", None);
+        assert!(cfg.person_of("laptop").is_none());
+        assert_eq!(cfg.person_of("phone").unwrap().devices, ["phone", "tablet"]);
     }
 }

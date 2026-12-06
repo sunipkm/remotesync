@@ -220,7 +220,7 @@ pub struct Node {
     transports: Transports,
     next_id: AtomicU64,
     pub chat: Mutex<chat::Store>,
-    /// Live progress of attachment transfers, by message ID.
+    /// Live progress of attachment transfers, by `progress_key`.
     pub chat_progress: Mutex<std::collections::HashMap<String, Arc<Progress>>>,
     /// When failed chat messages to a device were last retried.
     chat_retry: Mutex<std::collections::HashMap<String, std::time::Instant>>,
@@ -341,6 +341,7 @@ impl Node {
             let mut cfg = self.config.lock().unwrap();
             let name = cfg.peer(id).map(|p| p.name.clone());
             cfg.peers.retain(|p| p.id != id);
+            cfg.set_person(id, None);
             name
         };
         self.save_config()?;
@@ -964,6 +965,10 @@ impl Node {
     fn add_peer(&self, id: &str, name: &str, addr: Option<SocketAddr>, relation: Relation) {
         {
             let mut cfg = self.config.lock().unwrap();
+            // People group contacts only.
+            if relation == Relation::Device {
+                cfg.set_person(id, None);
+            }
             match cfg.peer_mut(id) {
                 Some(p) => {
                     p.name = name.to_string();
@@ -1896,7 +1901,7 @@ impl Node {
         self.chat_progress
             .lock()
             .unwrap()
-            .insert(id.clone(), prog.clone());
+            .insert(progress_key(&peer_id, &id), prog.clone());
         self.set_chat_status(&peer_id, &id, chat::Status::Sending);
         let res = cancellable(&prog, async {
             send_blob(&mut stream, &path, size, &prog).await?;
@@ -1910,7 +1915,10 @@ impl Node {
             let _ = write_msg(&mut stream, &Msg::Cancelled).await;
         }
         stream.finish().await;
-        self.chat_progress.lock().unwrap().remove(&id);
+        self.chat_progress
+            .lock()
+            .unwrap()
+            .remove(&progress_key(&peer_id, &id));
         // Not delivered: still on offer, they can accept again.
         let status = if res.is_ok() {
             chat::Status::Sent
@@ -1970,7 +1978,10 @@ impl Node {
             }
             Err(_) => self.set_chat_status(peer, id, chat::Status::Offered),
         }
-        self.chat_progress.lock().unwrap().remove(id);
+        self.chat_progress
+            .lock()
+            .unwrap()
+            .remove(&progress_key(peer, id));
         let who = self.device_name(peer).unwrap_or_default();
         res.map(|_| ())
             .map_err(|e| anyhow!(describe_failure(&e, &who)))
@@ -2005,7 +2016,7 @@ impl Node {
         self.chat_progress
             .lock()
             .unwrap()
-            .insert(id.to_string(), prog.clone());
+            .insert(progress_key(peer, id), prog.clone());
         let res = cancellable(&prog, async {
             receive_blob(&mut s, &target, size, &prog).await?;
             write_msg(&mut s, &Msg::Accepted).await
@@ -2055,7 +2066,9 @@ impl Node {
     }
 
     /// Queues a text message and starts delivering it.
-    pub fn chat_send_text(self: &Arc<Self>, peer: &str, text: String) {
+    /// Queues a text message to each of `peers` (the devices of one
+    /// conversation: a device, or every device of a person), under one ID.
+    pub fn chat_send_text(self: &Arc<Self>, peers: &[String], text: String) {
         let msg = chat::Message {
             id: chat::new_id(),
             ts: chat::now_ms(),
@@ -2064,12 +2077,14 @@ impl Node {
             status: chat::Status::Sending,
             path: None,
         };
-        self.chat_queue(peer, msg);
+        for peer in peers {
+            self.chat_queue(peer, msg.clone());
+        }
     }
 
     /// Queues each file as an attachment. Folders can't be attachments
     /// (use Send for those); returns how many paths were skipped.
-    pub fn chat_send_files(self: &Arc<Self>, peer: &str, paths: Vec<PathBuf>) -> usize {
+    pub fn chat_send_files(self: &Arc<Self>, peers: &[String], paths: Vec<PathBuf>) -> usize {
         let mut skipped = 0;
         for path in paths {
             let Ok(md) = std::fs::metadata(&path) else {
@@ -2096,7 +2111,9 @@ impl Node {
                 status: chat::Status::Sending,
                 path: Some(path),
             };
-            self.chat_queue(peer, msg);
+            for peer in peers {
+                self.chat_queue(peer, msg.clone());
+            }
         }
         skipped
     }
@@ -2159,7 +2176,10 @@ impl Node {
                 }
             };
             let _ = node.chat.lock().unwrap().set_status(&peer, &msg.id, status);
-            node.chat_progress.lock().unwrap().remove(&msg.id);
+            node.chat_progress
+                .lock()
+                .unwrap()
+                .remove(&progress_key(&peer, &msg.id));
             node.notify();
         });
     }
@@ -2226,7 +2246,7 @@ impl Node {
         self.chat_progress
             .lock()
             .unwrap()
-            .insert(msg.id.clone(), prog.clone());
+            .insert(progress_key(peer, &msg.id), prog.clone());
         let res = cancellable(&prog, async {
             send_blob(s, &path, size, &prog).await?;
             match sync::recv(s, &prog).await? {
@@ -2254,6 +2274,12 @@ fn safe_attachment_name(name: &str) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty() && n != "." && n != "..")
         .unwrap_or_else(|| "attachment".into())
+}
+
+/// Key of an attachment's live progress in `Node::chat_progress`: the same
+/// message goes to every device of a person, each with its own transfer.
+pub fn progress_key(peer: &str, id: &str) -> String {
+    format!("{peer}/{id}")
 }
 
 fn single_file_summary(size: u64) -> Summary {

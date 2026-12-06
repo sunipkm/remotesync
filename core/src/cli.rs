@@ -130,7 +130,8 @@ enum Cmd {
         #[arg(long)]
         include_ignored: bool,
     },
-    /// Send a chat message and/or attachments to a paired device.
+    /// Send a chat message and/or attachments to a paired device, or to
+    /// every device of a person (see `person`).
     Msg {
         device: String,
         text: Option<String>,
@@ -156,6 +157,12 @@ enum Cmd {
         /// contact instead (no access to your files).
         #[arg(long)]
         as_contact: bool,
+    },
+    /// Group a contact under a person (created if new), so messages to
+    /// the person reach all their devices; without a name, ungroup it.
+    Person {
+        device: String,
+        name: Option<String>,
     },
     /// Download a file a contact offered in chat (see `history`).
     AcceptFile { device: String, message: String },
@@ -679,6 +686,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Msg { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
+            | Cmd::Person { .. }
     );
     let result = one_shot_inner(&node, cmd).await;
     discovery::shutdown(&node);
@@ -710,11 +718,17 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             for p in &cfg.peers {
                 let online = disc.get(&p.id).map(|d| format!("online at {}", d.addrs[0]));
+                let who = match cfg.person_of(&p.id) {
+                    Some(person) => {
+                        format!("{} ({})", node::relation_label(p.relation), person.name)
+                    }
+                    None => node::relation_label(p.relation).to_string(),
+                };
                 println!(
-                    "  {:<24} {}  {:<11}  {}",
+                    "  {:<24} {}  {:<18}  {}",
                     p.name,
                     identity::short_id(&p.id),
-                    node::relation_label(p.relation),
+                    who,
                     online.unwrap_or_else(|| match &p.manual_addr {
                         Some(a) => format!("manual address {a}"),
                         None => "not seen".into(),
@@ -748,6 +762,19 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 .and_then(|id| node.config.lock().unwrap().relation(&id))
                 .unwrap_or(relation);
             println!("Paired with {name} ({}).", node::relation_label(agreed));
+        }
+        Cmd::Person { device, name } => {
+            let id = paired_id(node, &device)?;
+            let mut cfg = node.config.lock().unwrap();
+            if name.is_some() && cfg.relation(&id) != Some(Relation::Contact) {
+                bail!("only contacts can be grouped under a person");
+            }
+            cfg.set_person(&id, name.as_deref());
+            cfg.save(&node.home)?;
+            match cfg.person_of(&id) {
+                Some(p) => println!("{} is now one of {}'s devices.", device, p.name),
+                None => println!("{device} isn't grouped under anyone."),
+            }
         }
         Cmd::AcceptFile { device, message } => {
             let id = paired_id(node, &device)?;
@@ -850,49 +877,56 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             report(&transfer).await?;
         }
         Cmd::Msg { device, text, file } => {
-            let id = paired_id(node, &device)?;
-            wait_for(node, &id, 1.0).await;
+            // A person (all their devices) or one device.
+            let person = node
+                .config
+                .lock()
+                .unwrap()
+                .people
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&device))
+                .map(|p| p.devices.clone());
+            let ids = match person {
+                Some(ids) => ids,
+                None => vec![paired_id(node, &device)?],
+            };
+            for id in &ids {
+                wait_for(node, id, 1.0).await;
+            }
             if text.is_none() && file.is_empty() {
                 bail!("nothing to send: give a message and/or --file");
             }
             if let Some(text) = text {
-                node.chat_send_text(&id, text);
+                node.chat_send_text(&ids, text);
             }
             let files = file
                 .into_iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<Vec<_>>>()?;
-            if node.chat_send_files(&id, files) > 0 {
+            if node.chat_send_files(&ids, files) > 0 {
                 eprintln!("Skipped folders/missing files (attachments must be files).");
             }
             // Wait for every queued message to be delivered or fail.
-            loop {
-                let pending = node
-                    .chat
+            let sending = |id: &String| {
+                node.chat
                     .lock()
                     .unwrap()
-                    .messages(&id)
+                    .messages(id)
                     .iter()
                     .filter(|m| m.status == chat::Status::Sending)
-                    .count();
-                if pending == 0 {
-                    break;
-                }
+                    .count()
+            };
+            while ids.iter().map(sending).sum::<usize>() > 0 {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             let mut failed = 0;
-            for m in node
-                .chat
-                .lock()
-                .unwrap()
-                .messages(&id)
-                .iter()
-                .rev()
-                .take(16)
-            {
-                if let chat::Status::Failed(e) = &m.status {
-                    eprintln!("Not delivered: {} ({e})", m.preview());
-                    failed += 1;
+            for id in &ids {
+                let name = node.device_name(id).unwrap_or_default();
+                for m in node.chat.lock().unwrap().messages(id).iter().rev().take(16) {
+                    if let chat::Status::Failed(e) = &m.status {
+                        eprintln!("Not delivered to {name}: {} ({e})", m.preview());
+                        failed += 1;
+                    }
                 }
             }
             if failed > 0 {

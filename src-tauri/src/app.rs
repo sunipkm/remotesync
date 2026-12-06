@@ -62,6 +62,8 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_accept_file,
             commands::chat_decline_file,
             commands::make_contact,
+            commands::set_person,
+            commands::rename_person,
             commands::set_autostart,
             commands::export_identity,
             commands::inspect_identity,
