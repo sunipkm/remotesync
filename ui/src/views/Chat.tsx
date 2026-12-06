@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   CheckIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, ImageIcon, MusicNotesIcon,
-  PaperPlaneRightIcon, PaperclipIcon,
+  NotePencilIcon, PaperPlaneRightIcon, PaperclipIcon,
 } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
@@ -10,10 +10,17 @@ import { ContextMenu, Menu, type MenuItem } from "../components/Menu";
 import { bytes, day, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
 
-export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string) => void }) {
+export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string | null) => void }) {
   const { snap } = shell;
-  const current = peer && snap.peers.some((p) => p.id === peer) ? peer : snap.peers[0]?.id ?? null;
-  useEffect(() => { if (current && current !== peer) setPeer(current); }, [current, peer, setPeer]);
+  const [listMenu, setListMenu] = useState<{ at: { x: number; y: number }; peer: string } | null>(null);
+  const lastTs = (id: string) => snap.chats.find((c) => c.peer === id)?.last?.ts ?? null;
+  // Conversations with history, newest first, plus the one being viewed
+  // (opened from Devices or New Chat before its first message).
+  const convos = snap.peers
+    .filter((p) => lastTs(p.id) !== null || p.id === peer)
+    .sort((a, b) => (lastTs(b.id) ?? Infinity) - (lastTs(a.id) ?? Infinity));
+  const current = peer && snap.peers.some((p) => p.id === peer) ? peer : convos[0]?.id ?? null;
+  useEffect(() => { if (current !== peer) setPeer(current); }, [current, peer, setPeer]);
 
   if (snap.peers.length === 0) {
     return (
@@ -24,22 +31,44 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
     );
   }
 
-  const convos = [...snap.peers].sort((a, b) => {
-    const la = snap.chats.find((c) => c.peer === a.id)?.last?.ts ?? 0;
-    const lb = snap.chats.find((c) => c.peer === b.id)?.last?.ts ?? 0;
-    return lb - la;
-  });
+  const others = snap.peers.filter((p) => !convos.some((c) => c.id === p.id));
+  const newChat = others.length > 0 && (
+    <Menu button={<NotePencilIcon size={17} />} items={others.map((p) => ({ label: p.name, onClick: () => setPeer(p.id) }))} />
+  );
+
+  const remove = async (id: string) => {
+    const name = snap.peers.find((p) => p.id === id)?.name ?? "this device";
+    const ok = await api.confirm(
+      `Messages and attachments received from ${name} will be deleted from this device.`,
+      `Delete chat with ${name}?`,
+      "Delete",
+    );
+    if (!ok) return;
+    try {
+      await api.deleteChat(id);
+      if (id === current) setPeer(convos.find((c) => c.id !== id)?.id ?? null);
+    } catch (e) {
+      shell.toast(String(e), false);
+    }
+  };
 
   return (
     <div className="chat">
       <div className="chat-list">
-        <div className="view-header"><h1>Chat</h1></div>
+        <div className="view-header"><h1 className="grow">Chat</h1>{newChat}</div>
         <div className="scroll">
+          {convos.length === 0 && <div className="empty">No conversations</div>}
           {convos.map((p) => {
             const c = snap.chats.find((x) => x.peer === p.id);
             const preview = c?.last ? (c.last.outgoing ? `You: ${c.last.preview}` : c.last.preview) : "";
             return (
-              <div key={p.id} className={`row clickable ${current === p.id ? "selected" : ""}`} style={{ border: 0, minHeight: 52 }} onClick={() => setPeer(p.id)}>
+              <div
+                key={p.id}
+                className={`row clickable ${current === p.id ? "selected" : ""}`}
+                style={{ border: 0, minHeight: 52 }}
+                onClick={() => setPeer(p.id)}
+                onContextMenu={(e) => { e.preventDefault(); setListMenu({ at: { x: e.clientX, y: e.clientY }, peer: p.id }); }}
+              >
                 <span className={`dot ${p.online ? "ok" : ""}`} />
                 <div className="vstack grow">
                   <span className="truncate" style={{ fontWeight: 500 }}>{p.name}</span>
@@ -51,12 +80,19 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
           })}
         </div>
       </div>
-      {current && <Conversation key={current} shell={shell} peer={current} />}
+      {current
+        ? <Conversation key={current} shell={shell} peer={current} onDelete={() => remove(current)} />
+        : <div className="convo"><div className="empty" style={{ margin: "auto" }}>Select a conversation</div></div>}
+      {listMenu && (
+        <ContextMenu at={listMenu.at} close={() => setListMenu(null)} items={[
+          { label: "Delete Chat", danger: true, onClick: () => remove(listMenu.peer) },
+        ]} />
+      )}
     </div>
   );
 }
 
-function Conversation({ shell, peer }: { shell: Shell; peer: string }) {
+function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; onDelete: () => void }) {
   const { snap } = shell;
   const info = snap.peers.find((p) => p.id === peer)!;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -114,7 +150,7 @@ function Conversation({ shell, peer }: { shell: Shell; peer: string }) {
         <span className="faint grow">{info.online ? "online" : "offline"}</span>
         <Menu button={<DotsThreeIcon size={18} />} items={[
           { label: "Send Folder…", onClick: async () => { const d = await api.pickFolders(); if (d.length) shell.send(d, { device: peer }); } },
-          { label: "Clear History", danger: true, onClick: () => api.clearChat(peer) },
+          { label: "Delete Chat…", danger: true, onClick: onDelete },
         ]} />
       </div>
       <div

@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: app commands, file/folder pickers, opening links.",
+  "description": "The main window: app commands, file/folder pickers, confirmations, opening links.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "dialog:allow-open",
+    "dialog:allow-ask",
     "opener:allow-open-url"
   ]
 }

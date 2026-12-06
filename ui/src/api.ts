@@ -52,7 +52,7 @@ export const api = {
   sendAttachments: (peer: string, paths: string[]) => call<number>("chat_send_files", { peer, paths }),
   retry: (peer: string, id: string) => call<void>("chat_retry", { peer, id }),
   deleteMessage: (peer: string, id: string) => call<void>("chat_delete", { peer, id }),
-  clearChat: (peer: string) => call<void>("chat_clear", { peer }),
+  deleteChat: (peer: string) => call<void>("chat_delete_chat", { peer }),
   markRead: (peer: string) => call<void>("chat_mark_read", { peer }),
   openFile: (peer: string, id: string) => call<void>("chat_open_file", { peer, id }),
   revealFile: (peer: string, id: string) => call<void>("chat_reveal_file", { peer, id }),
@@ -72,6 +72,13 @@ export const api = {
     if (!inTauri) return void window.open(url, "_blank");
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);
+  },
+
+  /** Native yes/no confirmation for destructive actions. */
+  async confirm(message: string, title: string, okLabel: string): Promise<boolean> {
+    if (!inTauri) return window.confirm(message);
+    const { ask } = await import("@tauri-apps/plugin-dialog");
+    return ask(message, { title, kind: "warning", okLabel, cancelLabel: "Cancel" });
   },
 
   async pickFiles(): Promise<string[]> {

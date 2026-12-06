@@ -231,9 +231,10 @@ pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
 }
 
 #[tauri::command]
-pub fn chat_clear(state: State<AppState>, peer: String) {
-    let _ = state.node.chat.lock().unwrap().clear(&peer);
+pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
+    let r = state.node.chat.lock().unwrap().delete_chat(&peer);
     state.node.notify();
+    r.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

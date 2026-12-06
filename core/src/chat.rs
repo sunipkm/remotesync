@@ -225,9 +225,23 @@ impl Store {
         self.rewrite(peer)
     }
 
-    pub fn clear(&mut self, peer: &str) -> Result<()> {
-        self.messages(peer).clear();
-        self.rewrite(peer)
+    /// Forgets the whole conversation: its history and the attachments
+    /// received in it. Files sent from this device are left where they are.
+    pub fn delete_chat(&mut self, peer: &str) -> Result<()> {
+        self.convos.remove(peer);
+        self.unread.remove(peer);
+        match std::fs::remove_file(self.file(peer)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).context("deleting chat history");
+            }
+            _ => {}
+        }
+        match std::fs::remove_dir_all(self.media_dir(peer)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).context("deleting chat attachments")
+            }
+            _ => Ok(()),
+        }
     }
 
     fn rewrite(&mut self, peer: &str) -> Result<()> {
@@ -292,5 +306,31 @@ mod tests {
         assert_eq!(s2.messages("peer").len(), 1);
         assert_eq!(s2.messages("peer")[0].status, Status::Sent);
         assert!(s2.contains("peer", "a"));
+    }
+
+    #[test]
+    fn delete_chat_removes_history_and_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::new(dir.path());
+        let m = Message {
+            id: "a".into(),
+            ts: 1,
+            outgoing: false,
+            body: Body::Text("hi".into()),
+            status: Status::Received,
+            path: None,
+        };
+        s.add("peer", m).unwrap();
+        s.unread.insert("peer".into(), 1);
+        let media = s.media_dir("peer");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("pic.png"), b"x").unwrap();
+
+        s.delete_chat("peer").unwrap();
+        assert!(!media.exists());
+        assert!(!s.unread.contains_key("peer"));
+        assert!(Store::new(dir.path()).messages("peer").is_empty());
+        // Deleting a chat that never existed is fine.
+        s.delete_chat("nobody").unwrap();
     }
 }

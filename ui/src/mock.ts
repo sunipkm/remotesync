@@ -76,7 +76,8 @@ function snapshot(): Snapshot {
     transfers,
     prompts,
     chats: [
-      { peer: BRAVO, unread: params.get("view") === "chat" ? 0 : 2, last: { preview: "Sending the report now — let me know…", ts: now - 60e3, outgoing: true } },
+      { peer: BRAVO, unread: params.get("view") === "chat" || !messages[BRAVO].length ? 0 : 2,
+        last: messages[BRAVO].length ? { preview: "Sending the report now — let me know…", ts: now - 60e3, outgoing: true } : null },
       { peer: ATLAS, unread: 0, last: null },
     ],
     log: ["studio (3484-3BF9) listening on port 47821", "Received Vacation 2026 (214 of 214 files updated)"],
@@ -123,12 +124,20 @@ export const mock = {
       case "pair": return "bravo" as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;
+      case "chat_delete_chat": {
+        messages = { ...messages, [args.peer as string]: [] };
+        listeners["state"]?.forEach((cb) => cb(snapshot()));
+        return undefined as T;
+      }
       default: return undefined as T;
     }
   },
   on(event: string, cb: (p: unknown) => void): () => void {
-    (listeners[event] ??= []).push(cb);
-    return () => { listeners[event] = listeners[event].filter((c) => c !== cb); };
+    // Wrap so unsubscribing removes this registration only, even when the
+    // same callback is registered twice (React StrictMode).
+    const entry = (p: unknown) => cb(p);
+    (listeners[event] ??= []).push(entry);
+    return () => { listeners[event] = listeners[event].filter((c) => c !== entry); };
   },
   mediaUrl(_peer: string, id: string): string {
     return id === "m5" ? "" : "/mock/harbor.png";
