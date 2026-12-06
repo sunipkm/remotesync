@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use crate::node::{self, Answer, Node, PromptKind, Target};
-use crate::{chat, config, discovery, fsutil, identity, integration, ipc, profile};
+use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc, profile};
 
 /// The desktop UI, supplied by the app binary: runs on the main thread
 /// until the app quits.
@@ -28,6 +28,18 @@ struct Cli {
     cmd: Option<Cmd>,
     /// Files or folders to send (opens the send dialog).
     paths: Vec<PathBuf>,
+    /// Start in the tray without showing the window (used when starting
+    /// at login).
+    #[arg(long)]
+    background: bool,
+}
+
+/// Set when started with `--background`: the GUI keeps its window hidden.
+static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run was started with `--background` (e.g. at login).
+pub fn started_in_background() -> bool {
+    BACKGROUND.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Subcommand)]
@@ -146,12 +158,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: IntegrateCmd,
     },
+    /// Start FileSync (in the tray, without its window) when you log in.
+    Autostart {
+        #[command(subcommand)]
+        cmd: AutostartCmd,
+    },
     /// Move this device's identity to another install (e.g. the other OS
     /// of a dual-boot PC) so both are the same device to paired machines.
     Identity {
         #[command(subcommand)]
         cmd: IdentityCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum AutostartCmd {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -194,6 +218,7 @@ enum IntegrateCmd {
 /// GUI mode (no subcommand, `gui`, or `send`).
 pub fn main(gui: GuiRunner) {
     let cli = Cli::parse();
+    BACKGROUND.store(cli.background, std::sync::atomic::Ordering::Relaxed);
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
     if !gui_mode {
         attach_console();
@@ -286,6 +311,16 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
         Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
         Some(Cmd::Reject { id }) => answer(&home, id, false, None),
         Some(Cmd::Identity { cmd }) => identity_cmd(&home, cmd),
+        Some(Cmd::Autostart { cmd }) => {
+            match cmd {
+                AutostartCmd::On => println!("{}", autostart::set(true)?),
+                AutostartCmd::Off => println!("{}", autostart::set(false)?),
+                AutostartCmd::Status => {
+                    println!("{}", if autostart::is_enabled() { "on" } else { "off" })
+                }
+            }
+            Ok(())
+        }
         Some(Cmd::Integrate { cmd }) => {
             match cmd {
                 IntegrateCmd::Install => println!("{}", integration::install()?),
@@ -405,6 +440,10 @@ fn run_primary(
     let listener = match claim_primary(&home) {
         ipc::Claim::Primary(l) => Some(l),
         ipc::Claim::Secondary => {
+            // Started at login while already running: nothing to do.
+            if started_in_background() && paths.is_empty() {
+                return Ok(());
+            }
             let req = if paths.is_empty() {
                 ipc::IpcRequest::Show
             } else {
@@ -444,6 +483,8 @@ fn run_primary(
     ));
 
     if let Some(gui) = gui {
+        // Keep a login item pointing at this copy if the app was moved.
+        autostart::refresh();
         if !paths.is_empty() {
             node.push_ui_event(node::UiEvent::Send(paths));
         }
@@ -849,7 +890,8 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
         | Cmd::Integrate { .. }
-        | Cmd::Identity { .. } => unreachable!(),
+        | Cmd::Identity { .. }
+        | Cmd::Autostart { .. } => unreachable!(),
     }
     Ok(())
 }

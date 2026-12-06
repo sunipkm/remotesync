@@ -5,6 +5,7 @@
 //! [`cli::main`] is the program entry point; the desktop app passes its UI
 //! as a callback, run when the program starts in GUI mode.
 
+pub mod autostart;
 pub mod chat;
 pub mod cli;
 pub mod config;

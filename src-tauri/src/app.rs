@@ -59,6 +59,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_retry,
             commands::chat_delete,
             commands::chat_delete_chat,
+            commands::set_autostart,
             commands::export_identity,
             commands::inspect_identity,
             commands::import_identity,
@@ -75,6 +76,16 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         })
         .setup(move |app| {
             build_tray(app.handle())?;
+            // The window starts hidden (tauri.conf.json): shown now unless
+            // started at login (`--background`, or macOS's login-item
+            // launch), which keeps FileSync in the tray.
+            let at_login = filesync_core::autostart::launched_at_login();
+            if at_login {
+                log::info!("started at login: staying in the tray");
+            }
+            if !filesync_core::cli::started_in_background() && !at_login {
+                show_window(app.handle());
+            }
             // Native notifications: registered on the main thread.
             if let Some(permission) = notify::init(&setup_node) {
                 drive_on_main_thread(app.handle().clone(), permission);

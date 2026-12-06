@@ -12,6 +12,7 @@ export interface Snapshot {
   chats: ChatSummary[];
   log: string[];
   integrationInstalled: boolean;
+  autostart: boolean;
 }
 
 export interface Settings {

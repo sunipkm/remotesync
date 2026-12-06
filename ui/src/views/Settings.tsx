@@ -62,6 +62,13 @@ export function SettingsView({ shell }: { shell: Shell }) {
             <input type="checkbox" checked={s.respectGitignore} onChange={(e) => set("respectGitignore", e.target.checked)} />Skip files matched by .gitignore
           </label>
         </div>
+        <div className="form-row"><span>Startup</span>
+          <label className="check" title="Applies right away. FileSync starts in the tray, without its window.">
+            <input type="checkbox" checked={snap.autostart} onChange={async (e) => {
+              try { shell.toast(await api.setAutostart(e.target.checked)); } catch (err) { shell.toast(String(err), false); }
+            }} />Start at login
+          </label>
+        </div>
         <div className="form-row"><span>Window</span>
           <label className="check"><input type="checkbox" checked={s.closeToTray} onChange={(e) => set("closeToTray", e.target.checked)} />Keep running in the tray when closed</label>
         </div>

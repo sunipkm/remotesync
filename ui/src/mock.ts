@@ -82,6 +82,7 @@ function snapshot(): Snapshot {
     ],
     log: ["studio (3484-3BF9) listening on port 47821", "Received Vacation 2026 (214 of 214 files updated)"],
     integrationInstalled: true,
+    autostart: false,
   };
 }
 

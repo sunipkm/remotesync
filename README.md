@@ -163,12 +163,16 @@ and in-app pop-ups.
   Actions). The first launch asks for Local Network access, which discovery needs. While a
   transfer runs, FileSync opts out of App Nap and idle sleep, so a hidden or tray-only window
   doesn't slow it down.
-- **Windows**: the installer adds a Start Menu entry, starts FileSync at login, and
-  registers the Explorer verb. On Windows 11 the verb is under "Show more options".
+- **Windows**: the installer adds a Start Menu entry and registers the Explorer verb. On Windows 11 the verb is under "Show more options".
 - **Linux**: the binary registers its own `.desktop` entry and icons on first launch.
   The tray uses the StatusNotifierItem protocol, so plain GNOME needs the AppIndicator
   extension; otherwise turn off *close to tray*. Thunar keeps custom actions in a
   shared `uca.xml`, so add one by hand with the command `filesync send %F`.
+- **Start at login** (*Settings → General → Startup*, or `filesync autostart on|off|status`)
+  starts FileSync in the tray without its window. macOS 13+ registers the app itself as a
+  login item (System Settings → General → Login Items → Open at Login, with its icon); older
+  macOS uses a LaunchAgent. Windows uses the per-user `Run` registry key, Linux
+  `~/.config/autostart/filesync.desktop`. Uninstalling on Windows removes it.
 - **Staying off the network**: `filesync daemon --no-advertise`, or `FILESYNC_NO_ADVERTISE=1`
   for any mode, skips the mDNS announcement. The instance doesn't appear in other devices'
   Nearby lists but still accepts connections by address. Combine it with `FILESYNC_HOME=<dir>`

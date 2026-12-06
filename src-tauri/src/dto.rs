@@ -27,6 +27,8 @@ pub struct Snapshot {
     pub chats: Vec<ChatSummary>,
     pub log: Vec<String>,
     pub integration_installed: bool,
+    /// Starts at login (see `autostart.rs`).
+    pub autostart: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -437,6 +439,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
         chats,
         log: node.log.lock().unwrap().iter().rev().cloned().collect(),
         integration_installed: filesync_core::integration::is_installed(),
+        autostart: filesync_core::autostart::is_enabled(),
     }
 }
 

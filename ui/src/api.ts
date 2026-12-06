@@ -63,6 +63,7 @@ export const api = {
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
+  setAutostart: (enabled: boolean) => call<string>("set_autostart", { enabled }),
 
   exportIdentity: (path: string, passphrase: string) => call<void>("export_identity", { path, passphrase }),
   inspectIdentity: (path: string, passphrase: string) => call<IdentityPreview>("inspect_identity", { path, passphrase }),

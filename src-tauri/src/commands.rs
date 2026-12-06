@@ -450,3 +450,10 @@ pub async fn import_identity(
     });
     Ok(())
 }
+
+#[tauri::command]
+pub fn set_autostart(state: State<AppState>, enabled: bool) -> Res<String> {
+    let r = filesync_core::autostart::set(enabled).map_err(|e| format!("{e:#}"));
+    state.node.notify();
+    r
+}
