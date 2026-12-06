@@ -159,6 +159,10 @@ and in-app pop-ups.
   The tray uses the StatusNotifierItem protocol, so plain GNOME needs the AppIndicator
   extension; otherwise turn off *close to tray*. Thunar keeps custom actions in a
   shared `uca.xml`, so add one by hand with the command `filesync send %F`.
+- **Staying off the network**: `filesync daemon --no-advertise`, or `FILESYNC_NO_ADVERTISE=1`
+  for any mode, skips the mDNS announcement. The instance doesn't appear in other devices'
+  Nearby lists but still accepts connections by address. Combine it with `FILESYNC_HOME=<dir>`
+  for throwaway test instances.
 - **Logs**: the app and daemon write `filesync.log` in the app's data folder
   (`~/Library/Application Support/filesync`, `%APPDATA%\filesync`,
   `~/.config/filesync`), rotated at 4 MB. Failed transfers are logged with

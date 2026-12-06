@@ -28,6 +28,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
     let media_node = node.clone();
     let setup_node = node.clone();
     let window_node = node.clone();
+    let exit_node = node.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -102,7 +103,12 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         })
         .build(tauri::generate_context!())?;
 
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        // Every way of quitting (tray, Cmd+Q, logout) ends here: say
+        // goodbye on the network so peers show this device offline now.
+        if let tauri::RunEvent::Exit = event {
+            filesync_core::discovery::shutdown(&exit_node);
+        }
         // macOS: clicking the Dock icon while the window is hidden.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {

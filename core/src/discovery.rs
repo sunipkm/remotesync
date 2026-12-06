@@ -15,12 +15,25 @@ use crate::node::{Discovered, Node};
 
 pub const SERVICE_TYPE: &str = "_filesync._tcp.local.";
 
+/// Set (to anything but `0`) to keep an instance off other devices'
+/// Nearby lists, e.g. test instances with a throwaway `FILESYNC_HOME`. It
+/// still browses and accepts connections (pair or send by address).
+pub const NO_ADVERTISE_ENV: &str = "FILESYNC_NO_ADVERTISE";
+
+pub fn advertising_disabled() -> bool {
+    std::env::var_os(NO_ADVERTISE_ENV).is_some_and(|v| v != "0" && !v.is_empty())
+}
+
 /// Starts browsing, and advertising too when `advertise_port` is set (one-
 /// shot CLI commands browse only, since they don't accept connections).
 pub fn start(node: &Arc<Node>, advertise_port: Option<u16>) -> Result<()> {
     let daemon = ServiceDaemon::new()?;
-    if let Some(port) = advertise_port {
-        advertise(node, &daemon, port)?;
+    match advertise_port {
+        Some(_) if advertising_disabled() => {
+            log::info!("not advertising on the network ({NO_ADVERTISE_ENV} is set)");
+        }
+        Some(port) => advertise(node, &daemon, port)?,
+        None => {}
     }
     let rx = daemon.browse(SERVICE_TYPE)?;
     *node.mdns.lock().unwrap() = Some(daemon);
@@ -53,7 +66,7 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
         ("name", node.name()),
         ("v", crate::protocol::PROTOCOL_VERSION.to_string()),
     ];
-    let info = ServiceInfo::new(
+    let mut info = ServiceInfo::new(
         SERVICE_TYPE,
         &instance_name(node),
         &host,
@@ -62,6 +75,11 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
         &props[..],
     )?
     .enable_addr_auto();
+    // How long peers keep showing this device online if it disappears
+    // without a goodbye (crash, sleep, network drop). mdns-sd's default is
+    // RFC 6762's 120 s; peers re-query at 80% of it, so a live device never
+    // lapses.
+    info.set_host_ttl(HOST_TTL_SECS)?;
     daemon.register(info)?;
     Ok(())
 }
@@ -146,8 +164,16 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
     }
 }
 
+/// See `advertise`.
+pub const HOST_TTL_SECS: u32 = 30;
+
+/// Stops discovery, first telling peers this device is leaving (mDNS
+/// goodbye packets) so they show it offline at once. Waits briefly for
+/// those to go out: the process usually exits right after.
 pub fn shutdown(node: &Node) {
-    if let Some(d) = node.mdns.lock().unwrap().take() {
-        let _ = d.shutdown();
+    if let Some(d) = node.mdns.lock().unwrap().take()
+        && let Ok(done) = d.shutdown()
+    {
+        let _ = done.recv_timeout(std::time::Duration::from_secs(1));
     }
 }

@@ -41,6 +41,11 @@ enum Cmd {
     Daemon {
         #[arg(long)]
         port: Option<u16>,
+        /// Don't announce this device over mDNS: it won't appear in other
+        /// devices' Nearby lists, but can still be reached by address.
+        /// Same as setting FILESYNC_NO_ADVERTISE=1 (which works for the app too).
+        #[arg(long)]
+        no_advertise: bool,
     },
     /// Show this device's name, ID and listening port.
     Id,
@@ -267,9 +272,11 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
     let home = config::home_dir();
     match cli.cmd {
-        None | Some(Cmd::Gui) => run_primary(home, cli.paths, Some(gui), None),
-        Some(Cmd::Send { paths }) => run_primary(home, paths, Some(gui), None),
-        Some(Cmd::Daemon { port }) => run_primary(home, Vec::new(), None, port),
+        None | Some(Cmd::Gui) => run_primary(home, cli.paths, Some(gui), None, true),
+        Some(Cmd::Send { paths }) => run_primary(home, paths, Some(gui), None, true),
+        Some(Cmd::Daemon { port, no_advertise }) => {
+            run_primary(home, Vec::new(), None, port, !no_advertise)
+        }
         Some(Cmd::Prompts) => {
             let resp = ipc::request(&home, &ipc::IpcRequest::Prompts)?
                 .context("FileSync isn't running")?;
@@ -389,6 +396,7 @@ fn run_primary(
     paths: Vec<PathBuf>,
     gui: Option<GuiRunner>,
     port: Option<u16>,
+    advertise: bool,
 ) -> Result<()> {
     let paths: Vec<PathBuf> = paths
         .into_iter()
@@ -426,7 +434,7 @@ fn run_primary(
         ipc::serve(l, node.clone());
     }
     let port = rt.block_on(node.start_server())?;
-    if let Err(e) = discovery::start(&node, Some(port)) {
+    if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
         node.log(format!("mDNS discovery unavailable: {e:#}"));
     }
     node.log(format!(
