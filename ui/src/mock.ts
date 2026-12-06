@@ -124,6 +124,10 @@ export const mock = {
       case "pair": return "bravo" as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;
+      case "inspect_identity":
+      case "import_identity":
+        if (args.passphrase === "wrong passphrase") throw "Wrong passphrase, or the file is damaged";
+        return (cmd === "inspect_identity" ? { name: "studio-linux", shortId: "3484-3BF9", peers: 3, current: false } : undefined) as T;
       case "chat_delete_chat": {
         messages = { ...messages, [args.peer as string]: [] };
         listeners["state"]?.forEach((cb) => cb(snapshot()));

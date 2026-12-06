@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use crate::node::{self, Answer, Node, PromptKind, Target};
-use crate::{chat, config, discovery, fsutil, identity, integration, ipc};
+use crate::{chat, config, discovery, fsutil, identity, integration, ipc, profile};
 
 /// The desktop UI, supplied by the app binary: runs on the main thread
 /// until the app quits.
@@ -133,6 +133,28 @@ enum Cmd {
         #[command(subcommand)]
         cmd: IntegrateCmd,
     },
+    /// Move this device's identity to another install (e.g. the other OS
+    /// of a dual-boot PC) so both are the same device to paired machines.
+    Identity {
+        #[command(subcommand)]
+        cmd: IdentityCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum IdentityCmd {
+    /// Write the identity and paired devices to a passphrase-encrypted file.
+    /// The passphrase is read from FILESYNC_PASSPHRASE, or asked for.
+    Export { file: PathBuf },
+    /// Replace this install's identity with an exported one. The current
+    /// identity is backed up in the app's data folder. FileSync must not
+    /// be running.
+    Import {
+        file: PathBuf,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -208,6 +230,7 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
         }
         Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
         Some(Cmd::Reject { id }) => answer(&home, id, false, None),
+        Some(Cmd::Identity { cmd }) => identity_cmd(&home, cmd),
         Some(Cmd::Integrate { cmd }) => {
             match cmd {
                 IntegrateCmd::Install => println!("{}", integration::install()?),
@@ -219,6 +242,83 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
             let rt = runtime()?;
             let node = Node::new(home, rt.handle().clone())?;
             rt.block_on(one_shot(node, cmd))
+        }
+    }
+}
+
+fn passphrase(confirm: bool) -> Result<String> {
+    if let Ok(p) = std::env::var("FILESYNC_PASSPHRASE") {
+        return Ok(p);
+    }
+    let p = rpassword::prompt_password("Passphrase: ")?;
+    if confirm {
+        profile::check_passphrase(&p)?;
+        if rpassword::prompt_password("Repeat passphrase: ")? != p {
+            bail!("The passphrases don't match");
+        }
+    }
+    Ok(p)
+}
+
+fn identity_cmd(home: &std::path::Path, cmd: IdentityCmd) -> Result<()> {
+    match cmd {
+        IdentityCmd::Export { file } => {
+            let cfg = config::Config::load(home)?;
+            let profile = profile::Profile::current(home, &cfg)?;
+            let pass = passphrase(true)?;
+            profile::export_to(&file, &profile, &pass)?;
+            println!(
+                "Exported {} ({}) with {} paired device(s) to {}",
+                profile.name,
+                identity::short_id(&profile.id()?),
+                profile.peers.len(),
+                file.display()
+            );
+            println!("Anyone with this file and its passphrase can act as this device.");
+            Ok(())
+        }
+        IdentityCmd::Import { file, yes } => {
+            // Holding the single-instance socket keeps the app from
+            // starting (with the old identity) halfway through.
+            let _guard = match ipc::claim(home) {
+                ipc::Claim::Secondary => {
+                    bail!("Quit FileSync first, or import from its Settings page")
+                }
+                ipc::Claim::Primary(l) => Some(l),
+                ipc::Claim::Unavailable(_) => None,
+            };
+            let pass = passphrase(false)?;
+            let profile = profile::read_from(&file, &pass)?;
+            let id = profile.id()?;
+            if !yes {
+                print!(
+                    "Replace this device's identity with {} ({})? [y/N] ",
+                    profile.name,
+                    identity::short_id(&id)
+                );
+                std::io::Write::flush(&mut std::io::stdout())?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !line.trim().eq_ignore_ascii_case("y") {
+                    bail!("Cancelled");
+                }
+            }
+            let mut cfg = config::Config::load(home)?;
+            let r = profile::apply(home, &mut cfg, &profile)?;
+            println!(
+                "This device is now {} ({}). {} paired device(s) added.",
+                r.name,
+                identity::short_id(&r.id),
+                r.peers_added
+            );
+            if !r.previous_id.is_empty() {
+                println!(
+                    "The previous identity ({}) was backed up in {}.",
+                    identity::short_id(&r.previous_id),
+                    home.display()
+                );
+            }
+            Ok(())
         }
     }
 }
@@ -246,7 +346,7 @@ fn run_primary(
         .into_iter()
         .map(|p| std::path::absolute(&p).unwrap_or(p))
         .collect();
-    let listener = match ipc::claim(&home) {
+    let listener = match claim_primary(&home) {
         ipc::Claim::Primary(l) => Some(l),
         ipc::Claim::Secondary => {
             let req = if paths.is_empty() {
@@ -312,6 +412,24 @@ fn run_primary(
     });
     discovery::shutdown(&node);
     Ok(())
+}
+
+/// Set on the process the app starts when it restarts itself (after an
+/// identity import): the old instance may still hold the socket briefly.
+pub const RESTART_ENV: &str = "FILESYNC_RESTARTED";
+
+fn claim_primary(home: &std::path::Path) -> ipc::Claim {
+    let mut claim = ipc::claim(home);
+    if std::env::var_os(RESTART_ENV).is_some() {
+        for _ in 0..50 {
+            if !matches!(claim, ipc::Claim::Secondary) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            claim = ipc::claim(home);
+        }
+    }
+    claim
 }
 
 /// Answers prompts for one-shot CLI commands on stdin.
@@ -664,7 +782,8 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Prompts
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
-        | Cmd::Integrate { .. } => unreachable!(),
+        | Cmd::Integrate { .. }
+        | Cmd::Identity { .. } => unreachable!(),
     }
     Ok(())
 }

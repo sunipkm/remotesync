@@ -8,6 +8,7 @@
     "core:window:allow-start-dragging",
     "dialog:allow-open",
     "dialog:allow-ask",
+    "dialog:allow-save",
     "opener:allow-open-url"
   ]
 }

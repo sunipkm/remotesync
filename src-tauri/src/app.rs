@@ -10,7 +10,7 @@ use filesync_core::notify::{self, Action};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use crate::commands::{self, AppState};
 use crate::{dto, media};
@@ -58,6 +58,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_retry,
             commands::chat_delete,
             commands::chat_delete_chat,
+            commands::export_identity,
+            commands::inspect_identity,
+            commands::import_identity,
             commands::chat_mark_read,
             commands::chat_open_file,
             commands::chat_reveal_file,
@@ -102,12 +105,35 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
     app.run(|app, event| {
         // macOS: clicking the Dock icon while the window is hidden.
         #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = event {
+        if let tauri::RunEvent::Reopen { .. } = event {
             show_window(app);
         }
         let _ = (app, event);
     });
     Ok(())
+}
+
+/// Starts a fresh instance of the app and exits this one (after an
+/// identity import: the identity is loaded once, at start-up).
+pub fn restart(app: &AppHandle, node: &Node) {
+    filesync_core::discovery::shutdown(node);
+    // An AppImage runs from a mount that disappears when it exits: start
+    // the AppImage itself, not the binary inside it.
+    let exe = std::env::var_os("APPIMAGE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok());
+    match exe {
+        Some(exe) => {
+            if let Err(e) = std::process::Command::new(&exe)
+                .env(filesync_core::cli::RESTART_ENV, "1")
+                .spawn()
+            {
+                log::error!("restarting {}: {e}", exe.display());
+            }
+        }
+        None => log::error!("can't restart: executable path unknown"),
+    }
+    app.exit(0);
 }
 
 pub fn show_window(app: &AppHandle) {

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use filesync_core::node::{Answer, Node, Target};
-use filesync_core::{config, discovery, integration};
+use filesync_core::{config, discovery, identity, integration, profile};
 use tauri::State;
 
 use crate::dto::{
@@ -348,4 +348,94 @@ pub fn ui_ready(state: State<AppState>) {
         .ready
         .store(true, std::sync::atomic::Ordering::Relaxed);
     state.node.notify();
+}
+
+// ───────────────────────────── identity ─────────────────────────────
+
+/// Runs CPU-heavy work (the passphrase KDF) off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Res<T> {
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn export_identity(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: String,
+) -> Res<()> {
+    let node = state.node.clone();
+    blocking(move || {
+        let cfg = node.config.lock().unwrap().clone();
+        let p = profile::Profile::current(&node.home, &cfg)?;
+        profile::export_to(std::path::Path::new(&path), &p, &passphrase)
+    })
+    .await
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityPreview {
+    pub name: String,
+    pub short_id: String,
+    pub peers: usize,
+    /// Already this device's identity.
+    pub current: bool,
+}
+
+#[tauri::command]
+pub async fn inspect_identity(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: String,
+) -> Res<IdentityPreview> {
+    let own = state.node.id().to_string();
+    blocking(move || {
+        let p = profile::read_from(std::path::Path::new(&path), &passphrase)?;
+        let id = p.id()?;
+        Ok(IdentityPreview {
+            name: p.name,
+            short_id: identity::short_id(&id),
+            peers: p.peers.len(),
+            current: id == own,
+        })
+    })
+    .await
+}
+
+/// Installs the identity, then restarts the app to use it.
+#[tauri::command]
+pub async fn import_identity(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: String,
+) -> Res<()> {
+    let node = state.node.clone();
+    let imported = blocking(move || {
+        let p = profile::read_from(std::path::Path::new(&path), &passphrase)?;
+        let r = {
+            let mut cfg = node.config.lock().unwrap();
+            profile::apply(&node.home, &mut cfg, &p)?
+        };
+        Ok((node, r))
+    })
+    .await?;
+    let (node, r) = imported;
+    log::info!(
+        "identity imported: {} -> {}; restarting",
+        identity::short_id(&r.previous_id),
+        identity::short_id(&r.id)
+    );
+    // Reply first so the UI can say it's restarting.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        crate::app::restart(&app, &node);
+    });
+    Ok(())
 }

@@ -82,6 +82,25 @@ about 12 s over QUIC, which has no FIN/RST and relies on keep-alives and an idle
 - Remote paths are validated: no `..`, absolute paths or drive prefixes, and no
   traversal through symlinks.
 
+### Sharing one identity between installs (dual boot)
+
+To make two installs (e.g. Windows and Linux on one PC) the same device to
+everything they're paired with, export the identity on one and import it on
+the other: *Settings → Identity*, or
+
+```sh
+filesync identity export pc.filesync-identity   # asks for a passphrase
+filesync identity import pc.filesync-identity   # FileSync must not be running
+```
+
+The file holds the private key and the list of paired devices, encrypted with
+the passphrase (Argon2id + XChaCha20-Poly1305; at least 8 characters). Anyone
+with the file and passphrase can act as the device. Shares and folders are not
+included. Importing backs up the replaced identity as
+`identity-backup-<time>.{crt,key}` in the app's data folder, and the app
+restarts to use the new one. Don't run the same identity on two machines that
+are online at the same time.
+
 ## Using it
 
 Run `filesync` to open the window. Closing the window hides it to the tray, so the

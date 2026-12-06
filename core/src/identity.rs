@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::pem::PemObject;
@@ -23,8 +23,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 
-const CERT_FILE: &str = "identity.crt";
-const KEY_FILE: &str = "identity.key";
+pub(crate) const CERT_FILE: &str = "identity.crt";
+pub(crate) const KEY_FILE: &str = "identity.key";
 /// SNI name used on every connection. Server certificates are matched by
 /// fingerprint, never by name, so this is just a fixed placeholder.
 pub const SERVER_NAME: &str = "filesync";
@@ -51,7 +51,9 @@ impl Identity {
             .with_context(|| format!("reading {}", cert_path.display()))?;
         let key_pem = std::fs::read_to_string(&key_path)
             .with_context(|| format!("reading {}", key_path.display()))?;
-        let id = fingerprint(&cert);
+        let cert_pem = std::fs::read_to_string(&cert_path)?;
+        let id = validate(&cert_pem, &key_pem)
+            .with_context(|| format!("device identity in {} is damaged", home.display()))?;
         Ok(Identity { cert, key_pem, id })
     }
 
@@ -83,9 +85,61 @@ impl Identity {
     }
 }
 
+/// Checks that `cert_pem` and `key_pem` form a usable identity (both
+/// parse, and the key belongs to the certificate) and returns its ID.
+pub fn validate(cert_pem: &str, key_pem: &str) -> Result<String> {
+    let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes())
+        .map_err(|e| anyhow!("invalid certificate: {e}"))?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|e| anyhow!("invalid private key: {e}"))?;
+    let signer = provider()
+        .key_provider
+        .load_private_key(key)
+        .map_err(|e| anyhow!("unsupported private key: {e}"))?;
+    match rustls::sign::CertifiedKey::new(vec![cert.clone()], signer).keys_match() {
+        // `Unknown`: the key type can't report its public half; the TLS
+        // handshake will still catch a mismatch.
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+        Err(_) => bail!("the private key doesn't belong to the certificate"),
+    }
+    Ok(fingerprint(&cert))
+}
+
+/// The PEM certificate and private key stored in `home`.
+pub fn read_pem(home: &Path) -> Result<(String, String)> {
+    let cert = std::fs::read_to_string(home.join(CERT_FILE)).context("reading identity")?;
+    let key = std::fs::read_to_string(home.join(KEY_FILE)).context("reading identity")?;
+    Ok((cert, key))
+}
+
+/// Replaces the identity stored in `home`. The previous one is kept as
+/// `identity-backup-<time>.{crt,key}` so a mistaken import can be undone
+/// by renaming the files back. Takes effect on the next start.
+pub fn install(home: &Path, cert_pem: &str, key_pem: &str) -> Result<String> {
+    let id = validate(cert_pem, key_pem)?;
+    std::fs::create_dir_all(home)?;
+    if let Ok((old_cert, old_key)) = read_pem(home) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        write_private(
+            &home.join(format!("identity-backup-{stamp}.key")),
+            old_key.as_bytes(),
+        )?;
+        std::fs::write(home.join(format!("identity-backup-{stamp}.crt")), old_cert)?;
+    }
+    // A crash between the two renames leaves a mismatched pair, which
+    // `load_or_create` reports (and the backup restores).
+    let key_tmp = home.join(format!("{KEY_FILE}.tmp"));
+    write_private(&key_tmp, key_pem.as_bytes())?;
+    std::fs::rename(&key_tmp, home.join(KEY_FILE))?;
+    let cert_tmp = home.join(format!("{CERT_FILE}.tmp"));
+    std::fs::write(&cert_tmp, cert_pem)?;
+    std::fs::rename(&cert_tmp, home.join(CERT_FILE))?;
+    Ok(id)
+}
+
 /// The private key is the device's whole identity: keep it out of other
 /// local users' reach where the OS lets us.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;

@@ -132,3 +132,11 @@ export interface SearchResult {
 }
 
 export type Target = { device: string } | { addr: string };
+
+/** What an identity file holds, shown before importing it. */
+export interface IdentityPreview {
+  name: string;
+  shortId: string;
+  peers: number;
+  current: boolean;
+}

@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, Message, SearchResult, Settings, Snapshot, Target } from "./types";
+import type { DirEntry, IdentityPreview, Message, SearchResult, Settings, Snapshot, Target } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -21,6 +21,8 @@ async function on<T>(event: string, cb: (payload: T) => void): Promise<Unlisten>
   const { listen } = await import("@tauri-apps/api/event");
   return listen<T>(event, (e) => cb(e.payload));
 }
+
+const IDENTITY_FILTER = { name: "FileSync identity", extensions: ["filesync-identity"] };
 
 const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { addr: t.addr });
 
@@ -62,6 +64,11 @@ export const api = {
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
 
+  exportIdentity: (path: string, passphrase: string) => call<void>("export_identity", { path, passphrase }),
+  inspectIdentity: (path: string, passphrase: string) => call<IdentityPreview>("inspect_identity", { path, passphrase }),
+  /** Replaces this device's identity; the app restarts shortly after. */
+  importIdentity: (path: string, passphrase: string) => call<void>("import_identity", { path, passphrase }),
+
   /** URL the webview loads a chat attachment from (images, video, audio). */
   mediaUrl(peer: string, id: string): string {
     if (!inTauri) return mock.mediaUrl(peer, id);
@@ -79,6 +86,18 @@ export const api = {
     if (!inTauri) return window.confirm(message);
     const { ask } = await import("@tauri-apps/plugin-dialog");
     return ask(message, { title, kind: "warning", okLabel, cancelLabel: "Cancel" });
+  },
+
+  async saveIdentityPath(defaultName: string): Promise<string | null> {
+    if (!inTauri) return `/Users/you/Desktop/${defaultName}`;
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    return save({ defaultPath: defaultName, filters: [IDENTITY_FILTER] });
+  },
+  async pickIdentityFile(): Promise<string | null> {
+    if (!inTauri) return "/Users/you/Desktop/studio.filesync-identity";
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ filters: [IDENTITY_FILTER] });
+    return typeof r === "string" ? r : null;
   },
 
   async pickFiles(): Promise<string[]> {

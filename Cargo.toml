@@ -11,3 +11,9 @@ authors = ["Sunip K. Mukherjee"]
 [profile.release]
 lto = "thin"
 strip = true
+
+# Argon2 (identity export passphrase) is unusably slow unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

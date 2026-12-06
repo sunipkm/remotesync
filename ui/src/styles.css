@@ -177,3 +177,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 6px; }
 .form-row { display: grid; grid-template-columns: 160px 1fr; align-items: center; gap: 10px; min-height: 36px; }
 .form-row > :first-child { color: var(--dim); }
+
+/* Labelled inputs stacked in a dialog. */
+.modal .field { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; color: var(--dim); }
+.modal .field input { width: 100%; }
+/* Two-column facts table. */
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin-top: 6px; }
