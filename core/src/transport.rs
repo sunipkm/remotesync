@@ -289,7 +289,7 @@ impl Transports {
         let tcp = tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(addr))
             .await
             .map_err(|_| anyhow!("TCP connect timed out"))??;
-        let _ = tcp.set_nodelay(true);
+        tune_tcp(&tcp);
         let connector = tokio_rustls::TlsConnector::from(self.client_tls.clone());
         let tls = tokio::time::timeout(
             Duration::from_secs(10),
@@ -321,13 +321,29 @@ fn quic_peer_id(conn: &quinn::Connection) -> Result<String> {
     tls_peer_id(Some(&certs))
 }
 
+/// No Nagle delay, and keepalive probes: without them a TCP connection
+/// whose other end vanished (sleep, Wi-Fi drop, crash) is never noticed by
+/// the side that's only reading, and its transfer hangs forever. QUIC has
+/// its own keep-alive and idle timeout.
+fn tune_tcp(tcp: &TcpStream) {
+    let _ = tcp.set_nodelay(true);
+    let ka = socket2::TcpKeepalive::new().with_time(Duration::from_secs(10));
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let ka = ka.with_interval(Duration::from_secs(5));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let ka = ka.with_retries(4);
+    if let Err(e) = socket2::SockRef::from(tcp).set_tcp_keepalive(&ka) {
+        log::debug!("TCP keepalive: {e}");
+    }
+}
+
 /// Server side: completes an accepted TCP connection's TLS handshake.
 pub async fn accept_tcp(
     acceptor: &tokio_rustls::TlsAcceptor,
     tcp: TcpStream,
     addr: SocketAddr,
 ) -> Result<Stream> {
-    let _ = tcp.set_nodelay(true);
+    tune_tcp(&tcp);
     let tls = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await??;
     let peer_id = tls_peer_id(tls.get_ref().1.peer_certificates())?;
     Ok(Stream {

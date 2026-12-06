@@ -26,11 +26,13 @@ export function SendDialog(props: {
   const [pickPath, setPickPath] = useState("");
   const [pickOpts, setPickOpts] = useState<ViewOpts>(defaultView);
   const [mirror, setMirror] = useState(false);
+  const [includeIgnored, setIncludeIgnored] = useState(false);
   const [dirs, setDirs] = useState<Record<string, boolean>>({});
   useEffect(() => {
     api.pathsInfo(props.paths).then((r) => setDirs(Object.fromEntries(props.paths.map((p, i) => [p, r[i]]))));
   }, [props.paths]);
 
+  const anyFolder = Object.values(dirs).some(Boolean);
   const choose = (t: Target) => { setTarget(t); setDest(null); setPicking(false); setMirror(false); };
   const paired = target && "device" in target ? snap.peers.find((p) => p.id === target.device) : undefined;
 
@@ -43,7 +45,7 @@ export function SendDialog(props: {
 
   const go = async () => {
     if (!target) return;
-    await api.sendFiles(target, props.paths, paired ? dest : null, mirror);
+    await api.sendFiles(target, props.paths, paired ? dest : null, mirror, includeIgnored);
     props.started();
   };
 
@@ -122,6 +124,11 @@ export function SendDialog(props: {
           )}
         </div>
         <div className="actions">
+          {anyFolder && snap.settings.respectGitignore && (
+            <label className="check" style={{ marginRight: "auto" }} title="Override .gitignore rules: send ignored files too, and let Mirror delete ignored files at the destination">
+              <input type="checkbox" checked={includeIgnored} onChange={(e) => setIncludeIgnored(e.target.checked)} />Include ignored files
+            </label>
+          )}
           <button className="btn" onClick={props.close}>Cancel</button>
           <button className="btn primary" disabled={!target || props.paths.length === 0} onClick={go}>Send</button>
         </div>

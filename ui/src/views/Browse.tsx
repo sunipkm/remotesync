@@ -15,6 +15,7 @@ export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rows, setRows] = useState<Row[]>([]);
   const [mirror, setMirror] = useState(false);
+  const [includeIgnored, setIncludeIgnored] = useState(false);
 
   // Default to the first paired device, preferring one that's online.
   const current = peer && snap.peers.some((p) => p.id === peer)
@@ -27,7 +28,7 @@ export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | 
   const size = rows.filter((r) => selected.has(r.full)).reduce((s, r) => s + r.entry.size, 0);
   const download = (dest: string) => {
     if (!current) return;
-    api.pull(current, [...selected], dest, mirror);
+    api.pull(current, [...selected], dest, mirror, includeIgnored);
     setSelected(new Set());
     shell.go("transfers");
   };
@@ -62,6 +63,9 @@ export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | 
             </span>
             <label className="check" title="Delete local files that no longer exist on the remote (rsync --delete), within the downloaded folders">
               <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
+            </label>
+            <label className="check" title="Override .gitignore rules on both devices: download ignored files too, and let Mirror delete ignored files here">
+              <input type="checkbox" checked={includeIgnored} onChange={(e) => setIncludeIgnored(e.target.checked)} />Include ignored
             </label>
             <span className="grow" />
             <button className="btn" disabled={!n} onClick={async () => {

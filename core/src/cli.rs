@@ -86,6 +86,10 @@ enum Cmd {
         /// Delete files in the destination that the source doesn't have.
         #[arg(long)]
         delete: bool,
+        /// Override .gitignore rules: send ignored files too (and let
+        /// --delete remove ignored files at the destination).
+        #[arg(long)]
+        include_ignored: bool,
     },
     /// Fetch files/folders from a paired device, rsync style.
     Pull {
@@ -95,8 +99,12 @@ enum Cmd {
         /// Local destination directory (default: current directory).
         #[arg(long)]
         to: Option<PathBuf>,
+        /// Delete local files the remote source doesn't have.
         #[arg(long)]
         delete: bool,
+        /// Override .gitignore rules on both devices (see `push`).
+        #[arg(long)]
+        include_ignored: bool,
     },
     /// Send a chat message and/or attachments to a paired device.
     Msg {
@@ -185,15 +193,55 @@ pub fn main(gui: GuiRunner) {
     if !gui_mode {
         attach_console();
     }
-    env_logger::Builder::from_env(
+    let mut logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("filesync_core=info,filesync=info"),
-    )
-    .format_target(false)
-    .init();
+    );
+    logger.format_target(false);
+    // The app and daemon also log to a file: a GUI app's stderr goes
+    // nowhere, and transfer failures need a record after the fact.
+    let daemon = matches!(cli.cmd, Some(Cmd::Daemon { .. }));
+    if (gui_mode || daemon)
+        && let Some(file) = open_log_file(&config::home_dir())
+    {
+        logger.target(env_logger::Target::Pipe(Box::new(Tee(file))));
+    }
+    logger.init();
 
     if let Err(e) = run(cli, gui) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
+    }
+}
+
+pub const LOG_FILE: &str = "filesync.log";
+/// Size at which the log is rotated (to `filesync.log.1`) at start-up.
+const LOG_MAX: u64 = 4 * 1024 * 1024;
+
+fn open_log_file(home: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(home).ok()?;
+    let path = home.join(LOG_FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+        let _ = std::fs::rename(&path, home.join(format!("{LOG_FILE}.1")));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+/// Writes log lines to both stderr and the log file.
+struct Tee(std::fs::File);
+
+impl Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        self.0.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stderr().flush();
+        self.0.flush()
     }
 }
 
@@ -644,13 +692,18 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             paths,
             to,
             delete,
+            include_ignored,
         } => {
             let t = resolve_target(node, &target).await;
             let paths = paths
                 .into_iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<Vec<_>>>()?;
-            let transfer = node.start_push(t, paths, to, delete);
+            let opts = node::SyncOpts {
+                delete,
+                include_ignored,
+            };
+            let transfer = node.start_push(t, paths, to, opts);
             report(&transfer).await?;
         }
         Cmd::Pull {
@@ -658,11 +711,16 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             paths,
             to,
             delete,
+            include_ignored,
         } => {
             let id = paired_id(node, &device)?;
             wait_for(node, &id, 1.0).await;
             let dest = std::path::absolute(to.unwrap_or_else(|| PathBuf::from(".")))?;
-            let transfer = node.start_pull(id, paths, dest, delete);
+            let opts = node::SyncOpts {
+                delete,
+                include_ignored,
+            };
+            let transfer = node.start_pull(id, paths, dest, opts);
             report(&transfer).await?;
         }
         Cmd::Msg { device, text, file } => {

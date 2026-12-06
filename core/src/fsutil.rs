@@ -349,7 +349,11 @@ impl Manifest {
 /// Builds the manifest for `sources` the way `rsync -a src1 src2 dest/`
 /// would: each source lands in the destination under its own name.
 /// Symlinks and special files are skipped (and reported in `skipped`).
-pub fn build_manifest(sources: &[PathBuf]) -> Result<Manifest> {
+/// Builds the list of what to send. With `gitignore`, files and folders
+/// matched by `.gitignore` files (in the sent folders and their parents),
+/// `.git/info/exclude` and git's global excludes are left out, the way
+/// `git` would; sources given explicitly are always sent.
+pub fn build_manifest(sources: &[PathBuf], gitignore: bool) -> Result<Manifest> {
     let mut m = Manifest {
         entries: Vec::new(),
         local: Vec::new(),
@@ -374,16 +378,44 @@ pub fn build_manifest(sources: &[PathBuf]) -> Result<Manifest> {
             let target = std::fs::canonicalize(src)?;
             let tmd = std::fs::metadata(&target)?;
             m.roots.push(name.clone());
-            push_tree(&mut m, &target, &name, &tmd)?;
+            push_tree(&mut m, &target, &name, &tmd, gitignore)?;
             continue;
         }
         m.roots.push(name.clone());
-        push_tree(&mut m, src, &name, &md)?;
+        push_tree(&mut m, src, &name, &md, gitignore)?;
     }
     Ok(m)
 }
 
-fn push_tree(m: &mut Manifest, src: &Path, name: &str, md: &std::fs::Metadata) -> Result<()> {
+/// A walker over `root` that skips what `.gitignore` rules exclude (when
+/// `gitignore`) and never yields this app's own partial files. Hidden
+/// files are included: only ignore rules decide.
+pub fn walker(root: &Path, gitignore: bool) -> ignore::Walk {
+    ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .git_ignore(gitignore)
+        .git_exclude(gitignore)
+        .git_global(gitignore)
+        .parents(gitignore)
+        // rsync applies `.gitignore` files anywhere, not only in repos.
+        .require_git(false)
+        .follow_links(false)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(|e| !e.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX))
+        .build()
+}
+
+/// Suffix of the hidden files interrupted transfers leave (see
+/// `sync::partial_path`): never sent, never deleted by `--delete`.
+pub const PARTIAL_SUFFIX: &str = ".filesync-partial";
+
+fn push_tree(
+    m: &mut Manifest,
+    src: &Path,
+    name: &str,
+    md: &std::fs::Metadata,
+    gitignore: bool,
+) -> Result<()> {
     if md.is_file() {
         m.entries.push(entry_for(src, name.to_string(), md));
         m.local.push(src.to_path_buf());
@@ -393,10 +425,7 @@ fn push_tree(m: &mut Manifest, src: &Path, name: &str, md: &std::fs::Metadata) -
         m.skipped.push(name.to_string());
         return Ok(());
     }
-    for item in walkdir::WalkDir::new(src)
-        .follow_links(false)
-        .sort_by_file_name()
-    {
+    for item in walker(src, gitignore) {
         let item = match item {
             Ok(i) => i,
             Err(e) => {
@@ -413,7 +442,10 @@ fn push_tree(m: &mut Manifest, src: &Path, name: &str, md: &std::fs::Metadata) -
             rel_str.push('/');
             rel_str.push_str(&comp.as_os_str().to_string_lossy());
         }
-        let ft = item.file_type();
+        let Some(ft) = item.file_type() else {
+            m.skipped.push(rel_str);
+            continue;
+        };
         if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) {
             m.skipped.push(rel_str);
             continue;
@@ -556,7 +588,11 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("proj/sub")).unwrap();
         std::fs::write(dir.path().join("proj/sub/a.txt"), b"hi").unwrap();
         std::fs::write(dir.path().join("lone.bin"), b"xyz").unwrap();
-        let m = build_manifest(&[dir.path().join("proj"), dir.path().join("lone.bin")]).unwrap();
+        let m = build_manifest(
+            &[dir.path().join("proj"), dir.path().join("lone.bin")],
+            true,
+        )
+        .unwrap();
         let paths: Vec<_> = m.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["proj", "proj/sub", "proj/sub/a.txt", "lone.bin"]);
         assert_eq!(m.total_bytes(), 5);

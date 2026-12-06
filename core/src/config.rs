@@ -66,6 +66,11 @@ pub struct Config {
     /// QUIC (UDP) first with TCP fallback, or force one of them.
     #[serde(default)]
     pub transport: crate::transport::Preference,
+    /// Apply `.gitignore` rules (like rsync's `--filter=':- .gitignore'`):
+    /// matching files aren't sent from here, and `--delete` never removes
+    /// them here.
+    #[serde(default = "yes")]
+    pub respect_gitignore: bool,
     #[serde(default)]
     pub shares: Vec<Share>,
     #[serde(default)]
@@ -91,6 +96,7 @@ impl Default for Config {
             accept_unpaired: true,
             close_to_tray: true,
             transport: Default::default(),
+            respect_gitignore: true,
             shares: vec![Share {
                 name: "Home".into(),
                 path: home,

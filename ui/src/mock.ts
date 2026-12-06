@@ -62,7 +62,7 @@ function snapshot(): Snapshot {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47821 },
     settings: {
       name: "studio", port: 47821, downloadDir: "/Users/you/Downloads", acceptUnpaired: true,
-      closeToTray: true, transport: "auto",
+      closeToTray: true, transport: "auto", respectGitignore: true,
       shares: [
         { name: "Home", path: "/Users/you", writable: true },
         { name: "Projects", path: "/Users/you/Projects", writable: false },

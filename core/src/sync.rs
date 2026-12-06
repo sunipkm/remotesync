@@ -481,6 +481,10 @@ pub struct Journal {
     pub created_dirs: Vec<PathBuf>,
     /// Partially received files kept for resuming.
     pub partials: Vec<PathBuf>,
+    /// Top-level names used for this transfer's items when they had to be
+    /// renamed (`Photos` → `Photos (2)`), so a resumed transfer continues
+    /// into the same folder instead of starting a third copy.
+    pub roots: std::collections::HashMap<String, String>,
 }
 
 impl Journal {
@@ -492,6 +496,7 @@ impl Journal {
     /// were removed. Folders are only removed if empty (something else may
     /// have been put in them meanwhile).
     pub fn discard(&mut self) -> usize {
+        self.roots.clear();
         let mut n = 0;
         for f in self.created_files.drain(..).chain(self.partials.drain(..)) {
             if std::fs::remove_file(&f).is_ok() {
@@ -514,7 +519,7 @@ pub fn partial_path(target: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    target.with_file_name(format!(".{name}.filesync-partial"))
+    target.with_file_name(format!(".{name}{}", fsutil::PARTIAL_SUFFIX))
 }
 
 pub struct ReceiveOptions {
@@ -527,6 +532,9 @@ pub struct ReceiveOptions {
     /// collide (`photo (2).jpg`). Explicit-destination syncs leave this off
     /// to get rsync's update-in-place semantics.
     pub rename_existing_roots: bool,
+    /// With `delete`: never remove files matched by `.gitignore` rules
+    /// found here (rsync's `--filter=':- .gitignore'` protects them too).
+    pub protect_ignored: bool,
 }
 
 /// Borrows the stream so the caller can close it gracefully afterwards,
@@ -563,7 +571,8 @@ where
         }
     }
     if opts.rename_existing_roots {
-        rename_roots(&opts.dest, &mut entries);
+        let mut journal = opts.journal.lock().unwrap();
+        rename_roots(&opts.dest, &mut entries, &mut journal.roots);
     }
 
     let mut summary = Summary {
@@ -749,16 +758,22 @@ where
     }
 
     if opts.delete {
-        summary.deleted = delete_extraneous(&opts.dest, &entries);
+        summary.deleted = delete_extraneous(&opts.dest, &entries, opts.protect_ignored);
     }
 
     write_msg(&mut wr, &Msg::Summary(summary.clone())).await?;
     Ok(summary)
 }
 
-fn rename_roots(dest: &Path, entries: &mut [FileEntry]) {
-    let mut map: std::collections::HashMap<String, String> = Default::default();
-    let mut taken: HashSet<String> = HashSet::new();
+/// Renames top-level items that would overwrite something in `dest`.
+/// `map` holds names already chosen by an earlier, interrupted run of the
+/// same transfer: those are reused (that's where its data is).
+fn rename_roots(
+    dest: &Path,
+    entries: &mut [FileEntry],
+    map: &mut std::collections::HashMap<String, String>,
+) {
+    let mut taken: HashSet<String> = map.values().cloned().collect();
     for e in entries.iter_mut() {
         let (root, rest) = match e.path.split_once('/') {
             Some((r, rest)) => (r.to_string(), Some(rest.to_string())),
@@ -1094,7 +1109,11 @@ fn apply_metadata(path: &Path, e: &FileEntry) {
 }
 
 /// `rsync --delete`, scoped to the transferred top-level directories.
-fn delete_extraneous(dest: &Path, entries: &[FileEntry]) -> u64 {
+/// With `protect_ignored`, files `.gitignore` rules match are kept, and so
+/// is any folder that still holds such a file (rsync's "cannot delete
+/// non-empty directory"). Partial files of interrupted transfers are kept
+/// too, so those can still resume.
+fn delete_extraneous(dest: &Path, entries: &[FileEntry], protect_ignored: bool) -> u64 {
     let keep: HashSet<PathBuf> = entries
         .iter()
         .filter_map(|e| fsutil::validate_rel(&e.path).ok())
@@ -1108,31 +1127,40 @@ fn delete_extraneous(dest: &Path, entries: &[FileEntry]) -> u64 {
         let Ok(rel) = fsutil::validate_rel(&root.path) else {
             continue;
         };
-        let root_dir = dest.join(&rel);
-        let mut doomed = Vec::new();
-        let mut walker = walkdir::WalkDir::new(&root_dir)
-            .follow_links(false)
-            .into_iter();
-        while let Some(Ok(item)) = walker.next() {
+        // The walker skips ignored files and folders (and partial files),
+        // so they're never candidates. Contents of a doomed folder are
+        // visited one by one for the same reason.
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for item in fsutil::walker(&dest.join(&rel), protect_ignored).flatten() {
             let Ok(r) = item.path().strip_prefix(dest) else {
                 continue;
             };
-            if !keep.contains(r) {
-                doomed.push((item.path().to_path_buf(), item.file_type().is_dir()));
-                if item.file_type().is_dir() {
-                    walker.skip_current_dir();
-                }
+            if keep.contains(r) {
+                continue;
+            }
+            if item.file_type().is_some_and(|t| t.is_dir()) {
+                dirs.push(item.path().to_path_buf());
+            } else {
+                files.push(item.path().to_path_buf());
             }
         }
-        for (p, is_dir) in doomed {
-            let r = if is_dir {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            };
-            match r {
+        for f in files {
+            match std::fs::remove_file(&f) {
                 Ok(()) => deleted += 1,
-                Err(e) => log::warn!("deleting {}: {e}", p.display()),
+                Err(e) => log::warn!("deleting {}: {e}", f.display()),
+            }
+        }
+        // Deepest first; a folder still holding protected files stays.
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for d in dirs {
+            match std::fs::remove_dir(&d) {
+                Ok(()) => deleted += 1,
+                Err(e) if d.read_dir().is_ok_and(|mut it| it.next().is_some()) => {
+                    log::info!("keeping {}: it holds ignored files", d.display());
+                    let _ = e;
+                }
+                Err(e) => log::warn!("deleting {}: {e}", d.display()),
             }
         }
     }
@@ -1145,8 +1173,31 @@ mod tests {
 
     /// Runs a full sender/receiver exchange over an in-memory duplex pipe.
     async fn sync_dirs(src: &[PathBuf], dest: &Path, delete: bool) -> Summary {
+        sync_into(src, dest, delete, false, Default::default()).await
+    }
+
+    async fn sync_into(
+        src: &[PathBuf],
+        dest: &Path,
+        delete: bool,
+        rename: bool,
+        journal: Arc<Mutex<Journal>>,
+    ) -> Summary {
+        sync_full(src, dest, delete, rename, journal, true).await
+    }
+
+    /// `gitignore`: apply ignore rules on both ends (send side and
+    /// `delete` protection), as with the setting on and no override.
+    async fn sync_full(
+        src: &[PathBuf],
+        dest: &Path,
+        delete: bool,
+        rename: bool,
+        journal: Arc<Mutex<Journal>>,
+        gitignore: bool,
+    ) -> Summary {
         let (mut a, mut b) = tokio::io::duplex(1 << 20);
-        let manifest = fsutil::build_manifest(src).unwrap();
+        let manifest = fsutil::build_manifest(src, gitignore).unwrap();
         let send =
             tokio::spawn(
                 async move { send(&mut a, manifest, Arc::new(Progress::default())).await },
@@ -1156,8 +1207,9 @@ mod tests {
             ReceiveOptions {
                 dest: dest.to_path_buf(),
                 delete,
-                journal: Default::default(),
-                rename_existing_roots: false,
+                journal,
+                rename_existing_roots: rename,
+                protect_ignored: gitignore,
             },
             Arc::new(Progress::default()),
         )
@@ -1228,8 +1280,18 @@ mod tests {
     /// Runs a transfer that the receiver cancels once `after` bytes have
     /// arrived. Returns the receiver's journal.
     async fn cancelled_run(src: &Path, dest: &Path, after: u64) -> Arc<Mutex<Journal>> {
+        cancelled_run_into(src, dest, after, false, Default::default()).await
+    }
+
+    async fn cancelled_run_into(
+        src: &Path,
+        dest: &Path,
+        after: u64,
+        rename: bool,
+        journal: Arc<Mutex<Journal>>,
+    ) -> Arc<Mutex<Journal>> {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
-        let manifest = fsutil::build_manifest(&[src.to_path_buf()]).unwrap();
+        let manifest = fsutil::build_manifest(&[src.to_path_buf()], true).unwrap();
         let sender = tokio::spawn(async move {
             let _ = send(&mut a, manifest, Arc::new(Progress::default())).await;
         });
@@ -1241,14 +1303,14 @@ mod tests {
             }
             p2.cancelled.store(true, Ordering::Relaxed);
         });
-        let journal: Arc<Mutex<Journal>> = Default::default();
         let res = receive(
             &mut b,
             ReceiveOptions {
                 dest: dest.to_path_buf(),
                 delete: false,
                 journal: journal.clone(),
-                rename_existing_roots: false,
+                rename_existing_roots: rename,
+                protect_ignored: true,
             },
             prog,
         )
@@ -1258,6 +1320,153 @@ mod tests {
         drop(b);
         let _ = sender.await;
         journal
+    }
+
+    /// `.gitignore` rules, rsync `--filter=':- .gitignore'` style: ignored
+    /// files aren't sent, and `delete` doesn't remove ignored files (or
+    /// folders still holding them) at the destination. The override sends
+    /// and mirrors everything.
+    #[tokio::test]
+    async fn gitignore_rules_and_override() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let p = src.path().join("proj");
+        let w = |rel: &str, data: &[u8]| {
+            let f = p.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, data).unwrap();
+        };
+        w(".gitignore", b"target/\n*.log\n!keep.log\n");
+        w("src/main.rs", b"fn main() {}");
+        w("target/debug/app", b"binary");
+        w("build.log", b"noise");
+        w("keep.log", b"kept by negation");
+        w("web/.gitignore", b"node_modules/\n");
+        w("web/node_modules/x/index.js", b"dep");
+        w("web/app.js", b"app");
+        w(".hidden", b"hidden files are not ignored");
+        w(".app.bin.filesync-partial", b"never sent");
+
+        let s = sync_full(
+            std::slice::from_ref(&p),
+            dst.path(),
+            false,
+            false,
+            Default::default(),
+            true,
+        )
+        .await;
+        let out = dst.path().join("proj");
+        for kept in [
+            ".gitignore",
+            "src/main.rs",
+            "keep.log",
+            "web/.gitignore",
+            "web/app.js",
+            ".hidden",
+        ] {
+            assert!(out.join(kept).exists(), "{kept} should be sent");
+        }
+        for ignored in [
+            "target",
+            "build.log",
+            "web/node_modules",
+            ".app.bin.filesync-partial",
+        ] {
+            assert!(!out.join(ignored).exists(), "{ignored} should be ignored");
+        }
+        assert_eq!(s.files_total, 6);
+
+        // Destination-only files: ignored ones survive --delete, the rest go.
+        let dw = |rel: &str| {
+            let f = out.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"local").unwrap();
+        };
+        dw("target/release/app");
+        dw("debug.log");
+        dw("stale.txt");
+        dw("old/notes.txt");
+        dw("old/cache.log");
+        dw(".x.filesync-partial");
+        let s = sync_full(
+            std::slice::from_ref(&p),
+            dst.path(),
+            true,
+            false,
+            Default::default(),
+            true,
+        )
+        .await;
+        assert!(out.join("target/release/app").exists());
+        assert!(out.join("debug.log").exists());
+        assert!(
+            out.join("old/cache.log").exists(),
+            "ignored file in a doomed folder"
+        );
+        assert!(!out.join("old/notes.txt").exists());
+        assert!(!out.join("stale.txt").exists());
+        assert!(
+            out.join(".x.filesync-partial").exists(),
+            "partials are never deleted"
+        );
+        assert_eq!(s.deleted, 2);
+
+        // Override: everything is sent, and --delete mirrors exactly.
+        sync_full(
+            std::slice::from_ref(&p),
+            dst.path(),
+            true,
+            false,
+            Default::default(),
+            false,
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(out.join("target/debug/app")).unwrap(),
+            b"binary"
+        );
+        assert!(out.join("web/node_modules/x/index.js").exists());
+        assert!(out.join("build.log").exists());
+        assert!(!out.join("target/release").exists());
+        assert!(!out.join("debug.log").exists());
+        assert!(!out.join("old").exists());
+        assert!(
+            !out.join(".app.bin.filesync-partial").exists(),
+            "partials are never sent"
+        );
+    }
+
+    /// A drop into Downloads where the folder name was taken gets renamed
+    /// (`set (2)`); resuming it must continue there, not start `set (3)`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resumed_drop_continues_into_renamed_folder() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let dir = src.path().join("set");
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = pseudo_random(20 * 1024 * 1024, 5);
+        std::fs::write(dir.join("big.bin"), &data).unwrap();
+        std::fs::write(dir.join("small.txt"), b"hello").unwrap();
+        std::fs::create_dir_all(dst.path().join("set")).unwrap();
+
+        let journal =
+            cancelled_run_into(&dir, dst.path(), 2 * 1024 * 1024, true, Default::default()).await;
+        assert_eq!(journal.lock().unwrap().roots["set"], "set (2)");
+        let target = dst.path().join("set (2)/big.bin");
+        let kept = std::fs::metadata(partial_path(&target)).unwrap().len();
+
+        let s = sync_into(std::slice::from_ref(&dir), dst.path(), false, true, journal).await;
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+        assert!(
+            !dst.path().join("set (3)").exists(),
+            "resume started a new copy"
+        );
+        assert!(
+            s.bytes_sent < data.len() as u64 - kept + 1024 * 1024,
+            "resume re-sent {} bytes",
+            s.bytes_sent
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1309,7 +1518,7 @@ mod tests {
         let file = src.path().join("big.bin");
         std::fs::write(&file, pseudo_random(20 * 1024 * 1024, 5)).unwrap();
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
-        let manifest = fsutil::build_manifest(std::slice::from_ref(&file)).unwrap();
+        let manifest = fsutil::build_manifest(std::slice::from_ref(&file), true).unwrap();
         let sender = tokio::spawn(async move {
             let _ = send(&mut a, manifest, Arc::new(Progress::default())).await;
         });
@@ -1322,6 +1531,7 @@ mod tests {
                 delete: false,
                 journal: journal.clone(),
                 rename_existing_roots: false,
+                protect_ignored: true,
             },
             prog.clone(),
         );
@@ -1394,7 +1604,7 @@ mod tests {
                 panic!()
             };
             let (mut a, mut b) = tokio::io::duplex(1 << 20);
-            let entry = fsutil::build_manifest(std::slice::from_ref(&f))
+            let entry = fsutil::build_manifest(std::slice::from_ref(&f), true)
                 .unwrap()
                 .entries
                 .remove(0);

@@ -21,6 +21,7 @@ export interface Settings {
   acceptUnpaired: boolean;
   closeToTray: boolean;
   transport: Transport;
+  respectGitignore: boolean;
   shares: Share[];
 }
 

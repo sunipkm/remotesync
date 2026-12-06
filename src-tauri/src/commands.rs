@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use filesync_core::node::{Answer, Node, Target};
+use filesync_core::node::{Answer, Node, SyncOpts, Target};
 use filesync_core::{config, discovery, identity, integration, profile};
 use tauri::State;
 
@@ -79,9 +79,14 @@ pub fn send_files(
     paths: Vec<String>,
     dest: Option<String>,
     delete: bool,
+    include_ignored: bool,
 ) -> u64 {
     let paths = paths.into_iter().map(PathBuf::from).collect();
-    state.node.start_push(target.into(), paths, dest, delete).id
+    let opts = SyncOpts {
+        delete,
+        include_ignored,
+    };
+    state.node.start_push(target.into(), paths, dest, opts).id
 }
 
 #[tauri::command]
@@ -91,10 +96,15 @@ pub fn pull(
     paths: Vec<String>,
     dest: String,
     delete: bool,
+    include_ignored: bool,
 ) -> u64 {
+    let opts = SyncOpts {
+        delete,
+        include_ignored,
+    };
     state
         .node
-        .start_pull(peer, paths, PathBuf::from(dest), delete)
+        .start_pull(peer, paths, PathBuf::from(dest), opts)
         .id
 }
 
@@ -300,6 +310,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
         c.accept_unpaired = settings.accept_unpaired;
         c.close_to_tray = settings.close_to_tray;
         c.transport = settings.transport;
+        c.respect_gitignore = settings.respect_gitignore;
         c.shares = settings
             .shares
             .iter()

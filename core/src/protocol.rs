@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
@@ -28,7 +28,13 @@ pub enum Request {
     /// senders only); `None` lets the receiver decide where they go.
     Push(PushOffer),
     /// The client fetches `paths` (remote paths) from the server.
-    Pull { paths: Vec<String>, delete: bool },
+    /// `include_ignored`: send what the server's `.gitignore` rules would
+    /// leave out too.
+    Pull {
+        paths: Vec<String>,
+        delete: bool,
+        include_ignored: bool,
+    },
     /// A chat message (paired devices only).
     ChatText { id: String, ts: i64, text: String },
     /// A chat attachment. The server answers `Accepted` (send the data:
@@ -58,6 +64,9 @@ pub struct PushOffer {
     pub total_files: u64,
     pub total_bytes: u64,
     pub delete: bool,
+    /// The sender included files its `.gitignore` rules exclude, and the
+    /// receiver shouldn't protect such files from `delete` either.
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

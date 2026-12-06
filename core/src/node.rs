@@ -118,6 +118,16 @@ pub struct Transfer {
     pub journal: Arc<Mutex<sync::Journal>>,
     /// How to run a transfer this device started again.
     pub resume: Option<ResumeSpec>,
+    /// For incoming pushes: who sent what where, so the sender resuming
+    /// it continues this transfer instead of starting a new copy.
+    pub origin: Mutex<Option<Origin>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub peer_id: String,
+    pub items: Vec<String>,
+    pub dest: PathBuf,
 }
 
 /// Enough to re-run an interrupted transfer this device started. Files
@@ -129,14 +139,24 @@ pub enum ResumeSpec {
         target: Target,
         sources: Vec<PathBuf>,
         dest: Option<String>,
-        delete: bool,
+        opts: SyncOpts,
     },
     Pull {
         peer_id: String,
         paths: Vec<String>,
         dest: PathBuf,
-        delete: bool,
+        opts: SyncOpts,
     },
+}
+
+/// rsync-style options for a push or pull.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncOpts {
+    /// Remove files in the destination that the source doesn't have.
+    pub delete: bool,
+    /// Override `.gitignore` rules on both ends: send ignored files too,
+    /// and let `delete` remove ignored files.
+    pub include_ignored: bool,
 }
 
 impl Transfer {
@@ -503,8 +523,15 @@ impl Node {
                 }
                 stream
             }
-            Request::Pull { paths, delete: _ } => {
-                match self.serve_pull(stream, &peer_id, paired, paths).await? {
+            Request::Pull {
+                paths,
+                delete: _,
+                include_ignored,
+            } => {
+                match self
+                    .serve_pull(stream, &peer_id, paired, paths, include_ignored)
+                    .await?
+                {
                     Some(s) => s,
                     None => return Ok(()),
                 }
@@ -589,6 +616,7 @@ impl Node {
         peer_id: &str,
         paired: bool,
         paths: Vec<String>,
+        include_ignored: bool,
     ) -> Result<Option<Stream>> {
         if !paired {
             reject(&mut stream, "not paired").await?;
@@ -605,7 +633,10 @@ impl Node {
             })
             .collect();
         let manifest = match resolved {
-            Ok(r) => tokio::task::spawn_blocking(move || fsutil::build_manifest(&r)).await?,
+            Ok(r) => {
+                let gitignore = cfg.respect_gitignore && !include_ignored;
+                tokio::task::spawn_blocking(move || fsutil::build_manifest(&r, gitignore)).await?
+            }
             Err(e) => Err(e),
         };
         let manifest = match manifest {
@@ -702,6 +733,12 @@ impl Node {
         } else {
             offer.sender_name.clone()
         };
+        // The sender resuming an interrupted (or stalled) transfer of the
+        // same items: continue it where it went.
+        let previous = self.interrupted_incoming(&peer_id, &offer.items);
+        let previous_dest = previous
+            .as_ref()
+            .and_then(|p| p.origin.lock().unwrap().as_ref().map(|o| o.dest.clone()));
         let (dest, rename_roots) = if paired {
             match &offer.dest {
                 Some(d) => match fsutil::resolve_share_path(&cfg, d, true) {
@@ -711,7 +748,10 @@ impl Node {
                         return Ok(Some(tls));
                     }
                 },
-                None => (cfg.download_dir.clone(), true),
+                None => (
+                    previous_dest.clone().unwrap_or(cfg.download_dir.clone()),
+                    true,
+                ),
             }
         } else {
             if !cfg.accept_unpaired {
@@ -733,13 +773,16 @@ impl Node {
                         items: offer.items.clone(),
                         total_files: offer.total_files,
                         total_bytes: offer.total_bytes,
-                        default_dest: cfg.download_dir.clone(),
+                        default_dest: previous_dest.clone().unwrap_or(cfg.download_dir.clone()),
                     },
                 )
                 .await;
             match answer {
                 Answer::Accept(Some(dir)) => (dir, true),
-                Answer::Accept(None) => (cfg.download_dir.clone(), true),
+                Answer::Accept(None) => (
+                    previous_dest.clone().unwrap_or(cfg.download_dir.clone()),
+                    true,
+                ),
                 Answer::Reject => {
                     reject(&mut tls, "declined").await?;
                     return Ok(Some(tls));
@@ -748,8 +791,27 @@ impl Node {
         };
         // An unpaired sender never gets to delete anything.
         let delete = paired && offer.delete && !rename_roots;
+        let previous = previous.filter(|_| previous_dest.as_ref() == Some(&dest));
+        if let Some(p) = &previous {
+            self.stop_stale(p).await;
+        }
         write_msg(&mut tls, &Msg::Accepted).await?;
         let t = self.new_transfer(Direction::Incoming, &peer_name, label(&offer.items));
+        *t.origin.lock().unwrap() = Some(Origin {
+            peer_id: peer_id.clone(),
+            items: offer.items.clone(),
+            dest: dest.clone(),
+        });
+        if let Some(p) = previous {
+            // Take over its record of what was written (for Discard, and
+            // the renamed top-level names) and replace its row.
+            *t.journal.lock().unwrap() = std::mem::take(&mut *p.journal.lock().unwrap());
+            self.transfers
+                .lock()
+                .unwrap()
+                .retain(|x| !Arc::ptr_eq(x, &p));
+            self.log(format!("Resuming {} from {peer_name}", t.label));
+        }
         *t.transport.lock().unwrap() = Some(tls.kind());
         t.set(TransferState::Running);
         self.log(format!(
@@ -767,6 +829,7 @@ impl Node {
                     delete,
                     journal,
                     rename_existing_roots: rename_roots,
+                    protect_ignored: cfg.respect_gitignore && !offer.include_ignored,
                 },
                 prog,
             )
@@ -776,6 +839,52 @@ impl Node {
         })
         .await;
         Ok(None)
+    }
+
+    /// The latest incoming transfer of `items` from `peer_id` that didn't
+    /// complete: failed with something left to resume, or still marked
+    /// running (its connection died without either side noticing).
+    fn interrupted_incoming(&self, peer_id: &str, items: &[String]) -> Option<Arc<Transfer>> {
+        self.transfers
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|t| {
+                let same = t
+                    .origin
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|o| o.peer_id == peer_id && o.items == items);
+                same && match t.state() {
+                    TransferState::Failed(_) => !t.journal.lock().unwrap().is_empty(),
+                    TransferState::Done(_) => false,
+                    _ => true,
+                }
+            })
+            .cloned()
+    }
+
+    /// Cancels a transfer that's superseded by a new connection and waits
+    /// for it to wind down, so the two never write the same files.
+    async fn stop_stale(&self, t: &Transfer) {
+        if t.is_finished() {
+            return;
+        }
+        log::info!(
+            "{}: superseded by a new connection; stopping the old one",
+            t.label
+        );
+        t.progress.cancelled.store(true, Ordering::Relaxed);
+        // `cancellable` gives up on it after 5 s.
+        for _ in 0..80 {
+            if t.is_finished() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        log::warn!("{}: old transfer didn't stop", t.label);
     }
 
     /// Prompts the user, but gives up as soon as the remote side hangs up
@@ -1062,6 +1171,7 @@ impl Node {
             activity: Mutex::new(Some(crate::power::Activity::begin("Transferring files"))),
             journal: Default::default(),
             resume,
+            origin: Mutex::new(None),
         });
         self.transfers.lock().unwrap().push(t.clone());
         self.notify();
@@ -1116,7 +1226,14 @@ impl Node {
                 self.push_ui_event(UiEvent::TransferFinished { title, body });
             }
             Err(e) => {
-                log::debug!("transfer of {} with {} failed: {e:#}", t.label, t.peer);
+                // The full cause chain: the UI shows only a summary.
+                log::warn!(
+                    "transfer of {} with {} failed (via {:?}, cancel flag {}): {e:#}",
+                    t.label,
+                    t.peer,
+                    *t.transport.lock().unwrap(),
+                    t.progress.is_cancelled()
+                );
                 let msg = describe_failure(&e, &t.peer);
                 self.log(format!("{}: {msg}", t.label));
                 t.set(TransferState::Failed(msg.clone()));
@@ -1140,7 +1257,7 @@ impl Node {
         target: Target,
         sources: Vec<PathBuf>,
         dest: Option<String>,
-        delete: bool,
+        opts: SyncOpts,
     ) -> Arc<Transfer> {
         let label = label(
             &sources
@@ -1157,7 +1274,7 @@ impl Node {
             target: target.clone(),
             sources: sources.clone(),
             dest: dest.clone(),
-            delete,
+            opts,
         };
         let t = self.new_transfer_with(
             Direction::Outgoing,
@@ -1168,7 +1285,7 @@ impl Node {
         let node = self.clone();
         let t2 = t.clone();
         self.rt.spawn(async move {
-            node.run_transfer(&t2, node.push(&target, sources, dest, delete, &t2))
+            node.run_transfer(&t2, node.push(&target, sources, dest, opts, &t2))
                 .await;
         });
         t
@@ -1187,14 +1304,14 @@ impl Node {
                 target,
                 sources,
                 dest,
-                delete,
-            } => self.start_push(target, sources, dest, delete),
+                opts,
+            } => self.start_push(target, sources, dest, opts),
             ResumeSpec::Pull {
                 peer_id,
                 paths,
                 dest,
-                delete,
-            } => self.start_pull(peer_id, paths, dest, delete),
+                opts,
+            } => self.start_pull(peer_id, paths, dest, opts),
         })
     }
 
@@ -1217,11 +1334,13 @@ impl Node {
         target: &Target,
         sources: Vec<PathBuf>,
         dest: Option<String>,
-        delete: bool,
+        opts: SyncOpts,
         t: &Transfer,
     ) -> Result<Summary> {
+        let gitignore = self.config.lock().unwrap().respect_gitignore && !opts.include_ignored;
         let manifest =
-            tokio::task::spawn_blocking(move || fsutil::build_manifest(&sources)).await??;
+            tokio::task::spawn_blocking(move || fsutil::build_manifest(&sources, gitignore))
+                .await??;
         if !manifest.skipped.is_empty() {
             self.log(format!(
                 "Skipping {} symlinks/special files (e.g. {})",
@@ -1232,7 +1351,7 @@ impl Node {
         t.set(TransferState::Waiting("Connecting…".into()));
         let mut tls = self.connect(target).await?;
         let res = self
-            .push_on(&mut tls, target, manifest, dest, delete, t)
+            .push_on(&mut tls, target, manifest, dest, opts, t)
             .await;
         tls.finish().await;
         res
@@ -1244,7 +1363,7 @@ impl Node {
         target: &Target,
         manifest: fsutil::Manifest,
         dest: Option<String>,
-        delete: bool,
+        opts: SyncOpts,
         t: &Transfer,
     ) -> Result<Summary> {
         let peer_id = tls.peer_id.clone();
@@ -1257,7 +1376,8 @@ impl Node {
             items: manifest.roots.clone(),
             total_files: manifest.total_files(),
             total_bytes: manifest.total_bytes(),
-            delete,
+            delete: opts.delete,
+            include_ignored: opts.include_ignored,
         };
         write_msg(tls, &Msg::Request(Request::Push(offer))).await?;
         loop {
@@ -1283,7 +1403,7 @@ impl Node {
         peer_id: String,
         paths: Vec<String>,
         local_dest: PathBuf,
-        delete: bool,
+        opts: SyncOpts,
     ) -> Arc<Transfer> {
         let names: Vec<String> = paths
             .iter()
@@ -1299,7 +1419,7 @@ impl Node {
             peer_id: peer_id.clone(),
             paths: paths.clone(),
             dest: local_dest.clone(),
-            delete,
+            opts,
         };
         let target = Target::Device(peer_id);
         let t = self.new_transfer_with(
@@ -1309,6 +1429,8 @@ impl Node {
             Some(spec),
         );
         let journal = t.journal.clone();
+        let gitignore = self.config.lock().unwrap().respect_gitignore && !opts.include_ignored;
+        let delete = opts.delete;
         let node = self.clone();
         let t2 = t.clone();
         self.rt.spawn(async move {
@@ -1317,7 +1439,12 @@ impl Node {
                 let mut tls = node.connect(&target).await?;
                 *t2.transport.lock().unwrap() = Some(tls.kind());
                 let res = async {
-                    write_msg(&mut tls, &Msg::Request(Request::Pull { paths, delete })).await?;
+                    let req = Request::Pull {
+                        paths,
+                        delete,
+                        include_ignored: opts.include_ignored,
+                    };
+                    write_msg(&mut tls, &Msg::Request(req)).await?;
                     match sync::recv(&mut tls, &t2.progress).await? {
                         Msg::Accepted => {}
                         other => bail!("unexpected reply {other:?}"),
@@ -1330,6 +1457,7 @@ impl Node {
                             delete,
                             journal,
                             rename_existing_roots: false,
+                            protect_ignored: gitignore,
                         },
                         t2.progress.clone(),
                     )
@@ -1347,7 +1475,10 @@ impl Node {
     /// Resolves a device by (case-insensitive) name or ID prefix among
     /// paired and discovered devices.
     pub fn find_device(&self, query: &str) -> Option<String> {
-        let q = query.to_lowercase().replace('-', "");
+        let name_q = query.to_lowercase();
+        // IDs are matched by prefix, ignoring the dash of the short form
+        // (`3FA9-1C07`); names exactly (they may contain dashes).
+        let q = name_q.replace('-', "");
         let cfg = self.config.lock().unwrap();
         let disc = self.discovered.lock().unwrap();
         let candidates = cfg
@@ -1357,7 +1488,7 @@ impl Node {
             .chain(disc.values().map(|d| (d.id.clone(), d.name.clone())));
         let mut found = None;
         for (id, name) in candidates {
-            if name.to_lowercase() == q || (q.len() >= 4 && id.starts_with(&q)) {
+            if name.to_lowercase() == name_q || (q.len() >= 4 && id.starts_with(&q)) {
                 found = Some(id);
                 break;
             }

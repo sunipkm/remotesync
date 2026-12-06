@@ -57,6 +57,11 @@ export function SettingsView({ shell }: { shell: Shell }) {
         <div className="form-row"><span>Unpaired devices</span>
           <label className="check"><input type="checkbox" checked={s.acceptUnpaired} onChange={(e) => set("acceptUnpaired", e.target.checked)} />Allow offers (asks each time)</label>
         </div>
+        <div className="form-row"><span>Ignore rules</span>
+          <label className="check" title="Like rsync --filter=':- .gitignore'. Mirror never deletes ignored files either. Send and Browse can override this per transfer.">
+            <input type="checkbox" checked={s.respectGitignore} onChange={(e) => set("respectGitignore", e.target.checked)} />Skip files matched by .gitignore
+          </label>
+        </div>
         <div className="form-row"><span>Window</span>
           <label className="check"><input type="checkbox" checked={s.closeToTray} onChange={(e) => set("closeToTray", e.target.checked)} />Keep running in the tray when closed</label>
         </div>

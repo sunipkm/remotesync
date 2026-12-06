@@ -34,10 +34,10 @@ export const api = {
   unpair: (id: string) => call<void>("unpair", { id }),
   setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
 
-  sendFiles: (target: Target, paths: string[], dest: string | null, del: boolean) =>
-    call<number>("send_files", { target: targetArg(target), paths, dest, delete: del }),
-  pull: (peer: string, paths: string[], dest: string, del: boolean) =>
-    call<number>("pull", { peer, paths, dest, delete: del }),
+  sendFiles: (target: Target, paths: string[], dest: string | null, del: boolean, includeIgnored: boolean) =>
+    call<number>("send_files", { target: targetArg(target), paths, dest, delete: del, includeIgnored }),
+  pull: (peer: string, paths: string[], dest: string, del: boolean, includeIgnored: boolean) =>
+    call<number>("pull", { peer, paths, dest, delete: del, includeIgnored }),
   cancel: (id: number) => call<void>("cancel_transfer", { id }),
   resume: (id: number) => call<void>("resume_transfer", { id }),
   discard: (id: number) => call<number>("discard_transfer", { id }),

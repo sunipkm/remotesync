@@ -48,6 +48,7 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// "auto" | "quic" | "tcp"
     pub transport: Preference,
+    pub respect_gitignore: bool,
     pub shares: Vec<ShareDto>,
 }
 
@@ -255,6 +256,7 @@ pub fn settings(node: &Node) -> Settings {
         accept_unpaired: c.accept_unpaired,
         close_to_tray: c.close_to_tray,
         transport: c.transport,
+        respect_gitignore: c.respect_gitignore,
         shares: c
             .shares
             .iter()

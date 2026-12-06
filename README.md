@@ -46,9 +46,19 @@ Every transfer works like `rsync -a src… dest/`:
 | Verify | Every file is checked against the sender's BLAKE3 hash before it's atomically renamed into place. |
 | Metadata | Mtimes and Unix permission bits are preserved. Symlinks are skipped. |
 | Mirror | Optional `--delete` (the "Mirror" checkbox) removes receiver files the source no longer has, scoped to the transferred folders. |
+| Ignore rules | `.gitignore` files (in the sent folders and their parents), `.git/info/exclude` and git's global excludes are applied, like `rsync --filter=':- .gitignore'`. Ignored files aren't sent, and Mirror never deletes ignored files at the destination. |
+| Resume | An interrupted file is kept as a hidden `.name.filesync-partial` and continued from there; finished files are skipped by the quick check. |
+
+**Ignore rules** are on by default (*Settings → Ignore rules*). Hidden files are sent
+unless a rule ignores them; a folder or file you pick explicitly is always sent. To copy
+everything for one transfer, tick *Include ignored files* (Send dialog) or *Include ignored*
+(Browse), or pass `--include-ignored` to `push`/`pull`: the ignored files are then sent too,
+and Mirror deletes ignored files at the destination as well, giving an exact copy.
 
 Sending into a device's *default* download folder never overwrites: a second `photo.jpg`
 arrives as `photo (2).jpg`. Sending to an explicit folder updates it in place, like rsync.
+Resending the same items after an interruption continues the earlier copy (`photo (2)`)
+instead of starting another one, and stops a receive that's still hanging on a dead connection.
 
 ## Transport
 
@@ -149,6 +159,10 @@ and in-app pop-ups.
   The tray uses the StatusNotifierItem protocol, so plain GNOME needs the AppIndicator
   extension; otherwise turn off *close to tray*. Thunar keeps custom actions in a
   shared `uca.xml`, so add one by hand with the command `filesync send %F`.
+- **Logs**: the app and daemon write `filesync.log` in the app's data folder
+  (`~/Library/Application Support/filesync`, `%APPDATA%\filesync`,
+  `~/.config/filesync`), rotated at 4 MB. Failed transfers are logged with
+  their full cause. `RUST_LOG=debug` adds more detail.
 
 ## Building
 
