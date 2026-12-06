@@ -181,7 +181,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("FileSync")
-        .show_menu_on_left_click(false)
+        // macOS: a click on a menu bar icon opens its menu. Windows/Linux:
+        // a click opens the app (handled below), right-click the menu.
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_window(app),
             "send" => {
@@ -192,6 +194,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            if cfg!(target_os = "macos") {
+                return;
+            }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -201,6 +206,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_window(tray.app_handle());
             }
         });
+    // macOS menu bar icons are template images: a black shape that macOS
+    // tints to match the bar (light, dark, highlighted). Elsewhere the
+    // colored app icon is what trays expect.
+    #[cfg(target_os = "macos")]
+    {
+        let template =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+        tray = tray.icon_templated(template);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
