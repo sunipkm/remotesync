@@ -94,11 +94,21 @@ over TCP, through keepalive probes.
   *both* users must confirm. A man-in-the-middle would cause the two screens to
   show different codes. After pairing, every connection is pinned to the stored
   fingerprint, like SSH's `known_hosts`.
-- **Paired devices** can browse and pull from your **shared folders**, and push into
-  writable ones. By default your home folder is shared and writable; change this
-  under *Settings → Shared folders*.
+- Pairing is either as **your device** or as a **contact** (someone else's device). The
+  request says which; the other side can accept a device request as a contact only, and
+  both store the lower of the two. Each device enforces what the other may do with its
+  own files, so a modified client can't get more.
+  - **Your devices** can browse, search and pull from your **shared folders**, push into
+    writable ones and mirror (`--delete`). By default your home folder is shared and
+    writable; change this under *Settings → Shared folders*.
+  - **Contacts** can chat with you and send you files, but can't see your files. Every
+    transfer from them is an offer you accept, and you choose where it goes; they never
+    delete anything. Chat attachments up to 10 MB arrive directly so photos show inline;
+    larger ones wait in the chat until you accept (the file is then fetched from them) or
+    decline. *Make Contact* on a device takes its access away; regaining it takes pairing
+    again, confirmed on both sides.
 - **Unpaired devices** can only *offer* files. Nothing is written until you accept,
-  and they can never delete anything. You can turn offers off entirely.
+  and they can never delete anything or chat. You can turn their offers off entirely.
 - Remote paths are validated: no `..`, absolute paths or drive prefixes, and no
   traversal through symlinks.
 

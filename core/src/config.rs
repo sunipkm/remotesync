@@ -29,6 +29,20 @@ pub struct Share {
     pub writable: bool,
 }
 
+/// How much a paired device may do here. Ordered: `Contact < Device`; a
+/// pairing gets the lower of what the two sides chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relation {
+    /// Someone else's device: chat, and file offers this device's user
+    /// accepts (and places) each time. No browsing, pulling or deleting.
+    Contact,
+    /// One of the user's own devices: browse, pull, push into folders,
+    /// mirror. (Pairings from before contacts existed load as this.)
+    #[default]
+    Device,
+}
+
 /// A device this one has paired with. `id` is the hex BLAKE3 fingerprint
 /// of the peer's TLS certificate: the connection is authenticated against
 /// it on every connect, so a device on the network that merely claims the
@@ -37,6 +51,8 @@ pub struct Share {
 pub struct Peer {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub relation: Relation,
     /// `host[:port]` entered by hand, for peers mDNS can't see (other
     /// subnets, VPNs, the public internet).
     #[serde(default)]
@@ -163,11 +179,47 @@ impl Config {
         self.peers.iter_mut().find(|p| p.id == id)
     }
 
+    /// The relation with a paired device; `None` if it isn't paired.
+    pub fn relation(&self, id: &str) -> Option<Relation> {
+        self.peer(id).map(|p| p.relation)
+    }
+
+    /// Paired as one of the user's own devices (full access).
+    pub fn is_own_device(&self, id: &str) -> bool {
+        self.relation(id) == Some(Relation::Device)
+    }
+
     pub fn is_paired(&self, id: &str) -> bool {
         self.peer(id).is_some()
     }
 
     pub fn share(&self, name: &str) -> Option<&Share> {
         self.shares.iter().find(|s| s.name == name)
+    }
+}
+
+#[cfg(test)]
+mod relation_tests {
+    use super::*;
+
+    /// Pairings saved before contacts existed are the user's own devices;
+    /// a pairing's relation is the lower of the two sides' choices.
+    #[test]
+    fn old_pairings_load_as_devices() {
+        let old = r#"
+            name = "studio"
+            port = 47821
+            download_dir = "/tmp"
+            [[peers]]
+            id = "ab"
+            name = "bravo"
+        "#;
+        let cfg: Config = toml::from_str(old).unwrap();
+        assert_eq!(cfg.relation("ab"), Some(Relation::Device));
+        assert!(cfg.is_own_device("ab"));
+        assert_eq!(cfg.relation("zz"), None);
+        assert_eq!(Relation::Device.min(Relation::Contact), Relation::Contact);
+        let saved = toml::to_string(&cfg).unwrap();
+        assert!(saved.contains("relation = \"device\""));
     }
 }

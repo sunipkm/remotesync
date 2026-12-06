@@ -17,12 +17,14 @@ export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | 
   const [mirror, setMirror] = useState(false);
   const [includeIgnored, setIncludeIgnored] = useState(false);
 
-  // Default to the first paired device, preferring one that's online.
-  const current = peer && snap.peers.some((p) => p.id === peer)
+  // Only the user's own devices can be browsed (contacts can't). Default
+  // to the first, preferring one that's online.
+  const own = snap.peers.filter((p) => !p.contact);
+  const current = peer && own.some((p) => p.id === peer)
     ? peer
-    : (snap.peers.find((p) => p.online) ?? snap.peers[0])?.id ?? null;
+    : (own.find((p) => p.online) ?? own[0])?.id ?? null;
   useEffect(() => { if (current && current !== peer) setPeer(current); }, [current, peer, setPeer]);
-  const info = snap.peers.find((p) => p.id === current);
+  const info = own.find((p) => p.id === current);
 
   const n = selected.size;
   const size = rows.filter((r) => selected.has(r.full)).reduce((s, r) => s + r.entry.size, 0);
@@ -37,13 +39,13 @@ export function Browse({ shell, peer, setPeer }: { shell: Shell; peer: string | 
     <>
       <div className="view-header">
         <h1>Browse</h1>
-        {snap.peers.length > 0 && (
+        {own.length > 0 && (
           <select value={current ?? ""} style={{ width: 200 }} onChange={(e) => setPeer(e.target.value)}>
-            {snap.peers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.online ? "" : " (offline)"}</option>)}
+            {own.map((p) => <option key={p.id} value={p.id}>{p.name}{p.online ? "" : " (offline)"}</option>)}
           </select>
         )}
       </div>
-      {!info && <div className="empty">No paired devices</div>}
+      {!info && <div className="empty">No devices of yours are paired. Pair your other computers on the Devices page.</div>}
       {info && (
         <>
           <RemoteBrowser

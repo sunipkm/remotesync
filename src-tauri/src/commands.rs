@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use filesync_core::config::Relation;
 use filesync_core::node::{Answer, Node, SyncOpts, Target};
 use filesync_core::{config, discovery, identity, integration, profile};
 use tauri::State;
@@ -45,12 +46,31 @@ pub fn get_state(state: State<AppState>) -> Snapshot {
 // ───────────────────────────── devices ─────────────────────────────
 
 #[tauri::command]
-pub async fn pair(state: State<'_, AppState>, target: TargetDto) -> Res<String> {
+pub async fn pair(state: State<'_, AppState>, target: TargetDto, contact: bool) -> Res<String> {
     let node = state.node.clone();
     let target: Target = target.into();
     let who = label(&node, &target);
     let n = node.clone();
-    on_node(&node, who, async move { n.pair(&target).await }).await
+    let relation = if contact {
+        Relation::Contact
+    } else {
+        Relation::Device
+    };
+    on_node(&node, who, async move { n.pair(&target, relation).await }).await
+}
+
+/// Treats a paired device as a contact from now on: no more access to
+/// this device's files. (Becoming one of the user's devices again takes
+/// pairing anew, which the other side has to confirm too.)
+#[tauri::command]
+pub fn make_contact(state: State<AppState>, id: String) -> Res<()> {
+    let node = &state.node;
+    if let Some(p) = node.config.lock().unwrap().peer_mut(&id) {
+        p.relation = Relation::Contact;
+    }
+    node.save_config().map_err(|e| format!("{e:#}"))?;
+    node.notify();
+    Ok(())
 }
 
 #[tauri::command]
@@ -150,11 +170,17 @@ pub fn clear_finished(state: State<AppState>) {
 }
 
 #[tauri::command]
-pub fn answer_prompt(state: State<AppState>, id: u64, accept: bool, dest: Option<String>) {
-    let answer = if accept {
-        Answer::Accept(dest.map(PathBuf::from))
-    } else {
-        Answer::Reject
+pub fn answer_prompt(
+    state: State<AppState>,
+    id: u64,
+    accept: bool,
+    dest: Option<String>,
+    as_contact: bool,
+) {
+    let answer = match (accept, as_contact) {
+        (false, _) => Answer::Reject,
+        (true, true) => Answer::AcceptAsContact,
+        (true, false) => Answer::Accept(dest.map(PathBuf::from)),
     };
     state.node.answer(id, answer);
 }
@@ -456,4 +482,28 @@ pub fn set_autostart(state: State<AppState>, enabled: bool) -> Res<String> {
     let r = filesync_core::autostart::set(enabled).map_err(|e| format!("{e:#}"));
     state.node.notify();
     r
+}
+
+/// Downloads a file a contact offered in chat.
+#[tauri::command]
+pub async fn chat_accept_file(state: State<'_, AppState>, peer: String, id: String) -> Res<()> {
+    let node = state.node.clone();
+    let n = node.clone();
+    node.rt
+        .spawn(async move { n.chat_accept(&peer, &id).await })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Turns down a file a contact offered in chat.
+#[tauri::command]
+pub async fn chat_decline_file(state: State<'_, AppState>, peer: String, id: String) -> Res<()> {
+    let node = state.node.clone();
+    let n = node.clone();
+    node.rt
+        .spawn(async move { n.chat_decline(&peer, &id).await })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
 }

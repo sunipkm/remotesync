@@ -170,8 +170,8 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
                 className={`msg ${m.outgoing ? "mine" : "theirs"}`}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, items: contextItems(m) }); }}
               >
-                <Body peer={peer} m={m} zoom={setLightbox} />
-                {m.progress != null && m.status === "sending" && (
+                <Body peer={peer} m={m} zoom={setLightbox} fail={(e) => shell.toast(String(e), false)} />
+                {m.progress != null && (m.status === "sending" || m.status === "receiving") && (
                   <div style={{ width: 200 }}>
                     <div className="bar"><div style={{ width: `${m.progress * 100}%` }} /></div>
                     <div className="faint">{Math.round(m.progress * 100)}%{m.rate ? ` · ${rate(m.rate)}` : ""}</div>
@@ -211,7 +211,7 @@ function Conversation({ shell, peer, onDelete }: { shell: Shell; peer: string; o
 
 const FILE_ICON = { image: ImageIcon, video: FilmStripIcon, audio: MusicNotesIcon, document: FileTextIcon };
 
-function Body({ peer, m, zoom }: { peer: string; m: Message; zoom: (url: string) => void }) {
+function Body({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (url: string) => void; fail: (e: unknown) => void }) {
   if (m.text != null) {
     return (
       <div className="bubble selectable">
@@ -242,7 +242,17 @@ function Body({ peer, m, zoom }: { peer: string; m: Message; zoom: (url: string)
             <a onClick={() => api.openFile(peer, m.id)}>Open</a>
             <a onClick={() => api.revealFile(peer, m.id)}>Show in Folder</a>
           </span>
-        ) : <span className="faint">File not available</span>}
+        ) : m.status === "offered" ? (
+          // A contact's large file: nothing is downloaded until accepted.
+          <span className="hstack" style={{ marginTop: 4, gap: 12 }}>
+            <a onClick={() => api.acceptFile(peer, m.id).catch(fail)}>Accept</a>
+            <a className="danger" onClick={() => api.declineFile(peer, m.id).catch(fail)}>Decline</a>
+          </span>
+        ) : m.status === "receiving" ? <span className="faint">Downloading…</span>
+          : m.status === "declined" ? null
+          : <span className="faint">File not available</span>}
+        {m.status === "awaiting" && <span className="faint">Waiting for them to accept</span>}
+        {m.status === "declined" && <span className="faint">Declined</span>}
       </div>
     </div>
   );

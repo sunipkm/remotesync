@@ -10,6 +10,7 @@ const MB = 1024 * 1024;
 
 const BRAVO = "fbdd86d55e9db6e6f35f9f68faa20cf1470de921dd0b5c18c41e070d2192aa64";
 const ATLAS = "a17c42e09b3d5f61c8e2a4b7d9f0c1e3a5b7d9f1c3e5a7b9d1f3c5e7a9b1d3f5";
+const MAYA = "c0a17e22" + "0".repeat(56);
 
 const transfers: Transfer[] = [
   {
@@ -50,14 +51,22 @@ let messages: Record<string, Message[]> = {
     { id: "m7", ts: now - 60e3, outgoing: true, text: "Sending the report now — let me know if the numbers on page 4 look off.", file: null, status: "failed", error: "bravo is offline", progress: null, rate: null },
   ],
   [ATLAS]: [],
+  [MAYA]: [
+    { id: "c1", ts: now - 7200e3, outgoing: false, text: "Here are the raw clips from Saturday", file: null, status: "received", error: null, progress: null, rate: null },
+    { id: "c2", ts: now - 7190e3, outgoing: false, text: null, file: { name: "saturday-raw.mov", size: 1.8 * 1024 * MB, kind: "video", available: false }, status: "offered", error: null, progress: null, rate: null },
+    { id: "c3", ts: now - 3000e3, outgoing: true, text: null, file: { name: "edit-notes.pdf", size: 24 * MB, kind: "document", available: true }, status: "awaiting", error: null, progress: null, rate: null },
+    { id: "c4", ts: now - 2000e3, outgoing: false, text: null, file: { name: "old-cut.zip", size: 640 * MB, kind: "document", available: false }, status: "declined", error: null, progress: null, rate: null },
+  ],
 };
 
 function snapshot(): Snapshot {
   const prompts: Snapshot["prompts"] = [];
   if (params.get("prompt") === "offer")
-    prompts.push({ kind: "offer", id: 9, peerName: "ignify", shortId: "F609-DD20", code: "251 585", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
+    prompts.push({ kind: "offer", id: 9, peerName: "ignify", shortId: "F609-DD20", contact: false, code: "251 585", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
   if (params.get("prompt") === "pair")
-    prompts.push({ kind: "pairIn", id: 8, peerName: "ignify", shortId: "F609-DD20", code: "617 035" });
+    prompts.push({ kind: "pairIn", id: 8, peerName: "ignify", shortId: "F609-DD20", code: "617 035", contact: false });
+  if (params.get("prompt") === "contact")
+    prompts.push({ kind: "pairIn", id: 7, peerName: "maya-laptop", shortId: "C0A1-7E22", code: "402 918", contact: true });
   return {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47821 },
     settings: {
@@ -69,8 +78,9 @@ function snapshot(): Snapshot {
       ],
     },
     peers: [
-      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.1.5:47821", manualAddr: null },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47821", manualAddr: "vpn.example.net" },
+      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.1.5:47821", manualAddr: null, contact: false },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47821", manualAddr: "vpn.example.net", contact: false },
+      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, address: "192.168.40.77:47821", manualAddr: null, contact: true },
     ],
     nearby: [{ id: "f609".padEnd(64, "b"), shortId: "F609-DD20", name: "ignify", address: "192.168.40.164:47821" }],
     transfers,
@@ -79,6 +89,7 @@ function snapshot(): Snapshot {
       { peer: BRAVO, unread: params.get("view") === "chat" || !messages[BRAVO].length ? 0 : 2,
         last: messages[BRAVO].length ? { preview: "Sending the report now — let me know…", ts: now - 60e3, outgoing: true } : null },
       { peer: ATLAS, unread: 0, last: null },
+      { peer: MAYA, unread: 1, last: { preview: "old-cut.zip", ts: now - 2000e3, outgoing: false } },
     ],
     log: ["studio (3484-3BF9) listening on port 47821", "Received Vacation 2026 (214 of 214 files updated)"],
     integrationInstalled: true,

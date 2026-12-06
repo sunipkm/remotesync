@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
@@ -21,7 +21,13 @@ pub enum Request {
     Hello { name: String },
     /// `port` is the initiator's listening port, so the accepting side can
     /// reach it later even without mDNS.
-    Pair { name: String, port: u16 },
+    /// `relation`: what the initiator asks for (its own device, or a
+    /// contact); the answer carries what was agreed.
+    Pair {
+        name: String,
+        port: u16,
+        relation: crate::config::Relation,
+    },
     /// List a directory. `""` lists the share roots.
     List { path: String },
     /// The client sends files. `dest` is a remote directory path (paired
@@ -53,6 +59,11 @@ pub enum Request {
         query: String,
         include_hidden: bool,
     },
+    /// The receiver of a chat attachment that waited for acceptance
+    /// (`Pending`) accepted it: send it now (`Accepted` + `send_blob`).
+    ChatFetch { id: String },
+    /// ... or declined it.
+    ChatDecline { id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,9 +141,14 @@ pub enum Msg {
     PairAnswer {
         accepted: bool,
         name: String,
+        /// The relation agreed: at most what was asked for.
+        relation: crate::config::Relation,
     },
     /// Pairing initiator's final confirmation: its user also checked the code.
     PairConfirm,
+    /// A chat attachment is waiting for the receiver to accept it; it will
+    /// fetch it with `ChatFetch` (or send `ChatDecline`).
+    Pending,
     Listing(Vec<DirEntry>),
     Accepted,
     /// The receiver is asking its user; an `Accepted`/`Rejected` follows.

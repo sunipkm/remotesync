@@ -30,7 +30,10 @@ export const api = {
   state: () => call<Snapshot>("get_state"),
   ready: () => call<void>("ui_ready"),
 
-  pair: (target: Target) => call<string>("pair", { target: targetArg(target) }),
+  /** Pair as one of this user's devices, or add as a contact (another person's). */
+  pair: (target: Target, contact: boolean) => call<string>("pair", { target: targetArg(target), contact }),
+  /** Treat a paired device as a contact from now on (no access to files here). */
+  makeContact: (id: string) => call<void>("make_contact", { id }),
   unpair: (id: string) => call<void>("unpair", { id }),
   setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
 
@@ -42,8 +45,8 @@ export const api = {
   resume: (id: number) => call<void>("resume_transfer", { id }),
   discard: (id: number) => call<number>("discard_transfer", { id }),
   clearFinished: () => call<void>("clear_finished"),
-  answer: (id: number, accept: boolean, dest: string | null = null) =>
-    call<void>("answer_prompt", { id, accept, dest }),
+  answer: (id: number, accept: boolean, dest: string | null = null, asContact = false) =>
+    call<void>("answer_prompt", { id, accept, dest, asContact }),
 
   listDir: (peer: string, path: string) => call<DirEntry[]>("list_dir", { peer, path }),
   search: (peer: string, path: string, query: string, hidden: boolean) =>
@@ -57,6 +60,9 @@ export const api = {
   deleteChat: (peer: string) => call<void>("chat_delete_chat", { peer }),
   markRead: (peer: string) => call<void>("chat_mark_read", { peer }),
   openFile: (peer: string, id: string) => call<void>("chat_open_file", { peer, id }),
+  /** Download / turn down a file a contact offered in chat. */
+  acceptFile: (peer: string, id: string) => call<void>("chat_accept_file", { peer, id }),
+  declineFile: (peer: string, id: string) => call<void>("chat_decline_file", { peer, id }),
   revealFile: (peer: string, id: string) => call<void>("chat_reveal_file", { peer, id }),
 
   /** Which local paths are folders. */

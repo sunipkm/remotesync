@@ -10,12 +10,19 @@ export function Devices({ shell }: { shell: Shell }) {
   const [addr, setAddr] = useState("");
   const [pairing, setPairing] = useState<string[]>([]);
   const [editing, setEditing] = useState<Peer | null>(null);
+  const own = snap.peers.filter((p) => !p.contact);
+  const contacts = snap.peers.filter((p) => p.contact);
 
-  const pair = async (target: Target, label: string) => {
+  const pair = async (target: Target, label: string, contact: boolean) => {
     setPairing((p) => [...p, label]);
     try {
-      const name = await api.pair(target);
-      shell.toast(`Paired with ${name}`);
+      const name = await api.pair(target, contact);
+      const now = (await api.state()).peers.find((p) => p.name === name);
+      shell.toast(
+        contact ? `${name} added as a contact`
+        : now?.contact ? `${name} accepted as a contact only` : `Paired with ${name}`,
+        !(now?.contact && !contact),
+      );
     } catch (e) {
       shell.toast(`Pairing with ${label} failed: ${e}`, false);
     } finally {
@@ -36,26 +43,16 @@ export function Devices({ shell }: { shell: Shell }) {
           <div key={l} className="hstack dim" style={{ margin: "4px 0" }}><span className="spinner" />Pairing with {l}</div>
         ))}
 
-        <div className="section">Paired <span>{snap.peers.length}</span></div>
-        {snap.peers.length === 0 && <div className="empty">None</div>}
-        {snap.peers.map((p) => (
-          <div key={p.id} className="row">
-            <span className={`dot ${p.online ? "ok" : p.manualAddr ? "warn" : ""}`} />
-            <div className="vstack grow">
-              <span className="title">{p.name}</span>
-              <span className="faint">{p.online ? p.address : p.address ? `last seen at ${p.address}` : "offline"} · {p.shortId}</span>
-            </div>
-            <button className="btn" onClick={() => shell.pickAndSend({ device: p.id })}>Send…</button>
-            <button className="btn" onClick={() => shell.openChat(p.id)}>Chat</button>
-            <button className="btn" onClick={() => shell.browse(p.id)}>Browse</button>
-            <Menu
-              button={<DotsThreeIcon size={18} />}
-              items={[
-                { label: "Set Address…", onClick: () => setEditing(p) },
-                { label: "Unpair", danger: true, onClick: () => api.unpair(p.id) },
-              ]}
-            />
-          </div>
+        <div className="section">My devices <span>{own.length}</span></div>
+        {own.length === 0 && <div className="empty">None paired. Pair your other computers to browse and sync them.</div>}
+        {own.map((p) => (
+          <PeerRow key={p.id} shell={shell} p={p} edit={() => setEditing(p)} />
+        ))}
+
+        <div className="section">Contacts <span>{contacts.length}</span></div>
+        {contacts.length === 0 && <div className="empty">None. Add other people's devices to chat and send them files.</div>}
+        {contacts.map((p) => (
+          <PeerRow key={p.id} shell={shell} p={p} edit={() => setEditing(p)} />
         ))}
 
         <div className="section">Nearby <span>{snap.nearby.length}</span></div>
@@ -68,7 +65,8 @@ export function Devices({ shell }: { shell: Shell }) {
               <span className="faint">{n.address} · {n.shortId}</span>
             </div>
             <button className="btn" onClick={() => shell.pickAndSend({ device: n.id })}>Send…</button>
-            <button className="btn" onClick={() => pair({ device: n.id }, n.name)}>Pair</button>
+            <button className="btn" title="Someone else's device: chat, and send files they accept" onClick={() => pair({ device: n.id }, n.name, true)}>Add Contact</button>
+            <button className="btn" title="Your own device: browse, pull and sync each other's shared folders" onClick={() => pair({ device: n.id }, n.name, false)}>Pair My Device</button>
           </div>
         ))}
 
@@ -81,12 +79,46 @@ export function Devices({ shell }: { shell: Shell }) {
             style={{ width: 260 }}
             onChange={(e) => setAddr(e.target.value)}
           />
-          <button className="btn" disabled={!addr.trim()} onClick={() => pair({ addr: addr.trim() }, addr.trim())}>Pair</button>
+          <button className="btn" disabled={!addr.trim()} onClick={() => pair({ addr: addr.trim() }, addr.trim(), true)}>Add Contact</button>
+          <button className="btn" disabled={!addr.trim()} onClick={() => pair({ addr: addr.trim() }, addr.trim(), false)}>Pair My Device</button>
           <button className="btn" disabled={!addr.trim()} onClick={() => shell.pickAndSend({ addr: addr.trim() })}>Send…</button>
         </div>
       </div>
       {editing && <AddressDialog peer={editing} close={() => setEditing(null)} />}
     </>
+  );
+}
+
+function PeerRow({ shell, p, edit }: { shell: Shell; p: Peer; edit: () => void }) {
+  return (
+    <div className="row">
+      <span className={`dot ${p.online ? "ok" : p.manualAddr ? "warn" : ""}`} />
+      <div className="vstack grow">
+        <span className="title">{p.name}</span>
+        <span className="faint">{p.online ? p.address : p.address ? `last seen at ${p.address}` : "offline"} · {p.shortId}</span>
+      </div>
+      <button className="btn" onClick={() => shell.pickAndSend({ device: p.id })}>Send…</button>
+      <button className="btn" onClick={() => shell.openChat(p.id)}>Chat</button>
+      {!p.contact && <button className="btn" onClick={() => shell.browse(p.id)}>Browse</button>}
+      <Menu
+        button={<DotsThreeIcon size={18} />}
+        items={[
+          { label: "Set Address…", onClick: edit },
+          ...(p.contact ? [] : [{
+            label: "Make Contact",
+            onClick: async () => {
+              const ok = await api.confirm(
+                `${p.name} will no longer be able to browse or change files on this device. Pair again to undo.`,
+                `Make ${p.name} a contact?`,
+                "Make Contact",
+              );
+              if (ok) await api.makeContact(p.id);
+            },
+          }]),
+          { label: p.contact ? "Remove Contact" : "Unpair", danger: true, onClick: () => api.unpair(p.id) },
+        ]}
+      />
+    </div>
   );
 }
 

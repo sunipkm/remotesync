@@ -39,6 +39,8 @@ export interface Peer {
   online: boolean;
   address: string | null;
   manualAddr: string | null;
+  /** Someone else's device: chat and file offers only, no browsing. */
+  contact: boolean;
 }
 
 export interface Nearby {
@@ -81,13 +83,15 @@ export interface Summary {
 }
 
 export type Prompt =
-  | { kind: "pairIn"; id: number; peerName: string; shortId: string; code: string }
-  | { kind: "pairOut"; id: number; peerName: string; shortId: string; code: string }
+  | { kind: "pairIn"; id: number; peerName: string; shortId: string; code: string; contact: boolean }
+  | { kind: "pairOut"; id: number; peerName: string; shortId: string; code: string; contact: boolean }
   | {
       kind: "offer";
       id: number;
       peerName: string;
       shortId: string;
+      /** From a contact (else an unpaired device). */
+      contact: boolean;
       code: string;
       items: string[];
       totalFiles: number;
@@ -107,7 +111,7 @@ export interface Message {
   outgoing: boolean;
   text: string | null;
   file: FileInfo | null;
-  status: "sending" | "sent" | "failed" | "received";
+  status: "sending" | "sent" | "failed" | "received" | "awaiting" | "offered" | "receiving" | "declined";
   error: string | null;
   progress: number | null;
   rate: number | null;

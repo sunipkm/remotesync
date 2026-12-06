@@ -34,10 +34,17 @@ export function SendDialog(props: {
 
   const anyFolder = Object.values(dirs).some(Boolean);
   const choose = (t: Target) => { setTarget(t); setDest(null); setPicking(false); setMirror(false); };
-  const paired = target && "device" in target ? snap.peers.find((p) => p.id === target.device) : undefined;
+  // Only the user's own devices get a destination folder; contacts (and
+  // unpaired devices) choose where things go when they accept.
+  const paired = target && "device" in target
+    ? snap.peers.find((p) => p.id === target.device && !p.contact)
+    : undefined;
 
   const options: { target: Target; name: string; sub: string; online: boolean }[] = [
-    ...snap.peers.map((p) => ({ target: { device: p.id }, name: p.name, sub: p.online ? p.address ?? "" : "offline", online: p.online })),
+    ...snap.peers.map((p) => ({
+      target: { device: p.id }, name: p.name, online: p.online,
+      sub: [p.contact ? "contact" : "", p.online ? p.address ?? "" : "offline"].filter(Boolean).join(" · "),
+    })),
     ...snap.nearby.map((n) => ({ target: { device: n.id }, name: n.name, sub: `${n.address} · not paired`, online: false })),
   ];
   if (target && "addr" in target && !options.some((o) => sameTarget(o.target, target)))

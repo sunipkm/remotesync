@@ -60,6 +60,14 @@ pub enum Status {
     Sent,
     Failed(String),
     Received,
+    /// Outgoing attachment the receiver (a contact) hasn't accepted yet.
+    Awaiting,
+    /// Incoming attachment from a contact, not downloaded until accepted.
+    Offered,
+    /// Being downloaded after it was accepted.
+    Receiving,
+    /// Turned down by the receiver.
+    Declined,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +97,10 @@ impl Message {
         }
     }
 }
+
+/// Attachments from a contact up to this size arrive on their own (so
+/// photos show inline); larger ones wait until the user accepts them.
+pub const CONTACT_AUTO_ACCEPT: u64 = 10 * 1024 * 1024;
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -181,8 +193,11 @@ impl Store {
             // A message still "Sending" when the app last exited never
             // finished.
             for m in &mut msgs {
-                if m.status == Status::Sending {
-                    m.status = Status::Failed("Interrupted".into());
+                match m.status {
+                    Status::Sending => m.status = Status::Failed("Interrupted".into()),
+                    // A download that was cut off can simply be accepted again.
+                    Status::Receiving => m.status = Status::Offered,
+                    _ => {}
                 }
             }
             self.convos.insert(peer.to_string(), msgs);
@@ -192,6 +207,18 @@ impl Store {
 
     pub fn last(&mut self, peer: &str) -> Option<Message> {
         self.messages(peer).last().cloned()
+    }
+
+    pub fn get(&mut self, peer: &str, id: &str) -> Option<Message> {
+        self.messages(peer).iter().find(|m| m.id == id).cloned()
+    }
+
+    /// Changes one message (status, saved path) and saves.
+    pub fn update(&mut self, peer: &str, id: &str, f: impl FnOnce(&mut Message)) -> Result<()> {
+        if let Some(m) = self.messages(peer).iter_mut().find(|m| m.id == id) {
+            f(m);
+        }
+        self.rewrite(peer)
     }
 
     pub fn contains(&mut self, peer: &str, id: &str) -> bool {

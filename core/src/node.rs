@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::chat;
-use crate::config::{Config, DEFAULT_PORT, Peer};
+use crate::config::{Config, DEFAULT_PORT, Peer, Relation};
 use crate::fsutil;
 use crate::identity::{self, Identity};
 use crate::protocol::{
@@ -50,22 +50,28 @@ pub struct Discovered {
 
 #[derive(Debug, Clone)]
 pub enum PromptKind {
-    /// Another device wants to pair with us.
+    /// Another device wants to pair with us, as one of our devices or as
+    /// a contact (`relation`).
     IncomingPair {
         peer_name: String,
         peer_id: String,
         code: String,
+        relation: Relation,
     },
     /// We asked to pair: does the code match the other screen?
     OutgoingPair {
         peer_name: String,
         peer_id: String,
         code: String,
+        relation: Relation,
     },
-    /// An unpaired device offers files; the user decides where they go.
+    /// A contact or an unpaired device offers files; the user decides
+    /// where they go.
     IncomingOffer {
         peer_name: String,
         peer_id: String,
+        /// A contact (identity known) rather than an unpaired device.
+        contact: bool,
         code: String,
         items: Vec<String>,
         total_files: u64,
@@ -78,6 +84,8 @@ pub enum PromptKind {
 pub enum Answer {
     /// Accept; for offers, optionally into a chosen folder.
     Accept(Option<PathBuf>),
+    /// Accept a request to pair as one of our devices as a contact only.
+    AcceptAsContact,
     Reject,
 }
 
@@ -490,7 +498,12 @@ impl Node {
                 Msg::Request(r) => r,
                 other => bail!("expected a request, got {other:?}"),
             };
-        let paired = self.config.lock().unwrap().is_paired(&peer_id);
+        // What the other device may do here is decided by this device's own
+        // record of the pairing, never by anything the other side claims.
+        let relation = self.config.lock().unwrap().relation(&peer_id);
+        let own = relation == Some(Relation::Device);
+        let known = relation.is_some();
+        const OWNER_ONLY: &str = "only its owner's devices can browse it";
 
         let stream = match req {
             Request::Hello { .. } => {
@@ -505,13 +518,18 @@ impl Node {
                 .await?;
                 stream
             }
-            Request::Pair { name, port } => {
-                self.serve_pair(stream, peer_id, name, SocketAddr::new(addr.ip(), port))
+            Request::Pair {
+                name,
+                port,
+                relation,
+            } => {
+                let addr = SocketAddr::new(addr.ip(), port);
+                self.serve_pair(stream, peer_id, name, addr, relation)
                     .await?
             }
             Request::List { path } => {
-                if !paired {
-                    reject(&mut stream, "not paired").await?;
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { "not paired" }).await?;
                 } else {
                     let listing = {
                         let cfg = self.config.lock().unwrap().clone();
@@ -535,24 +553,26 @@ impl Node {
                 include_ignored,
             } => {
                 match self
-                    .serve_pull(stream, &peer_id, paired, paths, include_ignored)
+                    .serve_pull(stream, &peer_id, own, paths, include_ignored)
                     .await?
                 {
                     Some(s) => s,
                     None => return Ok(()),
                 }
             }
-            Request::Push(offer) => match self.serve_push(stream, peer_id, paired, offer).await? {
-                Some(s) => s,
-                None => return Ok(()),
-            },
+            Request::Push(offer) => {
+                match self.serve_push(stream, peer_id, relation, offer).await? {
+                    Some(s) => s,
+                    None => return Ok(()),
+                }
+            }
             Request::Search {
                 path,
                 query,
                 include_hidden,
             } => {
-                if !paired {
-                    reject(&mut stream, "not paired").await?;
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { "not paired" }).await?;
                 } else {
                     let cfg = self.config.lock().unwrap().clone();
                     let roots: Result<Vec<(String, PathBuf)>> = if path.trim_matches('/').is_empty()
@@ -580,23 +600,48 @@ impl Node {
                 stream
             }
             Request::ChatText { id, ts, text } => {
-                if !paired {
+                if !known {
                     reject(&mut stream, "not paired").await?;
                 } else {
-                    self.receive_chat(&peer_id, id, ts, chat::Body::Text(text), None);
+                    self.receive_chat(
+                        &peer_id,
+                        id,
+                        ts,
+                        chat::Body::Text(text),
+                        None,
+                        chat::Status::Received,
+                    );
                     write_msg(&mut stream, &Msg::Accepted).await?;
                 }
                 stream
             }
             Request::ChatFile { id, ts, name, size } => {
-                if !paired {
+                if !known {
                     reject(&mut stream, "not paired").await?;
                     stream
                 } else {
+                    let contact = relation == Some(Relation::Contact);
                     return self
-                        .serve_chat_file(stream, peer_id, id, ts, name, size)
+                        .serve_chat_file(stream, peer_id, id, ts, name, size, contact)
                         .await;
                 }
+            }
+            Request::ChatFetch { id } => {
+                if !known {
+                    reject(&mut stream, "not paired").await?;
+                    stream
+                } else {
+                    return self.serve_chat_fetch(stream, peer_id, id).await;
+                }
+            }
+            Request::ChatDecline { id } => {
+                if !known {
+                    reject(&mut stream, "not paired").await?;
+                } else {
+                    self.chat_offer_declined(&peer_id, &id);
+                    write_msg(&mut stream, &Msg::Accepted).await?;
+                }
+                stream
             }
         };
         stream.finish().await;
@@ -673,6 +718,7 @@ impl Node {
         peer_id: String,
         peer_name: String,
         addr: SocketAddr,
+        requested: Relation,
     ) -> Result<Stream> {
         if peer_id == self.id() {
             reject(&mut tls, "can't pair a device with itself").await?;
@@ -686,28 +732,28 @@ impl Node {
                     peer_name: peer_name.clone(),
                     peer_id: peer_id.clone(),
                     code,
+                    relation: requested,
                 },
             )
             .await;
-        if !matches!(answer, Answer::Accept(_)) {
-            write_msg(
-                &mut tls,
-                &Msg::PairAnswer {
-                    accepted: false,
-                    name: self.name(),
-                },
-            )
-            .await?;
-            return Ok(tls);
-        }
+        // Never more than was asked for; the user may grant less.
+        let relation = match answer {
+            Answer::Accept(_) => Some(requested),
+            Answer::AcceptAsContact => Some(Relation::Contact),
+            Answer::Reject => None,
+        };
         write_msg(
             &mut tls,
             &Msg::PairAnswer {
-                accepted: true,
+                accepted: relation.is_some(),
                 name: self.name(),
+                relation: relation.unwrap_or(Relation::Contact),
             },
         )
         .await?;
+        let Some(relation) = relation else {
+            return Ok(tls);
+        };
         // The initiator's user has to confirm the code too before either
         // side stores anything.
         match tokio::time::timeout(PROMPT_TIMEOUT, read_msg(&mut tls)).await {
@@ -719,9 +765,12 @@ impl Node {
                 return Ok(tls);
             }
         }
-        self.add_peer(&peer_id, &peer_name, Some(addr));
+        self.add_peer(&peer_id, &peer_name, Some(addr), relation);
         write_msg(&mut tls, &Msg::Accepted).await?;
-        self.log(format!("Paired with {peer_name}"));
+        self.log(format!(
+            "Paired with {peer_name} ({})",
+            relation_label(relation)
+        ));
         Ok(tls)
     }
 
@@ -729,11 +778,14 @@ impl Node {
         self: &Arc<Self>,
         mut tls: Stream,
         peer_id: String,
-        paired: bool,
+        relation: Option<Relation>,
         offer: PushOffer,
     ) -> Result<Option<Stream>> {
         let cfg = self.config.lock().unwrap().clone();
-        let peer_name = if paired {
+        // Own devices send straight into a folder; contacts and unpaired
+        // devices offer, and this device's user accepts and places it.
+        let own = relation == Some(Relation::Device);
+        let peer_name = if relation.is_some() {
             self.device_name(&peer_id)
                 .unwrap_or(offer.sender_name.clone())
         } else {
@@ -745,7 +797,7 @@ impl Node {
         let previous_dest = previous
             .as_ref()
             .and_then(|p| p.origin.lock().unwrap().as_ref().map(|o| o.dest.clone()));
-        let (dest, rename_roots) = if paired {
+        let (dest, rename_roots) = if own {
             match &offer.dest {
                 Some(d) => match fsutil::resolve_share_path(&cfg, d, true) {
                     Ok(p) => (p, false),
@@ -760,7 +812,7 @@ impl Node {
                 ),
             }
         } else {
-            if !cfg.accept_unpaired {
+            if relation.is_none() && !cfg.accept_unpaired {
                 reject(
                     &mut tls,
                     "this device doesn't accept files from unpaired devices",
@@ -775,6 +827,7 @@ impl Node {
                     PromptKind::IncomingOffer {
                         peer_name: peer_name.clone(),
                         peer_id: peer_id.clone(),
+                        contact: relation.is_some(),
                         code: identity::pairing_code(self.id(), &peer_id),
                         items: offer.items.clone(),
                         total_files: offer.total_files,
@@ -785,7 +838,7 @@ impl Node {
                 .await;
             match answer {
                 Answer::Accept(Some(dir)) => (dir, true),
-                Answer::Accept(None) => (
+                Answer::Accept(None) | Answer::AcceptAsContact => (
                     previous_dest.clone().unwrap_or(cfg.download_dir.clone()),
                     true,
                 ),
@@ -795,8 +848,8 @@ impl Node {
                 }
             }
         };
-        // An unpaired sender never gets to delete anything.
-        let delete = paired && offer.delete && !rename_roots;
+        // Only the user's own devices ever get to delete anything.
+        let delete = own && offer.delete && !rename_roots;
         let previous = previous.filter(|_| previous_dest.as_ref() == Some(&dest));
         if let Some(p) = &previous {
             self.stop_stale(p).await;
@@ -908,14 +961,20 @@ impl Node {
         }
     }
 
-    fn add_peer(&self, id: &str, name: &str, addr: Option<SocketAddr>) {
+    fn add_peer(&self, id: &str, name: &str, addr: Option<SocketAddr>, relation: Relation) {
         {
             let mut cfg = self.config.lock().unwrap();
             match cfg.peer_mut(id) {
-                Some(p) => p.name = name.to_string(),
+                Some(p) => {
+                    p.name = name.to_string();
+                    // Pairing again sets the relation anew (e.g. a contact
+                    // that's now one of the user's devices, or vice versa).
+                    p.relation = relation;
+                }
                 None => cfg.peers.push(Peer {
                     id: id.to_string(),
                     name: name.to_string(),
+                    relation,
                     manual_addr: None,
                     last_addrs: addr.into_iter().collect(),
                 }),
@@ -1036,7 +1095,10 @@ impl Node {
     /// Pairs with `target`. Both users must confirm the same code: the
     /// remote one in their incoming prompt, the local one in an
     /// `OutgoingPair` prompt raised here.
-    pub async fn pair(self: &Arc<Self>, target: &Target) -> Result<String> {
+    /// Pairs with `target` as one of this user's devices or as a contact.
+    /// The other side may accept a device request as a contact only; the
+    /// relation both store is what they agreed.
+    pub async fn pair(self: &Arc<Self>, target: &Target, relation: Relation) -> Result<String> {
         let (peer_id, peer_name) = self.hello(target).await?;
         if peer_id == self.id() {
             bail!("that's this device");
@@ -1055,6 +1117,7 @@ impl Node {
             &Msg::Request(Request::Pair {
                 name: self.name(),
                 port,
+                relation,
             }),
         )
         .await?;
@@ -1064,11 +1127,12 @@ impl Node {
                 peer_name: peer_name.clone(),
                 peer_id: peer_id.clone(),
                 code,
+                relation,
             });
             let remote = expect_msg(&mut tls);
             tokio::pin!(local, remote);
             let mut l: Option<bool> = None;
-            let mut r: Option<(bool, String)> = None;
+            let mut r: Option<(bool, String, Relation)> = None;
             loop {
                 tokio::select! {
                     a = &mut local, if l.is_none() => {
@@ -1077,8 +1141,8 @@ impl Node {
                     }
                     m = &mut remote, if r.is_none() => {
                         match m? {
-                            Msg::PairAnswer { accepted, name } => {
-                                r = Some((accepted, name));
+                            Msg::PairAnswer { accepted, name, relation: agreed } => {
+                                r = Some((accepted, name, agreed));
                                 if !accepted { break; }
                             }
                             other => bail!("unexpected reply {other:?}"),
@@ -1093,8 +1157,10 @@ impl Node {
         };
         match (local_ok, remote) {
             (Some(false), _) => bail!("pairing cancelled"),
-            (_, Some((false, _))) => bail!("{peer_name} declined pairing"),
-            (Some(true), Some((true, name))) => {
+            (_, Some((false, _, _))) => bail!("{peer_name} declined pairing"),
+            (Some(true), Some((true, name, agreed))) => {
+                // Never more than we asked for, whatever the answer says.
+                let agreed = agreed.min(relation);
                 write_msg(&mut tls, &Msg::PairConfirm).await?;
                 match expect_msg(&mut tls).await? {
                     Msg::Accepted => {}
@@ -1102,14 +1168,19 @@ impl Node {
                 }
                 let addr = Some(tls.peer_addr);
                 tls.finish().await;
-                self.add_peer(&peer_id, &name, addr);
+                self.add_peer(&peer_id, &name, addr, agreed);
                 if let Target::Addr(a) = target
                     && let Some(p) = self.config.lock().unwrap().peer_mut(&peer_id)
                 {
                     p.manual_addr = Some(a.clone());
                 }
                 let _ = self.save_config();
-                self.log(format!("Paired with {name}"));
+                self.log(format!("Paired with {name} ({})", relation_label(agreed)));
+                if agreed < relation {
+                    self.log(format!(
+                        "{name} accepted the pairing as a contact, not as one of your devices"
+                    ));
+                }
                 Ok(name)
             }
             _ => bail!("pairing interrupted"),
@@ -1374,11 +1445,13 @@ impl Node {
     ) -> Result<Summary> {
         let peer_id = tls.peer_id.clone();
         *t.transport.lock().unwrap() = Some(tls.kind());
-        let paired = self.config.lock().unwrap().is_paired(&peer_id);
+        // A folder on the other side only for our own devices; a contact or
+        // an unpaired device picks where files go.
+        let own = self.config.lock().unwrap().is_own_device(&peer_id);
         t.set(TransferState::Waiting("Waiting for the receiver…".into()));
         let offer = PushOffer {
             sender_name: self.name(),
-            dest: if paired { dest } else { None },
+            dest: if own { dest } else { None },
             items: manifest.roots.clone(),
             total_files: manifest.total_files(),
             total_bytes: manifest.total_bytes(),
@@ -1389,13 +1462,19 @@ impl Node {
         loop {
             match sync::recv(tls, &t.progress).await? {
                 Msg::Accepted => break,
-                // Unpaired (or no longer paired on their side): their user
-                // decides, and picks where the files go.
-                Msg::AwaitingApproval => t.set(TransferState::Waiting(format!(
-                    "Waiting for {} to accept · code {}",
-                    self.target_label(target),
-                    identity::pairing_code(self.id(), &peer_id)
-                ))),
+                // A contact, unpaired, or not one of their own devices on
+                // their side: their user decides, and picks where it goes.
+                Msg::AwaitingApproval => t.set(TransferState::Waiting(
+                    if self.config.lock().unwrap().is_paired(&peer_id) {
+                        format!("Waiting for {} to accept", self.target_label(target))
+                    } else {
+                        format!(
+                            "Waiting for {} to accept · code {}",
+                            self.target_label(target),
+                            identity::pairing_code(self.id(), &peer_id)
+                        )
+                    },
+                )),
                 other => bail!("unexpected reply {other:?}"),
             }
         }
@@ -1500,6 +1579,13 @@ impl Node {
             }
         }
         found
+    }
+}
+
+pub fn relation_label(r: Relation) -> &'static str {
+    match r {
+        Relation::Device => "your device",
+        Relation::Contact => "contact",
     }
 }
 
@@ -1654,6 +1740,7 @@ impl Node {
         ts: i64,
         body: chat::Body,
         path: Option<PathBuf>,
+        status: chat::Status,
     ) {
         {
             let mut store = self.chat.lock().unwrap();
@@ -1665,7 +1752,7 @@ impl Node {
                 ts,
                 outgoing: false,
                 body,
-                status: chat::Status::Received,
+                status,
                 path,
             };
             log::info!(
@@ -1681,6 +1768,7 @@ impl Node {
         self.push_ui_event(UiEvent::Chat(peer.to_string()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn serve_chat_file(
         self: Arc<Self>,
         mut stream: Stream,
@@ -1689,18 +1777,41 @@ impl Node {
         ts: i64,
         name: String,
         size: u64,
+        contact: bool,
     ) -> Result<()> {
-        if self.chat.lock().unwrap().contains(&peer_id, &id) {
-            write_msg(&mut stream, &Msg::Done).await?;
+        // A retry of something already here: done, or still waiting for
+        // this user to accept it.
+        let existing = self.chat.lock().unwrap().get(&peer_id, &id);
+        if let Some(m) = existing {
+            let waiting = matches!(m.status, chat::Status::Offered | chat::Status::Receiving);
+            write_msg(
+                &mut stream,
+                if waiting { &Msg::Pending } else { &Msg::Done },
+            )
+            .await?;
             stream.finish().await;
             return Ok(());
         }
-        // Only ever a bare file name, inside this device's media folder.
-        let safe = std::path::Path::new(&name.replace('\\', "/"))
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty() && n != "." && n != "..")
-            .unwrap_or_else(|| "attachment".into());
+        let safe = safe_attachment_name(&name);
+        // Large files from contacts wait for this user to accept them.
+        if contact && size > chat::CONTACT_AUTO_ACCEPT {
+            let kind = chat::FileKind::of(&safe);
+            self.receive_chat(
+                &peer_id,
+                id,
+                ts,
+                chat::Body::File {
+                    name: safe,
+                    size,
+                    kind,
+                },
+                None,
+                chat::Status::Offered,
+            );
+            write_msg(&mut stream, &Msg::Pending).await?;
+            stream.finish().await;
+            return Ok(());
+        }
         let dir = self.chat.lock().unwrap().media_dir(&peer_id);
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(fsutil::unique_child(&dir, &safe));
@@ -1734,9 +1845,211 @@ impl Node {
                         kind,
                     },
                     Some(target),
+                    chat::Status::Received,
                 );
             }
             Err(e) => self.finish(&t, Err(e)),
+        }
+        Ok(())
+    }
+
+    /// A contact accepted an attachment this device offered (`Pending`):
+    /// send it, if it really is one of ours to that contact.
+    async fn serve_chat_fetch(
+        self: Arc<Self>,
+        mut stream: Stream,
+        peer_id: String,
+        id: String,
+    ) -> Result<()> {
+        let msg = self.chat.lock().unwrap().get(&peer_id, &id);
+        let offer = msg.and_then(|m| match (&m.body, &m.path) {
+            (chat::Body::File { name, .. }, Some(path))
+                if m.outgoing && m.status == chat::Status::Awaiting =>
+            {
+                Some((name.clone(), path.clone()))
+            }
+            _ => None,
+        });
+        let Some((name, path)) = offer else {
+            write_msg(
+                &mut stream,
+                &Msg::Error("that file isn't offered any more".into()),
+            )
+            .await?;
+            stream.finish().await;
+            return Ok(());
+        };
+        let size = match std::fs::metadata(&path) {
+            Ok(md) => md.len(),
+            Err(e) => {
+                write_msg(&mut stream, &Msg::Error(format!("{name} is gone: {e}"))).await?;
+                stream.finish().await;
+                return Ok(());
+            }
+        };
+        write_msg(&mut stream, &Msg::Accepted).await?;
+        let peer = self.device_name(&peer_id).unwrap_or_default();
+        let t = self.new_transfer(Direction::Outgoing, &peer, name.clone());
+        *t.transport.lock().unwrap() = Some(stream.kind());
+        t.set(TransferState::Running);
+        let prog = t.progress.clone();
+        self.chat_progress
+            .lock()
+            .unwrap()
+            .insert(id.clone(), prog.clone());
+        self.set_chat_status(&peer_id, &id, chat::Status::Sending);
+        let res = cancellable(&prog, async {
+            send_blob(&mut stream, &path, size, &prog).await?;
+            match sync::recv(&mut stream, &prog).await? {
+                Msg::Accepted => Ok(()),
+                other => bail!("unexpected reply {other:?}"),
+            }
+        })
+        .await;
+        if res.is_err() && prog.is_cancelled() {
+            let _ = write_msg(&mut stream, &Msg::Cancelled).await;
+        }
+        stream.finish().await;
+        self.chat_progress.lock().unwrap().remove(&id);
+        // Not delivered: still on offer, they can accept again.
+        let status = if res.is_ok() {
+            chat::Status::Sent
+        } else {
+            chat::Status::Awaiting
+        };
+        self.set_chat_status(&peer_id, &id, status);
+        let summary = res.map(|_| single_file_summary(size));
+        self.finish(&t, summary);
+        Ok(())
+    }
+
+    fn set_chat_status(&self, peer: &str, id: &str, status: chat::Status) {
+        if let Err(e) = self.chat.lock().unwrap().set_status(peer, id, status) {
+            log::warn!("chat: {e:#}");
+        }
+        self.notify();
+    }
+
+    /// The contact turned down an attachment this device offered.
+    fn chat_offer_declined(&self, peer: &str, id: &str) {
+        let awaiting = self
+            .chat
+            .lock()
+            .unwrap()
+            .get(peer, id)
+            .is_some_and(|m| m.outgoing && m.status == chat::Status::Awaiting);
+        if awaiting {
+            self.set_chat_status(peer, id, chat::Status::Declined);
+        }
+    }
+
+    /// Downloads an attachment a contact offered (status `Offered`).
+    /// Returns once it's here, or fails, leaving it on offer.
+    pub async fn chat_accept(self: &Arc<Self>, peer: &str, id: &str) -> Result<()> {
+        let msg = self.chat.lock().unwrap().get(peer, id);
+        let Some((name, size)) = msg.and_then(|m| match m.body {
+            chat::Body::File { name, size, .. }
+                if !m.outgoing && m.status == chat::Status::Offered =>
+            {
+                Some((name, size))
+            }
+            _ => None,
+        }) else {
+            bail!("that file isn't waiting to be accepted");
+        };
+        self.set_chat_status(peer, id, chat::Status::Receiving);
+        let res = self.fetch_offered(peer, id, &name, size).await;
+        match &res {
+            Ok(target) => {
+                let target = target.clone();
+                let _ = self.chat.lock().unwrap().update(peer, id, |m| {
+                    m.status = chat::Status::Received;
+                    m.path = Some(target);
+                });
+                self.notify();
+            }
+            Err(_) => self.set_chat_status(peer, id, chat::Status::Offered),
+        }
+        self.chat_progress.lock().unwrap().remove(id);
+        let who = self.device_name(peer).unwrap_or_default();
+        res.map(|_| ())
+            .map_err(|e| anyhow!(describe_failure(&e, &who)))
+    }
+
+    async fn fetch_offered(
+        self: &Arc<Self>,
+        peer: &str,
+        id: &str,
+        name: &str,
+        size: u64,
+    ) -> Result<PathBuf> {
+        let mut s = self.connect(&Target::Device(peer.to_string())).await?;
+        write_msg(
+            &mut s,
+            &Msg::Request(Request::ChatFetch { id: id.to_string() }),
+        )
+        .await?;
+        match expect_msg(&mut s).await? {
+            Msg::Accepted => {}
+            Msg::Error(e) => bail!("{e}"),
+            other => bail!("unexpected reply {other:?}"),
+        }
+        let dir = self.chat.lock().unwrap().media_dir(peer);
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join(fsutil::unique_child(&dir, name));
+        let who = self.device_name(peer).unwrap_or_default();
+        let t = self.new_transfer(Direction::Incoming, &who, name.to_string());
+        *t.transport.lock().unwrap() = Some(s.kind());
+        t.set(TransferState::Running);
+        let prog = t.progress.clone();
+        self.chat_progress
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), prog.clone());
+        let res = cancellable(&prog, async {
+            receive_blob(&mut s, &target, size, &prog).await?;
+            write_msg(&mut s, &Msg::Accepted).await
+        })
+        .await;
+        if res.is_err() && prog.is_cancelled() {
+            let _ = write_msg(&mut s, &Msg::Cancelled).await;
+        }
+        s.finish().await;
+        self.finish(
+            &t,
+            res.as_ref()
+                .map(|_| single_file_summary(size))
+                .map_err(|e| anyhow!("{e:#}")),
+        );
+        res.map(|_| target)
+    }
+
+    /// Turns down an attachment a contact offered, and tells them (if
+    /// they can be reached; it stays declined here either way).
+    pub async fn chat_decline(self: &Arc<Self>, peer: &str, id: &str) -> Result<()> {
+        let offered = self
+            .chat
+            .lock()
+            .unwrap()
+            .get(peer, id)
+            .is_some_and(|m| !m.outgoing && m.status == chat::Status::Offered);
+        if !offered {
+            bail!("that file isn't waiting to be accepted");
+        }
+        self.set_chat_status(peer, id, chat::Status::Declined);
+        let tell = async {
+            let mut s = self.connect(&Target::Device(peer.to_string())).await?;
+            write_msg(
+                &mut s,
+                &Msg::Request(Request::ChatDecline { id: id.to_string() }),
+            )
+            .await?;
+            let _ = expect_msg(&mut s).await;
+            s.finish().await;
+            anyhow::Ok(())
+        };
+        if let Err(e) = tell.await {
+            log::info!("couldn't tell the sender about the declined file: {e:#}");
         }
         Ok(())
     }
@@ -1838,7 +2151,7 @@ impl Node {
         self.rt.spawn(async move {
             let res = node.deliver(&peer, &msg).await;
             let status = match res {
-                Ok(()) => chat::Status::Sent,
+                Ok(status) => status,
                 Err(e) => {
                     let name = node.device_name(&peer).unwrap_or_default();
                     log::debug!("chat delivery to {name} failed: {e:#}");
@@ -1851,7 +2164,9 @@ impl Node {
         });
     }
 
-    async fn deliver(self: &Arc<Self>, peer: &str, msg: &chat::Message) -> Result<()> {
+    /// Delivers one message; returns its new status (`Sent`, or `Awaiting`
+    /// for an attachment the receiver has to accept first).
+    async fn deliver(self: &Arc<Self>, peer: &str, msg: &chat::Message) -> Result<chat::Status> {
         let mut s = self.connect(&Target::Device(peer.to_string())).await?;
         let res = match &msg.body {
             chat::Body::Text(text) => {
@@ -1863,7 +2178,7 @@ impl Node {
                     };
                     write_msg(&mut s, &Msg::Request(req)).await?;
                     match expect_msg(&mut s).await? {
-                        Msg::Accepted => Ok(()),
+                        Msg::Accepted => Ok(chat::Status::Sent),
                         other => bail!("unexpected reply {other:?}"),
                     }
                 }
@@ -1884,7 +2199,7 @@ impl Node {
         msg: &chat::Message,
         name: &str,
         size: u64,
-    ) -> Result<()> {
+    ) -> Result<chat::Status> {
         let path = msg
             .path
             .clone()
@@ -1897,7 +2212,9 @@ impl Node {
         };
         write_msg(s, &Msg::Request(req)).await?;
         match expect_msg(s).await? {
-            Msg::Done => return Ok(()), // they already have it
+            Msg::Done => return Ok(chat::Status::Sent), // they already have it
+            // A contact: their user accepts it first, then fetches it.
+            Msg::Pending => return Ok(chat::Status::Awaiting),
             Msg::Accepted => {}
             other => bail!("unexpected reply {other:?}"),
         }
@@ -1926,8 +2243,17 @@ impl Node {
             &t,
             summary.map_err(|e| anyhow!("{}", describe_failure(e, &peer_name))),
         );
-        res
+        res.map(|_| chat::Status::Sent)
     }
+}
+
+/// Only ever a bare file name, kept inside this device's media folder.
+fn safe_attachment_name(name: &str) -> String {
+    std::path::Path::new(&name.replace('\\', "/"))
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| "attachment".into())
 }
 
 fn single_file_summary(size: u64) -> Summary {

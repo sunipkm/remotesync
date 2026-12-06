@@ -26,6 +26,7 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{Listener, ListenerOptions, Name, Stream};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Relation;
 use crate::node::{Answer, Node, PromptKind, UiEvent};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,6 +41,10 @@ pub enum IpcRequest {
         id: u64,
         accept: bool,
         dest: Option<PathBuf>,
+        /// For a request to pair as one of our devices: accept it as a
+        /// contact only.
+        #[serde(default)]
+        as_contact: bool,
     },
     /// config.toml was changed by another process.
     Reload,
@@ -197,11 +202,16 @@ fn handle(node: &Node, req: IpcRequest) -> IpcResponse {
             };
             IpcResponse { ok: true, message }
         }
-        IpcRequest::Answer { id, accept, dest } => {
-            let answer = if accept {
-                Answer::Accept(dest)
-            } else {
-                Answer::Reject
+        IpcRequest::Answer {
+            id,
+            accept,
+            dest,
+            as_contact,
+        } => {
+            let answer = match (accept, as_contact) {
+                (false, _) => Answer::Reject,
+                (true, true) => Answer::AcceptAsContact,
+                (true, false) => Answer::Accept(dest),
             };
             if node.answer(id, answer) {
                 IpcResponse {
@@ -221,10 +231,21 @@ fn handle(node: &Node, req: IpcRequest) -> IpcResponse {
 pub fn describe_prompt(kind: &PromptKind) -> String {
     match kind {
         PromptKind::IncomingPair {
-            peer_name, code, ..
-        } => {
-            format!("{peer_name} wants to pair. Verification code: {code}")
-        }
+            peer_name,
+            code,
+            relation,
+            ..
+        } => match relation {
+            Relation::Device => format!(
+                "{peer_name} wants to pair as one of your devices (full access to your shared \
+                 folders; accept with --as-contact to allow only chat and file offers). \
+                 Verification code: {code}"
+            ),
+            Relation::Contact => format!(
+                "{peer_name} wants to add you as a contact (chat and file offers). \
+                 Verification code: {code}"
+            ),
+        },
         PromptKind::OutgoingPair {
             peer_name, code, ..
         } => {
@@ -232,6 +253,7 @@ pub fn describe_prompt(kind: &PromptKind) -> String {
         }
         PromptKind::IncomingOffer {
             peer_name,
+            contact,
             code,
             items,
             total_files,
@@ -239,7 +261,12 @@ pub fn describe_prompt(kind: &PromptKind) -> String {
             default_dest,
             ..
         } => format!(
-            "{peer_name} (unpaired, code {code}) wants to send {} ({} files, {}) → {}",
+            "{peer_name} ({}) wants to send {} ({} files, {}) → {}",
+            if *contact {
+                "contact".to_string()
+            } else {
+                format!("unpaired, code {code}")
+            },
             items.join(", "),
             total_files,
             crate::fsutil::human_bytes(*total_bytes),

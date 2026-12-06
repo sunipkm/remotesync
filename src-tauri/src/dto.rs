@@ -73,6 +73,8 @@ pub struct PeerDto {
     /// last known one.
     pub address: Option<String>,
     pub manual_addr: Option<String>,
+    /// Someone else's device (chat and offers only), not one of the user's.
+    pub contact: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -132,6 +134,8 @@ pub enum PromptDto {
         peer_name: String,
         short_id: String,
         code: String,
+        /// They ask to be added as a contact, not as one of our devices.
+        contact: bool,
     },
     #[serde(rename_all = "camelCase")]
     PairOut {
@@ -139,12 +143,15 @@ pub enum PromptDto {
         peer_name: String,
         short_id: String,
         code: String,
+        contact: bool,
     },
     #[serde(rename_all = "camelCase")]
     Offer {
         id: u64,
         peer_name: String,
         short_id: String,
+        /// From a contact (else an unpaired device).
+        contact: bool,
         code: String,
         items: Vec<String>,
         total_files: u64,
@@ -291,6 +298,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                     .or(p.manual_addr.clone())
                     .or(p.last_addrs.first().map(|a| a.to_string())),
                 manual_addr: p.manual_addr.clone(),
+                contact: p.relation == filesync_core::config::Relation::Contact,
             }
         })
         .collect();
@@ -371,25 +379,30 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 peer_name,
                 peer_id,
                 code,
+                relation,
             } => PromptDto::PairIn {
                 id: p.id,
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
                 code: code.clone(),
+                contact: *relation == filesync_core::config::Relation::Contact,
             },
             PromptKind::OutgoingPair {
                 peer_name,
                 peer_id,
                 code,
+                relation,
             } => PromptDto::PairOut {
                 id: p.id,
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
                 code: code.clone(),
+                contact: *relation == filesync_core::config::Relation::Contact,
             },
             PromptKind::IncomingOffer {
                 peer_name,
                 peer_id,
+                contact,
                 code,
                 items,
                 total_files,
@@ -399,6 +412,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 id: p.id,
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
+                contact: *contact,
                 code: code.clone(),
                 items: items.clone(),
                 total_files: *total_files,
@@ -449,6 +463,10 @@ pub fn message(m: &chat::Message, progress: Option<&filesync_core::sync::Progres
         chat::Status::Sent => ("sent", None),
         chat::Status::Failed(e) => ("failed", Some(e.clone())),
         chat::Status::Received => ("received", None),
+        chat::Status::Awaiting => ("awaiting", None),
+        chat::Status::Offered => ("offered", None),
+        chat::Status::Receiving => ("receiving", None),
+        chat::Status::Declined => ("declined", None),
     };
     let (text, file) = match &m.body {
         chat::Body::Text(t) => (Some(t.clone()), None),
@@ -467,7 +485,7 @@ pub fn message(m: &chat::Message, progress: Option<&filesync_core::sync::Progres
             }),
         ),
     };
-    let sending = matches!(m.status, chat::Status::Sending);
+    let sending = matches!(m.status, chat::Status::Sending | chat::Status::Receiving);
     MessageDto {
         id: m.id.clone(),
         ts: m.ts,

@@ -244,6 +244,7 @@ mod tests {
         Peer {
             id: id.into(),
             name: name.into(),
+            relation: Default::default(),
             manual_addr: None,
             last_addrs: Vec::new(),
         }

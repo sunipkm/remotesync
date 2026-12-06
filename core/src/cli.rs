@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
+use crate::config::Relation;
 use crate::node::{self, Answer, Node, PromptKind, Target};
 use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc, profile};
 
@@ -68,7 +69,13 @@ enum Cmd {
         wait: f32,
     },
     /// Pair with a device (name/ID from `devices`, or host[:port]).
-    Pair { target: String },
+    Pair {
+        target: String,
+        /// Add the other device as a contact (another person's device:
+        /// chat and file offers they accept) instead of as one of yours.
+        #[arg(long)]
+        contact: bool,
+    },
     /// Forget a paired device.
     Unpair { device: String },
     /// List a directory on a paired device ("" lists its shares).
@@ -145,7 +152,15 @@ enum Cmd {
         /// For incoming offers: save here instead of the download folder.
         #[arg(long)]
         to: Option<PathBuf>,
+        /// For a request to pair as one of your devices: add it as a
+        /// contact instead (no access to your files).
+        #[arg(long)]
+        as_contact: bool,
     },
+    /// Download a file a contact offered in chat (see `history`).
+    AcceptFile { device: String, message: String },
+    /// Turn down a file a contact offered in chat.
+    DeclineFile { device: String, message: String },
     /// Decline a pending request.
     Reject { id: u64 },
     /// Manage the folders paired devices can browse and write to.
@@ -308,8 +323,8 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
             println!("{}", resp.message);
             Ok(())
         }
-        Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
-        Some(Cmd::Reject { id }) => answer(&home, id, false, None),
+        Some(Cmd::Accept { id, to, as_contact }) => answer(&home, id, true, to, as_contact),
+        Some(Cmd::Reject { id }) => answer(&home, id, false, None, false),
         Some(Cmd::Identity { cmd }) => identity_cmd(&home, cmd),
         Some(Cmd::Autostart { cmd }) => {
             match cmd {
@@ -413,10 +428,21 @@ fn identity_cmd(home: &std::path::Path, cmd: IdentityCmd) -> Result<()> {
     }
 }
 
-fn answer(home: &std::path::Path, id: u64, accept: bool, dest: Option<PathBuf>) -> Result<()> {
+fn answer(
+    home: &std::path::Path,
+    id: u64,
+    accept: bool,
+    dest: Option<PathBuf>,
+    as_contact: bool,
+) -> Result<()> {
     let dest = dest.map(std::path::absolute).transpose()?;
-    let resp = ipc::request(home, &ipc::IpcRequest::Answer { id, accept, dest })?
-        .context("FileSync isn't running")?;
+    let req = ipc::IpcRequest::Answer {
+        id,
+        accept,
+        dest,
+        as_contact,
+    };
+    let resp = ipc::request(home, &req)?.context("FileSync isn't running")?;
     println!("{}", resp.message);
     if !resp.ok {
         std::process::exit(1);
@@ -541,22 +567,26 @@ fn stdin_prompts(node: &Arc<Node>) {
                 } => format!(
                     "Pairing with {peer_name}.\nDoes {peer_name} show the code  {code}  ? [y/N] "
                 ),
+                other @ PromptKind::IncomingPair {
+                    relation: Relation::Device,
+                    ..
+                } => format!(
+                    "{}\nAccept as your device [y], as a contact [c], or decline [N]? ",
+                    ipc::describe_prompt(other)
+                ),
                 other => format!("{} — accept? [y/N] ", ipc::describe_prompt(other)),
             };
             eprint!("{question}");
             let _ = std::io::stderr().flush();
             let mut line = String::new();
             let _ = std::io::stdin().lock().read_line(&mut line);
-            let yes = matches!(line.trim().to_lowercase().as_str(), "y" | "yes");
+            let answer = match line.trim().to_lowercase().as_str() {
+                "y" | "yes" => Answer::Accept(None),
+                "c" | "contact" => Answer::AcceptAsContact,
+                _ => Answer::Reject,
+            };
             if let Some(node) = weak.upgrade() {
-                node.answer(
-                    p.id,
-                    if yes {
-                        Answer::Accept(None)
-                    } else {
-                        Answer::Reject
-                    },
-                );
+                node.answer(p.id, answer);
             }
         });
     });
@@ -600,6 +630,22 @@ async fn wait_for(node: &Arc<Node>, id: &str, secs: f32) {
     }
 }
 
+/// A chat message by ID or unambiguous ID prefix (as `history` shows).
+fn chat_message(node: &Node, peer: &str, query: &str) -> Result<String> {
+    let mut chat = node.chat.lock().unwrap();
+    let ids: Vec<String> = chat
+        .messages(peer)
+        .iter()
+        .filter(|m| m.id.starts_with(query))
+        .map(|m| m.id.clone())
+        .collect();
+    match ids.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => bail!("no message {query:?}"),
+        _ => bail!("{query:?} matches several messages; give more of the ID"),
+    }
+}
+
 fn paired_id(node: &Node, query: &str) -> Result<String> {
     match node.find_device(query) {
         Some(id) if node.config.lock().unwrap().is_paired(&id) => Ok(id),
@@ -618,6 +664,8 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Pull { .. }
             | Cmd::Msg { .. }
             | Cmd::Find { .. }
+            | Cmd::AcceptFile { .. }
+            | Cmd::DeclineFile { .. }
     );
     if needs_discovery && let Err(e) = discovery::start(&node, None) {
         log::warn!("mDNS unavailable: {e:#}");
@@ -625,7 +673,12 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     let is_msg = matches!(cmd, Cmd::Msg { .. });
     let changes_config = matches!(
         cmd,
-        Cmd::Pair { .. } | Cmd::Unpair { .. } | Cmd::Share { .. } | Cmd::Msg { .. }
+        Cmd::Pair { .. }
+            | Cmd::Unpair { .. }
+            | Cmd::Share { .. }
+            | Cmd::Msg { .. }
+            | Cmd::AcceptFile { .. }
+            | Cmd::DeclineFile { .. }
     );
     let result = one_shot_inner(&node, cmd).await;
     discovery::shutdown(&node);
@@ -658,9 +711,10 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             for p in &cfg.peers {
                 let online = disc.get(&p.id).map(|d| format!("online at {}", d.addrs[0]));
                 println!(
-                    "  {:<24} {}  {}",
+                    "  {:<24} {}  {:<11}  {}",
                     p.name,
                     identity::short_id(&p.id),
+                    node::relation_label(p.relation),
                     online.unwrap_or_else(|| match &p.manual_addr {
                         Some(a) => format!("manual address {a}"),
                         None => "not seen".into(),
@@ -681,10 +735,33 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 );
             }
         }
-        Cmd::Pair { target } => {
+        Cmd::Pair { target, contact } => {
             let t = resolve_target(node, &target).await;
-            let name = node.pair(&t).await?;
-            println!("Paired with {name}.");
+            let relation = if contact {
+                Relation::Contact
+            } else {
+                Relation::Device
+            };
+            let name = node.pair(&t, relation).await?;
+            let agreed = node
+                .find_device(&name)
+                .and_then(|id| node.config.lock().unwrap().relation(&id))
+                .unwrap_or(relation);
+            println!("Paired with {name} ({}).", node::relation_label(agreed));
+        }
+        Cmd::AcceptFile { device, message } => {
+            let id = paired_id(node, &device)?;
+            let msg = chat_message(node, &id, &message)?;
+            wait_for(node, &id, 1.0).await;
+            node.chat_accept(&id, &msg).await?;
+            println!("Downloaded.");
+        }
+        Cmd::DeclineFile { device, message } => {
+            let id = paired_id(node, &device)?;
+            let msg = chat_message(node, &id, &message)?;
+            wait_for(node, &id, 1.0).await;
+            node.chat_decline(&id, &msg).await?;
+            println!("Declined.");
         }
         Cmd::Unpair { device } => {
             let id = paired_id(node, &device)?;
@@ -838,6 +915,12 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 let who = if m.outgoing { "You" } else { name.as_str() };
                 let status = match &m.status {
                     chat::Status::Failed(e) => format!("  [not delivered: {e}]"),
+                    chat::Status::Awaiting => "  [waiting for them to accept]".into(),
+                    chat::Status::Declined => "  [declined]".into(),
+                    chat::Status::Offered => format!(
+                        "  [offered: filesync accept-file {device} {}]",
+                        &m.id[..8.min(m.id.len())]
+                    ),
                     _ => String::new(),
                 };
                 let path = m
