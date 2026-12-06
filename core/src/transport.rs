@@ -164,16 +164,18 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     tc.stream_receive_window(quinn::VarInt::from_u32(32 << 20));
     tc.receive_window(quinn::VarInt::from_u32(64 << 20));
     tc.send_window(64 << 20);
-    // BENCH: temporary knobs for measuring (removed after tuning).
-    match std::env::var("FILESYNC_CC").as_deref() {
-        Ok("bbr") => {
-            tc.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
-        }
-        Ok("newreno") => {
+    // Congestion control (the sender's is what counts). See `congestion`.
+    match congestion() {
+        "cubic" => {}
+        "newreno" => {
             tc.congestion_controller_factory(Arc::new(quinn::congestion::NewRenoConfig::default()));
         }
-        _ => {}
+        _ => {
+            tc.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+        }
     }
+    // Tuning override for testing: initial packet size (default 1200,
+    // raised by path MTU discovery).
     if let Some(mtu) = std::env::var("FILESYNC_MTU")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -183,27 +185,66 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     Arc::new(tc)
 }
 
-/// BENCH: UDP socket with optional buffer sizes from FILESYNC_UDPBUF.
+/// BBR by default. Cubic and NewReno read every lost packet as congestion
+/// and back off, but on Wi-Fi most losses are interference, so they never
+/// reach the link's speed; BBR paces by measured bandwidth and RTT
+/// instead. quinn marks its BBR experimental: `FILESYNC_CC=cubic` (or
+/// `newreno`) switches back, for comparison.
+fn congestion() -> &'static str {
+    match std::env::var("FILESYNC_CC").as_deref() {
+        Ok("cubic") => "cubic",
+        Ok("newreno") => "newreno",
+        _ => "bbr",
+    }
+}
+
+/// Requested UDP socket buffer size. OS defaults are far too small for a
+/// fast QUIC link (macOS: 768 KB receive / 9 KB send; Windows: 64 KB):
+/// bursts overflow them and the drops look like congestion. The OS may
+/// grant less (Linux caps at `net.core.rmem_max` unless raised).
+const UDP_BUFFER: usize = 8 << 20;
+
 fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
     let sock = socket2::Socket::new(
         socket2::Domain::for_address(addr),
         socket2::Type::DGRAM,
         Some(socket2::Protocol::UDP),
     )?;
-    if let Some(n) = std::env::var("FILESYNC_UDPBUF")
+    // Tuning override for testing: FILESYNC_UDPBUF=<bytes>.
+    let want = std::env::var("FILESYNC_UDPBUF")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-    {
-        let _ = sock.set_recv_buffer_size(n);
-        let _ = sock.set_send_buffer_size(n);
-    }
+        .unwrap_or(UDP_BUFFER);
+    // macOS rejects sizes over its limit (kern.ipc.maxsockbuf) instead of
+    // capping them: step down until one is accepted.
+    let sizes = [want, want / 2, want / 4, want / 8];
+    let _ = sizes
+        .iter()
+        .find(|&&n| sock.set_recv_buffer_size(n).is_ok());
+    let _ = sizes
+        .iter()
+        .find(|&&n| sock.set_send_buffer_size(n).is_ok());
     log::info!(
-        "UDP buffers: recv {:?} send {:?}",
-        sock.recv_buffer_size().ok(),
-        sock.send_buffer_size().ok()
+        "QUIC: UDP buffers recv {} KB, send {} KB; congestion control {}",
+        sock.recv_buffer_size().unwrap_or(0) / 1024,
+        sock.send_buffer_size().unwrap_or(0) / 1024,
+        congestion()
     );
     sock.bind(&addr.into())?;
     Ok(sock.into())
+}
+
+/// The server turned QUIC away on purpose (it's set to TCP only), as
+/// opposed to UDP being blocked: switch to TCP at once, and don't
+/// remember the address as UDP-blocked.
+fn is_refusal(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<quinn::ConnectionError>(),
+            Some(quinn::ConnectionError::ConnectionClosed(close))
+                if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED
+        )
+    })
 }
 
 fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) -> Result<quinn::Endpoint> {
@@ -304,14 +345,18 @@ impl Transports {
             if pref == Preference::Quic {
                 return Err(quic_err.unwrap());
             }
-            log::info!(
-                "QUIC to {addr} failed ({}); falling back to TCP",
-                quic_err.as_ref().unwrap()
-            );
-            self.udp_blocked
-                .lock()
-                .unwrap()
-                .insert(addr, Instant::now());
+            if quic_err.as_ref().is_some_and(is_refusal) {
+                log::info!("{addr} only accepts TCP; using TCP");
+            } else {
+                log::info!(
+                    "QUIC to {addr} failed ({}); falling back to TCP",
+                    quic_err.as_ref().unwrap()
+                );
+                self.udp_blocked
+                    .lock()
+                    .unwrap()
+                    .insert(addr, Instant::now());
+            }
         }
         // Keep the TCP error as the source (callers classify it); the QUIC
         // outcome is context, for the debug log.

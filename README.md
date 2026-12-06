@@ -65,7 +65,16 @@ instead of starting another one, and stops a receive that's still hanging on a d
 Connections use **QUIC** (UDP) first and fall back to **TCP** when UDP doesn't get through.
 Both carry the same TLS 1.3 identity and protocol. A QUIC attempt that hasn't completed its
 handshake within 2.5 s falls back to TCP, and that address uses TCP only for the next 10 minutes.
-*Settings → Network → Transport* can force either one. Each transfer shows which transport it used.
+*Settings → Network → Transport* can force either one. "TCP only" applies whichever side
+connects: such a device refuses incoming QUIC, and the other side switches to TCP at once.
+Each transfer shows which transport it used.
+
+QUIC is tuned for fast, lossy links like Wi-Fi: 8 MB UDP socket buffers (OS defaults are
+768 KB/9 KB on macOS and 64 KB on Windows, small enough that bursts get dropped) and BBR
+congestion control, which paces by measured bandwidth instead of treating every lost packet
+as congestion. The log records the buffer sizes the OS actually granted. For comparisons,
+`FILESYNC_CC=cubic` (the sender's setting counts), `FILESYNC_UDPBUF=<bytes>` and
+`FILESYNC_MTU=<bytes>` override these when FileSync is started from a terminal.
 
 QUIC recovers from packet loss without TCP's head-of-line stalls and survives network changes
 (e.g. Wi-Fi roaming). It costs more CPU per byte, though. On loopback on an Apple-silicon Mac,
@@ -73,8 +82,9 @@ a 1 GB transfer measured about 260 MB/s over QUIC and about 1.1 GB/s over TCP. T
 above gigabit Ethernet and Wi-Fi speeds, but on 10 GbE links choose TCP.
 
 Cancelling a transfer tells the other side ("Cancelled by …"). A peer that disappears
-(crash, sleep, cable pulled) is reported as "Connection lost": immediately over TCP, and within
-about 12 s over QUIC, which has no FIN/RST and relies on keep-alives and an idle timeout.
+(crash, sleep, cable pulled) is reported as "Connection lost": within about 12 s over QUIC,
+which has no FIN/RST and relies on keep-alives and an idle timeout, and within about 30 s
+over TCP, through keepalive probes.
 
 ## Security model
 

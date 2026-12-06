@@ -457,6 +457,12 @@ impl Node {
                 let node = self.clone();
                 self.rt.spawn(async move {
                     while let Some(incoming) = endpoint.accept().await {
+                        // "TCP only" holds whichever side connects: turn
+                        // QUIC away so the other device switches to TCP.
+                        if node.config.lock().unwrap().transport == transport::Preference::Tcp {
+                            incoming.refuse();
+                            continue;
+                        }
                         let node = node.clone();
                         tokio::spawn(async move {
                             let addr = incoming.remote_address();
