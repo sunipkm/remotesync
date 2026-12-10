@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, FileIcon, FolderSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
+import { LocalPicker } from "./LocalPicker";
 import type { Shell } from "../App";
 import type { Target } from "../types";
 import { defaultView, type ViewOpts } from "../lib/arrange";
@@ -14,6 +15,8 @@ export function SendDialog(props: {
   shell: Shell;
   paths: string[];
   target?: Target;
+  /** Open the built-in picker straight away ("Send Files…" without an OS panel). */
+  pickFirst?: boolean;
   setPaths: (p: string[]) => void;
   close: () => void;
   started: () => void;
@@ -23,6 +26,13 @@ export function SendDialog(props: {
   const [addr, setAddr] = useState("");
   const [dest, setDest] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [localPick, setLocalPick] = useState(!!props.pickFirst);
+  const addItems = (paths: string[]) => props.setPaths([...new Set([...props.paths, ...paths])]);
+  const add = async () => {
+    const paths = await api.pickItems();
+    if (paths === null) setLocalPick(true);
+    else addItems(paths);
+  };
   const [pickPath, setPickPath] = useState("");
   const [pickOpts, setPickOpts] = useState<ViewOpts>(defaultView);
   const [mirror, setMirror] = useState(false);
@@ -72,8 +82,7 @@ export function SendDialog(props: {
             ))}
           </div>
           <div className="hstack" style={{ marginTop: 6 }}>
-            <button className="btn" onClick={async () => props.setPaths([...new Set([...props.paths, ...(await api.pickFiles())])])}>Add Files…</button>
-            <button className="btn" onClick={async () => props.setPaths([...new Set([...props.paths, ...(await api.pickFolders())])])}>Add Folders…</button>
+            <button className="btn" onClick={add}>Add Files or Folders…</button>
           </div>
 
           <div className="section">To</div>
@@ -140,6 +149,12 @@ export function SendDialog(props: {
           <button className="btn primary" disabled={!target || props.paths.length === 0} onClick={go}>Send</button>
         </div>
       </div>
+      {localPick && (
+        <LocalPicker
+          close={() => { setLocalPick(false); if (props.pickFirst && props.paths.length === 0) props.close(); }}
+          pick={(paths) => { setLocalPick(false); addItems(paths); }}
+        />
+      )}
     </div>
   );
 }

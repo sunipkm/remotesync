@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
@@ -59,6 +59,10 @@ pub enum Request {
         query: String,
         include_hidden: bool,
     },
+    /// Exchanged with every paired device about once a minute (and on
+    /// changes): proves it's reachable without mDNS, and carries what the
+    /// other side should know (see `SyncState`). Answered with `Msg::Sync`.
+    Sync(SyncState),
     /// The receiver of a chat attachment that waited for acceptance
     /// (`Pending`) accepted it: send it now (`Accepted` + `send_blob`).
     ChatFetch { id: String },
@@ -78,6 +82,38 @@ pub struct PushOffer {
     /// The sender included files its `.gitignore` rules exclude, and the
     /// receiver shouldn't protect such files from `delete` either.
     pub include_ignored: bool,
+}
+
+/// What a device tells a paired device in a sync exchange.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SyncState {
+    /// To a contact: the sender's owner's other devices, so the contact
+    /// can reach (and accept messages from) all of them. Empty otherwise.
+    pub devices: Vec<DeviceCard>,
+    /// To one of the sender's own devices: its contact book, so contacts
+    /// added on one device appear on all of them. Empty otherwise.
+    pub contacts: Vec<ContactCard>,
+    /// With `contacts`: removed contacts (ID, when), so removals spread
+    /// too instead of being undone by the next sync.
+    pub removed: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeviceCard {
+    pub id: String,
+    pub name: String,
+    pub addrs: Vec<std::net::SocketAddr>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ContactCard {
+    pub id: String,
+    pub name: String,
+    pub addrs: Vec<std::net::SocketAddr>,
+    pub manual_addr: Option<String>,
+    /// The person it's grouped under (by name), if any.
+    pub person: Option<String>,
+    pub updated_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -146,6 +182,8 @@ pub enum Msg {
     },
     /// Pairing initiator's final confirmation: its user also checked the code.
     PairConfirm,
+    /// Reply to `Request::Sync`: the server's state for the client.
+    Sync(SyncState),
     /// A chat attachment is waiting for the receiver to accept it; it will
     /// fetch it with `ChatFetch` (or send `ChatDecline`).
     Pending,

@@ -45,6 +45,14 @@ export interface Peer {
   contact: boolean;
 }
 
+/** A folder on this computer, for the built-in picker. */
+export interface LocalListing {
+  path: string;
+  parent: string | null;
+  entries: DirEntry[];
+  places: { name: string; path: string }[];
+}
+
 /** Contact devices grouped under one name (one conversation). */
 export interface Person {
   id: string;

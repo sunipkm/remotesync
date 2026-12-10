@@ -112,6 +112,15 @@ over TCP, through keepalive probes.
     devices share one conversation, and a message to them goes to every device, each
     delivered (and retried while offline) on its own; it shows as delivered once any device
     has it. `filesync msg <person> …` works too.
+  - **Syncing**: every app checks each paired device about once a minute (and *Devices →
+    Check Devices*, or `filesync sync`, does it now). This finds devices where mDNS is
+    blocked or doesn't reach (they show online once they answer), retries undelivered chat
+    messages, and keeps contacts in step: your own devices share their contact books and
+    person groupings (the newest change wins; a removed contact is removed everywhere and
+    stays removed), and contacts tell each other about their owners' devices, which are
+    added as contacts under the same person, so all of one person's devices can talk to all
+    of yours. Syncing never adds or changes one of your own devices, and what a contact
+    introduces only ever gets contact access.
 - **Unpaired devices** can only *offer* files. Nothing is written until you accept,
   and they can never delete anything or chat. You can turn their offers off entirely.
 - Remote paths are validated: no `..`, absolute paths or drive prefixes, and no

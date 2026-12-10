@@ -247,6 +247,7 @@ mod tests {
             relation: Default::default(),
             manual_addr: None,
             last_addrs: Vec::new(),
+            updated_ms: 0,
         }
     }
 

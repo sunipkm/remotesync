@@ -24,7 +24,8 @@ use crate::config::{Config, DEFAULT_PORT, Peer, Relation};
 use crate::fsutil;
 use crate::identity::{self, Identity};
 use crate::protocol::{
-    DirEntry, Msg, PROTOCOL_VERSION, PushOffer, Request, Summary, expect_msg, read_msg, write_msg,
+    ContactCard, DeviceCard, DirEntry, Msg, PROTOCOL_VERSION, PushOffer, Request, Summary,
+    SyncState, expect_msg, read_msg, write_msg,
 };
 use crate::sync::{self, Progress, ReceiveOptions};
 use crate::transport::{self, Stream, Transports};
@@ -208,6 +209,9 @@ pub struct Node {
     pub identity: Identity,
     pub config: Mutex<Config>,
     pub discovered: Mutex<BTreeMap<String, Discovered>>,
+    /// When each paired device last answered a sync exchange: online even
+    /// where mDNS doesn't get through.
+    reachable: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     pub transfers: Mutex<Vec<Arc<Transfer>>>,
     pub prompts: Mutex<Vec<Arc<Prompt>>>,
     pub log: Mutex<VecDeque<String>>,
@@ -239,6 +243,7 @@ impl Node {
             identity,
             config: Mutex::new(config),
             discovered: Default::default(),
+            reachable: Default::default(),
             transfers: Default::default(),
             prompts: Default::default(),
             log: Default::default(),
@@ -340,6 +345,11 @@ impl Node {
         let name = {
             let mut cfg = self.config.lock().unwrap();
             let name = cfg.peer(id).map(|p| p.name.clone());
+            // A removed contact is remembered, so the user's other devices
+            // drop it too and syncing doesn't bring it back.
+            if cfg.relation(id) == Some(Relation::Contact) {
+                cfg.remember_removed(id, chat::now_ms());
+            }
             cfg.peers.retain(|p| p.id != id);
             cfg.set_person(id, None);
             name
@@ -436,6 +446,19 @@ impl Node {
                         log::debug!("TCP connection from {addr}: {e:#}");
                     }
                 });
+            }
+        });
+
+        // Sync with every paired device about once a minute: finds devices
+        // mDNS can't (other networks, mDNS blocked), keeps contact books in
+        // step across the user's devices, and introduces devices to
+        // contacts. See `sync_all`.
+        let node = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            loop {
+                node.sync_all().await;
+                tokio::time::sleep(SYNC_EVERY).await;
             }
         });
 
@@ -627,6 +650,18 @@ impl Node {
                         .await;
                 }
             }
+            Request::Sync(state) => {
+                if !known {
+                    reject(&mut stream, "not paired").await?;
+                } else {
+                    self.apply_sync(&peer_id, state);
+                    self.mark_reachable(&peer_id);
+                    let mine = self.sync_state_for(&peer_id);
+                    write_msg(&mut stream, &Msg::Sync(mine)).await?;
+                    self.chat_retry_failed(&peer_id);
+                }
+                stream
+            }
             Request::ChatFetch { id } => {
                 if !known {
                     reject(&mut stream, "not paired").await?;
@@ -768,6 +803,9 @@ impl Node {
         }
         self.add_peer(&peer_id, &peer_name, Some(addr), relation);
         write_msg(&mut tls, &Msg::Accepted).await?;
+        if relation == Relation::Contact {
+            self.contacts_changed();
+        }
         self.log(format!(
             "Paired with {peer_name} ({})",
             relation_label(relation)
@@ -982,8 +1020,10 @@ impl Node {
                     relation,
                     manual_addr: None,
                     last_addrs: addr.into_iter().collect(),
+                    updated_ms: 0,
                 }),
             }
+            cfg.touch(id);
         }
         if let Err(e) = self.save_config() {
             self.log(format!("Couldn't save config: {e:#}"));
@@ -1010,7 +1050,8 @@ impl Node {
         for m in manual {
             match resolve_addr(&m).await {
                 Ok(addrs) => out.extend(addrs),
-                Err(e) => log::warn!("{m}: {e:#}"),
+                // Debug: the minutely sync would repeat it.
+                Err(e) => log::debug!("{m}: {e:#}"),
             }
         }
         // IPv4 first: link-local IPv6 from mDNS often lacks a usable scope.
@@ -1185,6 +1226,9 @@ impl Node {
                     self.log(format!(
                         "{name} accepted the pairing as a contact, not as one of your devices"
                     ));
+                }
+                if agreed == Relation::Contact {
+                    self.contacts_changed();
                 }
                 Ok(name)
             }
@@ -1584,6 +1628,301 @@ impl Node {
             }
         }
         found
+    }
+}
+
+/// How often every paired device is synced with (see `Node::sync_all`).
+const SYNC_EVERY: Duration = Duration::from_secs(60);
+/// A device that answered a sync this recently counts as online.
+const REACHABLE_FOR: Duration = Duration::from_secs(150);
+
+impl Node {
+    /// Answered a sync exchange recently (online even without mDNS).
+    pub fn is_reachable(&self, id: &str) -> bool {
+        self.reachable
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|t| t.elapsed() < REACHABLE_FOR)
+    }
+
+    fn mark_reachable(&self, id: &str) {
+        let was = self.is_reachable(id);
+        self.reachable
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), std::time::Instant::now());
+        if !was {
+            self.notify();
+        }
+    }
+
+    /// What `recipient` should learn in a sync: its own devices get this
+    /// device's contact book; contacts get the user's other devices.
+    fn sync_state_for(&self, recipient: &str) -> SyncState {
+        let cfg = self.config.lock().unwrap().clone();
+        let disc = self.discovered.lock().unwrap().clone();
+        let addrs = |p: &Peer| {
+            let mut a: Vec<SocketAddr> =
+                disc.get(&p.id).map(|d| d.addrs.clone()).unwrap_or_default();
+            for x in &p.last_addrs {
+                if !a.contains(x) {
+                    a.push(*x);
+                }
+            }
+            a.truncate(6);
+            a
+        };
+        match cfg.relation(recipient) {
+            Some(Relation::Device) => SyncState {
+                devices: Vec::new(),
+                contacts: cfg
+                    .peers
+                    .iter()
+                    .filter(|p| p.relation == Relation::Contact)
+                    .map(|p| ContactCard {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        addrs: addrs(p),
+                        manual_addr: p.manual_addr.clone(),
+                        person: cfg.person_of(&p.id).map(|x| x.name.clone()),
+                        updated_ms: p.updated_ms,
+                    })
+                    .collect(),
+                removed: cfg
+                    .removed_contacts
+                    .iter()
+                    .map(|r| (r.id.clone(), r.ms))
+                    .collect(),
+            },
+            Some(Relation::Contact) => SyncState {
+                devices: cfg
+                    .peers
+                    .iter()
+                    .filter(|p| p.relation == Relation::Device && p.id != recipient)
+                    .map(|p| DeviceCard {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        addrs: addrs(p),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            None => SyncState::default(),
+        }
+    }
+
+    /// Applies what a paired device sent in a sync. From one of the user's
+    /// own devices: its contact book (newest change wins, removals spread).
+    /// From a contact: its owner's other devices, added as contacts under
+    /// the same person. Nothing here ever adds or changes one of the
+    /// user's own devices, and removed contacts stay removed.
+    fn apply_sync(&self, from: &str, state: SyncState) {
+        let mut cfg = self.config.lock().unwrap();
+        let mut changed = false;
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let merge_addrs = |p: &mut Peer, addrs: &[SocketAddr]| {
+            let mut changed = false;
+            for a in addrs {
+                if !p.last_addrs.contains(a) && p.last_addrs.len() < 6 {
+                    p.last_addrs.push(*a);
+                    changed = true;
+                }
+            }
+            changed
+        };
+        match cfg.relation(from) {
+            Some(Relation::Device) => {
+                for card in state.contacts {
+                    if card.id == self.id()
+                        || cfg.relation(&card.id) == Some(Relation::Device)
+                        || cfg
+                            .removed_at(&card.id)
+                            .is_some_and(|ms| ms >= card.updated_ms)
+                    {
+                        continue;
+                    }
+                    match cfg.peer_mut(&card.id) {
+                        Some(p) => {
+                            changed |= merge_addrs(p, &card.addrs);
+                            if card.updated_ms > p.updated_ms {
+                                p.name = card.name.clone();
+                                if card.manual_addr.is_some() {
+                                    p.manual_addr = card.manual_addr.clone();
+                                }
+                                p.updated_ms = card.updated_ms;
+                                cfg.set_person(&card.id, card.person.as_deref());
+                                changed = true;
+                            }
+                        }
+                        None => {
+                            cfg.peers.push(Peer {
+                                id: card.id.clone(),
+                                name: card.name.clone(),
+                                relation: Relation::Contact,
+                                manual_addr: card.manual_addr.clone(),
+                                last_addrs: card.addrs.clone(),
+                                updated_ms: card.updated_ms,
+                            });
+                            cfg.set_person(&card.id, card.person.as_deref());
+                            added.push(card.name.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                for (id, ms) in state.removed {
+                    if cfg.removed_at(&id).is_some_and(|m| m >= ms) {
+                        continue;
+                    }
+                    let older = cfg
+                        .peer(&id)
+                        .map(|p| p.relation == Relation::Contact && p.updated_ms < ms);
+                    match older {
+                        Some(true) => {
+                            removed.extend(cfg.peer(&id).map(|p| p.name.clone()));
+                            cfg.peers.retain(|p| p.id != id);
+                            cfg.set_person(&id, None);
+                        }
+                        // Changed here since it was removed there (or one of
+                        // our own devices): keep it.
+                        Some(false) => continue,
+                        None => {}
+                    }
+                    cfg.remember_removed(&id, ms);
+                    changed = true;
+                }
+            }
+            Some(Relation::Contact) => {
+                let person = cfg
+                    .person_of(from)
+                    .map(|p| p.name.clone())
+                    .or_else(|| cfg.peer(from).map(|p| p.name.clone()))
+                    .unwrap_or_default();
+                for card in state.devices {
+                    if card.id == self.id() || card.id == from {
+                        continue;
+                    }
+                    if let Some(p) = cfg.peer_mut(&card.id) {
+                        if p.relation == Relation::Contact {
+                            changed |= merge_addrs(p, &card.addrs);
+                        }
+                        continue;
+                    }
+                    if cfg.removed_at(&card.id).is_some() {
+                        continue;
+                    }
+                    cfg.peers.push(Peer {
+                        id: card.id.clone(),
+                        name: card.name.clone(),
+                        relation: Relation::Contact,
+                        manual_addr: None,
+                        last_addrs: card.addrs.clone(),
+                        updated_ms: chat::now_ms(),
+                    });
+                    // One of the contact's owner's devices: same person.
+                    if cfg.person_of(from).is_none() {
+                        cfg.set_person(from, Some(&person));
+                        cfg.touch(from);
+                    }
+                    cfg.set_person(&card.id, Some(&person));
+                    added.push(format!("{} ({person}'s device)", card.name));
+                    changed = true;
+                }
+            }
+            None => {}
+        }
+        drop(cfg);
+        if changed {
+            if let Err(e) = self.save_config() {
+                log::warn!("saving synced contacts: {e:#}");
+            }
+            for name in added {
+                self.log(format!("Added contact {name}"));
+            }
+            for name in removed {
+                self.log(format!(
+                    "Removed contact {name} (removed on another of your devices)"
+                ));
+            }
+            self.notify();
+        }
+    }
+
+    /// One sync exchange with a paired device (see `Request::Sync`).
+    pub async fn sync_with(self: &Arc<Self>, peer: &str) -> Result<()> {
+        let mut s = self.connect(&Target::Device(peer.to_string())).await?;
+        let mine = self.sync_state_for(peer);
+        write_msg(&mut s, &Msg::Request(Request::Sync(mine))).await?;
+        let theirs = match expect_msg(&mut s).await? {
+            Msg::Sync(state) => state,
+            other => bail!("unexpected reply {other:?}"),
+        };
+        s.finish().await;
+        self.mark_reachable(peer);
+        self.apply_sync(peer, theirs);
+        Ok(())
+    }
+
+    /// Syncs with every paired device at once; returns (reachable, total).
+    /// Undelivered chat messages to the ones that answered are retried.
+    pub async fn sync_all(self: &Arc<Self>) -> (usize, usize) {
+        let peers: Vec<String> = self
+            .config
+            .lock()
+            .unwrap()
+            .peers
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut set = tokio::task::JoinSet::new();
+        for peer in peers.clone() {
+            let node = self.clone();
+            set.spawn(async move {
+                let res = node.sync_with(&peer).await;
+                if let Err(e) = &res {
+                    log::debug!("sync with {}: {e:#}", identity::short_id(&peer));
+                } else {
+                    node.chat_retry_failed(&peer);
+                }
+                res.is_ok()
+            });
+        }
+        let mut ok = 0;
+        while let Some(r) = set.join_next().await {
+            if matches!(r, Ok(true)) {
+                ok += 1;
+            }
+        }
+        (ok, peers.len())
+    }
+
+    /// The contact book changed here: tell the user's other devices now
+    /// rather than at the next round.
+    pub fn contacts_changed(self: &Arc<Self>) {
+        // Only the app/daemon (which listens, and keeps running): a one-shot
+        // CLI command exits before it would finish; the running instance
+        // reloads the config and syncs on its own.
+        if self.listen_port.lock().unwrap().is_none() {
+            return;
+        }
+        let own: Vec<String> = self
+            .config
+            .lock()
+            .unwrap()
+            .peers
+            .iter()
+            .filter(|p| p.relation == Relation::Device)
+            .map(|p| p.id.clone())
+            .collect();
+        for peer in own {
+            let node = self.clone();
+            self.rt.spawn(async move {
+                if let Err(e) = node.sync_with(&peer).await {
+                    log::debug!("sync with {}: {e:#}", identity::short_id(&peer));
+                }
+            });
+        }
     }
 }
 
@@ -2406,5 +2745,149 @@ mod tests {
             ConnectFailure::Timeout.max(ConnectFailure::Refused),
             ConnectFailure::Refused
         );
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    fn node() -> (tempfile::TempDir, tokio::runtime::Runtime, Arc<Node>) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let node = Node::new(dir.path().to_path_buf(), rt.handle().clone()).unwrap();
+        (dir, rt, node)
+    }
+
+    fn peer(id: &str, relation: Relation, ms: i64) -> Peer {
+        Peer {
+            id: id.into(),
+            name: id.into(),
+            relation,
+            manual_addr: None,
+            last_addrs: Vec::new(),
+            updated_ms: ms,
+        }
+    }
+
+    fn card(id: &str, person: Option<&str>, ms: i64) -> ContactCard {
+        ContactCard {
+            id: id.into(),
+            name: id.into(),
+            addrs: Vec::new(),
+            manual_addr: None,
+            person: person.map(Into::into),
+            updated_ms: ms,
+        }
+    }
+
+    #[test]
+    fn contact_book_from_own_device() {
+        let (_d, _rt, n) = node();
+        {
+            let mut cfg = n.config.lock().unwrap();
+            cfg.peers.push(peer("laptop", Relation::Device, 0));
+            cfg.peers.push(peer("mine2", Relation::Device, 0));
+            cfg.peers.push(peer("kept", Relation::Contact, 500));
+        }
+        n.apply_sync(
+            "laptop",
+            SyncState {
+                contacts: vec![
+                    card("maya", Some("Maya"), 100),
+                    card("mine2", None, 999), // one of ours: never touched
+                    card("kept", Some("Old"), 400), // older than ours
+                ],
+                ..Default::default()
+            },
+        );
+        {
+            let cfg = n.config.lock().unwrap();
+            assert_eq!(cfg.relation("maya"), Some(Relation::Contact));
+            assert_eq!(cfg.person_of("maya").unwrap().name, "Maya");
+            assert_eq!(cfg.relation("mine2"), Some(Relation::Device));
+            assert!(cfg.person_of("kept").is_none(), "older change ignored");
+        }
+        // A newer change wins; removals spread, unless changed here since.
+        n.apply_sync(
+            "laptop",
+            SyncState {
+                contacts: vec![card("kept", Some("Kim"), 600)],
+                removed: vec![("maya".into(), 200), ("kept".into(), 550)],
+                ..Default::default()
+            },
+        );
+        let cfg = n.config.lock().unwrap();
+        assert!(cfg.peer("maya").is_none(), "removed");
+        assert_eq!(cfg.removed_at("maya"), Some(200));
+        assert_eq!(cfg.person_of("kept").unwrap().name, "Kim");
+        drop(cfg);
+        // The removal stays: an older card can't bring it back.
+        n.apply_sync(
+            "laptop",
+            SyncState {
+                contacts: vec![card("maya", None, 150)],
+                ..Default::default()
+            },
+        );
+        assert!(n.config.lock().unwrap().peer("maya").is_none());
+    }
+
+    #[test]
+    fn contacts_introduce_their_devices() {
+        let (_d, _rt, n) = node();
+        {
+            let mut cfg = n.config.lock().unwrap();
+            cfg.peers.push(peer("maya-laptop", Relation::Contact, 1));
+            cfg.peers.push(peer("mine", Relation::Device, 1));
+            cfg.remember_removed("old-phone", 5);
+        }
+        let dev = |id: &str| DeviceCard {
+            id: id.into(),
+            name: id.into(),
+            addrs: Vec::new(),
+        };
+        n.apply_sync(
+            "maya-laptop",
+            SyncState {
+                devices: vec![
+                    dev("maya-phone"),
+                    dev("old-phone"),
+                    dev("mine"),
+                    dev(n.id()),
+                ],
+                ..Default::default()
+            },
+        );
+        let cfg = n.config.lock().unwrap();
+        assert_eq!(cfg.relation("maya-phone"), Some(Relation::Contact));
+        assert_eq!(
+            cfg.person_of("maya-phone").unwrap().devices,
+            ["maya-laptop", "maya-phone"],
+            "grouped with the device that introduced it"
+        );
+        assert!(
+            cfg.peer("old-phone").is_none(),
+            "removed contacts stay removed"
+        );
+        assert_eq!(
+            cfg.relation("mine"),
+            Some(Relation::Device),
+            "own devices untouched"
+        );
+        assert!(cfg.peer(n.id()).is_none());
+        drop(cfg);
+        // Only paired devices are listened to.
+        n.apply_sync(
+            "stranger",
+            SyncState {
+                devices: vec![dev("x")],
+                ..Default::default()
+            },
+        );
+        assert!(n.config.lock().unwrap().peer("x").is_none());
     }
 }

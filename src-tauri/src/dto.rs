@@ -306,7 +306,8 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 id: p.id.clone(),
                 short_id: short_id(&p.id),
                 name: p.name.clone(),
-                online: found.is_some(),
+                // Seen over mDNS, or answered a sync (see Node::sync_all).
+                online: found.is_some() || node.is_reachable(&p.id),
                 address: found
                     .map(|d| d.addrs[0].to_string())
                     .or(p.manual_addr.clone())

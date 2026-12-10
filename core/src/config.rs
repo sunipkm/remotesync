@@ -61,6 +61,18 @@ pub struct Peer {
     /// currently visible over mDNS.
     #[serde(default)]
     pub last_addrs: Vec<SocketAddr>,
+    /// When this entry last changed (ms since the epoch), so the user's own
+    /// devices can merge their contact books: the newest change wins.
+    #[serde(default)]
+    pub updated_ms: i64,
+}
+
+/// A contact that was removed, remembered so syncing with the user's
+/// other devices (or a contact re-introducing it) doesn't bring it back.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Removed {
+    pub id: String,
+    pub ms: i64,
 }
 
 /// A person: contact devices grouped under one name, purely on this
@@ -105,6 +117,8 @@ pub struct Config {
     pub peers: Vec<Peer>,
     #[serde(default)]
     pub people: Vec<Person>,
+    #[serde(default)]
+    pub removed_contacts: Vec<Removed>,
 }
 
 fn yes() -> bool {
@@ -134,6 +148,7 @@ impl Default for Config {
             }],
             peers: Vec::new(),
             people: Vec::new(),
+            removed_contacts: Vec::new(),
         }
     }
 }
@@ -202,6 +217,34 @@ impl Config {
     /// Paired as one of the user's own devices (full access).
     pub fn is_own_device(&self, id: &str) -> bool {
         self.relation(id) == Some(Relation::Device)
+    }
+
+    /// Marks a contact entry as just changed (for syncing between the
+    /// user's devices).
+    pub fn touch(&mut self, id: &str) {
+        let now = crate::chat::now_ms();
+        if let Some(p) = self.peer_mut(id) {
+            p.updated_ms = now;
+        }
+        self.removed_contacts.retain(|r| r.id != id);
+    }
+
+    /// Records a removed contact (see `Removed`).
+    pub fn remember_removed(&mut self, id: &str, ms: i64) {
+        match self.removed_contacts.iter_mut().find(|r| r.id == id) {
+            Some(r) => r.ms = r.ms.max(ms),
+            None => self.removed_contacts.push(Removed {
+                id: id.to_string(),
+                ms,
+            }),
+        }
+    }
+
+    pub fn removed_at(&self, id: &str) -> Option<i64> {
+        self.removed_contacts
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.ms)
     }
 
     /// The person a device is grouped under, if any.

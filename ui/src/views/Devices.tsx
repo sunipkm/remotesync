@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DotsThreeIcon, PaperPlaneTiltIcon, UsersIcon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, DotsThreeIcon, PaperPlaneTiltIcon, UsersIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Person, Target } from "../types";
@@ -10,6 +10,7 @@ export function Devices({ shell }: { shell: Shell }) {
   const [addr, setAddr] = useState("");
   const [pairing, setPairing] = useState<string[]>([]);
   const [editing, setEditing] = useState<Peer | null>(null);
+  const [checking, setChecking] = useState(false);
   const own = snap.peers.filter((p) => !p.contact);
   const contacts = snap.peers.filter((p) => p.contact);
   const [grouping, setGrouping] = useState<Peer | null>(null);
@@ -41,6 +42,21 @@ export function Devices({ shell }: { shell: Shell }) {
     <>
       <div className="view-header">
         <h1>Devices</h1>
+        <button className="btn" disabled={checking}
+          title="Contact every paired device now, including ones mDNS can't see, and sync contacts with your other devices. Runs every minute anyway."
+          onClick={async () => {
+            setChecking(true);
+            try {
+              const [ok, total] = await api.syncNow();
+              shell.toast(`${ok} of ${total} paired devices reachable`);
+            } catch (e) {
+              shell.toast(String(e), false);
+            } finally {
+              setChecking(false);
+            }
+          }}>
+          <ArrowsClockwiseIcon size={15} />{checking ? "Checking…" : "Check Devices"}
+        </button>
         <button className="btn primary" onClick={() => shell.pickAndSend()}>
           <PaperPlaneTiltIcon size={15} />Send Files…
         </button>

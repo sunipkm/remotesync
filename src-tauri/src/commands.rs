@@ -65,17 +65,36 @@ pub async fn pair(state: State<'_, AppState>, target: TargetDto, contact: bool) 
 #[tauri::command]
 pub fn make_contact(state: State<AppState>, id: String) -> Res<()> {
     let node = &state.node;
-    if let Some(p) = node.config.lock().unwrap().peer_mut(&id) {
-        p.relation = Relation::Contact;
+    {
+        let mut cfg = node.config.lock().unwrap();
+        if let Some(p) = cfg.peer_mut(&id) {
+            p.relation = Relation::Contact;
+        }
+        cfg.touch(&id);
     }
     node.save_config().map_err(|e| format!("{e:#}"))?;
     node.notify();
+    node.contacts_changed();
     Ok(())
 }
 
 #[tauri::command]
 pub fn unpair(state: State<AppState>, id: String) -> Res<()> {
-    state.node.unpair(&id).map_err(|e| format!("{e:#}"))
+    state.node.unpair(&id).map_err(|e| format!("{e:#}"))?;
+    state.node.contacts_changed();
+    Ok(())
+}
+
+/// Syncs with every paired device now (the same exchange that runs every
+/// minute); returns (reachable, paired).
+#[tauri::command]
+pub async fn sync_now(state: State<'_, AppState>) -> Res<(usize, usize)> {
+    let node = state.node.clone();
+    let n = node.clone();
+    node.rt
+        .spawn(async move { n.sync_all().await })
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -371,9 +390,11 @@ pub fn set_person(state: State<AppState>, device: String, person: Option<String>
             return Err("Only contacts can be grouped under a person".into());
         }
         cfg.set_person(&device, person.as_deref());
+        cfg.touch(&device);
     }
     node.save_config().map_err(|e| format!("{e:#}"))?;
     node.notify();
+    node.contacts_changed();
     Ok(())
 }
 
@@ -393,12 +414,21 @@ pub fn rename_person(state: State<AppState>, id: String, name: String) -> Res<()
         {
             return Err(format!("There's already someone called {name}"));
         }
-        if let Some(p) = cfg.people.iter_mut().find(|p| p.id == id) {
-            p.name = name.to_string();
+        let devices = match cfg.people.iter_mut().find(|p| p.id == id) {
+            Some(p) => {
+                p.name = name.to_string();
+                p.devices.clone()
+            }
+            None => Vec::new(),
+        };
+        // The person's name travels with each device's entry.
+        for d in &devices {
+            cfg.touch(d);
         }
     }
     node.save_config().map_err(|e| format!("{e:#}"))?;
     node.notify();
+    node.contacts_changed();
     Ok(())
 }
 
@@ -620,4 +650,127 @@ pub async fn chat_decline_file(state: State<'_, AppState>, peer: String, id: Str
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))
+}
+
+/// macOS: a native open panel that picks files and folders together.
+/// Elsewhere `None`: the native pickers there can't mix the two, so the UI
+/// offers separate "Add Files…" and "Add Folders…".
+#[tauri::command]
+pub async fn pick_items(app: tauri::AppHandle) -> Res<Option<Vec<String>>> {
+    #[cfg(target_os = "macos")]
+    let picked = {
+        // AppKit panels live on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(open_panel());
+        })
+        .map_err(|e| e.to_string())?;
+        let paths = tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Some(paths)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let picked = {
+        let _ = app;
+        None
+    };
+    Ok(picked)
+}
+
+#[cfg(target_os = "macos")]
+fn open_panel() -> Vec<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSOpenPanel;
+    use objc2_foundation::NSString;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(true);
+    panel.setAllowsMultipleSelection(true);
+    panel.setPrompt(Some(&NSString::from_str("Choose")));
+    // NSModalResponseOK
+    if panel.runModal() != 1 {
+        return Vec::new();
+    }
+    panel
+        .URLs()
+        .iter()
+        .filter_map(|u| u.path().map(|p| p.to_string()))
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPlace {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalListing {
+    /// The folder listed (absolute).
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<DirEntryDto>,
+    /// Shortcuts: home, standard folders, drives (Windows) or `/`.
+    pub places: Vec<LocalPlace>,
+}
+
+/// Lists a folder on this computer for the built-in picker (files and
+/// folders, any number of each), used where the OS picker can't mix them.
+/// `None`: the home folder.
+#[tauri::command]
+pub async fn list_local(path: Option<String>) -> Res<LocalListing> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let dir = path.map(PathBuf::from).unwrap_or_else(|| home.clone());
+        let entries = filesync_core::fsutil::list_dir(&dir).map_err(|e| format!("{e:#}"))?;
+        let mut places = vec![LocalPlace {
+            name: "Home".into(),
+            path: home.display().to_string(),
+        }];
+        for (name, p) in [
+            ("Desktop", dirs::desktop_dir()),
+            ("Documents", dirs::document_dir()),
+            ("Downloads", dirs::download_dir()),
+            ("Pictures", dirs::picture_dir()),
+            ("Videos", dirs::video_dir()),
+            ("Music", dirs::audio_dir()),
+        ] {
+            if let Some(p) = p.filter(|p| p.is_dir()) {
+                places.push(LocalPlace {
+                    name: name.into(),
+                    path: p.display().to_string(),
+                });
+            }
+        }
+        #[cfg(windows)]
+        for letter in b'A'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            if std::path::Path::new(&root).is_dir() {
+                places.push(LocalPlace {
+                    name: format!("{}:", letter as char),
+                    path: root,
+                });
+            }
+        }
+        #[cfg(not(windows))]
+        places.push(LocalPlace {
+            name: "Computer".into(),
+            path: "/".into(),
+        });
+        Ok(LocalListing {
+            path: dir.display().to_string(),
+            parent: dir.parent().map(|p| p.display().to_string()),
+            entries: entries.into_iter().map(DirEntryDto::from).collect(),
+            places,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

@@ -158,6 +158,9 @@ enum Cmd {
         #[arg(long)]
         as_contact: bool,
     },
+    /// Check every paired device now (works where mDNS doesn't), and sync
+    /// contacts with your other devices. The app does this every minute.
+    Sync,
     /// Group a contact under a person (created if new), so messages to
     /// the person reach all their devices; without a name, ungroup it.
     Person {
@@ -673,6 +676,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Find { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
+            | Cmd::Sync
     );
     if needs_discovery && let Err(e) = discovery::start(&node, None) {
         log::warn!("mDNS unavailable: {e:#}");
@@ -687,6 +691,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
             | Cmd::Person { .. }
+            | Cmd::Sync
     );
     let result = one_shot_inner(&node, cmd).await;
     discovery::shutdown(&node);
@@ -763,6 +768,31 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 .unwrap_or(relation);
             println!("Paired with {name} ({}).", node::relation_label(agreed));
         }
+        Cmd::Sync => {
+            let peers: Vec<(String, String)> = node
+                .config
+                .lock()
+                .unwrap()
+                .peers
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
+            let before = node.config.lock().unwrap().peers.len();
+            for (id, name) in peers {
+                match node.sync_with(&id).await {
+                    Ok(()) => println!("  {name:<24} {}  reachable", identity::short_id(&id)),
+                    Err(e) => println!(
+                        "  {name:<24} {}  {}",
+                        identity::short_id(&id),
+                        node::describe_failure(&e, &name)
+                    ),
+                }
+            }
+            let after = node.config.lock().unwrap().peers.len();
+            if after != before {
+                println!("Contacts: {before} → {after} paired devices after syncing.");
+            }
+        }
         Cmd::Person { device, name } => {
             let id = paired_id(node, &device)?;
             let mut cfg = node.config.lock().unwrap();
@@ -770,6 +800,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 bail!("only contacts can be grouped under a person");
             }
             cfg.set_person(&id, name.as_deref());
+            cfg.touch(&id);
             cfg.save(&node.home)?;
             match cfg.person_of(&id) {
                 Some(p) => println!("{} is now one of {}'s devices.", device, p.name),

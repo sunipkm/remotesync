@@ -183,3 +183,11 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .modal .field input { width: 100%; }
 /* Two-column facts table. */
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin-top: 6px; }
+
+/* Built-in file/folder picker. */
+.picker-layout { display: flex; gap: 14px; min-height: 0; flex: 1; margin-top: 8px; }
+.picker-layout .places { display: flex; flex-direction: column; gap: 2px; width: 130px; flex: none; }
+.picker-layout .places a { padding: 5px 8px; border-radius: 6px; color: var(--dim); cursor: pointer; }
+.picker-layout .places a:hover { background: var(--raised); color: var(--text); }
+.picker-layout .places a.selected { background: var(--raised); color: var(--text); }
+.picker-list { overflow-y: auto; flex: 1; min-height: 0; margin-top: 6px; }

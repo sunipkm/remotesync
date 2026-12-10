@@ -34,7 +34,7 @@ export default function App() {
   const [view, setView] = useState<View>((params.get("view") as View) ?? "devices");
   const [chatPeer, setChatPeer] = useState<string | null>(null);
   const [browsePeer, setBrowsePeer] = useState<string | null>(null);
-  const [sending, setSending] = useState<{ paths: string[]; target?: Target } | null>(
+  const [sending, setSending] = useState<{ paths: string[]; target?: Target; pick?: boolean } | null>(
     params.get("dialog") === "send" ? { paths: ["/Users/you/Documents/Q3-report.pdf", "/Users/you/Photos/Vacation 2026"] } : null,
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -58,9 +58,13 @@ export default function App() {
     setSending((cur) => (cur ? { ...cur, paths: [...new Set([...cur.paths, ...paths])], target: target ?? cur.target } : { paths, target }));
   }, []);
 
+  /** "Send Files…": choose files and folders, then the Send dialog. Uses
+   *  the OS panel where it can mix both (macOS); elsewhere the Send dialog
+   *  opens with the built-in picker. */
   const pickAndSend = useCallback(async (target?: Target) => {
-    const paths = await api.pickFiles();
-    if (paths.length) send(paths, target);
+    const paths = await api.pickItems();
+    if (paths === null) setSending({ paths: [], target, pick: true });
+    else if (paths.length) send(paths, target);
   }, [send]);
 
   /** Opens the conversation of a device (or person:<id>): a device that's
@@ -152,6 +156,7 @@ export default function App() {
           shell={shell}
           paths={sending.paths}
           target={sending.target}
+          pickFirst={sending.pick}
           setPaths={(paths) => setSending((s) => (s ? { ...s, paths } : s))}
           close={() => setSending(null)}
           started={() => { setSending(null); setView("transfers"); }}

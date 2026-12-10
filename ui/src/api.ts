@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, IdentityPreview, Message, SearchResult, Settings, Snapshot, Target } from "./types";
+import type { DirEntry, IdentityPreview, LocalListing, Message, SearchResult, Settings, Snapshot, Target } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -34,6 +34,8 @@ export const api = {
   pair: (target: Target, contact: boolean) => call<string>("pair", { target: targetArg(target), contact }),
   /** Treat a paired device as a contact from now on (no access to files here). */
   makeContact: (id: string) => call<void>("make_contact", { id }),
+  /** Checks every paired device now (also syncs contacts); [reachable, paired]. */
+  syncNow: () => call<[number, number]>("sync_now"),
   /** Group a contact under a person (by name; created if new), or ungroup it (null). */
   setPerson: (device: string, person: string | null) => call<void>("set_person", { device, person }),
   renamePerson: (id: string, name: string) => call<void>("rename_person", { id, name }),
@@ -109,6 +111,16 @@ export const api = {
     const r = await open({ filters: [IDENTITY_FILTER] });
     return typeof r === "string" ? r : null;
   },
+
+  /** Files and folders together (any number of each) from the OS's own
+   *  panel where it can mix them (macOS); `null` elsewhere, where the
+   *  built-in picker (LocalPicker) is used instead. */
+  async pickItems(): Promise<string[] | null> {
+    if (!inTauri) return null;
+    return call<string[] | null>("pick_items");
+  },
+  /** A folder on this computer (`null`: home), for the built-in picker. */
+  listLocal: (path: string | null) => call<LocalListing>("list_local", { path }),
 
   async pickFiles(): Promise<string[]> {
     if (!inTauri) return mock.pick(false);

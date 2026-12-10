@@ -156,6 +156,14 @@ export const mock = {
       case "pair": return "bravo" as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;
+      case "sync_now": return [2, 3] as T;
+      case "list_local": {
+        const path = (args.path as string | null) ?? "/Users/you";
+        const parent = path === "/" ? null : path.split("/").slice(0, -1).join("/") || "/";
+        const places = [["Home", "/Users/you"], ["Desktop", "/Users/you/Desktop"], ["Documents", "/Users/you/Documents"], ["Downloads", "/Users/you/Downloads"], ["Computer", "/"]]
+          .map(([name, p]) => ({ name, path: p }));
+        return { path, parent, entries: listing("Home"), places } as T;
+      }
       case "inspect_identity":
       case "import_identity":
         if (args.passphrase === "wrong passphrase") throw "Wrong passphrase, or the file is damaged";
