@@ -84,9 +84,53 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # macOS signing. Without Apple secrets the app is ad-hoc signed
+      # (tauri.conf.json `signingIdentity: "-"`): it opens after the user
+      # allows it under System Settings → Privacy & Security. With a
+      # Developer ID certificate it's signed properly, and with an Apple ID
+      # too it's notarized, so it opens without any prompt. Tauri does both
+      # from these variables; they're only set when the secrets exist (an
+      # empty APPLE_CERTIFICATE would make it fail).
+      - name: Apple signing (when configured)
+        if: env.RELEASE == 'true' && runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ID: ${{ secrets.APPLE_ID }}
+          PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          put() { printf '%s<<__END__\n%s\n__END__\n' "$1" "$2" >> "$GITHUB_ENV"; }
+          if [ -n "$CERTIFICATE" ]; then
+            put APPLE_CERTIFICATE "$CERTIFICATE"
+            put APPLE_CERTIFICATE_PASSWORD "$CERTIFICATE_PASSWORD"
+            put APPLE_SIGNING_IDENTITY "$SIGNING_IDENTITY"
+            echo "Signing with Developer ID"
+            if [ -n "$ID" ]; then
+              put APPLE_ID "$ID"
+              put APPLE_PASSWORD "$PASSWORD"
+              put APPLE_TEAM_ID "$TEAM_ID"
+              echo "Notarizing"
+            fi
+          else
+            echo "No Apple secrets: ad-hoc signed (allow it under Privacy & Security on first open)"
+          fi
+
       - name: Build bundles
         if: env.RELEASE == 'true'
         run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.build_args }}
+
+      # Fail the release if the app isn't a properly sealed bundle (a bare
+      # linker signature shows as "damaged" once downloaded).
+      - name: Verify the macOS signature
+        if: env.RELEASE == 'true' && runner.os == 'macOS'
+        run: |
+          dmg=$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | grep -o '/Volumes/.*' | head -1)
+          codesign -dv "$mnt/FileSync.app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|Sealed'
+          codesign --verify --deep --strict "$mnt/FileSync.app"
+          hdiutil detach "$mnt"
 
       # Published zipped: a bare .exe download trips browser and mail
       # filters more often than a .zip.

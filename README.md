@@ -230,8 +230,24 @@ node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 platform builds. The same binary is the CLI: `filesync --help`.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes. A
-`vX.Y.Z` tag also builds a macOS DMG, a Windows NSIS installer and Linux deb/AppImage packages, and
-publishes them as a GitHub release.
+`vX.Y.Z` tag also builds an Apple-silicon macOS DMG, the Windows NSIS installer (zipped) and a Linux
+`.deb`, and publishes them as a GitHub release.
+
+**macOS signing.** Without Apple credentials the app is ad-hoc signed: on first open macOS refuses
+it as from an unidentified developer; allow it once under *System Settings → Privacy & Security →
+Open Anyway* (or `xattr -dr com.apple.quarantine /Applications/FileSync.app`). To ship it signed
+and notarized, so it opens without a prompt, add these repository secrets (an Apple Developer
+account is needed):
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | The *Developer ID Application* certificate as a `.p12`, base64 (`base64 -i cert.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | The `.p12`'s password |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | For notarization: your Apple ID, an app-specific password, the team ID |
+
+Signing uses the first three; notarization needs all six. Either way the release checks that the
+app's signature seals the whole bundle.
 
 ## Credits
 
