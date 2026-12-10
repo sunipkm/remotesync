@@ -1,8 +1,9 @@
 name: ci
 
 # Every push/PR: fmt, clippy and tests (Rust workspace + frontend) on all
-# three OSes. A version tag also builds the bundles with Tauri (macOS .app
-# + DMG, Windows NSIS installer, Linux deb + AppImage) and publishes them.
+# three OSes. A version tag also builds the bundles with Tauri and
+# publishes them: an Apple-silicon macOS DMG, the Windows NSIS installer
+# (zipped), and a Linux .deb.
 
 on:
   push:
@@ -16,22 +17,48 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `artifacts`: what a release publishes from each OS.
         include:
           - os: ubuntu-22.04
-            bundles: deb,appimage
+            bundles: deb
+            artifacts: target/release/bundle/deb/*.deb
+          # Apple silicon only (explicit, whatever the runner's own arch).
           - os: macos-latest
-            bundles: app,dmg
+            bundles: dmg
+            build_args: --target aarch64-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            artifacts: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          # The NSIS installer, zipped (see "Zip the Windows installer").
           - os: windows-latest
             bundles: nsis
+            artifacts: target/release/bundle/nsis/*-setup.zip
     runs-on: ${{ matrix.os }}
     env:
       RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # No debug info for clippy/test builds: it's most of target/'s size,
+      # and the Linux runner otherwise runs out of disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
+      # Hosted Ubuntu runners have ~14 GB free; debug + release builds, the
+      # bundles and the cache archive don't fit. Drop SDKs we don't use.
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Release (tag) builds are the largest and aren't reused: don't
+          # spend disk and time saving them.
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -43,7 +70,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev patchelf
+            librsvg2-dev libxdo-dev libssl-dev
 
       - run: npm ci
       # The Tauri crate embeds the built frontend at compile time.
@@ -59,17 +86,28 @@ jobs:
 
       - name: Build bundles
         if: env.RELEASE == 'true'
-        run: npx tauri build --bundles ${{ matrix.bundles }}
+        run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.build_args }}
+
+      # Published zipped: a bare .exe download trips browser and mail
+      # filters more often than a .zip.
+      - name: Zip the Windows installer
+        if: env.RELEASE == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "no NSIS installer was built" }
+          $zip = [IO.Path]::ChangeExtension($setup.FullName, ".zip")
+          Compress-Archive -Path $setup.FullName -DestinationPath $zip -Force
+          Get-Item $zip | Format-List Name, Length
 
       - uses: actions/upload-artifact@v4
         if: env.RELEASE == 'true'
         with:
           name: filesync-${{ runner.os }}
-          path: |
-            target/release/bundle/dmg/*.dmg
-            target/release/bundle/nsis/*-setup.exe
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
+          path: ${{ matrix.artifacts }}
+          # A missing bundle fails the build instead of a silent release
+          # without it.
+          if-no-files-found: error
 
   release:
     needs: build
