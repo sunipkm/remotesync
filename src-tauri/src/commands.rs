@@ -177,6 +177,22 @@ pub fn discard_transfer(state: State<AppState>, id: u64) -> usize {
     find_transfer(&state.node, id).map_or(0, |t| state.node.discard_transfer(&t))
 }
 
+/// Shows a transfer's item in the file manager (selected in its folder);
+/// if the item is gone (moved, discarded), opens the folder it was in.
+#[tauri::command]
+pub fn show_transfer(state: State<AppState>, id: u64) -> Res<()> {
+    let place = find_transfer(&state.node, id)
+        .and_then(|t| t.place.lock().unwrap().clone())
+        .ok_or("Nothing to show for this transfer")?;
+    if place.exists() {
+        return tauri_plugin_opener::reveal_item_in_dir(&place).map_err(|e| e.to_string());
+    }
+    match place.parent().filter(|d| d.is_dir()) {
+        Some(dir) => tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string()),
+        None => Err(format!("{} is no longer there", place.display())),
+    }
+}
+
 #[tauri::command]
 pub fn clear_finished(state: State<AppState>) {
     state

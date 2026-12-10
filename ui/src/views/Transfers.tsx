@@ -15,7 +15,7 @@ export function Transfers({ shell }: { shell: Shell }) {
       </div>
       <div className="scroll">
         {snap.transfers.length === 0 && <div className="empty">No transfers</div>}
-        {snap.transfers.map((t) => <Item key={t.id} t={t} />)}
+        {snap.transfers.map((t) => <Item key={t.id} t={t} fail={(e) => shell.toast(String(e), false)} />)}
         <details style={{ marginTop: 14 }}>
           <summary className="dim" style={{ cursor: "pointer" }}>Activity</summary>
           <div className="selectable mono dim" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
@@ -27,7 +27,7 @@ export function Transfers({ shell }: { shell: Shell }) {
   );
 }
 
-function Item({ t }: { t: Transfer }) {
+function Item({ t, fail }: { t: Transfer; fail: (e: unknown) => void }) {
   const Icon = t.direction === "outgoing" ? ArrowUpRightIcon : ArrowDownLeftIcon;
   const kind = t.transport ? ` · ${t.transport}` : "";
   const failedFiles = t.summary?.filesFailed ?? 0;
@@ -62,6 +62,12 @@ function Item({ t }: { t: Transfer }) {
         <span className="dim">{t.direction === "outgoing" ? "to" : "from"} {t.peer}</span>
         <span className="grow" />
         <span className={`status ${statusClass}`}>{status}</span>
+        {t.canShow && (
+          <button className="btn ghost" onClick={() => api.showTransfer(t.id).catch(fail)}
+            title={t.direction === "incoming" ? "Show where it was saved" : "Show the item that was sent"}>
+            Show
+          </button>
+        )}
         {t.canDiscard && (
           <button className="btn ghost" onClick={() => api.discard(t.id)}
             title="Delete what this transfer received here: new files and folders, and partial files. Files that already existed are kept.">

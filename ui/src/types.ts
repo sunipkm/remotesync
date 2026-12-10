@@ -87,6 +87,8 @@ export interface Transfer {
   averageRate: number | null;
   summary: Summary | null;
   canResume: boolean;
+  /** Its item (received, downloaded or sent) can be shown in the file manager. */
+  canShow: boolean;
   canDiscard: boolean;
 }
 

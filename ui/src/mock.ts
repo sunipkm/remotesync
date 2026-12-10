@@ -18,26 +18,26 @@ const transfers: Transfer[] = [
     id: 4, direction: "outgoing", peer: "bravo", label: "Thesis drafts", state: "running", message: null,
     transport: "QUIC", fraction: 0.62, doneBytes: 1.24e9, totalBytes: 2.0e9, doneFiles: 31, totalFiles: 48,
     rate: 86.4 * MB, etaSecs: 9.2, current: "Thesis drafts/figures/fig-07.pdf", elapsedSecs: 14.1,
-    averageRate: null, summary: null, canResume: false, canDiscard: false,
+    averageRate: null, summary: null, canResume: false, canDiscard: false, canShow: true,
   },
   {
     id: 3, direction: "incoming", peer: "bravo", label: "Vacation 2026", state: "done", message: null,
     transport: "QUIC", fraction: 1, doneBytes: 3.1e9, totalBytes: 3.1e9, doneFiles: 214, totalFiles: 214,
     rate: null, etaSecs: null, current: "", elapsedSecs: 31.4, averageRate: 98.7 * MB,
     summary: { filesTotal: 214, filesTransferred: 214, filesFailed: 0, bytesSent: 3.1e9, bytesLogical: 3.1e9, deleted: 0 },
-    canResume: false, canDiscard: false,
+    canResume: false, canDiscard: false, canShow: true,
   },
   {
     id: 2, direction: "outgoing", peer: "atlas", label: "dataset.tar", state: "failed", message: "Cancelled",
     transport: "TCP", fraction: 0.41, doneBytes: 420 * MB, totalBytes: 1024 * MB, doneFiles: 0, totalFiles: 1,
     rate: null, etaSecs: null, current: "", elapsedSecs: 6.2, averageRate: null, summary: null,
-    canResume: true, canDiscard: false,
+    canResume: true, canDiscard: false, canShow: true,
   },
   {
     id: 1, direction: "incoming", peer: "ignify", label: "Scans", state: "failed", message: "Connection to ignify lost",
     transport: "QUIC", fraction: 0.2, doneBytes: 40 * MB, totalBytes: 200 * MB, doneFiles: 3, totalFiles: 12,
     rate: null, etaSecs: null, current: "", elapsedSecs: 3.0, averageRate: null, summary: null,
-    canResume: false, canDiscard: true,
+    canResume: false, canDiscard: true, canShow: true,
   },
 ];
 

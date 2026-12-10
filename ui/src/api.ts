@@ -48,6 +48,8 @@ export const api = {
     call<number>("pull", { peer, paths, dest, delete: del, includeIgnored }),
   cancel: (id: number) => call<void>("cancel_transfer", { id }),
   resume: (id: number) => call<void>("resume_transfer", { id }),
+  /** Reveals a transfer's item in Finder/Explorer. */
+  showTransfer: (id: number) => call<void>("show_transfer", { id }),
   discard: (id: number) => call<number>("discard_transfer", { id }),
   clearFinished: () => call<void>("clear_finished"),
   answer: (id: number, accept: boolean, dest: string | null = null, asContact = false) =>

@@ -114,6 +114,9 @@ pub struct TransferDto {
     pub summary: Option<SummaryDto>,
     pub can_resume: bool,
     pub can_discard: bool,
+    /// Its item (received, downloaded or sent) or that item's folder is on
+    /// this device, so it can be shown in the file manager.
+    pub can_show: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -380,6 +383,12 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 summary,
                 can_resume: failed && t.resume.is_some(),
                 can_discard: failed && !t.journal.lock().unwrap().is_empty(),
+                can_show: t
+                    .place
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|p| p.exists() || p.parent().is_some_and(|d| d.is_dir())),
             }
         })
         .collect();

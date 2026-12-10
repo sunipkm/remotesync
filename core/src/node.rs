@@ -130,6 +130,10 @@ pub struct Transfer {
     /// For incoming pushes: who sent what where, so the sender resuming
     /// it continues this transfer instead of starting a new copy.
     pub origin: Mutex<Option<Origin>>,
+    /// The item on this device the transfer is about, to show it in the
+    /// file manager: what was received (where it landed, renamed or not),
+    /// downloaded, or sent.
+    pub place: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Debug, Clone)]
@@ -719,8 +723,10 @@ impl Node {
                 fsutil::resolve_share_path(&cfg, p, false)
             })
             .collect();
+        let mut first = None;
         let manifest = match resolved {
             Ok(r) => {
+                first = r.first().cloned();
                 let gitignore = cfg.respect_gitignore && !include_ignored;
                 tokio::task::spawn_blocking(move || fsutil::build_manifest(&r, gitignore)).await?
             }
@@ -736,6 +742,7 @@ impl Node {
         write_msg(&mut stream, &Msg::Accepted).await?;
         let peer = self.device_name(peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, label(&manifest.roots));
+        *t.place.lock().unwrap() = first;
         *t.transport.lock().unwrap() = Some(stream.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -919,13 +926,14 @@ impl Node {
         ));
         let prog = t.progress.clone();
         let journal = t.journal.clone();
+        let t2 = t.clone();
         self.run_transfer(&t, async move {
             let res = sync::receive(
                 &mut tls,
                 ReceiveOptions {
-                    dest,
+                    dest: dest.clone(),
                     delete,
-                    journal,
+                    journal: journal.clone(),
                     rename_existing_roots: rename_roots,
                     protect_ignored: cfg.respect_gitignore && !offer.include_ignored,
                 },
@@ -933,6 +941,11 @@ impl Node {
             )
             .await;
             tls.finish().await;
+            // Where the first item landed (`Photos (2)` if it was renamed).
+            if let Some(first) = offer.items.first() {
+                let name = journal.lock().unwrap().roots.get(first).cloned();
+                *t2.place.lock().unwrap() = Some(dest.join(name.as_deref().unwrap_or(first)));
+            }
             res
         })
         .await;
@@ -1298,6 +1311,7 @@ impl Node {
             journal: Default::default(),
             resume,
             origin: Mutex::new(None),
+            place: Mutex::new(None),
         });
         self.transfers.lock().unwrap().push(t.clone());
         self.notify();
@@ -1408,6 +1422,7 @@ impl Node {
             label,
             Some(spec),
         );
+        *t.place.lock().unwrap() = sources.first().cloned();
         let node = self.clone();
         let t2 = t.clone();
         self.rt.spawn(async move {
@@ -1562,6 +1577,7 @@ impl Node {
             label(&names),
             Some(spec),
         );
+        *t.place.lock().unwrap() = names.first().map(|n| local_dest.join(n));
         let journal = t.journal.clone();
         let gitignore = self.config.lock().unwrap().respect_gitignore && !opts.include_ignored;
         let delete = opts.delete;
@@ -2163,6 +2179,7 @@ impl Node {
 
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Incoming, &peer, safe.clone());
+        *t.place.lock().unwrap() = Some(target.clone());
         *t.transport.lock().unwrap() = Some(stream.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -2234,6 +2251,7 @@ impl Node {
         write_msg(&mut stream, &Msg::Accepted).await?;
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, name.clone());
+        *t.place.lock().unwrap() = Some(path.clone());
         *t.transport.lock().unwrap() = Some(stream.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -2349,6 +2367,7 @@ impl Node {
         let target = dir.join(fsutil::unique_child(&dir, name));
         let who = self.device_name(peer).unwrap_or_default();
         let t = self.new_transfer(Direction::Incoming, &who, name.to_string());
+        *t.place.lock().unwrap() = Some(target.clone());
         *t.transport.lock().unwrap() = Some(s.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -2579,6 +2598,7 @@ impl Node {
         }
         let peer_name = self.device_name(peer).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer_name, name.to_string());
+        *t.place.lock().unwrap() = Some(path.clone());
         *t.transport.lock().unwrap() = Some(s.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();

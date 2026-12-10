@@ -66,6 +66,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::pick_items,
             commands::list_local,
             commands::sync_now,
+            commands::show_transfer,
             commands::rename_person,
             commands::set_autostart,
             commands::export_identity,
