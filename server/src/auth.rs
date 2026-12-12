@@ -25,7 +25,8 @@ pub struct Identity {
 
 pub enum Membership {
     Member,
-    NotMember,
+    /// Not an active member; why, in words for the user.
+    NotMember(String),
     /// Couldn't tell (GitHub unreachable); keep the current state.
     Unknown,
 }
@@ -117,23 +118,42 @@ impl GitHub {
             return Membership::Member;
         };
         let url = format!("https://api.github.com/user/memberships/orgs/{org}");
-        match self.api(token, &url).await {
-            Ok(r) if r.status().is_success() => {
-                #[derive(Deserialize)]
-                struct M {
-                    state: String,
-                }
-                match r.json::<M>().await {
-                    Ok(m) if m.state == "active" => Membership::Member,
-                    Ok(_) => Membership::NotMember,
-                    Err(_) => Membership::Unknown,
-                }
+        let r = match self.api(token, &url).await {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("membership check: {e:#}");
+                return Membership::Unknown;
             }
-            // 404: not a member (or the org restricts this OAuth app);
-            // 401: token revoked.
-            Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 404) => Membership::NotMember,
-            _ => Membership::Unknown,
+        };
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        #[derive(Deserialize, Default)]
+        struct M {
+            #[serde(default)]
+            state: String,
+            #[serde(default)]
+            message: String,
         }
+        let m: M = serde_json::from_str(&body).unwrap_or_default();
+        if status.is_success() && m.state == "active" {
+            return Membership::Member;
+        }
+        log::info!("membership of {org}: GitHub said {status}: {}", body.trim());
+        let why = if status.is_success() && m.state == "pending" {
+            format!(
+                "your invitation to {org} isn't accepted yet: accept it on GitHub, then sign in again"
+            )
+        } else if m.message.contains("OAuth App access restrictions") {
+            format!(
+                "{org} restricts third-party apps and hasn't approved this one: an owner approves it \
+                 (Organization settings → Third-party access), then sign in again"
+            )
+        } else if matches!(status.as_u16(), 401 | 403 | 404) {
+            format!("not a member of {org}")
+        } else {
+            return Membership::Unknown;
+        };
+        Membership::NotMember(why)
     }
 }
 
@@ -187,11 +207,7 @@ impl Provider for GitHub {
             let account = self.user(&token).await?;
             match self.membership(&token).await {
                 Membership::Member => {}
-                Membership::NotMember => bail!(
-                    "@{} isn't a member of {} (or the organisation hasn't approved this app)",
-                    account.login,
-                    self.org.as_deref().unwrap_or("")
-                ),
+                Membership::NotMember(why) => bail!("@{}: {why}", account.login),
                 Membership::Unknown => bail!("couldn't check organisation membership; try again"),
             }
             Ok(Identity {

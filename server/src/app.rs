@@ -900,7 +900,7 @@ impl App {
                 Membership::Member => {
                     let _ = self.db.mark_checked(id);
                 }
-                Membership::NotMember => {
+                Membership::NotMember(_) => {
                     log::warn!("account {id} is no longer allowed; ending its sessions");
                     let _ = self.revoke_account(
                         id,
