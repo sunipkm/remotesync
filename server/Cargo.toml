@@ -20,6 +20,8 @@ maintainer-scripts = "../packaging/server/debian/"
 assets = [
     ["target/release/remotesync-server", "usr/bin/", "755"],
     ["../packaging/server/remotesync-server.service", "lib/systemd/system/", "644"],
+    ["../packaging/server/remotesync-server-backup.service", "lib/systemd/system/", "644"],
+    ["../packaging/server/remotesync-server-backup.timer", "lib/systemd/system/", "644"],
     ["../packaging/server/certbot-deploy-hook.sh", "usr/share/remotesync-server/", "755"],
     ["../packaging/server/server.example.toml", "usr/share/doc/remotesync-server/", "644"],
 ]

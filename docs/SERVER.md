@@ -104,6 +104,7 @@ rsadmin accounts
 rsadmin devices <login>
 rsadmin revoke <login>          # end all sessions: its devices must sign in again
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
+rsadmin backup [--keep N]       # copy the database now (see Backups)
 ```
 
 While the server runs, these commands go through it (its admin socket), so `revoke` and
@@ -124,12 +125,29 @@ the GitHub organisation (or delete the account after that). To cut off a single 
 remove it from one of the account's own devices.
 
 **Backups.** The database is one file, `/var/lib/remotesync/server.db` ([redb](https://www.redb.org),
-pure Rust; mode 0600). Copy it while the service is stopped, which takes seconds:
-`sudo systemctl stop remotesync-server && sudo cp -p /var/lib/remotesync/server.db /path/backup.db
-&& sudo systemctl start remotesync-server`. If it's lost, every device has to sign in again and
-collaborators have to add each other again; meanwhile devices that already know each other keep
-working on the LAN. (Servers from before redb used SQLite; the first start sets that file aside
-as `server.db.sqlite-old`, and everyone signs in again.)
+pure Rust; mode 0600). It holds the accounts (with each one's GitHub token when an organisation is
+configured), which devices belong to whom, sign-in sessions (as hashes) and who collaborates with
+whom. Files, chats and keys never reach the server, and the config and certificates are
+recreated by `setup` and certbot. If the database is lost, every device signs in again and
+collaborators add each other again; meanwhile devices that already know each other keep working
+on the LAN.
+
+`sudo -u remotesync remotesync-server backup` copies it, as it is at that moment, to
+`/var/lib/remotesync/backups/server-<UTC time>.redb` while the server keeps running (add
+`--keep N` to delete all but the newest N). A timer does this monthly, keeping 12:
+`systemctl list-timers remotesync-server-backup`. Backups hold the same secrets as the database,
+so copy them off the machine somewhere private. To restore one:
+
+```sh
+sudo systemctl stop remotesync-server
+sudo install -m 600 -o remotesync -g remotesync \
+    /var/lib/remotesync/backups/server-….redb /var/lib/remotesync/server.db
+sudo systemctl start remotesync-server
+```
+
+Sessions ended after that backup come back with it; run `revoke` again for anyone you'd cut off.
+(Servers from before redb used SQLite; the first start sets that file aside as
+`server.db.sqlite-old`, and everyone signs in again.)
 
 ## Hardening checklist
 

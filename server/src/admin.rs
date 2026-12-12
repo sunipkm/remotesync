@@ -7,7 +7,8 @@
 //! each action); actions act through the running server, so they take
 //! effect at once.
 //!
-//! The admin can end sessions and remove devices and accounts.
+//! The admin can end sessions, remove devices and accounts, and back up
+//! the database.
 
 use remotesync_coord::proto::{DeviceStatus, KeyInfo};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,9 @@ pub enum Request {
     DeleteAccount { account: u64 },
     /// Removes one device from its account and disconnects it.
     RemoveDevice { key: String },
+    /// Copies the database, as it is now, into `backups/` beside it,
+    /// keeping the newest `keep` backups if given.
+    Backup { keep: Option<usize> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
