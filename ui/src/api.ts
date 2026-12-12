@@ -78,6 +78,8 @@ export const api = {
   retry: (peer: string, id: string) => call<void>("chat_retry", { peer, id }),
   deleteMessage: (peer: string, id: string) => call<void>("chat_delete", { peer, id }),
   deleteChat: (peer: string) => call<void>("chat_delete_chat", { peer }),
+  /** Space chat takes on this device (bytes). */
+  chatStorage: () => call<{ messages: number; attachments: number }>("chat_storage"),
   /** Deletes the messages sent from `from` up to `to` (ms), on all your devices. */
   deleteRange: (peer: string, from: number, to: number) => call<void>("chat_delete_range", { peer, from, to }),
   markRead: (peer: string) => call<void>("chat_mark_read", { peer }),

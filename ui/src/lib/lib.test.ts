@@ -49,7 +49,8 @@ describe("splitLinks", () => {
 describe("format", () => {
   it("formats", () => {
     expect(bytes(512)).toBe("512 B");
-    expect(bytes(1536)).toBe("1.5 KB");
+    expect(bytes(1536)).toBe("1.5 KiB");
+    expect(bytes(3 * 1024 ** 3)).toBe("3.0 GiB");
     expect(duration(4.2)).toBe("4.2s");
     expect(duration(187)).toBe("3:07");
   });

@@ -92,10 +92,10 @@ export function arrange(rows: Row[], o: ViewOpts, nowMs = Date.now()): { heading
       case "size":
         if (e.isDir) return [0, "Folders"];
         if (e.size === 0) return [1, "Empty"];
-        if (e.size < MB) return [2, "Under 1 MB"];
-        if (e.size < 100 * MB) return [3, "1–100 MB"];
-        if (e.size < 1024 * MB) return [4, "100 MB – 1 GB"];
-        return [5, "Over 1 GB"];
+        if (e.size < MB) return [2, "Under 1 MiB"];
+        if (e.size < 100 * MB) return [3, "1–100 MiB"];
+        if (e.size < 1024 * MB) return [4, "100 MiB – 1 GiB"];
+        return [5, "Over 1 GiB"];
       default: {
         const c = e.name[0] ?? "#";
         if (/\p{L}/u.test(c)) return [c.toUpperCase().codePointAt(0)! + 2, c.toUpperCase()];

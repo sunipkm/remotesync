@@ -308,6 +308,26 @@ impl Store {
         }
     }
 
+    /// Space chat takes on this device: (the history database, received
+    /// attachments), in bytes. Sent attachments stay where they were and
+    /// aren't counted.
+    pub fn usage(&self) -> (u64, u64) {
+        fn tree(p: &Path) -> u64 {
+            let Ok(md) = std::fs::symlink_metadata(p) else {
+                return 0;
+            };
+            if md.is_dir() {
+                std::fs::read_dir(p)
+                    .map(|d| d.flatten().map(|e| tree(&e.path())).sum())
+                    .unwrap_or(0)
+            } else {
+                md.len()
+            }
+        }
+        let db = std::fs::metadata(self.dir.join("chat.redb")).map_or(0, |m| m.len());
+        (db, tree(&self.dir.join("media")))
+    }
+
     pub fn media_dir(&self, peer: &str) -> PathBuf {
         self.dir.join("media").join(peer)
     }
@@ -949,5 +969,32 @@ mod tests {
         s.delete_chat("dev").unwrap();
         assert!(s.messages("dev").is_empty());
         assert!(!s.merge("dev", msg("e", 50)).unwrap());
+    }
+
+    #[test]
+    fn usage_counts_the_database_and_received_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::new(dir.path());
+        assert_eq!(s.usage(), (0, 0));
+        s.add(
+            "dev",
+            Message {
+                id: "a".into(),
+                ts: 1,
+                outgoing: false,
+                body: Body::Text("hi".into()),
+                status: Status::Received,
+                path: None,
+                receipt: false,
+            },
+        )
+        .unwrap();
+        let media = s.media_dir("dev");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("a.png"), vec![0u8; 1000]).unwrap();
+        std::fs::write(media.join("b.png"), vec![0u8; 500]).unwrap();
+        let (db, attachments) = s.usage();
+        assert!(db > 0);
+        assert_eq!(attachments, 1500);
     }
 }

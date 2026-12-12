@@ -1,4 +1,5 @@
-const UNITS = ["B", "KB", "MB", "GB", "TB"];
+/** Binary units: sizes are divided by 1024. */
+const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 
 export function bytes(n: number): string {
   let v = n;

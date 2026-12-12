@@ -191,6 +191,7 @@ export const mock = {
         listeners["state"]?.forEach((cb) => cb(snapshot()));
         return undefined as T;
       }
+      case "chat_storage": return { messages: 1_843_200, attachments: 389_120_000 } as T;
       case "update_state": case "update_check": return {
         current: "0.0.1", available: cmd === "update_check" ? "0.1.0" : null,
         notes: cmd === "update_check" ? "Self-update, and an .rpm for Fedora." : null,

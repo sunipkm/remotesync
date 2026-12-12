@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderSimpleIcon, TrashIcon } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
+import { bytes } from "../lib/format";
 import type { Shell } from "../App";
 import type { Settings, Transport } from "../types";
 import { AccountSection } from "../components/AccountSection";
@@ -11,6 +12,23 @@ const TABS: [Tab, string][] = [
   ["general", "General"], ["account", "Account"], ["chat", "Chat"],
   ["network", "Network"], ["folders", "Shared Folders"], ["about", "About"],
 ];
+
+/** How much space chat takes here: the history and received attachments. */
+function ChatStorage() {
+  const [use, setUse] = useState<{ messages: number; attachments: number } | null>(null);
+  useEffect(() => {
+    api.chatStorage().then(setUse).catch(() => setUse(null));
+  }, []);
+  if (!use) return null;
+  return (
+    <div className="form-row"><span>Space used</span>
+      <span>
+        {bytes(use.messages + use.attachments)}
+        <span className="faint"> · history {bytes(use.messages)}, received attachments {bytes(use.attachments)}</span>
+      </span>
+    </div>
+  );
+}
 
 export function SettingsView({ shell }: { shell: Shell }) {
   const { snap } = shell;
@@ -115,6 +133,7 @@ export function SettingsView({ shell }: { shell: Shell }) {
             <span className="faint">on this device</span>
           </div>
         </div>
+        <ChatStorage />
 
         </>}
         {tab === "network" && <>
