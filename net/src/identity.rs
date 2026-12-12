@@ -229,7 +229,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 /// C compiler on every platform (no cmake/NASM on Windows). Its lack of
 /// post-quantum key exchange is why rustls marks it deprecated.
 #[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
