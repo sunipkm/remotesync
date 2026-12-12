@@ -333,7 +333,7 @@ and in-app pop-ups.
 
 ## Running the server
 
-`remotesync-server` is the coordination server and relay in one binary (CI builds it for
+`remotesync-server` is the coordination server and relay in one binary (`scripts/build-server.sh` builds it for
 Linux aarch64). It needs a small Linux VM with a public IP; see
 **[docs/SERVER.md](docs/SERVER.md)** for a complete setup on an Oracle Cloud Ampere A1
 instance, with the API behind a Cloudflare Tunnel and the relay on the VM's own address.
@@ -367,7 +367,7 @@ RemoteSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + Typ
 | `src-tauri/` | The desktop app: Tauri commands/events over `core`, tray, window, `fsmedia://` media |
 | `ui/` | The frontend (React, Vite). `ui/src/mock.ts` stands in for the backend in a plain browser |
 
-Requirements: Rust, Node.js 20+, and on Linux the WebKitGTK/appindicator packages listed in CI.
+Requirements: Rust, Node.js 20+, and on Linux the WebKitGTK/appindicator packages (`scripts/build-linux.sh --deps` installs them).
 
 ```sh
 npm ci
@@ -377,13 +377,26 @@ cargo test --workspace && npm test # Rust and frontend tests
 node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 ```
 
-`scripts/build-macos.sh [--install] [--dmg]` and `scripts/build-windows.ps1 [-Install]` wrap the
-platform builds. The same binary is the CLI: `remotesync --help`.
+The same binary is the CLI: `remotesync --help`.
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes,
-and builds `remotesync-server` for Linux aarch64 and `remotesync-cli` for Linux x86-64. A `vX.Y.Z`
-tag also builds an Apple-silicon macOS DMG, the Windows NSIS installer (zipped) and a Linux `.deb`,
-and publishes them with the two binaries as a GitHub release.
+### Release builds
+
+Builds are done locally with one script per platform; each runs the tests and leaves its
+outputs, with `.sha256` checksums, in `dist/`:
+
+| Script | Builds |
+|---|---|
+| `scripts/build-linux.sh [--cli-only] [--deps] [--install] [--skip-tests]` | the app as a `.deb`, and `remotesync-cli-linux-<arch>` |
+| `scripts/build-server.sh [--arch aarch64\|x86_64] [--skip-tests]` | `remotesync-server-linux-aarch64` (default) for the Oracle A1; cross-compiled with `cross` (Docker or Podman) on another architecture |
+| `scripts/build-macos.sh [--install] [--skip-tests]` | an Apple-silicon DMG, and `remotesync-cli-macos-aarch64` |
+| `scripts\build-windows.ps1 [-Install] [-SkipTests]` | the NSIS installer (zipped), and `remotesync-cli-windows-x86_64.exe` |
+
+`--deps` installs the Linux build packages with apt; `--install` installs what was built.
+
+CI (`.github/workflows/ci.yml`) doesn't run on ordinary pushes. Pushing a `vX.Y.Z` tag (or
+starting it by hand from the Actions tab) runs fmt and clippy on each OS, then the same scripts,
+on Linux x86-64, macOS, Windows and Linux aarch64 (the server); a tag run publishes everything
+as a GitHub release.
 
 The tests include the whole system in one process: a server and relay, and devices that sign
 in, approve each other by pairing over iroh, trust a third device through its endorsement chain,

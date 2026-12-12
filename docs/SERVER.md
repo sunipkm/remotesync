@@ -49,9 +49,10 @@ pay-as-you-go: Always Free resources stay free, and idle reclamation no longer a
 
 ## 2. The binary and a user
 
-Download `remotesync-server-linux-aarch64` from a release (or build it: `cargo build --release
--p remotesync-server` on an ARM machine, or `cross build --release -p remotesync-server --target
-aarch64-unknown-linux-gnu`), check its `.sha256`, then:
+Build it with `scripts/build-server.sh` (on any Linux machine: it cross-compiles for aarch64
+with `cross`, which needs Docker or Podman), or download it from a release. Copy
+`dist/remotesync-server-linux-aarch64` and its `.sha256` to the VM, check it with
+`sha256sum -c remotesync-server-linux-aarch64.sha256`, then:
 
 ```sh
 sudo install -m 0755 remotesync-server-linux-aarch64 /usr/local/bin/remotesync-server
