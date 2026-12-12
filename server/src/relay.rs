@@ -30,10 +30,19 @@ impl AccessControl for Gate {
             return Access::Deny { reason: None };
         };
         let key = hex(req.endpoint_id().as_bytes());
-        let ok = req
-            .auth_token()
-            .is_some_and(|t| app.db.relay_allowed(&key, &t).unwrap_or(false));
+        let token = req.auth_token();
+        let ok = token
+            .as_ref()
+            .is_some_and(|t| app.db.relay_allowed(&key, t).unwrap_or(false));
         if ok {
+            if let Some(t) = token {
+                app.admitted
+                    .lock()
+                    .unwrap()
+                    .entry(key)
+                    .or_default()
+                    .insert(crate::db::hash_token(&t));
+            }
             Access::Allow
         } else {
             log::debug!("relay: refused {}", &key[..8]);

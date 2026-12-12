@@ -134,6 +134,8 @@ impl Db {
             std::fs::create_dir_all(dir).ok();
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // The admin commands write while the server runs.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         restrict(path);
         Ok(Db(Mutex::new(conn)))
@@ -386,6 +388,21 @@ impl Db {
             )
             .map(|n| n > 0)
         })
+    }
+
+    /// Hashes of every live session.
+    pub fn live_sessions(&self) -> Result<std::collections::HashSet<String>> {
+        self.with(|c| {
+            c.prepare("SELECT hash FROM sessions")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+    }
+
+    /// Changes when another process (the admin commands) commits to the
+    /// database; this connection's own writes leave it alone.
+    pub fn data_version(&self) -> Result<i64> {
+        self.with(|c| c.query_row("PRAGMA data_version", [], |r| r.get(0)))
     }
 
     pub fn delete_session(&self, token: &str) -> Result<()> {

@@ -62,19 +62,25 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        // These act on the database directly. A running server notices at
-        // the devices' next reconnect; removing a device from one of the
-        // account's apps cuts it off at once.
+        // These act on the database directly. A running server notices the
+        // change within a second and cuts the devices off the API and the
+        // relay (`App::reconcile`).
         Cmd::Revoke { login } => {
             let a = find(&db, &login)?;
             db.delete_sessions_of_account(a.id)?;
-            println!("Ended all sessions of @{}.", a.login);
+            println!(
+                "Ended all sessions of @{}; a running server disconnects its devices now.",
+                a.login
+            );
             Ok(())
         }
         Cmd::DeleteAccount { login } => {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
-            println!("Deleted @{}.", a.login);
+            println!(
+                "Deleted @{}; a running server disconnects its devices now.",
+                a.login
+            );
             Ok(())
         }
     }

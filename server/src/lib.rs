@@ -53,6 +53,30 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
             log::error!("API server stopped: {e}");
         }
     });
+    // The admin commands edit the database from another process; apply
+    // what they did within a fraction of a second.
+    {
+        let app = Arc::downgrade(&app);
+        tokio::spawn(async move {
+            let mut seen = None;
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let Some(app) = app.upgrade() else { return };
+                match app.db.data_version() {
+                    Ok(v) if seen != Some(v) => {
+                        if seen.is_some()
+                            && let Err(e) = app.reconcile()
+                        {
+                            log::warn!("applying database changes: {e:#}");
+                        }
+                        seen = Some(v);
+                    }
+                    Ok(_) => {}
+                    Err(e) => log::warn!("database: {e:#}"),
+                }
+            }
+        });
+    }
     if app.provider.org().is_some() {
         let app = app.clone();
         tokio::spawn(async move {

@@ -24,6 +24,10 @@ fn free_port() -> u16 {
 }
 
 async fn server() -> (remotesync_server::Running, String) {
+    server_with(Db::memory().unwrap()).await
+}
+
+async fn server_with(db: Db) -> (remotesync_server::Running, String) {
     let api = free_port();
     let relay = free_port();
     let public = format!("http://127.0.0.1:{api}");
@@ -47,7 +51,7 @@ async fn server() -> (remotesync_server::Running, String) {
         callback: cfg.callback_url(),
         refuse: vec!["mallory".into()],
     });
-    let app = App::new(cfg, Db::memory().unwrap(), provider);
+    let app = App::new(cfg, db, provider);
     (remotesync_server::start(app).await.unwrap(), public)
 }
 
@@ -146,6 +150,16 @@ async fn remote(
     token: &str,
     allow: Arc<Mutex<HashSet<[u8; 32]>>>,
 ) -> Remote {
+    remote_with(d, relay, token, allow, false).await
+}
+
+async fn remote_with(
+    d: &Device,
+    relay: &str,
+    token: &str,
+    allow: Arc<Mutex<HashSet<[u8; 32]>>>,
+    relay_only: bool,
+) -> Remote {
     Remote::bind(
         &d.id,
         RemoteConfig {
@@ -154,7 +168,7 @@ async fn remote(
             relay_quic_port: None,
             port: 0,
             loopback: true,
-            relay_only: false,
+            relay_only,
         },
         Arc::new(move |k| allow.lock().unwrap().contains(k)),
     )
@@ -372,4 +386,91 @@ async fn sign_in_approve_introduce_relay_and_remove() {
     assert!(reason.contains("removed"), "{reason}");
     a.wait(|m| devices(m).filter(|d| d.iter().all(|x| x.key != b_key)))
         .await;
+}
+
+/// `remotesync-server revoke` edits the database from another process; the
+/// running server must cut the account's devices off the API and the relay
+/// at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_revoke_cuts_off_at_once() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.db");
+    let (running, public) = server_with(Db::open(&path).unwrap()).await;
+    let relay_url = running.app.info.relay_url.clone().unwrap();
+
+    // X (account ann) and D (account dan), reachable only through the relay.
+    let mut x = start_device(&public, "x-ray");
+    let x_tok = sign_in(&mut x, "1:ann").await;
+    let mut d = start_device(&public, "delta");
+    let d_tok = sign_in(&mut d, "2:dan").await;
+    let x_allow = Arc::new(Mutex::new(HashSet::from([d.id.public_key()])));
+    let d_allow = Arc::new(Mutex::new(HashSet::from([x.id.public_key()])));
+    let rx = remote_with(&x, &relay_url, &x_tok, x_allow, true).await;
+    let rd = remote_with(&d, &relay_url, &d_tok, d_allow, true).await;
+    assert!(rx.online(Duration::from_secs(10)).await);
+    assert!(rd.online(Duration::from_secs(10)).await);
+    tokio::spawn({
+        let rx = rx.clone();
+        async move {
+            while let Some(r) = rx.accept().await {
+                let Ok(mut s) = r else { continue };
+                tokio::spawn(async move {
+                    let mut b = [0u8; 1];
+                    if s.read_exact(&mut b).await.is_ok() {
+                        let _ = s.write_all(&b).await;
+                        s.finish().await;
+                    }
+                });
+            }
+        }
+    });
+    let x_addr = PeerAddr {
+        direct: vec![],
+        ..rx.addr()
+    };
+    rd.add_peer(&x_addr).unwrap();
+    let mut s = rd.connect(&x.id.public_key()).await.unwrap();
+    assert_eq!(s.kind(), Kind::Relay);
+    s.write_all(b"1").await.unwrap();
+    let mut b = [0u8; 1];
+    s.read_exact(&mut b).await.unwrap();
+    s.finish().await;
+
+    // The admin command, as another connection to the same database.
+    let t = std::time::Instant::now();
+    let admin = Db::open(&path).unwrap();
+    let ann = admin.account_by_login("ann").unwrap().unwrap();
+    admin.delete_sessions_of_account(ann.id).unwrap();
+
+    let reason = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Event::Server(ServerMsg::Denied { reason }) = x.events.recv().await.unwrap() {
+                return reason;
+            }
+        }
+    })
+    .await
+    .expect("X wasn't cut off within 2 s");
+    assert!(reason.contains("administrator"), "{reason}");
+    eprintln!("cut off after {:?}", t.elapsed());
+
+    // The relay dropped X and won't take it back: D can't reach it.
+    let again = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut s = rd.connect(&x.id.public_key()).await?;
+        s.write_all(b"2").await?;
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b).await?;
+        anyhow::Ok(())
+    })
+    .await;
+    assert!(
+        !matches!(again, Ok(Ok(()))),
+        "X still reachable through the relay"
+    );
+
+    // D, of another account, is untouched.
+    assert!(admin.session(&d_tok).unwrap().is_some());
+    drop(running);
 }

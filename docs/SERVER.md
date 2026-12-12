@@ -153,16 +153,25 @@ Then sign in from the app (*Settings → Account*, server `https://sync.example.
 
 ## Administration
 
+Run the admin commands as the service's user, so the database files keep their owner:
+
 ```sh
-remotesync-server -c /etc/remotesync/server.toml accounts
-remotesync-server -c /etc/remotesync/server.toml devices <login>
-remotesync-server -c /etc/remotesync/server.toml revoke <login>          # end all sessions
-remotesync-server -c /etc/remotesync/server.toml delete-account <login>
+alias rsadmin='sudo -u remotesync remotesync-server -c /etc/remotesync/server.toml'
+rsadmin accounts
+rsadmin devices <login>
+rsadmin revoke <login>          # end all sessions: its devices must sign in again
+rsadmin delete-account <login>  # the account, its devices, keys and contacts
 ```
 
-`revoke` and `delete-account` edit the database directly; a running server applies them when
-those devices reconnect. To cut a device off at once, remove it from one of the account's
-devices instead.
+`revoke` and `delete-account` edit the database, which works whether or not the server is
+running. A running server notices the change within a second: it tells the account's devices
+they were signed out, closes their connections and disconnects them from the relay, which then
+refuses them because their session is gone. The server log shows `session ended by admin` for
+each device.
+
+`revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
+the GitHub organisation (or delete the account after that). To cut off a single device,
+remove it from one of the account's own devices.
 
 **Backups.** Back up `/var/lib/remotesync/server.db`, for example with
 `sqlite3 server.db ".backup /path/backup.db"`. If it's lost, users sign in again and approve

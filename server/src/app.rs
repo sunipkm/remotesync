@@ -5,7 +5,7 @@
 //! to the devices it concerns: the account's own devices, and the devices
 //! of accounts that accepted it as a contact.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -41,6 +41,8 @@ pub fn random_hex(bytes: usize) -> String {
 struct Conn {
     key: String,
     account: u64,
+    /// Hash of the session it signed in with.
+    session: String,
     tx: mpsc::UnboundedSender<ServerMsg>,
     addr: Option<PeerAddr>,
 }
@@ -85,6 +87,9 @@ pub struct App {
     limiter: RateLimiter,
     /// Set once the relay runs, so removed devices can be cut off at once.
     pub relay: OnceLock<iroh_relay::server::http_server::RelayService>,
+    /// Session hashes the relay admitted each device key with, so that
+    /// ending a session elsewhere (the admin commands) also cuts the relay.
+    pub(crate) admitted: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl App {
@@ -109,6 +114,7 @@ impl App {
             next_conn: AtomicU64::new(1),
             limiter: RateLimiter::default(),
             relay: OnceLock::new(),
+            admitted: Mutex::new(HashMap::new()),
         })
     }
 
@@ -283,6 +289,7 @@ impl App {
             Conn {
                 key: key.clone(),
                 account,
+                session: crate::db::hash_token(&token),
                 tx,
                 addr: None,
             },
@@ -696,11 +703,64 @@ impl App {
                 true
             }
         });
+        self.admitted.lock().unwrap().remove(key);
         if let (Some(relay), Ok(k)) = (self.relay.get(), parse_key(key))
             && let Ok(id) = iroh_base::EndpointId::from_bytes(&k)
         {
             relay.clients().disconnect(id, None);
         }
+    }
+
+    /// Applies session changes made outside this process (the admin
+    /// commands `revoke` and `delete-account`): connections and relay
+    /// clients whose session no longer exists are cut off.
+    pub fn reconcile(&self) -> Result<()> {
+        let live = self.db.live_sessions()?;
+        let reason = "This device's session was ended by the server's administrator.";
+        let mut gone = Vec::new();
+        let mut accounts = HashSet::new();
+        self.conns.lock().unwrap().retain(|_, c| {
+            accounts.insert(c.account);
+            if live.contains(&c.session) {
+                return true;
+            }
+            let _ = c.tx.send(ServerMsg::Denied {
+                reason: reason.into(),
+            });
+            gone.push(c.key.clone());
+            false
+        });
+        let mut cut = Vec::new();
+        self.admitted.lock().unwrap().retain(|key, sessions| {
+            sessions.retain(|h| live.contains(h));
+            if sessions.is_empty() {
+                cut.push(key.clone());
+            }
+            !sessions.is_empty()
+        });
+        if gone.is_empty() && cut.is_empty() {
+            return Ok(());
+        }
+        if let Some(relay) = self.relay.get() {
+            for key in &cut {
+                if let Ok(k) = parse_key(key)
+                    && let Ok(id) = iroh_base::EndpointId::from_bytes(&k)
+                {
+                    relay.clients().disconnect(id, None);
+                }
+            }
+        }
+        gone.sort();
+        gone.dedup();
+        for key in &gone {
+            log::info!("session ended by admin: {}", &key[..8.min(key.len())]);
+        }
+        // Accounts may have gone too: refresh everyone's view.
+        for a in accounts {
+            self.push_devices(a);
+            self.push_contacts(a);
+        }
+        Ok(())
     }
 
     /// Ends every session of an account (e.g. it left the organisation).

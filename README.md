@@ -350,7 +350,7 @@ In short:
   limits sign-in to an organisation's members.
 
 `remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
-<login>` administer it. Example config, systemd unit and cloudflared config are in
+<login>` administer it; a running server disconnects the affected devices within a second. Example config, systemd unit and cloudflared config are in
 `packaging/server/`.
 
 ## Building
