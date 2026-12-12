@@ -913,7 +913,7 @@ fn temp_path(target: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let nonce: u32 = rand::random();
-    target.with_file_name(format!(".{name}.{nonce:08x}.filesync-part"))
+    target.with_file_name(format!(".{name}.{nonce:08x}.remotesync-part"))
 }
 
 /// Receives one file's data messages. The outer `Result` is a protocol or
@@ -1426,7 +1426,7 @@ mod tests {
         w("web/node_modules/x/index.js", b"dep");
         w("web/app.js", b"app");
         w(".hidden", b"hidden files are not ignored");
-        w(".app.bin.filesync-partial", b"never sent");
+        w(".app.bin.remotesync-partial", b"never sent");
 
         let s = sync_full(
             std::slice::from_ref(&p),
@@ -1452,7 +1452,7 @@ mod tests {
             "target",
             "build.log",
             "web/node_modules",
-            ".app.bin.filesync-partial",
+            ".app.bin.remotesync-partial",
         ] {
             assert!(!out.join(ignored).exists(), "{ignored} should be ignored");
         }
@@ -1469,7 +1469,7 @@ mod tests {
         dw("stale.txt");
         dw("old/notes.txt");
         dw("old/cache.log");
-        dw(".x.filesync-partial");
+        dw(".x.remotesync-partial");
         let s = sync_full(
             std::slice::from_ref(&p),
             dst.path(),
@@ -1488,7 +1488,7 @@ mod tests {
         assert!(!out.join("old/notes.txt").exists());
         assert!(!out.join("stale.txt").exists());
         assert!(
-            out.join(".x.filesync-partial").exists(),
+            out.join(".x.remotesync-partial").exists(),
             "partials are never deleted"
         );
         assert_eq!(s.deleted, 2);
@@ -1513,7 +1513,7 @@ mod tests {
         assert!(!out.join("debug.log").exists());
         assert!(!out.join("old").exists());
         assert!(
-            !out.join(".app.bin.filesync-partial").exists(),
+            !out.join(".app.bin.remotesync-partial").exists(),
             "partials are never sent"
         );
     }
@@ -1666,7 +1666,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec![".big.bin.filesync-partial".to_string()]);
+        assert_eq!(names, vec![".big.bin.remotesync-partial".to_string()]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

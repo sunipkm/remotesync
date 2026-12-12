@@ -1,4 +1,4 @@
-//! Keeps the OS from throttling FileSync while a transfer runs.
+//! Keeps the OS from throttling RemoteSync while a transfer runs.
 //!
 //! macOS "App Nap" slows down apps whose windows are hidden or covered
 //! (timer coalescing, lowered CPU and I/O priority), which is exactly the

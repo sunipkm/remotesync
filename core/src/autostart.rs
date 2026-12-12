@@ -1,5 +1,5 @@
-//! Starting FileSync when the user logs in, in the background (tray only,
-//! no window: `filesync --background`).
+//! Starting RemoteSync when the user logs in, in the background (tray only,
+//! no window: `remotesync --background`).
 //!
 //! - **macOS 13+**: the app itself, registered with
 //!   `SMAppService.mainApp`, so it's listed under System Settings →
@@ -8,7 +8,7 @@
 //!   (see [`launched_at_login`]). Older macOS, and runs from outside an
 //!   app bundle: a standalone LaunchAgent in `~/Library/LaunchAgents`.
 //! - **Windows**: the per-user `Run` registry key.
-//! - **Linux**: an XDG autostart entry, `~/.config/autostart/filesync.desktop`.
+//! - **Linux**: an XDG autostart entry, `~/.config/autostart/remotesync.desktop`.
 //!
 //! The OS registration is the only state: there's no config flag to drift
 //! out of sync with it.
@@ -64,12 +64,12 @@ pub fn set(enabled: bool) -> Result<String> {
     if enabled {
         let at = imp::location().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
         imp::enable(&at, &launch_target()?)?;
-        Ok("FileSync will start at login".into())
+        Ok("RemoteSync will start at login".into())
     } else {
         if let Some(at) = imp::location() {
             imp::disable(&at)?;
         }
-        Ok("FileSync won't start at login".into())
+        Ok("RemoteSync won't start at login".into())
     }
 }
 
@@ -154,12 +154,12 @@ mod mainapp {
     use objc2::rc::Retained;
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-    /// The service, when this macOS has `SMAppService` and FileSync runs
+    /// The service, when this macOS has `SMAppService` and RemoteSync runs
     /// from an app bundle (a login item must be an app).
     pub fn service() -> Option<Retained<SMAppService>> {
         objc2::runtime::AnyClass::get(c"SMAppService")?;
         let exe = std::env::current_exe().ok()?;
-        // …/FileSync.app/Contents/MacOS/filesync
+        // …/RemoteSync.app/Contents/MacOS/remotesync
         let bundle = exe.parent()?.parent()?.parent()?;
         if bundle.extension()? != "app" {
             return None;
@@ -181,10 +181,10 @@ mod mainapp {
             if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
                 unsafe { SMAppService::openSystemSettingsLoginItems() };
                 return Ok(
-                    "Allow FileSync in System Settings → General → Login Items to finish".into(),
+                    "Allow RemoteSync in System Settings → General → Login Items to finish".into(),
                 );
             }
-            Ok("FileSync will start at login".into())
+            Ok("RemoteSync will start at login".into())
         } else {
             if status == SMAppServiceStatus::Enabled
                 || status == SMAppServiceStatus::RequiresApproval
@@ -192,7 +192,7 @@ mod mainapp {
                 unsafe { service.unregisterAndReturnError() }
                     .map_err(|e| anyhow!("{}", e.localizedDescription()))?;
             }
-            Ok("FileSync won't start at login".into())
+            Ok("RemoteSync won't start at login".into())
         }
     }
 }
@@ -205,8 +205,8 @@ mod imp {
 
     /// Also the app's bundle identifier (tauri.conf.json `identifier`):
     /// `AssociatedBundleIdentifiers` ties the agent to the app, so Login
-    /// Items shows FileSync's name and icon rather than the bare binary.
-    const LABEL: &str = "com.sunipkm.filesync";
+    /// Items shows RemoteSync's name and icon rather than the bare binary.
+    const LABEL: &str = "com.sunipkm.remotesync";
 
     /// The LaunchAgent file.
     pub fn location() -> Option<PathBuf> {
@@ -294,7 +294,7 @@ mod imp {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "FileSync";
+    const VALUE: &str = "RemoteSync";
 
     /// The registry value, named like a path for symmetry with the other
     /// platforms (unused: the key is fixed).
@@ -334,7 +334,7 @@ mod imp {
             .open_subkey_with_flags(RUN, KEY_READ)
             .ok()?;
         let cmd: String = key.get_value(VALUE).ok()?;
-        // `"C:\…\filesync.exe" --background`
+        // `"C:\…\remotesync.exe" --background`
         let exe = cmd.strip_prefix('"')?.split('"').next()?;
         Some(PathBuf::from(exe))
     }
@@ -350,7 +350,7 @@ mod imp {
 
     /// The XDG autostart entry.
     pub fn location() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("autostart/filesync.desktop"))
+        Some(dirs::config_dir()?.join("autostart/remotesync.desktop"))
     }
 
     /// Quotes for a desktop entry's `Exec` (spec: double quotes, with
@@ -380,10 +380,10 @@ mod imp {
         format!(
             "[Desktop Entry]\n\
              Type=Application\n\
-             Name=FileSync\n\
+             Name=RemoteSync\n\
              Comment=Send files and sync folders between your devices\n\
              Exec={} {}\n\
-             Icon=filesync\n\
+             Icon=remotesync\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
             quote(&exe.to_string_lossy()),
@@ -421,13 +421,13 @@ mod tests {
     fn enable_read_back_disable() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("sub/entry");
-        let exe = std::path::Path::new("/Apps/File \"Sync\" & $co <x>/filesync");
+        let exe = std::path::Path::new("/Apps/File \"Sync\" & $co <x>/remotesync");
         super::imp::enable(&at, exe).unwrap();
         assert_eq!(super::imp::current(&at).as_deref(), Some(exe));
         assert!(super::imp::up_to_date(&at, exe));
         assert!(!super::imp::up_to_date(
             &at,
-            std::path::Path::new("/elsewhere/filesync")
+            std::path::Path::new("/elsewhere/remotesync")
         ));
         super::imp::disable(&at).unwrap();
         assert!(super::imp::current(&at).is_none());

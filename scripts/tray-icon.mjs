@@ -3,9 +3,9 @@
 // Phosphor's PaperPlaneTilt (fill), the same plane as the app's sidebar.
 //   node scripts/tray-icon.mjs  →  src-tauri/icons/tray-template.png
 import { chromium } from "playwright";
-import { readFileSync } from "node:fs";
+import { readRemoteSync } from "node:fs";
 
-const defs = readFileSync("node_modules/@phosphor-icons/react/dist/defs/PaperPlaneTilt.es.js", "utf8");
+const defs = readRemoteSync("node_modules/@phosphor-icons/react/dist/defs/PaperPlaneTilt.es.js", "utf8");
 const fill = defs.slice(defs.indexOf('"fill"'));
 const d = fill.match(/d: "([^"]+)"/)[1];
 const px = 64;

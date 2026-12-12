@@ -128,8 +128,8 @@ jobs:
         run: |
           dmg=$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)
           mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | grep -o '/Volumes/.*' | head -1)
-          codesign -dv "$mnt/FileSync.app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|Sealed'
-          codesign --verify --deep --strict "$mnt/FileSync.app"
+          codesign -dv "$mnt/RemoteSync.app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|Sealed'
+          codesign --verify --deep --strict "$mnt/RemoteSync.app"
           hdiutil detach "$mnt"
 
       # Published zipped: a bare .exe download trips browser and mail
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.RELEASE == 'true'
         with:
-          name: filesync-${{ runner.os }}
+          name: remotesync-${{ runner.os }}
           path: ${{ matrix.artifacts }}
           # A missing bundle fails the build instead of a silent release
           # without it.

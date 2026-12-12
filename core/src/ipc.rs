@@ -5,17 +5,17 @@
 //! the channel also carries commands, so a second launch can forward its
 //! work to the running instance instead of just waking it:
 //!
-//! - `filesync send <paths>` (what the OS context-menu entries run) opens
+//! - `remotesync send <paths>` (what the OS context-menu entries run) opens
 //!   the running GUI's send dialog with those paths. Explorer starts one
 //!   process per selected file, so the GUI merges sends that arrive while
 //!   its dialog is still open.
-//! - `filesync prompts` / `accept` / `reject` answer pairing requests and
-//!   incoming offers on a headless `filesync daemon`.
+//! - `remotesync prompts` / `accept` / `reject` answer pairing requests and
+//!   incoming offers on a headless `remotesync daemon`.
 //!
 //! On Unix the socket is a file inside the app's home directory, which is
 //! kept `0700`, so other local users can't answer prompts. On Windows it's
 //! a named pipe scoped by a hash of the home directory, so instances with
-//! different `FILESYNC_HOME`s don't collide.
+//! different `REMOTESYNC_HOME`s don't collide.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ fn socket_name(home: &Path) -> io::Result<Name<'static>> {
     {
         use interprocess::local_socket::GenericNamespaced;
         let tag = blake3::hash(home.to_string_lossy().as_bytes()).to_hex();
-        format!("filesync-{}.sock", &tag[..16])
+        format!("remotesync-{}.sock", &tag[..16])
             .to_ns_name::<GenericNamespaced>()
             .map(|n| n.into_owned())
     }

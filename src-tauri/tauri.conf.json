@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FileSync",
-  "mainBinaryName": "filesync",
+  "productName": "RemoteSync",
+  "mainBinaryName": "remotesync",
   "version": "0.0.1",
-  "identifier": "com.sunipkm.filesync",
+  "identifier": "com.sunipkm.remotesync",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -16,7 +16,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FileSync",
+        "title": "RemoteSync",
         "width": 1040,
         "height": 700,
         "minWidth": 760,

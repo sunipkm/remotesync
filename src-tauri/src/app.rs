@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use filesync_core::node::{Node, PromptKind, UiEvent};
-use filesync_core::notify::{self, Action};
+use remotesync_core::node::{Node, PromptKind, UiEvent};
+use remotesync_core::notify::{self, Action};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -17,7 +17,7 @@ use crate::{dto, media};
 
 pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
-    filesync_core::integration::spawn_desktop_registration();
+    remotesync_core::integration::spawn_desktop_registration();
 
     let ready = Arc::new(AtomicBool::new(false));
     let dirty = Arc::new(AtomicBool::new(true));
@@ -87,12 +87,12 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             build_tray(app.handle())?;
             // The window starts hidden (tauri.conf.json): shown now unless
             // started at login (`--background`, or macOS's login-item
-            // launch), which keeps FileSync in the tray.
-            let at_login = filesync_core::autostart::launched_at_login();
+            // launch), which keeps RemoteSync in the tray.
+            let at_login = remotesync_core::autostart::launched_at_login();
             if at_login {
                 log::info!("started at login: staying in the tray");
             }
-            if !filesync_core::cli::started_in_background() && !at_login {
+            if !remotesync_core::cli::started_in_background() && !at_login {
                 show_window(app.handle());
             }
             // Native notifications: registered on the main thread.
@@ -105,9 +105,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
                 dirty.clone(),
                 ready.clone(),
             );
-            // Dev-only: FILESYNC_OPEN_CHAT=<device id> opens that chat at start.
+            // Dev-only: REMOTESYNC_OPEN_CHAT=<device id> opens that chat at start.
             #[cfg(debug_assertions)]
-            if let Ok(peer) = std::env::var("FILESYNC_OPEN_CHAT") {
+            if let Ok(peer) = std::env::var("REMOTESYNC_OPEN_CHAT") {
                 setup_node.push_ui_event(UiEvent::OpenChat(peer));
             }
             Ok(())
@@ -127,7 +127,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         // Every way of quitting (tray, Cmd+Q, logout) ends here: say
         // goodbye on the network so peers show this device offline now.
         if let tauri::RunEvent::Exit = event {
-            filesync_core::discovery::shutdown(&exit_node);
+            remotesync_core::discovery::shutdown(&exit_node);
         }
         // macOS: clicking the Dock icon while the window is hidden.
         #[cfg(target_os = "macos")]
@@ -142,7 +142,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
 /// Starts a fresh instance of the app and exits this one (after an
 /// identity import: the identity is loaded once, at start-up).
 pub fn restart(app: &AppHandle, node: &Node) {
-    filesync_core::discovery::shutdown(node);
+    remotesync_core::discovery::shutdown(node);
     // An AppImage runs from a mount that disappears when it exits: start
     // the AppImage itself, not the binary inside it.
     let exe = std::env::var_os("APPIMAGE")
@@ -151,7 +151,7 @@ pub fn restart(app: &AppHandle, node: &Node) {
     match exe {
         Some(exe) => {
             if let Err(e) = std::process::Command::new(&exe)
-                .env(filesync_core::cli::RESTART_ENV, "1")
+                .env(remotesync_core::cli::RESTART_ENV, "1")
                 .spawn()
             {
                 log::error!("restarting {}: {e}", exe.display());
@@ -181,15 +181,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, "show", "Show FileSync", true, None::<&str>)?,
+            &MenuItem::with_id(app, "show", "Show RemoteSync", true, None::<&str>)?,
             &MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit FileSync", true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", "Quit RemoteSync", true, None::<&str>)?,
         ],
     )?;
     let mut tray = TrayIconBuilder::with_id("main")
         .menu(&menu)
-        .tooltip("FileSync")
+        .tooltip("RemoteSync")
         // macOS: a click on a menu bar icon opens its menu. Windows/Linux:
         // a click opens the app (handled below), right-click the menu.
         .show_menu_on_left_click(cfg!(target_os = "macos"))
@@ -421,7 +421,7 @@ fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
                     "{} item{} · {} · code {code}",
                     items.len(),
                     if items.len() == 1 { "" } else { "s" },
-                    filesync_core::fsutil::human_bytes(*total_bytes)
+                    remotesync_core::fsutil::human_bytes(*total_bytes)
                 ),
             ),
             // Raised by this device's own action: the window is up.

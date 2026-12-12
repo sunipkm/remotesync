@@ -1,4 +1,4 @@
-//! LAN discovery over mDNS/DNS-SD (`_filesync._tcp.local.`).
+//! LAN discovery over mDNS/DNS-SD (`_remotesync._tcp.local.`).
 //!
 //! Each device advertises its ID (certificate fingerprint) and display
 //! name in TXT records and browses for everyone else. Discovery is
@@ -13,12 +13,12 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
 use crate::node::{Discovered, Node};
 
-pub const SERVICE_TYPE: &str = "_filesync._tcp.local.";
+pub const SERVICE_TYPE: &str = "_remotesync._tcp.local.";
 
 /// Set (to anything but `0`) to keep an instance off other devices'
-/// Nearby lists, e.g. test instances with a throwaway `FILESYNC_HOME`. It
+/// Nearby lists, e.g. test instances with a throwaway `REMOTESYNC_HOME`. It
 /// still browses and accepts connections (pair or send by address).
-pub const NO_ADVERTISE_ENV: &str = "FILESYNC_NO_ADVERTISE";
+pub const NO_ADVERTISE_ENV: &str = "REMOTESYNC_NO_ADVERTISE";
 
 pub fn advertising_disabled() -> bool {
     std::env::var_os(NO_ADVERTISE_ENV).is_some_and(|v| v != "0" && !v.is_empty())
@@ -60,7 +60,7 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
     // (mDNSResponder, Avahi) owns `<hostname>.local.`, and publishing
     // address records under it from a second responder conflicts with
     // the system's, for every peer on the network.
-    let host = format!("filesync-{}.local.", &node.id()[..12]);
+    let host = format!("remotesync-{}.local.", &node.id()[..12]);
     let props = [
         ("id", node.id().to_string()),
         ("name", node.name()),

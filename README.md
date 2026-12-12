@@ -1,11 +1,11 @@
-# FileSync
+# RemoteSync
 
 AirDrop-style file sending and rsync-style folder sync between your own machines,
 on Windows, macOS and Linux.
 
 - **Chat** with paired devices: text, links, photos, videos and documents.
 - **Send**: drop files or folders on the window, use the tray menu, or right-click
-  **Send with FileSync** in Explorer / Finder / Nautilus / Dolphin / Nemo / Caja.
+  **Send with RemoteSync** in Explorer / Finder / Nautilus / Dolphin / Nemo / Caja.
   Pick a device and, for paired devices, the destination folder on that device.
 - **Send to unpaired devices**: the receiver gets a prompt showing what's coming,
   a verification code, and a folder picker for where to save it.
@@ -29,8 +29,8 @@ Enter sends a message; Shift+Enter starts a new line.
   on mDNS announcements and every 30 s). Receivers ignore duplicates, so a retry never posts twice.
 - Attachments go over the same encrypted QUIC/TCP connection as file transfers. They show
   progress and speed in the bubble and in Transfers, and can be cancelled there.
-- From the command line: `filesync msg laptop "text" [--file photo.jpg]` and
-  `filesync history laptop`.
+- From the command line: `remotesync msg laptop "text" [--file photo.jpg]` and
+  `remotesync history laptop`.
 
 Audio/video calls are planned.
 
@@ -47,7 +47,7 @@ Every transfer works like `rsync -a src… dest/`:
 | Metadata | Mtimes and Unix permission bits are preserved. Symlinks are skipped. |
 | Mirror | Optional `--delete` (the "Mirror" checkbox) removes receiver files the source no longer has, scoped to the transferred folders. |
 | Ignore rules | `.gitignore` files (in the sent folders and their parents), `.git/info/exclude` and git's global excludes are applied, like `rsync --filter=':- .gitignore'`. Ignored files aren't sent, and Mirror never deletes ignored files at the destination. |
-| Resume | An interrupted file is kept as a hidden `.name.filesync-partial` and continued from there; finished files are skipped by the quick check. |
+| Resume | An interrupted file is kept as a hidden `.name.remotesync-partial` and continued from there; finished files are skipped by the quick check. |
 
 **Ignore rules** are on by default (*Settings → Ignore rules*). Hidden files are sent
 unless a rule ignores them; a folder or file you pick explicitly is always sent. To copy
@@ -73,8 +73,8 @@ QUIC is tuned for fast, lossy links like Wi-Fi: 8 MB UDP socket buffers (OS defa
 768 KB/9 KB on macOS and 64 KB on Windows, small enough that bursts get dropped) and BBR
 congestion control, which paces by measured bandwidth instead of treating every lost packet
 as congestion. The log records the buffer sizes the OS actually granted. For comparisons,
-`FILESYNC_CC=cubic` (the sender's setting counts), `FILESYNC_UDPBUF=<bytes>` and
-`FILESYNC_MTU=<bytes>` override these when FileSync is started from a terminal.
+`REMOTESYNC_CC=cubic` (the sender's setting counts), `REMOTESYNC_UDPBUF=<bytes>` and
+`REMOTESYNC_MTU=<bytes>` override these when RemoteSync is started from a terminal.
 
 QUIC recovers from packet loss without TCP's head-of-line stalls and survives network changes
 (e.g. Wi-Fi roaming). It costs more CPU per byte, though. On loopback on an Apple-silicon Mac,
@@ -108,12 +108,12 @@ over TCP, through keepalive probes.
     decline. *Make Contact* on a device takes its access away; regaining it takes pairing
     again, confirmed on both sides.
   - **People**: contacts can be grouped under a person (*Devices → ⋯ → Group Under Person*,
-    or `filesync person <device> <name>`). This is only on your device: the person's
+    or `remotesync person <device> <name>`). This is only on your device: the person's
     devices share one conversation, and a message to them goes to every device, each
     delivered (and retried while offline) on its own; it shows as delivered once any device
-    has it. `filesync msg <person> …` works too.
+    has it. `remotesync msg <person> …` works too.
   - **Syncing**: every app checks each paired device about once a minute (and *Devices →
-    Check Devices*, or `filesync sync`, does it now). This finds devices where mDNS is
+    Check Devices*, or `remotesync sync`, does it now). This finds devices where mDNS is
     blocked or doesn't reach (they show online once they answer), retries undelivered chat
     messages, and keeps contacts in step: your own devices share their contact books and
     person groupings (the newest change wins; a removed contact is removed everywhere and
@@ -133,8 +133,8 @@ everything they're paired with, export the identity on one and import it on
 the other: *Settings → Identity*, or
 
 ```sh
-filesync identity export pc.filesync-identity   # asks for a passphrase
-filesync identity import pc.filesync-identity   # FileSync must not be running
+remotesync identity export pc.remotesync-identity   # asks for a passphrase
+remotesync identity import pc.remotesync-identity   # RemoteSync must not be running
 ```
 
 The file holds the private key and the list of paired devices, encrypted with
@@ -147,29 +147,29 @@ are online at the same time.
 
 ## Using it
 
-Run `filesync` to open the window. Closing the window hides it to the tray, so the
+Run `remotesync` to open the window. Closing the window hides it to the tray, so the
 device keeps receiving files.
 
 Everything is also available from the CLI:
 
 ```sh
-filesync devices                          # paired + nearby devices
-filesync pair laptop                      # or: filesync pair 10.0.0.5[:47821]
-filesync push laptop ./photos             # receiver's download folder
-filesync push laptop ./site --to Home/www --delete   # mirror into a folder
-filesync ls laptop Home/Documents
-filesync pull laptop Home/Documents/thesis --to ~/work
-filesync share add Projects ~/Projects [--read-only]
-filesync integrate install                # "Send with FileSync" context menu
+remotesync devices                          # paired + nearby devices
+remotesync pair laptop                      # or: remotesync pair 10.0.0.5[:47831]
+remotesync push laptop ./photos             # receiver's download folder
+remotesync push laptop ./site --to Home/www --delete   # mirror into a folder
+remotesync ls laptop Home/Documents
+remotesync pull laptop Home/Documents/thesis --to ~/work
+remotesync share add Projects ~/Projects [--read-only]
+remotesync integrate install                # "Send with RemoteSync" context menu
 ```
 
-For a headless server, run `filesync daemon [--port N]`. Pair requests and offers are
-printed to its stderr; answer them with `filesync prompts`, then
-`filesync accept <id> [--to DIR]` or `filesync reject <id>`.
+For a headless server, run `remotesync daemon [--port N]`. Pair requests and offers are
+printed to its stderr; answer them with `remotesync prompts`, then
+`remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.
 
-The default port is **47821, TCP and UDP**: allow both through the firewall on machines
-that should receive. Config and identity live in the OS config directory (`filesync id` shows
-where). Set `FILESYNC_HOME` to run several independent instances on one machine.
+The default port is **47831, TCP and UDP**: allow both through the firewall on machines
+that should receive. Config and identity live in the OS config directory (`remotesync id` shows
+where). Set `REMOTESYNC_HOME` to run several independent instances on one machine.
 
 ## Notifications
 
@@ -185,30 +185,30 @@ and in-app pop-ups.
 
 - **macOS**: the context-menu entry is a Finder Quick Action (right-click → Quick
   Actions). The first launch asks for Local Network access, which discovery needs. While a
-  transfer runs, FileSync opts out of App Nap and idle sleep, so a hidden or tray-only window
+  transfer runs, RemoteSync opts out of App Nap and idle sleep, so a hidden or tray-only window
   doesn't slow it down.
 - **Windows**: the installer adds a Start Menu entry and registers the Explorer verb. On Windows 11 the verb is under "Show more options".
 - **Linux**: the binary registers its own `.desktop` entry and icons on first launch.
   The tray uses the StatusNotifierItem protocol, so plain GNOME needs the AppIndicator
   extension; otherwise turn off *close to tray*. Thunar keeps custom actions in a
-  shared `uca.xml`, so add one by hand with the command `filesync send %F`.
-- **Start at login** (*Settings → General → Startup*, or `filesync autostart on|off|status`)
-  starts FileSync in the tray without its window. macOS 13+ registers the app itself as a
+  shared `uca.xml`, so add one by hand with the command `remotesync send %F`.
+- **Start at login** (*Settings → General → Startup*, or `remotesync autostart on|off|status`)
+  starts RemoteSync in the tray without its window. macOS 13+ registers the app itself as a
   login item (System Settings → General → Login Items → Open at Login, with its icon); older
   macOS uses a LaunchAgent. Windows uses the per-user `Run` registry key, Linux
-  `~/.config/autostart/filesync.desktop`. Uninstalling on Windows removes it.
-- **Staying off the network**: `filesync daemon --no-advertise`, or `FILESYNC_NO_ADVERTISE=1`
+  `~/.config/autostart/remotesync.desktop`. Uninstalling on Windows removes it.
+- **Staying off the network**: `remotesync daemon --no-advertise`, or `REMOTESYNC_NO_ADVERTISE=1`
   for any mode, skips the mDNS announcement. The instance doesn't appear in other devices'
-  Nearby lists but still accepts connections by address. Combine it with `FILESYNC_HOME=<dir>`
+  Nearby lists but still accepts connections by address. Combine it with `REMOTESYNC_HOME=<dir>`
   for throwaway test instances.
-- **Logs**: the app and daemon write `filesync.log` in the app's data folder
-  (`~/Library/Application Support/filesync`, `%APPDATA%\filesync`,
-  `~/.config/filesync`), rotated at 4 MB. Failed transfers are logged with
+- **Logs**: the app and daemon write `remotesync.log` in the app's data folder
+  (`~/Library/Application Support/remotesync`, `%APPDATA%\remotesync`,
+  `~/.config/remotesync`), rotated at 4 MB. Failed transfers are logged with
   their full cause. `RUST_LOG=debug` adds more detail.
 
 ## Building
 
-FileSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + TypeScript frontend.
+RemoteSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + TypeScript frontend.
 
 | Path | What |
 |---|---|
@@ -227,7 +227,7 @@ node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 ```
 
 `scripts/build-macos.sh [--install] [--dmg]` and `scripts/build-windows.ps1 [-Install]` wrap the
-platform builds. The same binary is the CLI: `filesync --help`.
+platform builds. The same binary is the CLI: `remotesync --help`.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes. A
 `vX.Y.Z` tag also builds an Apple-silicon macOS DMG, the Windows NSIS installer (zipped) and a Linux
@@ -235,7 +235,7 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) o
 
 **macOS signing.** Without Apple credentials the app is ad-hoc signed: on first open macOS refuses
 it as from an unidentified developer; allow it once under *System Settings → Privacy & Security →
-Open Anyway* (or `xattr -dr com.apple.quarantine /Applications/FileSync.app`). To ship it signed
+Open Anyway* (or `xattr -dr com.apple.quarantine /Applications/RemoteSync.app`). To ship it signed
 and notarized, so it opens without a prompt, add these repository secrets (an Apple Developer
 account is needed):
 

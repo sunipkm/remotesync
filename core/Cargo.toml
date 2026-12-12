@@ -1,13 +1,13 @@
 [package]
-name = "filesync-core"
+name = "remotesync-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "FileSync engine: discovery, pairing, rsync-style sync, chat, QUIC/TCP transport, CLI"
+description = "RemoteSync engine: discovery, pairing, rsync-style sync, chat, QUIC/TCP transport, CLI"
 
 [lib]
-name = "filesync_core"
+name = "remotesync_core"
 
 [dependencies]
 anyhow = "1.0.105"

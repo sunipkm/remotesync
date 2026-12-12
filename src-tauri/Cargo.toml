@@ -1,20 +1,20 @@
 [package]
-name = "filesync"
+name = "remotesync"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "FileSync desktop app: send files AirDrop-style, sync folders rsync-style, chat"
+description = "RemoteSync desktop app: send files AirDrop-style, sync folders rsync-style, chat"
 
 [[bin]]
-name = "filesync"
+name = "remotesync"
 path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-filesync-core = { path = "../core" }
+remotesync-core = { path = "../core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

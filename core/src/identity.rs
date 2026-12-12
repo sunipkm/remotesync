@@ -27,7 +27,7 @@ pub(crate) const CERT_FILE: &str = "identity.crt";
 pub(crate) const KEY_FILE: &str = "identity.key";
 /// SNI name used on every connection. Server certificates are matched by
 /// fingerprint, never by name, so this is just a fixed placeholder.
-pub const SERVER_NAME: &str = "filesync";
+pub const SERVER_NAME: &str = "remotesync";
 
 pub struct Identity {
     pub cert: CertificateDer<'static>,
@@ -188,7 +188,7 @@ pub fn short_id(id: &str) -> String {
 pub fn pairing_code(a: &str, b: &str) -> String {
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     let mut h = blake3::Hasher::new();
-    h.update(b"filesync-pairing-v1");
+    h.update(b"remotesync-pairing-v1");
     h.update(lo.as_bytes());
     h.update(hi.as_bytes());
     let bytes = h.finalize();

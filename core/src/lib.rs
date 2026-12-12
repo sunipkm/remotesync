@@ -1,4 +1,4 @@
-//! FileSync's engine, shared by the desktop app (`src-tauri`) and the CLI:
+//! RemoteSync's engine, shared by the desktop app (`src-tauri`) and the CLI:
 //! device identity and pairing, mDNS discovery, QUIC/TCP transport, the
 //! rsync-style sync engine, chat, notifications and OS integration.
 //!

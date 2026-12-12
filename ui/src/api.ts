@@ -22,7 +22,7 @@ async function on<T>(event: string, cb: (payload: T) => void): Promise<Unlisten>
   return listen<T>(event, (e) => cb(e.payload));
 }
 
-const IDENTITY_FILTER = { name: "FileSync identity", extensions: ["filesync-identity"] };
+const IDENTITY_FILTER = { name: "RemoteSync identity", extensions: ["remotesync-identity"] };
 
 const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { addr: t.addr });
 
@@ -108,7 +108,7 @@ export const api = {
     return save({ defaultPath: defaultName, filters: [IDENTITY_FILTER] });
   },
   async pickIdentityFile(): Promise<string | null> {
-    if (!inTauri) return "/Users/you/Desktop/studio.filesync-identity";
+    if (!inTauri) return "/Users/you/Desktop/studio.remotesync-identity";
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open({ filters: [IDENTITY_FILTER] });
     return typeof r === "string" ? r : null;

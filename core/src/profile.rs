@@ -7,7 +7,7 @@
 //! authenticates. File layout:
 //!
 //! ```text
-//! "FILESYNC-ID\0"  format:u8  m_cost:u32le  t_cost:u32le  p_cost:u32le
+//! "RMTSYNC-ID\0\0"  format:u8  m_cost:u32le  t_cost:u32le  p_cost:u32le
 //! salt[16]  nonce[24]  ciphertext (JSON Profile + 16-byte tag)
 //! ```
 //!
@@ -26,10 +26,10 @@ use crate::config::{Config, Peer};
 use crate::identity;
 
 /// File extension for exports.
-pub const EXTENSION: &str = "filesync-identity";
+pub const EXTENSION: &str = "remotesync-identity";
 pub const MIN_PASSPHRASE: usize = 8;
 
-const MAGIC: &[u8; 12] = b"FILESYNC-ID\0";
+const MAGIC: &[u8; 12] = b"RMTSYNC-ID\0\0";
 const FORMAT: u8 = 1;
 const HEADER: usize = MAGIC.len() + 1 + 12 + 16 + 24;
 
@@ -125,12 +125,12 @@ pub fn seal(profile: &Profile, passphrase: &str) -> Result<Vec<u8>> {
 pub fn open(bytes: &[u8], passphrase: &str) -> Result<Profile> {
     ensure!(
         bytes.len() > HEADER && bytes.starts_with(MAGIC),
-        "This isn't a FileSync identity file"
+        "This isn't a RemoteSync identity file"
     );
     let format = bytes[MAGIC.len()];
     ensure!(
         format == FORMAT,
-        "This identity file needs a newer version of FileSync"
+        "This identity file needs a newer version of RemoteSync"
     );
     let num = |i: usize| {
         let at = MAGIC.len() + 1 + 4 * i;

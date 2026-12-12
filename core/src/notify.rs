@@ -8,7 +8,7 @@
 //! [`UiEvent`].
 //!
 //! Platform requirements:
-//! - **macOS**: an app bundle (the installed `FileSync.app`), and the user's
+//! - **macOS**: an app bundle (the installed `RemoteSync.app`), and the user's
 //!   permission, asked once at first launch. Without a bundle (`cargo run`),
 //!   `user-notify` hands back a no-op manager and the in-app pop-ups are used.
 //! - **Windows**: an AppUserModelID. Unpackaged apps register one under
@@ -27,7 +27,7 @@ use user_notify::{NotificationBuilder, NotificationManager, NotificationResponse
 
 use crate::node::{Node, UiEvent};
 
-pub const APP_ID: &str = "com.sunipkm.filesync";
+pub const APP_ID: &str = "com.sunipkm.remotesync";
 
 static MANAGER: OnceLock<Arc<dyn NotificationManager>> = OnceLock::new();
 static ICON: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -200,7 +200,7 @@ fn register_aumid(icon: Option<&std::path::Path>) {
     let res = (|| -> std::io::Result<()> {
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
-        key.set_value("DisplayName", &"FileSync")?;
+        key.set_value("DisplayName", &"RemoteSync")?;
         if let Some(icon) = icon {
             key.set_value("IconUri", &icon.to_string_lossy().to_string())?;
         }

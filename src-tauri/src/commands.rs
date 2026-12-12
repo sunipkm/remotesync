@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use filesync_core::config::Relation;
-use filesync_core::node::{Answer, Node, SyncOpts, Target, progress_key};
-use filesync_core::{config, discovery, identity, integration, profile};
+use remotesync_core::config::Relation;
+use remotesync_core::node::{Answer, Node, SyncOpts, Target, progress_key};
+use remotesync_core::{config, discovery, identity, integration, profile};
 use tauri::State;
 
 use crate::dto::{
@@ -33,7 +33,7 @@ async fn on_node<T: Send + 'static>(
 ) -> Res<T> {
     match node.rt.spawn(fut).await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(filesync_core::node::describe_failure(&e, &who)),
+        Ok(Err(e)) => Err(remotesync_core::node::describe_failure(&e, &who)),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -147,7 +147,7 @@ pub fn pull(
         .id
 }
 
-fn find_transfer(node: &Node, id: u64) -> Option<Arc<filesync_core::node::Transfer>> {
+fn find_transfer(node: &Node, id: u64) -> Option<Arc<remotesync_core::node::Transfer>> {
     node.transfers
         .lock()
         .unwrap()
@@ -350,7 +350,7 @@ pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
             .lock()
             .unwrap()
             .get(&device, &id)
-            .is_some_and(|m| matches!(m.status, filesync_core::chat::Status::Failed(_)));
+            .is_some_and(|m| matches!(m.status, remotesync_core::chat::Status::Failed(_)));
         if failed {
             node.chat_retry(&device, &id);
         }
@@ -639,7 +639,7 @@ pub async fn import_identity(
 
 #[tauri::command]
 pub fn set_autostart(state: State<AppState>, enabled: bool) -> Res<String> {
-    let r = filesync_core::autostart::set(enabled).map_err(|e| format!("{e:#}"));
+    let r = remotesync_core::autostart::set(enabled).map_err(|e| format!("{e:#}"));
     state.node.notify();
     r
 }
@@ -745,7 +745,7 @@ pub async fn list_local(path: Option<String>) -> Res<LocalListing> {
     tauri::async_runtime::spawn_blocking(move || {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let dir = path.map(PathBuf::from).unwrap_or_else(|| home.clone());
-        let entries = filesync_core::fsutil::list_dir(&dir).map_err(|e| format!("{e:#}"))?;
+        let entries = remotesync_core::fsutil::list_dir(&dir).map_err(|e| format!("{e:#}"))?;
         let mut places = vec![LocalPlace {
             name: "Home".into(),
             path: home.display().to_string(),

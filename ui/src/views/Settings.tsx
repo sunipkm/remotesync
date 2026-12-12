@@ -63,7 +63,7 @@ export function SettingsView({ shell }: { shell: Shell }) {
           </label>
         </div>
         <div className="form-row"><span>Startup</span>
-          <label className="check" title="Applies right away. FileSync starts in the tray, without its window.">
+          <label className="check" title="Applies right away. RemoteSync starts in the tray, without its window.">
             <input type="checkbox" checked={snap.autostart} onChange={async (e) => {
               try { shell.toast(await api.setAutostart(e.target.checked)); } catch (err) { shell.toast(String(err), false); }
             }} />Start at login
