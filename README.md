@@ -406,7 +406,8 @@ The release job (`.github/workflows/ci.yml`) runs only for a `v*` tag and, befor
 1. checks the tag is signed by the release GPG key (`scripts/verify-tag.sh`, against a key held
    in the `release` environment, not in the repository);
 2. checks the tag matches the version in `Cargo.toml` and `src-tauri/tauri.conf.json`;
-3. signs the `.deb`, `.rpm`, `.app.tar.gz` and setup `.exe`, and writes `latest.json`
+3. signs the `.deb`, `.rpm`, `.app.tar.gz` and setup `.exe`, and the server's `.deb`s (x86-64
+   and aarch64, for `sudo remotesync-server update`), and writes `latest.json`
    (`scripts/release-updates.sh`, which also works by hand for signing locally).
 
 **One-time setup** (repository *Settings*):

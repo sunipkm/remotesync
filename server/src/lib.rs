@@ -15,6 +15,7 @@ pub mod stats;
 pub mod tls;
 #[cfg(unix)]
 pub mod tui;
+pub mod update;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -79,6 +80,7 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         serve_api(listener, api_tls, router);
     }
     stats::spawn_sampler(app.clone());
+    update::spawn_checks(app.clone());
     if app.provider.org().is_some() {
         let app = app.clone();
         tokio::spawn(async move {

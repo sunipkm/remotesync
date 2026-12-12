@@ -263,9 +263,16 @@ fn draw(f: &mut Frame, ui: &Ui) {
             s.pending_logins
         )
     };
+    let mut right = Vec::new();
+    if let Some(v) = &s.update {
+        right.push(Span::styled(
+            format!("update {v}: sudo remotesync-server update  "),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    right.push(Span::styled(stats, Style::default().fg(DIM)));
     f.render_widget(
-        Paragraph::new(Span::styled(stats, Style::default().fg(DIM)))
-            .alignment(ratatui::layout::Alignment::Right),
+        Paragraph::new(Line::from(right)).alignment(ratatui::layout::Alignment::Right),
         top,
     );
 

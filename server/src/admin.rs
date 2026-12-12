@@ -67,6 +67,9 @@ pub struct Snapshot {
     /// Totals and the machine's state (see `stats.rs`).
     #[serde(default)]
     pub stats: crate::stats::View,
+    /// A newer server release (`sudo remotesync-server update`).
+    #[serde(default)]
+    pub update: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -104,6 +104,8 @@ pub struct App {
     pub site: crate::site::Site,
     /// Totals for the admin (see `stats.rs`).
     pub stats: crate::stats::Stats,
+    /// A newer server release, from the daily check (see `update.rs`).
+    pub update_available: Mutex<Option<String>>,
 }
 
 impl App {
@@ -137,6 +139,7 @@ impl App {
             started_ms: crate::db::now_ms(),
             site,
             stats,
+            update_available: Mutex::new(None),
         })
     }
 
@@ -862,6 +865,7 @@ impl App {
             accounts,
             connections,
             log: crate::logbuf::recent(),
+            update: self.update_available.lock().unwrap().clone(),
             stats: self.stats.view(
                 self.devices_online(),
                 crate::stats::system(&self.cfg.database),
