@@ -40,6 +40,22 @@ export const api = {
   setPerson: (device: string, person: string | null) => call<void>("set_person", { device, person }),
   renamePerson: (id: string, name: string) => call<void>("rename_person", { id, name }),
   unpair: (id: string) => call<void>("unpair", { id }),
+
+  account: {
+    signIn: (server: string) => call<void>("account_sign_in", { server }),
+    signOut: () => call<void>("account_sign_out"),
+    openSignIn: () => call<void>("account_open_sign_in"),
+    /** Pairs with the new device (codes on both screens), then vouches for it. */
+    approve: (key: string) => call<void>("account_approve", { key }),
+    remove: (key: string) => call<void>("account_remove", { key }),
+    rename: (key: string, name: string) => call<void>("account_rename", { key, name }),
+    invite: (login: string) => call<void>("account_invite", { login }),
+    answer: (accountId: number, accept: boolean) => call<void>("account_answer", { accountId, accept }),
+    uncontact: (accountId: number) => call<void>("account_uncontact", { accountId }),
+    createKey: (label: string, uses: number, hours: number) => call<void>("account_create_key", { label, uses, hours }),
+    revokeKey: (id: string) => call<void>("account_revoke_key", { id }),
+    clearNewKey: () => call<void>("account_clear_new_key"),
+  },
   setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
 
   sendFiles: (target: Target, paths: string[], dest: string | null, del: boolean, includeIgnored: boolean) =>

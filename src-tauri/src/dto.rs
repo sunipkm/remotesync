@@ -31,6 +31,138 @@ pub struct Snapshot {
     pub integration_installed: bool,
     /// Starts at login (see `autostart.rs`).
     pub autostart: bool,
+    pub account: AccountDto,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDto {
+    /// "signedOut" | "connecting" | "signIn" | "online" | "offline" | "denied"
+    pub status: &'static str,
+    /// The sign-in URL, or why it's offline / denied.
+    pub detail: Option<String>,
+    pub server: Option<String>,
+    pub login: Option<String>,
+    pub org: Option<String>,
+    /// This device waits for approval from another of the account's.
+    pub pending: bool,
+    pub devices: Vec<AccountDeviceDto>,
+    pub contacts: Vec<AccountContactDto>,
+    pub invites_in: Vec<AccountRefDto>,
+    pub invites_out: Vec<AccountRefDto>,
+    pub keys: Vec<KeyDto>,
+    /// An enrollment key just created (shown once).
+    pub new_key: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDeviceDto {
+    pub key: String,
+    pub short_id: String,
+    pub name: String,
+    pub platform: String,
+    pub pending: bool,
+    /// Approved through a chain this device verifies (or this device).
+    pub trusted: bool,
+    pub online: bool,
+    pub last_seen_ms: i64,
+    pub is_me: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountContactDto {
+    pub account_id: u64,
+    pub login: String,
+    pub devices: usize,
+    pub online: usize,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRefDto {
+    pub account_id: u64,
+    pub login: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyDto {
+    pub id: String,
+    pub label: String,
+    pub uses_left: u32,
+    pub expires_ms: i64,
+}
+
+pub fn account(node: &Node) -> AccountDto {
+    use remotesync_coord::endorse;
+    use remotesync_coord::proto::DeviceStatus;
+    use remotesync_core::account::Status;
+    let st = node.account.lock().unwrap();
+    let (status, detail) = match &st.status {
+        Status::SignedOut => ("signedOut", None),
+        Status::Connecting => ("connecting", None),
+        Status::SignIn(u) => ("signIn", Some(u.clone())),
+        Status::Online => ("online", None),
+        Status::Offline(e) => ("offline", Some(e.clone())),
+        Status::Denied(r) => ("denied", Some(r.clone())),
+    };
+    let me = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
+    let r = |a: &remotesync_coord::proto::Account| AccountRefDto {
+        account_id: a.id,
+        login: a.login.clone(),
+    };
+    AccountDto {
+        status,
+        detail,
+        server: st.server.clone(),
+        login: st.account.as_ref().map(|a| a.login.clone()),
+        org: st.info.as_ref().and_then(|i| i.github_org.clone()),
+        pending: st
+            .me
+            .as_ref()
+            .is_some_and(|m| m.status == DeviceStatus::Pending),
+        devices: st
+            .devices
+            .iter()
+            .map(|d| AccountDeviceDto {
+                key: d.key.clone(),
+                short_id: short_id(&endorse::device_id(d).unwrap_or_default()),
+                name: d.name.clone(),
+                platform: d.platform.clone(),
+                pending: d.status == DeviceStatus::Pending,
+                trusted: d.key == me || st.trusted.contains(&d.key),
+                online: d.online,
+                last_seen_ms: d.last_seen_ms,
+                is_me: d.key == me,
+            })
+            .collect(),
+        contacts: st
+            .contacts
+            .accepted
+            .iter()
+            .map(|c| AccountContactDto {
+                account_id: c.account.id,
+                login: c.account.login.clone(),
+                devices: c.devices.len(),
+                online: c.devices.iter().filter(|d| d.online).count(),
+            })
+            .collect(),
+        invites_in: st.contacts.invites_in.iter().map(r).collect(),
+        invites_out: st.contacts.invites_out.iter().map(r).collect(),
+        keys: st
+            .keys
+            .iter()
+            .map(|k| KeyDto {
+                id: k.id.clone(),
+                label: k.label.clone(),
+                uses_left: k.uses_left,
+                expires_ms: k.expires_ms,
+            })
+            .collect(),
+        new_key: st.new_key.clone(),
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -77,6 +209,10 @@ pub struct PeerDto {
     pub manual_addr: Option<String>,
     /// Someone else's device (chat and offers only), not one of the user's.
     pub contact: bool,
+    /// Reachable through the account (anywhere), not only on the LAN.
+    pub via_account: bool,
+    /// A contact the server introduced whose code nobody compared yet.
+    pub unverified: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -309,14 +445,19 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 id: p.id.clone(),
                 short_id: short_id(&p.id),
                 name: p.name.clone(),
-                // Seen over mDNS, or answered a sync (see Node::sync_all).
-                online: found.is_some() || node.is_reachable(&p.id),
+                // Seen over mDNS, answered a sync (see Node::sync_all), or
+                // online on the account.
+                online: found.is_some()
+                    || node.is_reachable(&p.id)
+                    || node.online_via_account(&p.id),
                 address: found
                     .map(|d| d.addrs[0].to_string())
                     .or(p.manual_addr.clone())
                     .or(p.last_addrs.first().map(|a| a.to_string())),
                 manual_addr: p.manual_addr.clone(),
                 contact: p.relation == remotesync_core::config::Relation::Contact,
+                via_account: p.key.is_some(),
+                unverified: !p.verified,
             }
         })
         .collect();
@@ -487,6 +628,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
         log: node.log.lock().unwrap().iter().rev().cloned().collect(),
         integration_installed: remotesync_core::integration::is_installed(),
         autostart: remotesync_core::autostart::is_enabled(),
+        account: account(node),
     }
 }
 

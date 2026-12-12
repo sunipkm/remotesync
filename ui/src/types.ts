@@ -15,7 +15,45 @@ export interface Snapshot {
   log: string[];
   integrationInstalled: boolean;
   autostart: boolean;
+  account: AccountState;
 }
+
+export type AccountStatus = "signedOut" | "connecting" | "signIn" | "online" | "offline" | "denied";
+
+export interface AccountState {
+  status: AccountStatus;
+  /** The sign-in URL, or why it's offline / denied. */
+  detail: string | null;
+  server: string | null;
+  login: string | null;
+  org: string | null;
+  /** This device waits for approval from another of the account's. */
+  pending: boolean;
+  devices: AccountDevice[];
+  contacts: AccountContact[];
+  invitesIn: AccountRef[];
+  invitesOut: AccountRef[];
+  keys: EnrollKey[];
+  /** An enrollment key just created; shown once. */
+  newKey: string | null;
+}
+
+export interface AccountDevice {
+  key: string;
+  shortId: string;
+  name: string;
+  platform: string;
+  pending: boolean;
+  /** Approved through a chain this device verifies (or this device). */
+  trusted: boolean;
+  online: boolean;
+  lastSeenMs: number;
+  isMe: boolean;
+}
+
+export interface AccountContact { accountId: number; login: string; devices: number; online: number }
+export interface AccountRef { accountId: number; login: string }
+export interface EnrollKey { id: string; label: string; usesLeft: number; expiresMs: number }
 
 export interface Settings {
   name: string;
@@ -43,6 +81,10 @@ export interface Peer {
   manualAddr: string | null;
   /** Someone else's device: chat and file offers only, no browsing. */
   contact: boolean;
+  /** Reachable through the account, anywhere. */
+  viaAccount: boolean;
+  /** A contact the server introduced whose code nobody compared yet. */
+  unverified: boolean;
 }
 
 /** A folder on this computer, for the built-in picker. */

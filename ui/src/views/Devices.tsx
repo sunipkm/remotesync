@@ -158,7 +158,15 @@ function PeerRow({ shell, p, edit, person, group }: {
       <span className={`dot ${p.online ? "ok" : p.manualAddr ? "warn" : ""}`} />
       <div className="vstack grow">
         <span className="title">{p.name}</span>
-        <span className="faint">{p.online ? p.address : p.address ? `last seen at ${p.address}` : "offline"} · {p.shortId}</span>
+        <span className="faint">
+          {p.online ? (p.address ?? "online anywhere") : p.address ? `last seen at ${p.address}` : "offline"} · {p.shortId}
+          {p.viaAccount && <span title="Reachable through your account, on any network"> · anywhere</span>}
+          {p.unverified && (
+            <span className="error" title="Introduced by the account server; nobody compared a pairing code with it yet. Pair with it (Add Contact) to verify.">
+              {" "}· unverified
+            </span>
+          )}
+        </span>
       </div>
       <button className="btn" onClick={() => shell.pickAndSend({ device: p.id })}>Send…</button>
       {!person && <button className="btn" onClick={() => shell.openChat(p.id)}>Chat</button>}

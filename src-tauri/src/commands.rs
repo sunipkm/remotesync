@@ -790,3 +790,98 @@ pub async fn list_local(path: Option<String>) -> Res<LocalListing> {
     .await
     .map_err(|e| e.to_string())?
 }
+
+// ───────────────────────────── account ─────────────────────────────
+
+#[tauri::command]
+pub fn account_sign_in(state: State<AppState>, server: String) -> Res<()> {
+    state.node.sign_in(&server).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_sign_out(state: State<AppState>) {
+    state.node.sign_out();
+}
+
+/// Opens the pending sign-in link again (e.g. the browser tab was closed).
+#[tauri::command]
+pub fn account_open_sign_in(state: State<AppState>) -> Res<()> {
+    let url = match &state.node.account.lock().unwrap().status {
+        remotesync_core::account::Status::SignIn(u) => u.clone(),
+        _ => return Err("No sign-in in progress".into()),
+    };
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Approves a new device of the account: pairs with it (both screens show
+/// a code to confirm), then vouches for it.
+#[tauri::command]
+pub async fn account_approve(state: State<'_, AppState>, key: String) -> Res<()> {
+    let node = state.node.clone();
+    let n = node.clone();
+    on_node(&node, "that device".into(), async move {
+        n.approve_device(&key).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn account_remove(state: State<AppState>, key: String) -> Res<()> {
+    state
+        .node
+        .remove_account_device(&key)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_rename(state: State<AppState>, key: String, name: String) -> Res<()> {
+    state
+        .node
+        .rename_account_device(&key, &name)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_invite(state: State<AppState>, login: String) -> Res<()> {
+    state
+        .node
+        .invite_contact(&login)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_answer(state: State<AppState>, account_id: u64, accept: bool) -> Res<()> {
+    state
+        .node
+        .answer_invite(account_id, accept)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_uncontact(state: State<AppState>, account_id: u64) -> Res<()> {
+    state
+        .node
+        .remove_contact_account(account_id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_create_key(state: State<AppState>, label: String, uses: u32, hours: u32) -> Res<()> {
+    state
+        .node
+        .create_enroll_key(&label, uses, hours)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_revoke_key(state: State<AppState>, id: String) -> Res<()> {
+    state
+        .node
+        .revoke_enroll_key(&id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_clear_new_key(state: State<AppState>) {
+    state.node.account.lock().unwrap().new_key = None;
+}

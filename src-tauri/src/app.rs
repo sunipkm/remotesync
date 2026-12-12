@@ -39,6 +39,18 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
+            commands::account_sign_in,
+            commands::account_sign_out,
+            commands::account_open_sign_in,
+            commands::account_approve,
+            commands::account_remove,
+            commands::account_rename,
+            commands::account_invite,
+            commands::account_answer,
+            commands::account_uncontact,
+            commands::account_create_key,
+            commands::account_revoke_key,
+            commands::account_clear_new_key,
             commands::ui_ready,
             commands::paths_info,
             commands::pair,

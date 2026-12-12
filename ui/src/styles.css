@@ -191,3 +191,8 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .picker-layout .places a:hover { background: var(--raised); color: var(--text); }
 .picker-layout .places a.selected { background: var(--raised); color: var(--text); }
 .picker-list { overflow-y: auto; flex: 1; min-height: 0; margin-top: 6px; }
+
+/* Settings → Account */
+.table { border-collapse: collapse; width: 100%; }
+.table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.error { color: #d0453d; }
