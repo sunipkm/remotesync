@@ -1544,67 +1544,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filesync"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "dirs",
- "filesync-core",
- "log",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
-]
-
-[[package]]
-name = "filesync-core"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "argon2",
- "blake3",
- "chacha20poly1305",
- "chrono",
- "clap",
- "dirs",
- "env_logger",
- "fast_rsync",
- "hostname",
- "ignore",
- "interprocess",
- "log",
- "mdns-sd",
- "objc2",
- "objc2-foundation",
- "objc2-service-management",
- "postcard",
- "quinn",
- "rand 0.10.4",
- "rcgen",
- "rpassword",
- "rustls",
- "serde",
- "serde_bytes",
- "serde_json",
- "socket2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "toml",
- "user-notify",
- "walkdir",
- "windows-sys 0.101.0",
- "winreg",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4206,6 +4145,67 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "remotesync"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "remotesync-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "remotesync-core"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "blake3",
+ "chacha20poly1305",
+ "chrono",
+ "clap",
+ "dirs",
+ "env_logger",
+ "fast_rsync",
+ "hostname",
+ "ignore",
+ "interprocess",
+ "log",
+ "mdns-sd",
+ "objc2",
+ "objc2-foundation",
+ "objc2-service-management",
+ "postcard",
+ "quinn",
+ "rand 0.10.4",
+ "rcgen",
+ "rpassword",
+ "rustls",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "user-notify",
+ "walkdir",
+ "windows-sys 0.101.0",
+ "winreg",
+]
 
 [[package]]
 name = "reqwest"

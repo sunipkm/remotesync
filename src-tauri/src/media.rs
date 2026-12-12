@@ -8,7 +8,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-use filesync_core::node::Node;
+use remotesync_core::node::Node;
 use tauri::http::{Request, Response, StatusCode, header};
 
 /// Largest slice returned for an open-ended range request: enough for the

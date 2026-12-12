@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>FileSync finds and connects to your other devices on the local network.</string>
+  <string>RemoteSync finds and connects to your other devices on the local network.</string>
   <key>NSBonjourServices</key>
   <array>
-    <string>_filesync._tcp</string>
+    <string>_remotesync._tcp</string>
   </array>
 </dict>
 </plist>

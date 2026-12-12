@@ -1,7 +1,7 @@
-//! OS integration: a "Send with FileSync" entry in the file manager's
+//! OS integration: a "Send with RemoteSync" entry in the file manager's
 //! context menu, plus (Linux) a launcher entry and icons.
 //!
-//! Every entry just runs `filesync send <paths…>`, which forwards to the
+//! Every entry just runs `remotesync send <paths…>`, which forwards to the
 //! running instance over IPC (see `ipc.rs`), or starts the app with the
 //! send dialog open.
 //!
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-pub const MENU_LABEL: &str = "Send with FileSync";
+pub const MENU_LABEL: &str = "Send with RemoteSync";
 
 fn exe() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
@@ -45,8 +45,8 @@ mod imp {
     use winreg::enums::HKEY_CURRENT_USER;
 
     const ROOTS: [&str; 2] = [
-        r"Software\Classes\*\shell\FileSync",
-        r"Software\Classes\Directory\shell\FileSync",
+        r"Software\Classes\*\shell\RemoteSync",
+        r"Software\Classes\Directory\shell\RemoteSync",
     ];
 
     pub fn install(exe: &Path) -> Result<String> {
@@ -360,8 +360,8 @@ mod imp {
         let data = data_home().context("no XDG data directory")?;
         let mut v = vec![
             data.join("nautilus/scripts").join(MENU_LABEL),
-            data.join("nemo/actions/filesync.nemo_action"),
-            data.join("kio/servicemenus/filesync.desktop"),
+            data.join("nemo/actions/remotesync.nemo_action"),
+            data.join("kio/servicemenus/remotesync.desktop"),
         ];
         if let Some(cfg) = config_home() {
             v.push(cfg.join("caja/scripts").join(MENU_LABEL));
@@ -393,7 +393,7 @@ mod imp {
     pub fn install(exe: &Path) -> Result<String> {
         let exe_s = exe.to_string_lossy();
         let script = format!(
-            "#!/bin/sh\n# Installed by FileSync: sends the selected files/folders.\nexec {} send \"$@\"\n",
+            "#!/bin/sh\n# Installed by RemoteSync: sends the selected files/folders.\nexec {} send \"$@\"\n",
             sh_quote(&exe_s)
         );
         let f = files()?;
@@ -409,7 +409,7 @@ mod imp {
         write_exec(
             &f[2],
             &format!(
-                "[Desktop Entry]\nType=Service\nMimeType=all/all;\nActions=sendWithFileSync\nX-KDE-Priority=TopLevel\n\n[Desktop Action sendWithFileSync]\nName={MENU_LABEL}\nIcon={}\nExec={} send %F\n",
+                "[Desktop Entry]\nType=Service\nMimeType=all/all;\nActions=sendWithRemoteSync\nX-KDE-Priority=TopLevel\n\n[Desktop Action sendWithRemoteSync]\nName={MENU_LABEL}\nIcon={}\nExec={} send %F\n",
                 APP_ID,
                 desktop_quote(&exe_s)
             ),
@@ -437,7 +437,7 @@ mod imp {
 /// Linux: the launcher `.desktop` entry's ID, matched by the window's
 /// `app_id` so taskbars associate the window with its icon.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub const APP_ID: &str = "filesync";
+pub const APP_ID: &str = "remotesync";
 
 /// Linux only: self-registers a `.desktop` launcher and hicolor icons, the
 /// way kicad-auto-importer does (and Telegram's tarball build), since the
@@ -481,12 +481,12 @@ fn register_desktop_entry(data_home: &Path) -> Result<()> {
         std::fs::write(dir.join(format!("{APP_ID}.png")), png)?;
     }
     std::fs::create_dir_all(desktop_path.parent().unwrap())?;
-    // No MimeType=: that could make FileSync the default handler for
+    // No MimeType=: that could make RemoteSync the default handler for
     // folders. "Send" lives in the file manager context menu instead.
     std::fs::write(
         &desktop_path,
         format!(
-            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=FileSync\nComment=Send files and sync folders between your devices\n{exec_line}\nIcon={APP_ID}\nTerminal=false\nCategories=Network;FileTransfer;Utility;\nStartupWMClass={APP_ID}\n"
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=RemoteSync\nComment=Send files and sync folders between your devices\n{exec_line}\nIcon={APP_ID}\nTerminal=false\nCategories=Network;FileTransfer;Utility;\nStartupWMClass={APP_ID}\n"
         ),
     )?;
     let _ = std::process::Command::new("update-desktop-database")
@@ -504,13 +504,13 @@ mod tests {
     use super::*;
 
     /// The Quick Action must be valid plists, and Automator must actually
-    /// run it, handing the selected paths to `filesync send`.
+    /// run it, handing the selected paths to `remotesync send`.
     #[test]
     fn quick_action_runs_and_passes_paths() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("args.txt");
-        // A stand-in "filesync" that records its arguments.
-        let fake = dir.path().join("fake filesync");
+        // A stand-in "remotesync" that records its arguments.
+        let fake = dir.path().join("fake remotesync");
         std::fs::write(
             &fake,
             format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display()),

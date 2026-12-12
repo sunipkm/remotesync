@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Builds FileSync for Windows: the app and its NSIS installer (Tauri bundler).
+  Builds RemoteSync for Windows: the app and its NSIS installer (Tauri bundler).
 
 .DESCRIPTION
     powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-Install] [-SkipTests]
@@ -9,8 +9,8 @@
   "Desktop development with C++" workload, and Node.js 20+. WebView2 is
   part of Windows 10/11. Tauri's bundler downloads NSIS itself.
 
-  Output: target\release\bundle\nsis\FileSync_<version>_x64-setup.exe
-  (installs per-user, registers "Send with FileSync" in Explorer).
+  Output: target\release\bundle\nsis\RemoteSync_<version>_x64-setup.exe
+  (installs per-user, registers "Send with RemoteSync" in Explorer).
 
 .PARAMETER Install
   Run the built installer silently afterwards.
@@ -49,7 +49,7 @@ Write-Host "Built $($setup.FullName)" -ForegroundColor Green
 
 if ($Install) {
   Step "Installing"
-  Get-Process filesync -ErrorAction SilentlyContinue | Stop-Process -Force
+  Get-Process remotesync -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
   Write-Host "Installed" -ForegroundColor Green
 }

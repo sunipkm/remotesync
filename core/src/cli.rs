@@ -19,7 +19,7 @@ pub type GuiRunner = Box<dyn FnOnce(Arc<Node>) -> Result<()>>;
 
 #[derive(Parser)]
 #[command(
-    name = "filesync",
+    name = "remotesync",
     version,
     about = "AirDrop-style file sending and rsync-style folder sync between your machines",
     args_conflicts_with_subcommands = true
@@ -56,7 +56,7 @@ enum Cmd {
         port: Option<u16>,
         /// Don't announce this device over mDNS: it won't appear in other
         /// devices' Nearby lists, but can still be reached by address.
-        /// Same as setting FILESYNC_NO_ADVERTISE=1 (which works for the app too).
+        /// Same as setting REMOTESYNC_NO_ADVERTISE=1 (which works for the app too).
         #[arg(long)]
         no_advertise: bool,
     },
@@ -178,12 +178,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ShareCmd,
     },
-    /// Install or remove "Send with FileSync" in the file manager's context menu.
+    /// Install or remove "Send with RemoteSync" in the file manager's context menu.
     Integrate {
         #[command(subcommand)]
         cmd: IntegrateCmd,
     },
-    /// Start FileSync (in the tray, without its window) when you log in.
+    /// Start RemoteSync (in the tray, without its window) when you log in.
     Autostart {
         #[command(subcommand)]
         cmd: AutostartCmd,
@@ -206,10 +206,10 @@ enum AutostartCmd {
 #[derive(Subcommand)]
 enum IdentityCmd {
     /// Write the identity and paired devices to a passphrase-encrypted file.
-    /// The passphrase is read from FILESYNC_PASSPHRASE, or asked for.
+    /// The passphrase is read from REMOTESYNC_PASSPHRASE, or asked for.
     Export { file: PathBuf },
     /// Replace this install's identity with an exported one. The current
-    /// identity is backed up in the app's data folder. FileSync must not
+    /// identity is backed up in the app's data folder. RemoteSync must not
     /// be running.
     Import {
         file: PathBuf,
@@ -239,7 +239,7 @@ enum IntegrateCmd {
     Uninstall,
 }
 
-/// Program entry point. `gui` runs the desktop UI when FileSync starts in
+/// Program entry point. `gui` runs the desktop UI when RemoteSync starts in
 /// GUI mode (no subcommand, `gui`, or `send`).
 pub fn main(gui: GuiRunner) {
     let cli = Cli::parse();
@@ -249,7 +249,7 @@ pub fn main(gui: GuiRunner) {
         attach_console();
     }
     let mut logger = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("filesync_core=info,filesync=info"),
+        env_logger::Env::default().default_filter_or("remotesync_core=info,remotesync=info"),
     );
     logger.format_target(false);
     // The app and daemon also log to a file: a GUI app's stderr goes
@@ -268,8 +268,8 @@ pub fn main(gui: GuiRunner) {
     }
 }
 
-pub const LOG_FILE: &str = "filesync.log";
-/// Size at which the log is rotated (to `filesync.log.1`) at start-up.
+pub const LOG_FILE: &str = "remotesync.log";
+/// Size at which the log is rotated (to `remotesync.log.1`) at start-up.
 const LOG_MAX: u64 = 4 * 1024 * 1024;
 
 fn open_log_file(home: &std::path::Path) -> Option<std::fs::File> {
@@ -315,7 +315,7 @@ fn attach_console() {
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("filesync-rt")
+        .thread_name("remotesync-rt")
         .build()?)
 }
 
@@ -329,7 +329,7 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
         }
         Some(Cmd::Prompts) => {
             let resp = ipc::request(&home, &ipc::IpcRequest::Prompts)?
-                .context("FileSync isn't running")?;
+                .context("RemoteSync isn't running")?;
             println!("{}", resp.message);
             Ok(())
         }
@@ -362,7 +362,7 @@ fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
 }
 
 fn passphrase(confirm: bool) -> Result<String> {
-    if let Ok(p) = std::env::var("FILESYNC_PASSPHRASE") {
+    if let Ok(p) = std::env::var("REMOTESYNC_PASSPHRASE") {
         return Ok(p);
     }
     let p = rpassword::prompt_password("Passphrase: ")?;
@@ -397,7 +397,7 @@ fn identity_cmd(home: &std::path::Path, cmd: IdentityCmd) -> Result<()> {
             // starting (with the old identity) halfway through.
             let _guard = match ipc::claim(home) {
                 ipc::Claim::Secondary => {
-                    bail!("Quit FileSync first, or import from its Settings page")
+                    bail!("Quit RemoteSync first, or import from its Settings page")
                 }
                 ipc::Claim::Primary(l) => Some(l),
                 ipc::Claim::Unavailable(_) => None,
@@ -452,7 +452,7 @@ fn answer(
         dest,
         as_contact,
     };
-    let resp = ipc::request(home, &req)?.context("FileSync isn't running")?;
+    let resp = ipc::request(home, &req)?.context("RemoteSync isn't running")?;
     println!("{}", resp.message);
     if !resp.ok {
         std::process::exit(1);
@@ -487,7 +487,7 @@ fn run_primary(
             };
             ipc::request(&home, &req)?;
             if gui.is_none() {
-                bail!("FileSync is already running for {}", home.display());
+                bail!("RemoteSync is already running for {}", home.display());
             }
             return Ok(());
         }
@@ -530,10 +530,10 @@ fn run_primary(
     }
 
     // Headless: announce prompts on stderr; answer them with
-    // `filesync prompts` / `accept` / `reject` from another terminal.
+    // `remotesync prompts` / `accept` / `reject` from another terminal.
     node.set_prompt_hook(|p| {
         eprintln!(
-            "\n>>> [{}] {}\n    Answer with: filesync accept {} [--to DIR]   or   filesync reject {}\n",
+            "\n>>> [{}] {}\n    Answer with: remotesync accept {} [--to DIR]   or   remotesync reject {}\n",
             p.id,
             ipc::describe_prompt(&p.kind),
             p.id,
@@ -549,7 +549,7 @@ fn run_primary(
 
 /// Set on the process the app starts when it restarts itself (after an
 /// identity import): the old instance may still hold the socket briefly.
-pub const RESTART_ENV: &str = "FILESYNC_RESTARTED";
+pub const RESTART_ENV: &str = "REMOTESYNC_RESTARTED";
 
 fn claim_primary(home: &std::path::Path) -> ipc::Claim {
     let mut claim = ipc::claim(home);
@@ -659,7 +659,7 @@ fn chat_message(node: &Node, peer: &str, query: &str) -> Result<String> {
 fn paired_id(node: &Node, query: &str) -> Result<String> {
     match node.find_device(query) {
         Some(id) if node.config.lock().unwrap().is_paired(&id) => Ok(id),
-        _ => bail!("no paired device matches {query:?} (see `filesync devices`)"),
+        _ => bail!("no paired device matches {query:?} (see `remotesync devices`)"),
     }
 }
 
@@ -983,7 +983,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     chat::Status::Awaiting => "  [waiting for them to accept]".into(),
                     chat::Status::Declined => "  [declined]".into(),
                     chat::Status::Offered => format!(
-                        "  [offered: filesync accept-file {device} {}]",
+                        "  [offered: remotesync accept-file {device} {}]",
                         &m.id[..8.min(m.id.len())]
                     ),
                     _ => String::new(),

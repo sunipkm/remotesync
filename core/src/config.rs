@@ -4,7 +4,7 @@
 //!
 //! Everything lives in one TOML file inside the app's home directory
 //! (see [`home_dir`]) next to the TLS identity (see `identity.rs`).
-//! `FILESYNC_HOME` overrides the location, which is what lets two
+//! `REMOTESYNC_HOME` overrides the location, which is what lets two
 //! independent instances run side by side on one machine for testing.
 
 use std::net::SocketAddr;
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_PORT: u16 = 47821;
+pub const DEFAULT_PORT: u16 = 47831;
 const CONFIG_FILE: &str = "config.toml";
 
 /// A local folder exposed to paired devices. Remote paths are written as
@@ -159,19 +159,19 @@ pub fn default_device_name() -> String {
         .and_then(|h| h.into_string().ok())
         .map(|h| h.trim_end_matches(".local").to_string())
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "filesync-device".into())
+        .unwrap_or_else(|| "remotesync-device".into())
 }
 
-/// The app's home directory: `$FILESYNC_HOME`, or the OS config directory
-/// (`~/.config/filesync`, `~/Library/Application Support/filesync`,
-/// `%APPDATA%\filesync`).
+/// The app's home directory: `$REMOTESYNC_HOME`, or the OS config directory
+/// (`~/.config/remotesync`, `~/Library/Application Support/remotesync`,
+/// `%APPDATA%\remotesync`).
 pub fn home_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("FILESYNC_HOME") {
+    if let Some(dir) = std::env::var_os("REMOTESYNC_HOME") {
         return PathBuf::from(dir);
     }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("filesync")
+        .join("remotesync")
 }
 
 impl Config {
@@ -297,7 +297,7 @@ mod relation_tests {
     fn old_pairings_load_as_devices() {
         let old = r#"
             name = "studio"
-            port = 47821
+            port = 47831
             download_dir = "/tmp"
             [[peers]]
             id = "ab"

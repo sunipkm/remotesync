@@ -33,7 +33,7 @@ use crate::identity;
 pub const QUIC_ATTEMPT: Duration = Duration::from_millis(2500);
 /// How long an address that failed over QUIC is tried with TCP only.
 const UDP_BLOCKED_FOR: Duration = Duration::from_secs(600);
-pub const ALPN: &[u8] = b"filesync/1";
+pub const ALPN: &[u8] = b"remotesync/1";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,7 +176,7 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     }
     // Tuning override for testing: initial packet size (default 1200,
     // raised by path MTU discovery).
-    if let Some(mtu) = std::env::var("FILESYNC_MTU")
+    if let Some(mtu) = std::env::var("REMOTESYNC_MTU")
         .ok()
         .and_then(|v| v.parse().ok())
     {
@@ -188,10 +188,10 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
 /// BBR by default. Cubic and NewReno read every lost packet as congestion
 /// and back off, but on Wi-Fi most losses are interference, so they never
 /// reach the link's speed; BBR paces by measured bandwidth and RTT
-/// instead. quinn marks its BBR experimental: `FILESYNC_CC=cubic` (or
+/// instead. quinn marks its BBR experimental: `REMOTESYNC_CC=cubic` (or
 /// `newreno`) switches back, for comparison.
 fn congestion() -> &'static str {
-    match std::env::var("FILESYNC_CC").as_deref() {
+    match std::env::var("REMOTESYNC_CC").as_deref() {
         Ok("cubic") => "cubic",
         Ok("newreno") => "newreno",
         _ => "bbr",
@@ -210,8 +210,8 @@ fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
         socket2::Type::DGRAM,
         Some(socket2::Protocol::UDP),
     )?;
-    // Tuning override for testing: FILESYNC_UDPBUF=<bytes>.
-    let want = std::env::var("FILESYNC_UDPBUF")
+    // Tuning override for testing: REMOTESYNC_UDPBUF=<bytes>.
+    let want = std::env::var("REMOTESYNC_UDPBUF")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(UDP_BUFFER);

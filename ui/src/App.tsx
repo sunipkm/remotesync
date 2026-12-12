@@ -78,7 +78,7 @@ export default function App() {
     api.state().then(setSnap);
     const subs = [
       api.onState(setSnap),
-      // Explorer/Finder "Send with FileSync" (and a second launch with paths).
+      // Explorer/Finder "Send with RemoteSync" (and a second launch with paths).
       api.onSendFiles((paths) => send(paths)),
       api.onPickAndSend(() => pickAndSend()),
       api.onNavigate(({ view, peer }) => {
@@ -129,7 +129,7 @@ export default function App() {
     <div className={`app ${isMac && inTauri ? "mac" : ""}`}>
       {isMac && inTauri && <div className="drag-strip" data-tauri-drag-region />}
       <aside className="sidebar">
-        <div className="brand"><PaperPlaneTiltIcon size={18} weight="bold" /> FileSync</div>
+        <div className="brand"><PaperPlaneTiltIcon size={18} weight="bold" /> RemoteSync</div>
         {nav.map(([id, label, Icon, badge]) => (
           <button key={id} className={`nav ${view === id ? "active" : ""}`} onClick={() => setView(id)}>
             <Icon size={16} />

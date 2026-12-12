@@ -7,12 +7,12 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use filesync_core::chat;
-use filesync_core::config::Share;
-use filesync_core::identity::short_id;
-use filesync_core::node::{Direction, Node, PromptKind, TransferState};
-use filesync_core::protocol::DirEntry;
-use filesync_core::transport::Preference;
+use remotesync_core::chat;
+use remotesync_core::config::Share;
+use remotesync_core::identity::short_id;
+use remotesync_core::node::{Direction, Node, PromptKind, TransferState};
+use remotesync_core::protocol::DirEntry;
+use remotesync_core::transport::Preference;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
@@ -264,11 +264,11 @@ pub enum TargetDto {
     Addr(String),
 }
 
-impl From<TargetDto> for filesync_core::node::Target {
+impl From<TargetDto> for remotesync_core::node::Target {
     fn from(t: TargetDto) -> Self {
         match t {
-            TargetDto::Device(id) => filesync_core::node::Target::Device(id),
-            TargetDto::Addr(a) => filesync_core::node::Target::Addr(a),
+            TargetDto::Device(id) => remotesync_core::node::Target::Device(id),
+            TargetDto::Addr(a) => remotesync_core::node::Target::Addr(a),
         }
     }
 }
@@ -316,7 +316,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                     .or(p.manual_addr.clone())
                     .or(p.last_addrs.first().map(|a| a.to_string())),
                 manual_addr: p.manual_addr.clone(),
-                contact: p.relation == filesync_core::config::Relation::Contact,
+                contact: p.relation == remotesync_core::config::Relation::Contact,
             }
         })
         .collect();
@@ -409,7 +409,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
                 code: code.clone(),
-                contact: *relation == filesync_core::config::Relation::Contact,
+                contact: *relation == remotesync_core::config::Relation::Contact,
             },
             PromptKind::OutgoingPair {
                 peer_name,
@@ -421,7 +421,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
                 code: code.clone(),
-                contact: *relation == filesync_core::config::Relation::Contact,
+                contact: *relation == remotesync_core::config::Relation::Contact,
             },
             PromptKind::IncomingOffer {
                 peer_name,
@@ -485,14 +485,14 @@ pub fn snapshot(node: &Node) -> Snapshot {
             })
             .collect(),
         log: node.log.lock().unwrap().iter().rev().cloned().collect(),
-        integration_installed: filesync_core::integration::is_installed(),
-        autostart: filesync_core::autostart::is_enabled(),
+        integration_installed: remotesync_core::integration::is_installed(),
+        autostart: remotesync_core::autostart::is_enabled(),
     }
 }
 
 pub fn message(
     m: &chat::Message,
-    progress: Option<&filesync_core::sync::Progress>,
+    progress: Option<&remotesync_core::sync::Progress>,
     device: &str,
 ) -> MessageDto {
     let (status, error) = match &m.status {

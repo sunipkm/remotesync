@@ -5,7 +5,7 @@
 //! Prompts (pair requests, incoming offers from unpaired devices, and the
 //! local "do the codes match?" check) are kept in a list that whichever
 //! front end is running answers: the GUI shows dialogs, the CLI asks on
-//! stdin, and the daemon waits for `filesync accept <id>`.
+//! stdin, and the daemon waits for `remotesync accept <id>`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -188,7 +188,7 @@ impl Transfer {
 }
 
 /// Requests from outside the GUI's own event loop (second instance
-/// launches, context-menu "Send with FileSync", tray menu).
+/// launches, context-menu "Send with RemoteSync", tray menu).
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Show,
@@ -1951,7 +1951,7 @@ pub fn relation_label(r: Relation) -> &'static str {
 
 /// The most telling reason a connection attempt failed, across all of a
 /// device's addresses. Ordered: a refusal anywhere means the machine is up
-/// but FileSync isn't listening, the clearest thing to tell the user.
+/// but RemoteSync isn't listening, the clearest thing to tell the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ConnectFailure {
     Other,
@@ -2702,7 +2702,7 @@ async fn receive_blob(
     prog.total_files.store(1, Ordering::Relaxed);
     prog.total_bytes.store(size, Ordering::Relaxed);
     prog.mark_started();
-    let tmp = target.with_extension("filesync-part");
+    let tmp = target.with_extension("remotesync-part");
     // Removes the temp file however this ends, including the future being
     // dropped on cancel/disconnect (chat attachments are simply re-sent).
     struct RemoveOnDrop<'a>(&'a std::path::Path, bool);

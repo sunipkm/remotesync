@@ -22,7 +22,7 @@ export function ExportIdentityDialog({ shell, close }: { shell: Shell; close: ()
 
   const run = async () => {
     if (!ready) return;
-    const path = await api.saveIdentityPath(`${me.name}.filesync-identity`);
+    const path = await api.saveIdentityPath(`${me.name}.remotesync-identity`);
     if (!path) return;
     setBusy(true);
     setError(null);
@@ -119,7 +119,7 @@ export function ImportIdentityDialog({ shell, path, close }: { shell: Shell; pat
               </div>
               <div className="dim" style={{ marginTop: 6 }}>
                 Devices paired only with {me.shortId} will need to pair again. The current identity is kept as a
-                backup in the app's data folder. FileSync restarts to apply the change.
+                backup in the app's data folder. RemoteSync restarts to apply the change.
               </div>
               {active > 0 && <div className="warn">{active} transfer{active === 1 ? "" : "s"} in progress will be interrupted.</div>}
             </>

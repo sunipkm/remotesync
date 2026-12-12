@@ -407,7 +407,7 @@ pub fn walker(root: &Path, gitignore: bool) -> ignore::Walk {
 
 /// Suffix of the hidden files interrupted transfers leave (see
 /// `sync::partial_path`): never sent, never deleted by `--delete`.
-pub const PARTIAL_SUFFIX: &str = ".filesync-partial";
+pub const PARTIAL_SUFFIX: &str = ".remotesync-partial";
 
 fn push_tree(
     m: &mut Manifest,
