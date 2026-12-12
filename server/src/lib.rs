@@ -79,20 +79,28 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         let app = Arc::downgrade(&app);
         tokio::spawn(async move {
             let mut seen = None;
+            let mut last = tokio::time::Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 let Some(app) = app.upgrade() else { return };
-                match app.db.data_version() {
-                    Ok(v) if seen != Some(v) => {
-                        if seen.is_some()
-                            && let Err(e) = app.reconcile()
-                        {
-                            log::warn!("applying database changes: {e:#}");
-                        }
+                // A change committed by another process, or, as a backstop
+                // where that isn't seen, every 10 s regardless.
+                let changed = match app.db.data_version() {
+                    Ok(v) => {
+                        let changed = seen.is_some_and(|s| s != v);
                         seen = Some(v);
+                        changed
                     }
-                    Ok(_) => {}
-                    Err(e) => log::warn!("database: {e:#}"),
+                    Err(e) => {
+                        log::warn!("database: {e:#}");
+                        false
+                    }
+                };
+                if changed || last.elapsed() >= Duration::from_secs(10) {
+                    last = tokio::time::Instant::now();
+                    if let Err(e) = app.reconcile() {
+                        log::warn!("applying database changes: {e:#}");
+                    }
                 }
             }
         });
