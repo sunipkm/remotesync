@@ -108,6 +108,8 @@ export interface Person {
 
 export interface Transfer {
   id: number;
+  /** When it started (ms since 1970). */
+  startedMs: number;
   direction: "outgoing" | "incoming";
   peer: string;
   label: string;

@@ -244,6 +244,8 @@ pub struct PeerDto {
 #[serde(rename_all = "camelCase")]
 pub struct TransferDto {
     pub id: u64,
+    /// When it started (ms since 1970).
+    pub started_ms: i64,
     /// "outgoing" | "incoming"
     pub direction: &'static str,
     pub peer: String,
@@ -472,6 +474,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             let failed = state == "failed";
             TransferDto {
                 id: t.id,
+                started_ms: t.started_ms,
                 direction: match t.direction {
                     Direction::Outgoing => "outgoing",
                     Direction::Incoming => "incoming",

@@ -97,6 +97,8 @@ pub enum TransferState {
 pub struct Transfer {
     /// Unique within this run; how the UI refers to it.
     pub id: u64,
+    /// When it started (ms since 1970).
+    pub started_ms: i64,
     pub direction: Direction,
     pub peer: String,
     pub label: String,
@@ -1199,6 +1201,7 @@ impl Node {
     ) -> Arc<Transfer> {
         let t = Arc::new(Transfer {
             id: self.next_id(),
+            started_ms: chat::now_ms(),
             direction,
             peer: peer.to_string(),
             label,
