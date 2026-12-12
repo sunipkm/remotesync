@@ -248,6 +248,7 @@ mod tests {
             manual_addr: None,
             last_addrs: Vec::new(),
             updated_ms: 0,
+            ..Default::default()
         }
     }
 

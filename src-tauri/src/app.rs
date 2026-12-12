@@ -368,6 +368,16 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
                 },
             );
         }
+        UiEvent::OpenUrl(url) => {
+            // Only the account server's sign-in pages.
+            if url.starts_with("https://") || url.starts_with("http://") {
+                if let Err(e) = tauri_plugin_opener::open_url(&url, None::<&str>) {
+                    node.log(format!(
+                        "Couldn't open the browser ({e}); open {url} yourself."
+                    ));
+                }
+            }
+        }
         UiEvent::OpenTransfers => {
             show_window(app);
             let _ = app.emit(

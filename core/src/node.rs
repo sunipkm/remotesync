@@ -218,6 +218,8 @@ pub enum UiEvent {
     /// A notification was clicked: open this conversation / Transfers.
     OpenChat(String),
     OpenTransfers,
+    /// Open this URL in the browser (account sign-in).
+    OpenUrl(String),
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {
@@ -252,6 +254,8 @@ pub struct Node {
     pub chat_progress: Mutex<std::collections::HashMap<String, Arc<Progress>>>,
     /// When failed chat messages to a device were last retried.
     chat_retry: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// The account this device is signed in to (see `account.rs`).
+    pub account: Mutex<crate::account::State>,
 }
 
 impl Node {
@@ -278,6 +282,7 @@ impl Node {
             notifier: Default::default(),
             prompt_hook: Default::default(),
             next_id: AtomicU64::new(1),
+            account: Default::default(),
         }))
     }
 
@@ -538,9 +543,14 @@ impl Node {
         Ok(port)
     }
 
-    async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
+    pub(crate) async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
         let peer_id = stream.peer_id.clone();
-        let addr = stream.peer_addr;
+        // Only a LAN connection's address is worth remembering for later.
+        let addr = if matches!(stream.kind(), transport::Kind::Quic | transport::Kind::Tcp) {
+            stream.peer_addr
+        } else {
+            SocketAddr::from(([0, 0, 0, 0], 0))
+        };
         let req =
             match tokio::time::timeout(Duration::from_secs(30), read_msg(&mut stream)).await?? {
                 Msg::Request(r) => r,
@@ -1046,14 +1056,20 @@ impl Node {
                     // Pairing again sets the relation anew (e.g. a contact
                     // that's now one of the user's devices, or vice versa).
                     p.relation = relation;
+                    // The users compared the code.
+                    p.verified = true;
                 }
                 None => cfg.peers.push(Peer {
                     id: id.to_string(),
                     name: name.to_string(),
                     relation,
                     manual_addr: None,
-                    last_addrs: addr.into_iter().collect(),
+                    last_addrs: addr
+                        .filter(|a| !a.ip().is_unspecified())
+                        .into_iter()
+                        .collect(),
                     updated_ms: 0,
+                    ..Default::default()
                 }),
             }
             cfg.touch(id);
@@ -1107,19 +1123,34 @@ impl Node {
         let pref = self.config.lock().unwrap().transport;
         let label = self.target_label(target);
         let mut failure = ConnectFailure::Other;
-        for addr in self.candidates(target).await? {
+        // Seen on the LAN: our own QUIC/TCP first. Otherwise, a device the
+        // account server says is online: iroh first (direct or relayed),
+        // then any remembered or typed-in address.
+        let (lan_seen, remote_key) = match target {
+            Target::Device(id) => (
+                self.discovered.lock().unwrap().contains_key(id),
+                self.remote_key(id).filter(|_| self.online_via_account(id)),
+            ),
+            Target::Addr(_) => (false, None),
+        };
+        let addrs = match self.candidates(target).await {
+            Ok(a) => a,
+            Err(e) if remote_key.is_none() => return Err(e),
+            Err(_) => Vec::new(),
+        };
+        if !lan_seen && let Some(key) = &remote_key {
+            match self.connect_remote(key).await {
+                Ok(s) => return self.check_identity(target, s),
+                Err(e) => {
+                    log::debug!("connecting to {label} through the account: {e:#}");
+                    failure = failure.max(ConnectFailure::of(&e));
+                }
+            }
+        }
+        for addr in addrs {
             match self.transports.connect(addr, pref).await {
                 Ok(stream) => {
-                    if let Target::Device(want) = target
-                        && *want != stream.peer_id
-                    {
-                        bail!(
-                            "{addr} answered with a different identity ({}) than expected ({}). \
-                             If that device was reinstalled, unpair and pair again.",
-                            identity::short_id(&stream.peer_id),
-                            identity::short_id(want)
-                        );
-                    }
+                    let stream = self.check_identity(target, stream)?;
                     log::debug!("connected to {addr} over {}", stream.kind());
                     self.remember_addr(&stream.peer_id, addr);
                     return Ok(stream);
@@ -1130,11 +1161,38 @@ impl Node {
                 }
             }
         }
+        if lan_seen && let Some(key) = &remote_key {
+            match self.connect_remote(key).await {
+                Ok(s) => return self.check_identity(target, s),
+                Err(e) => {
+                    log::debug!("connecting to {label} through the account: {e:#}");
+                    failure = failure.max(ConnectFailure::of(&e));
+                }
+            }
+        }
         Err(match failure {
             ConnectFailure::Refused => anyhow!("{label} is offline"),
             ConnectFailure::Timeout => anyhow!("{label} is unreachable"),
             ConnectFailure::Other => anyhow!("Couldn't connect to {label}"),
         })
+    }
+
+    /// For a `Target::Device` the peer must present exactly that
+    /// certificate: a different one is refused, like a changed SSH host key.
+    fn check_identity(&self, target: &Target, stream: Stream) -> Result<Stream> {
+        if let Target::Device(want) = target
+            && *want != stream.peer_id
+        {
+            bail!(
+                "WARNING: {} answered with a different identity ({}) than the one paired ({}). \
+                 If that device was reinstalled, unpair and pair again; otherwise someone may be \
+                 impersonating it.",
+                self.target_label(target),
+                identity::short_id(&stream.peer_id),
+                identity::short_id(want)
+            );
+        }
+        Ok(stream)
     }
 
     fn remember_addr(&self, id: &str, addr: SocketAddr) {
@@ -1245,7 +1303,8 @@ impl Node {
                     Msg::Accepted => {}
                     other => bail!("unexpected reply {other:?}"),
                 }
-                let addr = Some(tls.peer_addr);
+                let addr = matches!(tls.kind(), transport::Kind::Quic | transport::Kind::Tcp)
+                    .then_some(tls.peer_addr);
                 tls.finish().await;
                 self.add_peer(&peer_id, &name, addr, agreed);
                 if let Target::Addr(a) = target
@@ -1801,6 +1860,7 @@ impl Node {
                                 manual_addr: card.manual_addr.clone(),
                                 last_addrs: card.addrs.clone(),
                                 updated_ms: card.updated_ms,
+                                ..Default::default()
                             });
                             cfg.set_person(&card.id, card.person.as_deref());
                             added.push(card.name.clone());
@@ -1856,6 +1916,7 @@ impl Node {
                         manual_addr: None,
                         last_addrs: card.addrs.clone(),
                         updated_ms: chat::now_ms(),
+                        ..Default::default()
                     });
                     // One of the contact's owner's devices: same person.
                     if cfg.person_of(from).is_none() {
@@ -2811,6 +2872,7 @@ mod sync_tests {
             manual_addr: None,
             last_addrs: Vec::new(),
             updated_ms: ms,
+            ..Default::default()
         }
     }
 
