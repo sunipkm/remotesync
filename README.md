@@ -30,7 +30,7 @@ devices.
 
 ## Accounts and devices anywhere
 
-*Settings → Account → Sign in with GitHub* (or `remotesync login https://sync.example.org`)
+*Settings → Account → Sign in with GitHub* (or `remotesync login https://sync.example.org:8443`)
 signs the device in to your RemoteSync server. The server may be limited to the members of
 a GitHub organisation.
 
@@ -276,7 +276,7 @@ remotesync integrate install                # "Send with RemoteSync" context men
 Account commands:
 
 ```sh
-remotesync login https://sync.example.org   # prints a link to open in any browser
+remotesync login https://sync.example.org:8443   # prints a link to open in any browser
 remotesync account                          # who you are, devices, contacts, keys
 remotesync account approve lab-nas          # approve a new device (compare the code)
 remotesync account invite octocat           # invite a contact by GitHub username
@@ -333,28 +333,26 @@ and in-app pop-ups.
 
 ## Running the server
 
-`remotesync-server` is the coordination server and relay in one binary (`scripts/build-server.sh` builds it for
-Linux aarch64). It needs a small Linux VM with a public IP; see
-**[docs/SERVER.md](docs/SERVER.md)** for a complete setup on an Oracle Cloud Ampere A1
-instance, with the API behind a Cloudflare Tunnel and the relay on the VM's own address.
+`remotesync-server` is the coordination server and relay in one program, packaged for
+Debian/Ubuntu (`remotesync-server_<version>_arm64.deb`). It needs a small Linux VM with a
+public IPv4 address and one hostname; **[docs/SERVER.md](docs/SERVER.md)** walks through an
+Oracle Cloud Ampere A1 instance:
 
-In short:
+```sh
+sudo apt install ./remotesync-server_0.0.1-1_arm64.deb
+sudo remotesync-server setup    # asks a few questions, gets the certificate, starts it
+```
 
-- **API** (`listen`, e.g. `127.0.0.1:8080`): sign-in and the devices' WebSocket. Publish it
-  with a Cloudflare Tunnel (or any HTTPS reverse proxy).
-- **Relay** (`[relay] listen`, HTTPS on 443): must be reachable directly, with its own
-  certificate, under a hostname that points at the VM (not proxied).
-- **QUIC address discovery** (`[relay] quic_listen`, UDP 7842): needed for hole punching;
-  tunnels and proxies can't carry it.
-- **GitHub OAuth app** with the callback `<public_url>/v1/oauth/github`; `[github] org`
-  limits sign-in to an organisation's members.
+Before `setup`, by hand: the hostname's DNS record, the cloud firewall (TCP 80, 443, 8443,
+UDP 7842) and a GitHub OAuth app; `setup` lists them. The API is then
+`https://<hostname>:8443` (what devices sign in with) and the relay `https://<hostname>`.
+`[github] org` limits sign-in to an organisation's members.
 
 `remotesync-server tui` is a live screen on the running server (accounts, devices,
 connections, log; sign out, delete, remove), over an owner-only Unix socket.
 `remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
 <login>` do the same from scripts; a running server disconnects the affected devices within a
-second. Example config, systemd unit and cloudflared config are in
-`packaging/server/`.
+second. The example config, systemd unit and package scripts are in `packaging/server/`.
 
 ## Building
 
@@ -390,7 +388,7 @@ outputs, with `.sha256` checksums, in `dist/`:
 | Script | Builds |
 |---|---|
 | `scripts/build-linux.sh [--cli-only] [--deps] [--install] [--skip-tests]` | the app as a `.deb`, and `remotesync-cli-linux-<arch>` |
-| `scripts/build-server.sh [--arch aarch64\|x86_64] [--skip-tests]` | `remotesync-server-linux-aarch64` (default) for the Oracle A1; cross-compiled with `cross` (Docker or Podman) on another architecture |
+| `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb] [--skip-tests]` | the server's `.deb` and bare binary, for Linux aarch64 by default (the Oracle A1); built with `cross` (Docker or Podman) in an old-glibc image so they run on Ubuntu 22.04+; needs `cargo-deb` |
 | `scripts/build-macos.sh [--install] [--skip-tests]` | an Apple-silicon DMG, and `remotesync-cli-macos-aarch64` |
 | `scripts\build-windows.ps1 [-Install] [-SkipTests]` | the NSIS installer (zipped), and `remotesync-cli-windows-x86_64.exe` |
 

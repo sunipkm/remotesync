@@ -9,7 +9,7 @@ name: ci
 #   Linux x86-64   the app as a .deb, and remotesync-cli
 #   macOS          an Apple-silicon DMG, and remotesync-cli
 #   Windows        the NSIS installer (zipped), and remotesync-cli
-#   Linux aarch64  remotesync-server (it runs on an Oracle Ampere A1)
+#   Linux aarch64  remotesync-server as a .deb and a binary (Oracle Ampere A1)
 # A tag run then publishes everything as a GitHub release.
 
 on:
@@ -125,13 +125,17 @@ jobs:
           # without it.
           if-no-files-found: error
 
-  # The server, built natively on an ARM runner (no GUI toolkit needed).
+  # The server for Linux aarch64: cross-compiled in an old-glibc image
+  # (Cross.toml) like local builds, as a .deb and a bare binary.
   server:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross,cargo-deb
       - name: Build
         run: scripts/build-server.sh
       - uses: actions/upload-artifact@v4

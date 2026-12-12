@@ -1,0 +1,23 @@
+#!/bin/sh
+# remotesync-server: creates the service user and folders. The service
+# starts once `remotesync-server setup` has written its config.
+set -e
+if [ "$1" = configure ]; then
+    if ! getent passwd remotesync >/dev/null; then
+        adduser --system --group --home /var/lib/remotesync --no-create-home \
+            --shell /usr/sbin/nologin remotesync >/dev/null
+    fi
+    install -d -m 0750 -o root -g remotesync /etc/remotesync /etc/remotesync/tls
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        # An upgrade: run the new version.
+        if [ -f /etc/remotesync/server.toml ]; then
+            systemctl try-restart remotesync-server >/dev/null 2>&1 || true
+        fi
+    fi
+    if [ ! -f /etc/remotesync/server.toml ]; then
+        echo "RemoteSync server installed. Next: sudo remotesync-server setup"
+        echo "(it first lists the DNS, firewall and GitHub steps to do by hand)"
+    fi
+fi
+exit 0

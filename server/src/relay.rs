@@ -15,8 +15,6 @@ use std::sync::{Arc, Weak};
 use anyhow::{Context, Result};
 use iroh_relay::server::{Access, AccessControl, ClientRateLimit, ClientRequest};
 use remotesync_net::remote::hex;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::app::App;
 use crate::config;
@@ -59,27 +57,13 @@ pub struct Running {
     _server: iroh_relay::server::Server,
 }
 
-fn tls_config(cert: &std::path::Path, key: &std::path::Path) -> Result<rustls::ServerConfig> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
-        .with_context(|| format!("reading {}", cert.display()))?
-        .collect::<Result<_, _>>()?;
-    let key =
-        PrivateKeyDer::from_pem_file(key).with_context(|| format!("reading {}", key.display()))?;
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    Ok(rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)?)
-}
-
 /// Runs iroh's relay server (relay, latency probes, and QUIC address
 /// discovery if configured) with admission decided by [`Gate`].
 pub async fn start(app: &Arc<App>, cfg: &config::Relay) -> Result<Running> {
     use iroh_relay::server::{CertConfig, QuicConfig, RelayConfig, ServerConfig, TlsConfig};
 
     let tls = match (&cfg.cert, &cfg.key) {
-        (Some(c), Some(k)) => Some(tls_config(c, k)?),
+        (Some(c), Some(k)) => Some(crate::tls::server_config(c, k)?),
         _ => None,
     };
     // With a certificate the relay is served on `listen` over HTTPS; its

@@ -21,6 +21,8 @@ struct Cli {
 enum Cmd {
     /// Run the server.
     Serve,
+    /// Configure this server (after installing the .deb), then open the screen.
+    Setup,
     /// Screen on the running server: accounts, devices, connections, log.
     Tui {
         /// The admin socket (default: the config's `admin_socket`).
@@ -50,6 +52,9 @@ fn main() -> Result<()> {
         };
         return tui(&socket);
     }
+    if let Cmd::Setup = cli.cmd {
+        return setup(&cli.config);
+    }
     remotesync_server::logbuf::init("remotesync_server=info,iroh_relay=warn");
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -57,7 +62,7 @@ fn main() -> Result<()> {
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
         Cmd::Serve => serve(cfg, db),
-        Cmd::Tui { .. } => unreachable!(),
+        Cmd::Tui { .. } | Cmd::Setup => unreachable!(),
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
                 println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);
@@ -131,4 +136,16 @@ fn tui(socket: &std::path::Path) -> Result<()> {
 #[cfg(not(unix))]
 fn tui(_: &std::path::Path) -> Result<()> {
     bail!("the admin screen needs a Unix system")
+}
+
+#[cfg(unix)]
+fn setup(config: &std::path::Path) -> Result<()> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    tokio::runtime::Runtime::new()?.block_on(remotesync_server::setup::run(config))
+}
+
+#[cfg(not(unix))]
+fn setup(_: &std::path::Path) -> Result<()> {
+    bail!("setup needs a Linux server")
 }

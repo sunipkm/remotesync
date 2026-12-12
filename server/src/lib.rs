@@ -9,6 +9,9 @@ pub mod db;
 pub mod logbuf;
 pub mod relay;
 #[cfg(unix)]
+pub mod setup;
+pub mod tls;
+#[cfg(unix)]
 pub mod tui;
 
 use std::net::SocketAddr;
@@ -47,16 +50,27 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         .await
         .with_context(|| format!("binding {}", app.cfg.listen))?;
     let api_addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        {
-            log::error!("API server stopped: {e}");
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    match (&app.cfg.cert, &app.cfg.key) {
+        (Some(cert), Some(key)) => {
+            use axum::serve::ListenerExt;
+            let tls = tls::Listener::new(listener, tls::server_config(cert, key)?)?
+                // (Wrapped so axum passes the client address through.)
+                .tap_io(|_| ());
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(tls, service).await {
+                    log::error!("API server stopped: {e}");
+                }
+            });
         }
-    });
+        _ => {
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, service).await {
+                    log::error!("API server stopped: {e}");
+                }
+            });
+        }
+    }
     // The admin commands edit the database from another process; apply
     // what they did within a fraction of a second.
     {

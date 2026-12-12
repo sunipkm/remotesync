@@ -27,6 +27,8 @@ async fn server() -> (remotesync_server::Running, String) {
         listen: format!("127.0.0.1:{api}").parse().unwrap(),
         database: "unused".into(),
         behind_cloudflare: false,
+        cert: None,
+        key: None,
         github: None,
         relay: Some(config::Relay {
             url: format!("http://127.0.0.1:{relay}"),
