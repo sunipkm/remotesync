@@ -6041,6 +6041,7 @@ dependencies = [
  "quinn",
  "rand 0.10.4",
  "rcgen",
+ "redb",
  "remotesync-coord",
  "remotesync-net",
  "remotesync-server",

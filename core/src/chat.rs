@@ -3,9 +3,13 @@
 //! between the account's own devices (see `Node::copy_chat`), so each of
 //! them shows the whole history.
 //!
-//! History is stored per device as JSON lines in `<home>/chat/<id>.jsonl`.
-//! Received attachments are saved under `<home>/chat/media/<id>/`; sent
-//! ones are referenced at their original location (no copy).
+//! History is stored in `<home>/chat/chat.redb` (redb: pure Rust, crash-safe
+//! transactions), one row per message, written as it changes; each
+//! conversation is read once into memory. Received attachments are saved
+//! under `<home>/chat/media/<id>/`; sent ones are referenced at their
+//! original location (no copy). Histories from before (JSON lines,
+//! `<home>/chat/<id>.jsonl`) are imported on first use and kept in
+//! `<home>/chat/imported/`.
 //!
 //! Delivery: each message carries a random ID. The receiver stores it
 //! once (retries after a lost acknowledgement don't duplicate it) and
@@ -180,8 +184,26 @@ pub fn split_links(text: &str) -> Vec<(bool, &str)> {
 }
 
 /// All conversations, loaded lazily per device.
+/// Message rows: `<device ID>/<message ID>` -> the message as JSON.
+const MESSAGES: redb::TableDefinition<'static, &'static str, &'static [u8]> =
+    redb::TableDefinition::new("messages");
+
+fn row_key(peer: &str, id: &str) -> String {
+    format!("{peer}/{id}")
+}
+
+/// The keys of one conversation: `<peer>/` up to `<peer>0` ('0' follows
+/// '/'; device IDs are hex).
+fn peer_range(peer: &str) -> (String, String) {
+    (format!("{peer}/"), format!("{peer}0"))
+}
+
 pub struct Store {
     dir: PathBuf,
+    /// Opened on first use: redb lets one process at a time have it, and a
+    /// one-shot CLI command (which never chats) shouldn't take it from the
+    /// running app.
+    db: Option<redb::Database>,
     convos: HashMap<String, Vec<Message>>,
     pub unread: HashMap<String, usize>,
 }
@@ -190,29 +212,51 @@ impl Store {
     pub fn new(home: &Path) -> Store {
         Store {
             dir: home.join("chat"),
+            db: None,
             convos: HashMap::new(),
             unread: HashMap::new(),
         }
-    }
-
-    fn file(&self, peer: &str) -> PathBuf {
-        self.dir.join(format!("{peer}.jsonl"))
     }
 
     pub fn media_dir(&self, peer: &str) -> PathBuf {
         self.dir.join("media").join(peer)
     }
 
+    fn db(&mut self) -> Result<&redb::Database> {
+        if self.db.is_none() {
+            self.db = Some(open(&self.dir)?);
+        }
+        self.db
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("chat history isn't open"))
+    }
+
+    /// One conversation, oldest first, from the database.
+    fn load(&mut self, peer: &str) -> Result<Vec<Message>> {
+        use redb::{ReadableDatabase, ReadableTable};
+        let tx = self.db()?.begin_read()?;
+        let table = tx.open_table(MESSAGES)?;
+        let (from, to) = peer_range(peer);
+        let mut msgs = Vec::new();
+        for row in table.range(from.as_str()..to.as_str())? {
+            let (_, v) = row?;
+            match serde_json::from_slice::<Message>(v.value()) {
+                Ok(m) => msgs.push(m),
+                Err(e) => log::warn!("unreadable chat message with {peer}: {e}"),
+            }
+        }
+        msgs.sort_by_key(|m| m.ts);
+        Ok(msgs)
+    }
+
     pub fn messages(&mut self, peer: &str) -> &mut Vec<Message> {
-        let file = self.file(peer);
-        self.convos.entry(peer.to_string()).or_insert_with(|| {
-            let mut msgs: Vec<Message> = std::fs::read_to_string(&file)
-                .map(|t| {
-                    t.lines()
-                        .filter_map(|l| serde_json::from_str(l).ok())
-                        .collect()
-                })
-                .unwrap_or_default();
+        let loaded = if self.convos.contains_key(peer) {
+            None
+        } else {
+            let mut msgs = self.load(peer).unwrap_or_else(|e| {
+                log::warn!("chat history: {e:#}");
+                Vec::new()
+            });
             // A message still "Sending" when the app last exited never
             // finished.
             for m in &mut msgs {
@@ -223,8 +267,28 @@ impl Store {
                     _ => {}
                 }
             }
-            msgs
-        })
+            Some(msgs)
+        };
+        self.convos
+            .entry(peer.to_string())
+            .or_insert_with(|| loaded.unwrap_or_default())
+    }
+
+    /// Saves one message (its row only).
+    fn put(&mut self, peer: &str, msg: &Message) -> Result<()> {
+        let value = serde_json::to_vec(msg)?;
+        let tx = self.db()?.begin_write()?;
+        tx.open_table(MESSAGES)?
+            .insert(row_key(peer, &msg.id).as_str(), value.as_slice())?;
+        tx.commit().context("saving chat history")?;
+        Ok(())
+    }
+
+    fn put_by_id(&mut self, peer: &str, id: &str) -> Result<()> {
+        match self.messages(peer).iter().find(|m| m.id == id).cloned() {
+            Some(m) => self.put(peer, &m),
+            None => Ok(()),
+        }
     }
 
     pub fn last(&mut self, peer: &str) -> Option<Message> {
@@ -240,7 +304,7 @@ impl Store {
         if let Some(m) = self.messages(peer).iter_mut().find(|m| m.id == id) {
             f(m);
         }
-        self.rewrite(peer)
+        self.put_by_id(peer, id)
     }
 
     pub fn contains(&mut self, peer: &str, id: &str) -> bool {
@@ -248,63 +312,51 @@ impl Store {
     }
 
     pub fn add(&mut self, peer: &str, msg: Message) -> Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let line = serde_json::to_string(&msg)? + "\n";
+        self.put(peer, &msg)?;
         let msgs = self.messages(peer);
         msgs.push(msg);
         msgs.sort_by_key(|m| m.ts);
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.file(peer))
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .context("saving chat history")
+        Ok(())
     }
 
     pub fn set_status(&mut self, peer: &str, id: &str, status: Status) -> Result<()> {
-        if let Some(m) = self.messages(peer).iter_mut().find(|m| m.id == id) {
-            m.status = status;
-        }
-        self.rewrite(peer)
+        self.update(peer, id, |m| m.status = status)
     }
 
     pub fn delete(&mut self, peer: &str, id: &str) -> Result<()> {
         self.messages(peer).retain(|m| m.id != id);
-        self.rewrite(peer)
+        let tx = self.db()?.begin_write()?;
+        tx.open_table(MESSAGES)?
+            .remove(row_key(peer, id).as_str())?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Forgets the whole conversation: its history and the attachments
     /// received in it. Files sent from this device are left where they are.
     pub fn delete_chat(&mut self, peer: &str) -> Result<()> {
+        use redb::ReadableTable;
         self.convos.remove(peer);
         self.unread.remove(peer);
-        match std::fs::remove_file(self.file(peer)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).context("deleting chat history");
+        let tx = self.db()?.begin_write()?;
+        {
+            let mut table = tx.open_table(MESSAGES)?;
+            let (from, to) = peer_range(peer);
+            let keys: Vec<String> = table
+                .range(from.as_str()..to.as_str())?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
+                .collect();
+            for k in keys {
+                table.remove(k.as_str())?;
             }
-            _ => {}
         }
+        tx.commit().context("deleting chat history")?;
         match std::fs::remove_dir_all(self.media_dir(peer)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(e).context("deleting chat attachments")
             }
             _ => Ok(()),
         }
-    }
-
-    fn rewrite(&mut self, peer: &str) -> Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let mut text = String::new();
-        for m in self.messages(peer).iter() {
-            text += &serde_json::to_string(m)?;
-            text.push('\n');
-        }
-        let path = self.file(peer);
-        let tmp = path.with_extension("jsonl.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
     }
 
     /// Merges a copy of a message from another of the account's devices:
@@ -325,7 +377,7 @@ impl Store {
             changed = true;
         }
         if changed {
-            self.rewrite(peer)?;
+            self.put_by_id(peer, &msg.id)?;
         }
         Ok(changed)
     }
@@ -350,6 +402,76 @@ impl Store {
             .cloned()
             .collect()
     }
+}
+
+/// Opens (or creates) the chat database, importing JSON-lines histories
+/// from before.
+fn open(dir: &Path) -> Result<redb::Database> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("chat.redb");
+    let db = match redb::Database::create(&path) {
+        Ok(db) => db,
+        Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
+            anyhow::bail!("chat history is in use by the running RemoteSync")
+        }
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    let tx = db.begin_write()?;
+    tx.open_table(MESSAGES)?;
+    tx.commit()?;
+    import_jsonl(dir, &db)?;
+    Ok(db)
+}
+
+/// Moves `<dir>/<peer>.jsonl` histories into the database (once): imported
+/// in one transaction, then the files moved to `<dir>/imported/`.
+fn import_jsonl(dir: &Path, db: &redb::Database) -> Result<()> {
+    let files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let tx = db.begin_write()?;
+    let mut count = 0usize;
+    {
+        let mut table = tx.open_table(MESSAGES)?;
+        for f in &files {
+            let Some(peer) = f.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let text =
+                std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+            for line in text.lines() {
+                // Later lines win (a message saved again after a change).
+                if let Ok(m) = serde_json::from_str::<Message>(line) {
+                    let value = serde_json::to_vec(&m)?;
+                    table.insert(row_key(peer, &m.id).as_str(), value.as_slice())?;
+                    count += 1;
+                }
+            }
+        }
+    }
+    tx.commit().context("importing chat history")?;
+    let kept = dir.join("imported");
+    std::fs::create_dir_all(&kept)?;
+    for f in &files {
+        if let Some(name) = f.file_name() {
+            let _ = std::fs::rename(f, kept.join(name));
+        }
+    }
+    log::info!(
+        "imported {count} chat messages from {} file(s); the files are in {}",
+        files.len(),
+        kept.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -387,6 +509,8 @@ mod tests {
         };
         s.add("peer", m).unwrap();
         s.set_status("peer", "a", Status::Sent).unwrap();
+        // One holder at a time: the next store opens it after this one.
+        drop(s);
         let mut s2 = Store::new(dir.path());
         assert_eq!(s2.messages("peer").len(), 1);
         assert_eq!(s2.messages("peer")[0].status, Status::Sent);
@@ -414,8 +538,49 @@ mod tests {
         s.delete_chat("peer").unwrap();
         assert!(!media.exists());
         assert!(!s.unread.contains_key("peer"));
-        assert!(Store::new(dir.path()).messages("peer").is_empty());
         // Deleting a chat that never existed is fine.
         s.delete_chat("nobody").unwrap();
+        drop(s);
+        assert!(Store::new(dir.path()).messages("peer").is_empty());
+    }
+
+    #[test]
+    fn old_histories_are_imported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = dir.path().join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        let line = |id: &str, ts: i64, status: &str| {
+            format!(
+                r#"{{"id":"{id}","ts":{ts},"outgoing":true,"body":{{"Text":"hi {id}"}},"status":"{status}"}}"#
+            )
+        };
+        // Two versions of "a" (saved again after a change): the later wins.
+        let text = [
+            line("b", 2, "Sent"),
+            line("a", 1, "Sending"),
+            line("a", 1, "Sent"),
+        ]
+        .join("\n");
+        std::fs::write(chat.join("abcd.jsonl"), text).unwrap();
+
+        let mut s = Store::new(dir.path());
+        let msgs = s.messages("abcd").clone();
+        assert_eq!(
+            msgs.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(msgs[0].status, Status::Sent);
+        assert!(!chat.join("abcd.jsonl").exists());
+        assert!(chat.join("imported/abcd.jsonl").exists());
+        // Changes are saved per message, and survive a restart.
+        s.set_status("abcd", "b", Status::Awaiting).unwrap();
+        s.delete("abcd", "a").unwrap();
+        drop(s);
+        let mut s = Store::new(dir.path());
+        let msgs = s.messages("abcd").clone();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].status, Status::Awaiting);
+        // Another conversation isn't mixed in (keys are per device).
+        assert!(s.messages("abc").is_empty());
     }
 }
