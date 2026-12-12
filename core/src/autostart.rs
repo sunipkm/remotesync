@@ -55,10 +55,6 @@ fn current() -> Option<PathBuf> {
 pub fn set(enabled: bool) -> Result<String> {
     #[cfg(target_os = "macos")]
     if let Some(service) = mainapp::service() {
-        // Replaces any standalone agent an older version wrote.
-        if let Some(at) = imp::location() {
-            imp::disable(&at)?;
-        }
         return mainapp::set(&service, enabled);
     }
     if enabled {
@@ -74,18 +70,11 @@ pub fn set(enabled: bool) -> Result<String> {
 }
 
 /// If starting at login is on but out of date (the app was moved or
-/// reinstalled elsewhere, or an older version wrote it), rewrites it.
+/// reinstalled elsewhere), rewrites it. The app's own login item (macOS
+/// 13 and later) follows the app by itself.
 pub fn refresh() {
-    // An older version's standalone agent: replace it with the app's own
-    // login item.
     #[cfg(target_os = "macos")]
     if mainapp::service().is_some() {
-        if current().is_some() {
-            match set(true) {
-                Ok(_) => log::info!("start at login is now the app's own login item"),
-                Err(e) => log::warn!("moving start at login: {e:#}"),
-            }
-        }
         return;
     }
     let (Some(at), Some(_), Ok(target)) = (imp::location(), current(), launch_target()) else {

@@ -205,7 +205,6 @@ impl Db {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        set_aside_sqlite(path)?;
         let db = match Database::create(path) {
             Ok(db) => db,
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => bail!(
@@ -683,33 +682,6 @@ impl Db {
     }
 }
 
-/// A database from before the switch to redb (SQLite) can't be read: keep
-/// it next to the new one, and start afresh (devices sign in again).
-fn set_aside_sqlite(path: &Path) -> Result<()> {
-    use std::io::Read;
-    let mut head = [0u8; 16];
-    let is_sqlite = std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok()
-        && &head == b"SQLite format 3\0";
-    if is_sqlite {
-        let old = path.with_extension("db.sqlite-old");
-        for suffix in ["", "-wal", "-shm"] {
-            let from = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
-            if from.exists() {
-                std::fs::rename(&from, format!("{}{suffix}", old.display()))?;
-            }
-        }
-        log::warn!(
-            "{} was a SQLite database (before redb); kept as {}. Accounts start afresh: \
-             devices sign in again.",
-            path.display(),
-            old.display()
-        );
-    }
-    Ok(())
-}
-
 /// Keeps the database (session hashes, GitHub tokens) away from other
 /// local users.
 /// Where backups go: `backups/` beside the database.
@@ -968,12 +940,10 @@ mod tests {
     }
 
     #[test]
-    fn one_process_at_a_time_and_old_sqlite_set_aside() {
+    fn one_process_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        std::fs::write(&path, b"SQLite format 3\0rest of an old database").unwrap();
         let db = Db::open(&path).unwrap();
-        assert!(dir.path().join("server.db.sqlite-old").exists());
         db.upsert_account(&acct(1, "ann"), None).unwrap();
         let err = Db::open(&path).err().expect("second open refused");
         assert!(format!("{err:#}").contains("in use"), "{err:#}");
