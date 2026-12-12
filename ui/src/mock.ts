@@ -122,7 +122,12 @@ function snapshot(): Snapshot {
       contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
       invitesIn: [{ accountId: 77, login: "sam" }],
       invitesOut: [],
-      keys: [{ id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3 }],
+      keys: [
+        { id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3 },
+        { id: "8a7b6c5d", fingerprint: "8A7B-6C5D", label: "render-box", expiresMs: Date.now() + 6 * 86400e3, createdMs: Date.now() - 86400e3 },
+        { id: "0c9d8e7f", fingerprint: "0C9D-8E7F", label: "pi-garage", expiresMs: 0, createdMs: Date.now() - 3 * 86400e3 },
+        { id: "4e3f2a1b", fingerprint: "4E3F-2A1B", label: "ci-runner-2", expiresMs: Date.now() + 40 * 60e3, createdMs: Date.now() - 20 * 60e3 },
+      ],
       newKey: null,
     },
   };

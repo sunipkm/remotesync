@@ -1,7 +1,7 @@
 // Settings → Account: who this device is signed in as, signing out, and
 // enrollment keys for terminal-only devices.
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 
@@ -13,13 +13,13 @@ const NAME_MIN = 6;
 const SHOWN_MS = 10 * 60e3;
 const PRESETS: [string, number][] = [["1 hour", 1], ["1 day", 24], ["7 days", 24 * 7], ["30 days", MAX_HOURS]];
 
-/** "expires in 40 min", "… in 5 h", "… in 3 days", "never expires" (0). */
+/** "in 40 min", "in 5 h", "in 3 days", "never" (0). */
 function expiry(ms: number): string {
-  if (ms === 0) return "never expires";
+  if (ms === 0) return "never";
   const min = Math.max(0, Math.round((ms - Date.now()) / 60e3));
-  if (min < 60) return `expires in ${min} min`;
-  if (min < 48 * 60) return `expires in ${Math.round(min / 60)} h`;
-  return `expires in ${Math.round(min / 1440)} days`;
+  if (min < 60) return `in ${min} min`;
+  if (min < 48 * 60) return `in ${Math.round(min / 60)} h`;
+  return `in ${Math.round(min / 1440)} days`;
 }
 
 /** Creating an enrollment key: its name, and how long it lasts. Each key
@@ -119,7 +119,7 @@ export function AccountSection({ shell }: { shell: Shell }) {
         </div>
       </div>
 
-      <div className="form-row"><span>Terminal devices</span>
+      <div className="form-row top"><span>CLI Endpoints</span>
         <div>
           <div className="hstack">
             <button className="btn" disabled={creating} onClick={() => setCreating(true)}>Create Enrollment Key</button>
@@ -139,17 +139,25 @@ export function AccountSection({ shell }: { shell: Shell }) {
               <button className="btn" onClick={() => run(() => api.account.clearNewKey())}>Done</button>
             </div>
           )}
-          {a.keys.map((k) => (
-            <div className="hstack" key={k.id} style={{ marginTop: 4 }}>
-              <span className="mono faint" title="The key's fingerprint: its start, after rsk_">{k.fingerprint}</span>
-              <span>{k.label}</span>
-              <span className="faint">unused · {expiry(k.expiresMs)}</span>
-              <button className="btn" onClick={async () => {
-                if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
-                  run(() => api.account.revokeKey(k.id));
-              }}>Revoke</button>
+          {a.keys.length > 0 && (
+            <div className="keys">
+              <span className="head" title="The key's fingerprint: its start, after rsk_">Fingerprint</span>
+              <span className="head">Name</span>
+              <span className="head">Expires</span>
+              <span />
+              {a.keys.map((k) => (
+                <Fragment key={k.id}>
+                  <span className="mono faint">{k.fingerprint}</span>
+                  <span className="truncate">{k.label}</span>
+                  <span className="faint">{expiry(k.expiresMs)}</span>
+                  <button className="btn" onClick={async () => {
+                    if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
+                      run(() => api.account.revokeKey(k.id));
+                  }}>Revoke</button>
+                </Fragment>
+              ))}
             </div>
-          ))}
+          )}
         </div>
       </div>
     </>

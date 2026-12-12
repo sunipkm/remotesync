@@ -213,3 +213,11 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .segmented button + button { border-left: 1px solid var(--border); }
 .segmented button:hover { background: var(--hover); color: var(--text); }
 .segmented button.active { background: var(--accent-soft); color: var(--text); }
+
+/* A row whose label stays at the top as its content grows. */
+.form-row.top { align-items: start; }
+.form-row.top > :first-child { padding-top: 7px; }
+
+/* Enrollment keys: an aligned table. */
+.keys { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content max-content; gap: 4px 16px; align-items: center; margin-top: 10px; }
+.keys .head { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
