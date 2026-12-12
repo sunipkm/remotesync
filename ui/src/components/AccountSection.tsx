@@ -5,12 +5,17 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 
-/** The server takes 1 hour to 30 days, and 1 to 20 uses. */
+/** The server takes 1 hour to 30 days (or no expiry: 0), and 1 to 20 uses. */
 const MAX_HOURS = 24 * 30;
 const MAX_USES = 20;
 const PRESETS: [string, number][] = [["1 hour", 1], ["1 day", 24], ["7 days", 24 * 7], ["30 days", MAX_HOURS]];
 
-/** "in 40 min", "in 5 h", "in 3 days". */
+/** "expires in 40 min", "… in 5 h", "… in 3 days", "never expires" (0). */
+function expiry(ms: number): string {
+  if (ms === 0) return "never expires";
+  return `expires ${expiresIn(ms)}`;
+}
+
 function expiresIn(ms: number): string {
   const min = Math.max(0, Math.round((ms - Date.now()) / 60e3));
   if (min < 60) return `in ${min} min`;
@@ -26,8 +31,10 @@ function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<un
   const [amount, setAmount] = useState(3);
   const [unit, setUnit] = useState<"hours" | "days">("days");
   const [uses, setUses] = useState(1);
+  // 0: no expiry.
   const hours = preset === "custom" ? amount * (unit === "days" ? 24 : 1) : Number(preset);
-  const valid = label.trim() !== "" && hours >= 1 && hours <= MAX_HOURS && uses >= 1 && uses <= MAX_USES;
+  const hoursOk = preset === "0" || (hours >= 1 && hours <= MAX_HOURS);
+  const valid = label.trim() !== "" && hoursOk && uses >= 1 && uses <= MAX_USES;
   const create = () => valid && run(() => api.account.createKey(label.trim(), uses, hours)).then(done);
   const num = (v: string) => Math.max(0, Math.floor(Number(v.replace(/\D/g, "")) || 0));
 
@@ -43,6 +50,7 @@ function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<un
         <select value={preset} onChange={(e) => setPreset(e.target.value)}>
           {PRESETS.map(([name, h]) => <option key={h} value={String(h)}>in {name}</option>)}
           <option value="custom">Custom…</option>
+          <option value="0">Never</option>
         </select>
         {preset === "custom" && (
           <>
@@ -59,8 +67,11 @@ function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<un
         <input value={uses} style={{ width: 56 }} onChange={(e) => setUses(num(e.target.value))} />
         <span className="faint">device{uses === 1 ? "" : "s"} can sign in with it</span>
       </div>
+      {preset === "0" && (
+        <span className="faint">Works until it's used up or you revoke it.</span>
+      )}
       {!valid && label.trim() !== "" && (
-        <span className="faint">Up to 30 days, and 1 to {MAX_USES} uses.</span>
+        <span className="faint">Up to 30 days (or never), and 1 to {MAX_USES} uses.</span>
       )}
       <div className="hstack">
         <button className="btn primary" disabled={!valid} onClick={create}>Create Key</button>
@@ -120,7 +131,7 @@ export function AccountSection({ shell }: { shell: Shell }) {
           {a.keys.map((k) => (
             <div className="hstack" key={k.id} style={{ marginTop: 4 }}>
               <span className="mono faint">{k.id}</span><span>{k.label}</span>
-              <span className="faint">{k.usesLeft} use{k.usesLeft === 1 ? "" : "s"} left · expires {expiresIn(k.expiresMs)}</span>
+              <span className="faint">{k.usesLeft} use{k.usesLeft === 1 ? "" : "s"} left · {expiry(k.expiresMs)}</span>
               <button className="btn" onClick={() => run(() => api.account.revokeKey(k.id))}>Revoke</button>
             </div>
           ))}

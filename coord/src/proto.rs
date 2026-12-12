@@ -137,9 +137,9 @@ pub enum ClientMsg {
     },
     /// End this device's session.
     SignOut,
-    /// Create an enrollment key (approved devices only): lets a device
-    /// without a browser sign in to this account, `uses` times, until it
-    /// expires. Devices enrolled this way still need approval.
+    /// Create an enrollment key: lets a device without a browser sign in
+    /// to this account, `uses` times, for `hours` (0: until it's used up
+    /// or revoked).
     CreateKey {
         label: String,
         uses: u32,
@@ -156,6 +156,7 @@ pub struct KeyInfo {
     pub id: String,
     pub label: String,
     pub uses_left: u32,
+    /// When it expires; 0 if it never does.
     pub expires_ms: i64,
     pub created_ms: i64,
 }

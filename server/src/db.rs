@@ -88,6 +88,11 @@ struct ContactRec {
     created_ms: i64,
 }
 
+/// A key's expiry: 0 is never.
+fn expired(expires_ms: i64, now: i64) -> bool {
+    expires_ms != 0 && expires_ms < now
+}
+
 fn pair(x: u64, y: u64) -> String {
     let (a, b) = if x < y { (x, y) } else { (y, x) };
     format!("{a}:{b}")
@@ -493,7 +498,9 @@ impl Db {
         let now = now_ms();
         self.write(|w| {
             let mut t = w.open_table(KEYS)?;
-            remove_where::<KeyRec>(&mut t, |_, k| k.expires_ms < now || k.uses_left == 0)?;
+            remove_where::<KeyRec>(&mut t, |_, k| {
+                expired(k.expires_ms, now) || k.uses_left == 0
+            })?;
             let mut list: Vec<(String, KeyRec)> = all::<KeyRec>(&t)?
                 .into_iter()
                 .filter(|(_, k)| k.account == account)
@@ -522,7 +529,7 @@ impl Db {
             let Some(mut k) = get::<KeyRec>(&t, id)? else {
                 return Ok(None);
             };
-            if k.uses_left == 0 || k.expires_ms < now_ms() || k.hash != hash_token(secret) {
+            if k.uses_left == 0 || expired(k.expires_ms, now_ms()) || k.hash != hash_token(secret) {
                 return Ok(None);
             }
             k.uses_left -= 1;
@@ -877,6 +884,22 @@ mod tests {
         assert_eq!(db.use_key("rsk_id1_wrong").unwrap(), None);
         assert_eq!(db.use_key("rsk_id1_sec").unwrap(), Some(1));
         assert_eq!(db.use_key("rsk_id1_sec").unwrap(), None, "single use");
+        // No expiry (0): listed, and good until used up.
+        db.create_key("id2", 1, "lab", "s2", 2, 0).unwrap();
+        assert!(
+            db.keys(1)
+                .unwrap()
+                .iter()
+                .any(|k| k.id == "id2" && k.expires_ms == 0)
+        );
+        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), Some(1));
+        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), Some(1));
+        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), None, "used up");
+        // An expired key is refused and dropped from the list.
+        db.create_key("id3", 1, "old", "s3", 1, now_ms() - 1)
+            .unwrap();
+        assert_eq!(db.use_key("rsk_id3_s3").unwrap(), None);
+        assert!(!db.keys(1).unwrap().iter().any(|k| k.id == "id3"));
         db.invite(1, 2).unwrap();
         assert_eq!(db.accounts().unwrap()[0].1, 1, "Ann has one device");
         db.delete_account(1).unwrap();

@@ -172,9 +172,14 @@ fn print_status(node: &Node) {
     if !st.keys.is_empty() {
         println!("\nEnrollment keys:");
         for k in &st.keys {
-            let left = (k.expires_ms - chrono::Utc::now().timestamp_millis()) / 3_600_000;
+            let expiry = if k.expires_ms == 0 {
+                "never expires".to_string()
+            } else {
+                let left = (k.expires_ms - chrono::Utc::now().timestamp_millis()) / 3_600_000;
+                format!("expires in {left} h")
+            };
             println!(
-                "  {}  {:<24} {} use(s) left, expires in {left} h",
+                "  {}  {:<24} {} use(s) left, {expiry}",
                 k.id, k.label, k.uses_left
             );
         }
