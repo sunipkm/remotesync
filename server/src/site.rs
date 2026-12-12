@@ -15,6 +15,27 @@ const RELEASE_TTL: Duration = Duration::from_secs(10 * 60);
 
 const STYLE: &str = include_str!("site/style.css");
 
+/// The pages' icons (`site/icons/`), placed with `{{icon:<name>}}`. Put into
+/// the page itself, since the pages load nothing (`default-src 'none'`).
+const ICONS: &[(&str, &str)] = &[
+    ("plane", include_str!("site/icons/plane.svg")),
+    ("apple", include_str!("site/icons/apple.svg")),
+    ("windows", include_str!("site/icons/windows.svg")),
+    ("linux", include_str!("site/icons/linux.svg")),
+    ("check", include_str!("site/icons/check.svg")),
+    ("cross", include_str!("site/icons/cross.svg")),
+    ("clock", include_str!("site/icons/clock.svg")),
+];
+
+/// Puts the icons in. Done on the templates, before any value from
+/// elsewhere goes in.
+fn icons(mut html: String) -> String {
+    for (name, svg) in ICONS {
+        html = html.replace(&format!("{{{{icon:{name}}}}}"), svg.trim_end());
+    }
+    html
+}
+
 /// A file people download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -137,12 +158,8 @@ impl Site {
     }
 
     /// `/`.
-    pub fn landing(&self, url: &str, org: Option<&str>) -> String {
+    pub fn landing(&self, url: &str) -> String {
         let host = host_of(url);
-        let who = match org {
-            Some(org) => format!("Sign in with GitHub · members of <b>{}</b>", escape(org)),
-            None => "Sign in with any GitHub account".to_string(),
-        };
         let downloads = if self.has_downloads() {
             include_str!("site/downloads.html").to_string()
         } else {
@@ -155,11 +172,9 @@ impl Site {
             ),
             None => String::new(),
         };
-        include_str!("site/landing.html")
+        icons(include_str!("site/landing.html").replace("{{downloads}}", &downloads))
             .replace("{{style}}", STYLE)
-            .replace("{{downloads}}", &downloads)
             .replace("{{source}}", &source)
-            .replace("{{who}}", &who)
             .replace("{{url}}", &escape(url))
             .replace("{{host}}", &escape(&host))
     }
@@ -181,12 +196,13 @@ impl Site {
     }
 }
 
-/// The sign-in page (see `lib.rs`).
-pub fn signin(tone: &str, icon: &str, title: &str, hint: &str, body_html: &str) -> String {
-    include_str!("site/signin.html")
+/// The sign-in page (see `lib.rs`); `badge` names one of the icons.
+pub fn signin(tone: &str, badge: &str, title: &str, hint: &str, body_html: &str) -> String {
+    let page =
+        include_str!("site/signin.html").replace("{{badge}}", &format!("{{{{icon:{badge}}}}}"));
+    icons(page)
         .replace("{{style}}", STYLE)
         .replace("{{tone}}", tone)
-        .replace("{{icon}}", icon)
         .replace("{{title}}", title)
         .replace("{{hint}}", hint)
         // Last: it holds text from elsewhere (escaped), which mustn't be
@@ -246,13 +262,18 @@ mod tests {
     #[test]
     fn landing_page_and_installer_fill_in() {
         let site = Site::new(Some("someone/remotesync".into()));
-        let page = site.landing("https://sync.example.org", Some("acme<"));
-        assert!(page.contains("<b>sync.example.org</b>"));
+        let page = site.landing("https://sync.example.org");
+        assert!(page.contains("the server <b>sync.example.org</b>"));
         assert!(page.contains("curl -fsSL https://sync.example.org/install | sh"));
         assert!(page.contains("wget -qO- https://sync.example.org/install | sh"));
-        assert!(page.contains("members of <b>acme&lt;</b>"));
         assert!(page.contains("github.com/someone/remotesync"));
         assert!(!page.contains("{{"), "a placeholder was left");
+        // The icons are in the page itself.
+        assert_eq!(
+            page.matches("<svg ").count(),
+            4,
+            "plane, apple, windows, linux"
+        );
 
         let script = site.install_script("https://sync.example.org").unwrap();
         assert!(script.contains(r#"base="https://sync.example.org""#));
@@ -263,7 +284,7 @@ mod tests {
 
         // Without a releases repository: no downloads, no installer.
         let bare = Site::new(None);
-        assert!(!bare.landing("https://s", None).contains("/download/"));
+        assert!(!bare.landing("https://s").contains("/download/"));
         assert!(bare.install_script("https://s").is_none());
     }
 }

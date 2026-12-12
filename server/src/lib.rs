@@ -188,10 +188,7 @@ fn html(body: String) -> Response {
 }
 
 async fn landing(State(app): State<Arc<App>>) -> Response {
-    html(
-        app.site
-            .landing(&app.cfg.public_url, app.info.github_org.as_deref()),
-    )
+    html(app.site.landing(&app.cfg.public_url))
 }
 
 async fn install(State(app): State<Arc<App>>) -> Response {
@@ -257,13 +254,10 @@ enum Page {
 }
 
 fn page(status: StatusCode, p: Page) -> Response {
-    const CHECK: &str = r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#;
-    const CROSS: &str = r#"<path d="M7 7l10 10M17 7L7 17"/>"#;
-    const CLOCK: &str = r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#;
     let (tone, icon, title, body, hint) = match p {
         Page::SignedIn { login } => (
             "ok",
-            CHECK,
+            "check",
             "You're signed in",
             format!(
                 "Signed in as <b>@{}</b>. This device is now on your account.",
@@ -273,14 +267,14 @@ fn page(status: StatusCode, p: Page) -> Response {
         ),
         Page::Expired => (
             "bad",
-            CLOCK,
+            "clock",
             "This link has expired",
             "Sign-in links work once, for 15 minutes.".to_string(),
             "Start again from RemoteSync.",
         ),
         Page::Failed { why } => (
             "bad",
-            CROSS,
+            "cross",
             "Sign-in didn't work",
             escape(&why),
             "Go back to RemoteSync to try again.",
@@ -328,5 +322,11 @@ mod page_tests {
 
         let (_, gone) = html(Page::Expired).await;
         assert!(gone.contains("This link has expired"));
+        // The brand and the status icon, in the page itself.
+        for p in [&ok, &bad, &gone] {
+            assert_eq!(p.matches("<svg ").count(), 2);
+        }
+        // (The refused page shows "{{title}}" from GitHub's text, as text.)
+        assert!(!ok.contains("{{") && !gone.contains("{{"));
     }
 }
