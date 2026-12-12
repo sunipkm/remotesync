@@ -10,7 +10,8 @@ export function SignIn({ shell }: { shell: Shell }) {
   const a = shell.snap.account;
   const [server, setServer] = useState(a.server ?? "https://");
   const [busy, setBusy] = useState(false);
-  const waiting = a.status === "signIn" || (a.status === "connecting" && busy);
+  const waiting = a.status === "signIn";
+  const connecting = busy && a.status === "connecting";
 
   const go = async () => {
     setBusy(true);
@@ -32,6 +33,9 @@ export function SignIn({ shell }: { shell: Shell }) {
           Sign in to use this device with your others, anywhere, and with your collaborators.
         </div>
         {a.status === "denied" && a.detail && <div className="error" style={{ marginBottom: 10 }}>{a.detail}</div>}
+        {a.status === "offline" && (
+          <div className="error" style={{ marginBottom: 10 }}>{a.detail ?? "Can't reach the server"}</div>
+        )}
         {waiting ? (
           <>
             <div style={{ marginBottom: 10 }}>Finish signing in in your browser.</div>
@@ -45,8 +49,8 @@ export function SignIn({ shell }: { shell: Shell }) {
             <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org:8443"
               onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
             <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server</div>
-            <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={busy || !/^https?:\/\/./.test(server.trim())} onClick={go}>
-              Sign in with GitHub
+            <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={connecting || !/^https?:\/\/./.test(server.trim())} onClick={go}>
+              {connecting ? "Connecting…" : "Sign in with GitHub"}
             </button>
           </>
         )}

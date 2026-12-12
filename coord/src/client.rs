@@ -159,7 +159,18 @@ async fn session(
         )
         .await
         .map_err(|_| anyhow!("connecting to the server timed out"))?
-        .context("connecting to the server")?;
+        .map_err(|e| {
+            // Something answers there, but not RemoteSync's API (e.g. the
+            // relay on 443 when the API is on another port).
+            if e.to_string().contains("got status code 404") {
+                anyhow!(
+                    "no RemoteSync server at {} (check the address and port, e.g. :8443)",
+                    cfg.server
+                )
+            } else {
+                anyhow!(e).context("connecting to the server")
+            }
+        })?;
 
         // The server speaks first: a nonce to sign.
         let nonce = match recv(&mut ws).await? {
