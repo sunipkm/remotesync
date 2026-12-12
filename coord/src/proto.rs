@@ -137,13 +137,15 @@ pub enum ClientMsg {
     },
     /// End this device's session.
     SignOut,
-    /// Create an enrollment key: lets a device without a browser sign in
-    /// to this account, `uses` times, for `hours` (0: until it's used up
-    /// or revoked).
+    /// Create an enrollment key (see `keys`): lets one device without a
+    /// browser sign in to this account, within `hours` (0: until it's used
+    /// or revoked). The device made the secret; the server gets only its
+    /// hash. `label` is the key's name, unique among the account's keys.
     CreateKey {
+        id: String,
         label: String,
-        uses: u32,
         hours: u32,
+        hash: String,
     },
     RevokeKey {
         id: String,
@@ -155,7 +157,6 @@ pub enum ClientMsg {
 pub struct KeyInfo {
     pub id: String,
     pub label: String,
-    pub uses_left: u32,
     /// When it expires; 0 if it never does.
     pub expires_ms: i64,
     pub created_ms: i64,
@@ -203,9 +204,9 @@ pub enum ServerMsg {
         keys: Vec<KeyInfo>,
     },
     /// A new enrollment key. `key` is shown once and can't be recovered.
+    /// The key `id` was stored (the creating device has the key itself).
     KeyCreated {
         id: String,
-        key: String,
     },
     /// Sign-in refused or session ended; don't retry until the user acts.
     Denied {

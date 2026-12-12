@@ -34,8 +34,8 @@ export interface AccountState {
   invitesIn: AccountRef[];
   invitesOut: AccountRef[];
   keys: EnrollKey[];
-  /** An enrollment key just created; shown once. */
-  newKey: string | null;
+  /** An enrollment key just created here; shown once, for ten minutes. */
+  newKey: NewKey | null;
 }
 
 export interface AccountDevice {
@@ -50,8 +50,9 @@ export interface AccountDevice {
 
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
-/** `expiresMs` 0: never expires. */
-export interface EnrollKey { id: string; label: string; usesLeft: number; expiresMs: number }
+/** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
+export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number }
+export interface NewKey { key: string; fingerprint: string; name: string }
 
 export interface Settings {
   name: string;

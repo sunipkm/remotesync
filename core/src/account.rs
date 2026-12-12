@@ -11,12 +11,12 @@
 //! The lists are kept in the config, so known devices stay reachable on the
 //! LAN while the server is down. Signing out forgets them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
 use remotesync_coord::ids;
 use remotesync_coord::proto::{Account, ClientMsg, Contacts, DeviceInfo, ServerInfo, ServerMsg};
@@ -43,6 +43,34 @@ pub enum Status {
     Denied(String),
 }
 
+/// How long a new enrollment key stays on screen. It's never written down:
+/// after this (or "Done") it exists only with whoever copied it.
+pub const NEW_KEY_SHOWN: Duration = Duration::from_secs(10 * 60);
+
+/// An enrollment key just created on this device.
+#[derive(Debug, Clone)]
+pub struct NewKey {
+    pub key: String,
+    pub id: String,
+    pub name: String,
+    made: std::time::Instant,
+}
+
+impl State {
+    /// The new key, while it may still be shown; forgotten after
+    /// [`NEW_KEY_SHOWN`].
+    pub fn shown_key(&mut self) -> Option<&NewKey> {
+        if self
+            .new_key
+            .as_ref()
+            .is_some_and(|k| k.made.elapsed() > NEW_KEY_SHOWN)
+        {
+            self.new_key = None;
+        }
+        self.new_key.as_ref()
+    }
+}
+
 /// What the app knows about its account, for the UI and CLI.
 #[derive(Default)]
 pub struct State {
@@ -61,8 +89,11 @@ pub struct State {
     /// Enrollment key to sign in with (terminal clients), used once.
     enroll_key: Option<String>,
     pub keys: Vec<remotesync_coord::proto::KeyInfo>,
-    /// The last enrollment key created here (shown once).
-    pub new_key: Option<String>,
+    /// The last enrollment key created here: shown once, for a while, and
+    /// kept nowhere else (see [`State::shown_key`]).
+    pub new_key: Option<NewKey>,
+    /// Keys sent to the server, not yet confirmed: ID -> (secret, name).
+    pending_keys: HashMap<String, (String, String)>,
     /// A one-shot CLI command: reach out, but don't publish presence or
     /// accept connections (the running app stays the device others reach).
     pub passive: bool,
@@ -292,12 +323,29 @@ impl Node {
         self.send_server(ClientMsg::Answer { account, accept })
     }
 
-    /// Creates an enrollment key; it arrives in `State::new_key`.
-    pub fn create_enroll_key(&self, label: &str, uses: u32, hours: u32) -> Result<()> {
-        self.account.lock().unwrap().new_key = None;
+    /// Creates an enrollment key for one device, valid for `hours` (0:
+    /// until used or revoked). This device makes the secret and sends the
+    /// server only its hash; once the server confirms, the key is in
+    /// `State::new_key`.
+    pub fn create_enroll_key(&self, name: &str, hours: u32) -> Result<()> {
+        use remotesync_coord::keys;
+        let name = keys::name(name).map_err(|e| anyhow!(e))?;
+        let (id, secret) = {
+            let mut st = self.account.lock().unwrap();
+            if keys::name_taken(&name, st.keys.iter().map(|k| k.label.as_str())) {
+                bail!("you already have a key named “{name}”");
+            }
+            st.new_key = None;
+            let id = hex(&rand::random::<[u8; 4]>());
+            let secret = hex(&rand::random::<[u8; 24]>());
+            st.pending_keys
+                .insert(id.clone(), (secret.clone(), name.clone()));
+            (id, secret)
+        };
         self.send_server(ClientMsg::CreateKey {
-            label: label.into(),
-            uses,
+            hash: keys::hash(&secret),
+            id,
+            label: name,
             hours,
         })
     }
@@ -394,7 +442,17 @@ impl Node {
                 }
             }
             ServerMsg::Keys { keys } => self.account.lock().unwrap().keys = keys,
-            ServerMsg::KeyCreated { key, .. } => self.account.lock().unwrap().new_key = Some(key),
+            ServerMsg::KeyCreated { id } => {
+                let mut st = self.account.lock().unwrap();
+                if let Some((secret, name)) = st.pending_keys.remove(&id) {
+                    st.new_key = Some(NewKey {
+                        key: format!("rsk_{id}_{secret}"),
+                        id,
+                        name,
+                        made: std::time::Instant::now(),
+                    });
+                }
+            }
             ServerMsg::Error { message } => self.log(format!("Account server: {message}")),
         }
         Ok(())

@@ -1,54 +1,62 @@
 // Settings → Account: who this device is signed in as, signing out, and
 // enrollment keys for terminal-only devices.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 
-/** The server takes 1 hour to 30 days (or no expiry: 0), and 1 to 20 uses. */
+/** The server takes 1 hour to 30 days, or 0 (no expiry); names of at
+ *  least 6 characters, unique among the account's keys. */
 const MAX_HOURS = 24 * 30;
-const MAX_USES = 20;
+const NAME_MIN = 6;
+/** How long a new key stays on screen (the backend forgets it then too). */
+const SHOWN_MS = 10 * 60e3;
 const PRESETS: [string, number][] = [["1 hour", 1], ["1 day", 24], ["7 days", 24 * 7], ["30 days", MAX_HOURS]];
 
 /** "expires in 40 min", "… in 5 h", "… in 3 days", "never expires" (0). */
 function expiry(ms: number): string {
   if (ms === 0) return "never expires";
-  return `expires ${expiresIn(ms)}`;
-}
-
-function expiresIn(ms: number): string {
   const min = Math.max(0, Math.round((ms - Date.now()) / 60e3));
-  if (min < 60) return `in ${min} min`;
-  if (min < 48 * 60) return `in ${Math.round(min / 60)} h`;
-  return `in ${Math.round(min / 1440)} days`;
+  if (min < 60) return `expires in ${min} min`;
+  if (min < 48 * 60) return `expires in ${Math.round(min / 60)} h`;
+  return `expires in ${Math.round(min / 1440)} days`;
 }
 
-/** Creating an enrollment key: what it's for, how long it lasts, how many
- *  devices it may sign in. */
-function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<unknown>) => Promise<void> }) {
-  const [label, setLabel] = useState("");
+/** Creating an enrollment key: its name, and how long it lasts. Each key
+ *  signs in one device. */
+function NewKeyForm({ taken, done, run }: {
+  taken: string[];
+  done: () => void;
+  run: (f: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
   const [preset, setPreset] = useState<string>("24");
   const [amount, setAmount] = useState(3);
   const [unit, setUnit] = useState<"hours" | "days">("days");
-  const [uses, setUses] = useState(1);
   // 0: no expiry.
   const hours = preset === "custom" ? amount * (unit === "days" ? 24 : 1) : Number(preset);
+  const clean = name.trim();
+  const nameProblem =
+    clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
+    : taken.some((t) => t.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
+    : null;
   const hoursOk = preset === "0" || (hours >= 1 && hours <= MAX_HOURS);
-  const valid = label.trim() !== "" && hoursOk && uses >= 1 && uses <= MAX_USES;
-  const create = () => valid && run(() => api.account.createKey(label.trim(), uses, hours)).then(done);
+  const valid = nameProblem === null && hoursOk;
+  const create = () => valid && run(() => api.account.createKey(clean, hours)).then(done);
   const num = (v: string) => Math.max(0, Math.floor(Number(v.replace(/\D/g, "")) || 0));
 
   return (
     <div className="vstack" style={{ gap: 6, marginTop: 6 }}>
       <div className="hstack">
-        <span className="faint" style={{ width: 64 }}>For</span>
-        <input autoFocus value={label} placeholder="the device's name, e.g. lab-nas" style={{ width: 260 }}
-          onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+        <span className="faint" style={{ width: 64 }}>Name</span>
+        <input autoFocus value={name} placeholder="e.g. the device's name: lab-nas01" style={{ width: 260 }}
+          onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+        {name !== "" && nameProblem && <span className="faint">{nameProblem}</span>}
       </div>
       <div className="hstack">
         <span className="faint" style={{ width: 64 }}>Expires</span>
         <select value={preset} onChange={(e) => setPreset(e.target.value)}>
-          {PRESETS.map(([name, h]) => <option key={h} value={String(h)}>in {name}</option>)}
+          {PRESETS.map(([label, h]) => <option key={h} value={String(h)}>in {label}</option>)}
           <option value="custom">Custom…</option>
           <option value="0">Never</option>
         </select>
@@ -59,23 +67,15 @@ function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<un
               <option value="hours">hours</option>
               <option value="days">days</option>
             </select>
+            {!hoursOk && <span className="faint">1 hour to 30 days.</span>}
           </>
         )}
+        {preset === "0" && <span className="faint">Until it's used or you revoke it.</span>}
       </div>
-      <div className="hstack">
-        <span className="faint" style={{ width: 64 }}>Uses</span>
-        <input value={uses} style={{ width: 56 }} onChange={(e) => setUses(num(e.target.value))} />
-        <span className="faint">device{uses === 1 ? "" : "s"} can sign in with it</span>
-      </div>
-      {preset === "0" && (
-        <span className="faint">Works until it's used up or you revoke it.</span>
-      )}
-      {!valid && label.trim() !== "" && (
-        <span className="faint">Up to 30 days (or never), and 1 to {MAX_USES} uses.</span>
-      )}
       <div className="hstack">
         <button className="btn primary" disabled={!valid} onClick={create}>Create Key</button>
         <button className="btn" onClick={done}>Cancel</button>
+        <span className="faint">It signs in one device, once.</span>
       </div>
     </div>
   );
@@ -84,6 +84,14 @@ function NewKeyForm({ done, run }: { done: () => void; run: (f: () => Promise<un
 export function AccountSection({ shell }: { shell: Shell }) {
   const a = shell.snap.account;
   const [creating, setCreating] = useState(false);
+  // The new key leaves the screen after ten minutes (the backend forgets
+  // it then too), even if nothing else changes.
+  const shown = a.newKey?.key;
+  useEffect(() => {
+    if (!shown) return;
+    const t = setTimeout(() => api.account.clearNewKey(), SHOWN_MS);
+    return () => clearTimeout(t);
+  }, [shown]);
   const run = async (f: () => Promise<unknown>, done?: string) => {
     try {
       await f();
@@ -117,22 +125,29 @@ export function AccountSection({ shell }: { shell: Shell }) {
             <button className="btn" disabled={creating} onClick={() => setCreating(true)}>Create Enrollment Key</button>
             <span className="faint">Signs in a device without a browser (remotesync-cli).</span>
           </div>
-          {creating && <NewKeyForm done={() => setCreating(false)} run={run} />}
+          {creating && <NewKeyForm taken={a.keys.map((k) => k.label)} done={() => setCreating(false)} run={run} />}
           {a.newKey && (
             <div style={{ marginTop: 6 }}>
-              <div>Shown only now. On the device run:</div>
+              <div>
+                Key <b>{a.newKey.name}</b> <span className="mono faint">{a.newKey.fingerprint}</span>.
+                Shown only now, for ten minutes, and kept nowhere. On the device run:
+              </div>
               <code className="mono" style={{ userSelect: "all", display: "block", margin: "4px 0" }}>
-                remotesync-cli login {a.server} --key {a.newKey}
+                remotesync-cli login {a.server} --key {a.newKey.key}
               </code>
-              <button className="btn" onClick={() => { navigator.clipboard?.writeText(a.newKey!); shell.toast("Copied"); }}>Copy Key</button>{" "}
+              <button className="btn" onClick={() => { navigator.clipboard?.writeText(a.newKey!.key); shell.toast("Copied"); }}>Copy Key</button>{" "}
               <button className="btn" onClick={() => run(() => api.account.clearNewKey())}>Done</button>
             </div>
           )}
           {a.keys.map((k) => (
             <div className="hstack" key={k.id} style={{ marginTop: 4 }}>
-              <span className="mono faint">{k.id}</span><span>{k.label}</span>
-              <span className="faint">{k.usesLeft} use{k.usesLeft === 1 ? "" : "s"} left · {expiry(k.expiresMs)}</span>
-              <button className="btn" onClick={() => run(() => api.account.revokeKey(k.id))}>Revoke</button>
+              <span className="mono faint" title="The key's fingerprint: its start, after rsk_">{k.fingerprint}</span>
+              <span>{k.label}</span>
+              <span className="faint">unused · {expiry(k.expiresMs)}</span>
+              <button className="btn" onClick={async () => {
+                if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
+                  run(() => api.account.revokeKey(k.id));
+              }}>Revoke</button>
             </div>
           ))}
         </div>

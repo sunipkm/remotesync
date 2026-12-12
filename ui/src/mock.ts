@@ -122,7 +122,7 @@ function snapshot(): Snapshot {
       contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
       invitesIn: [{ accountId: 77, login: "sam" }],
       invitesOut: [],
-      keys: [{ id: "1f2e3d4c", label: "lab-nas", usesLeft: 0, expiresMs: Date.now() + 20 * 3600e3 }],
+      keys: [{ id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3 }],
       newKey: null,
     },
   };

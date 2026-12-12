@@ -11,6 +11,7 @@ name = "remotesync_coord"
 
 [dependencies]
 anyhow = "1.0.105"
+blake3 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http = "1"
 log = "0.4.35"

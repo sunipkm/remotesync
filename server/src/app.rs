@@ -500,8 +500,8 @@ impl App {
                         log::info!("signed out: {}", &key[..8]);
                         return Ok(());
                     }
-                    if let ClientMsg::CreateKey { label, uses, hours } = &msg {
-                        match self.create_key(key, account, label, *uses, *hours) {
+                    if let ClientMsg::CreateKey { id, label, hours, hash } = &msg {
+                        match self.create_key(key, account, id, label, *hours, hash) {
                             Ok(created) => send(ws, &created).await?,
                             Err(e) => send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?,
                         }
@@ -596,32 +596,31 @@ impl App {
         &self,
         me: &str,
         account: u64,
+        id: &str,
         label: &str,
-        uses: u32,
         hours: u32,
+        hash: &str,
     ) -> Result<ServerMsg> {
+        use remotesync_coord::keys;
         if !self.is_approved(me)? {
             bail!("only an approved device can create enrollment keys");
         }
+        if !keys::valid_id(id) || !keys::valid_hash(hash) {
+            bail!("malformed enrollment key");
+        }
+        let label = keys::name(label).map_err(|e| anyhow!(e))?;
         if self.db.keys(account)?.len() >= 20 {
             bail!("too many enrollment keys; revoke some first");
         }
-        let uses = uses.clamp(1, 20);
-        let id = random_hex(4);
-        let secret = random_hex(24);
-        // 0 hours: no expiry (until used up or revoked).
+        // 0 hours: no expiry (until it's used or revoked).
         let expires = match hours {
             0 => 0,
             h => crate::db::now_ms() + i64::from(h.min(24 * 30)) * 3_600_000,
         };
-        self.db
-            .create_key(&id, account, &clean_name(label), &secret, uses, expires)?;
-        log::info!("enrollment key {id} created by {}", &me[..8]);
+        self.db.create_key(id, account, &label, hash, expires)?;
+        log::info!("enrollment key {id} ({label}) created by {}", &me[..8]);
         self.push_keys(account);
-        Ok(ServerMsg::KeyCreated {
-            id: id.clone(),
-            key: format!("rsk_{id}_{secret}"),
-        })
+        Ok(ServerMsg::KeyCreated { id: id.into() })
     }
 
     fn push_keys(&self, account: u64) {
