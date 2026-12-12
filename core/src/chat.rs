@@ -7,9 +7,7 @@
 //! transactions), one row per message, written as it changes; each
 //! conversation is read once into memory. Received attachments are saved
 //! under `<home>/chat/media/<id>/`; sent ones are referenced at their
-//! original location (no copy). Histories from before (JSON lines,
-//! `<home>/chat/<id>.jsonl`) are imported on first use and kept in
-//! `<home>/chat/imported/`.
+//! original location (no copy).
 //!
 //! Delivery: each message carries a random ID. The receiver stores it
 //! once (retries after a lost acknowledgement don't duplicate it) and
@@ -67,9 +65,7 @@ pub enum Status {
     /// The recipient's device is offline: goes automatically when it's
     /// back (shown as "Sent").
     Waiting,
-    /// On the recipient's device (it confirmed). Stored as "Sent" before
-    /// there was a waiting state; read back as this.
-    #[serde(alias = "Sent")]
+    /// On the recipient's device (it confirmed).
     Delivered,
     /// Outgoing: the recipient has seen it (a read receipt). Incoming: seen
     /// here.
@@ -764,8 +760,7 @@ impl Store {
     }
 }
 
-/// Opens (or creates) the chat database, importing JSON-lines histories
-/// from before.
+/// Opens (or creates) the chat database.
 fn open(dir: &Path) -> Result<redb::Database> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("chat.redb");
@@ -786,54 +781,7 @@ fn open(dir: &Path) -> Result<redb::Database> {
         tx.open_table(t)?;
     }
     tx.commit()?;
-    import_jsonl(dir, &db)?;
     Ok(db)
-}
-
-/// Moves `<dir>/<peer>.jsonl` histories into the database (once): imported
-/// in one transaction, then the files moved to `<dir>/imported/`.
-fn import_jsonl(dir: &Path, db: &redb::Database) -> Result<()> {
-    let files: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
-    if files.is_empty() {
-        return Ok(());
-    }
-    let tx = db.begin_write()?;
-    let mut count = 0usize;
-    {
-        let mut table = tx.open_table(MESSAGES)?;
-        for f in &files {
-            let Some(peer) = f.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let text =
-                std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
-            for line in text.lines() {
-                // Later lines win (a message saved again after a change).
-                if let Ok(m) = serde_json::from_str::<Message>(line) {
-                    let value = serde_json::to_vec(&m)?;
-                    table.insert(row_key(peer, &m.id).as_str(), value.as_slice())?;
-                    count += 1;
-                }
-            }
-        }
-    }
-    tx.commit().context("importing chat history")?;
-    let kept = dir.join("imported");
-    std::fs::create_dir_all(&kept)?;
-    for f in &files {
-        if let Some(name) = f.file_name() {
-            let _ = std::fs::rename(f, kept.join(name));
-        }
-    }
-    log::info!(
-        "imported {count} chat messages from {} file(s); the files are in {}",
-        files.len(),
-        kept.display()
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -914,46 +862,6 @@ mod tests {
     }
 
     #[test]
-    fn old_histories_are_imported_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let chat = dir.path().join("chat");
-        std::fs::create_dir_all(&chat).unwrap();
-        let line = |id: &str, ts: i64, status: &str| {
-            format!(
-                r#"{{"id":"{id}","ts":{ts},"outgoing":true,"body":{{"Text":"hi {id}"}},"status":"{status}"}}"#
-            )
-        };
-        // Two versions of "a" (saved again after a change): the later wins.
-        let text = [
-            line("b", 2, "Sent"),
-            line("a", 1, "Sending"),
-            line("a", 1, "Sent"),
-        ]
-        .join("\n");
-        std::fs::write(chat.join("abcd.jsonl"), text).unwrap();
-
-        let mut s = Store::new(dir.path());
-        let msgs = s.messages("abcd").clone();
-        assert_eq!(
-            msgs.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            ["a", "b"]
-        );
-        assert_eq!(msgs[0].status, Status::Delivered);
-        assert!(!chat.join("abcd.jsonl").exists());
-        assert!(chat.join("imported/abcd.jsonl").exists());
-        // Changes are saved per message, and survive a restart.
-        s.set_status("abcd", "b", Status::Awaiting).unwrap();
-        s.delete("abcd", "a").unwrap();
-        drop(s);
-        let mut s = Store::new(dir.path());
-        let msgs = s.messages("abcd").clone();
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].status, Status::Awaiting);
-        // Another conversation isn't mixed in (keys are per device).
-        assert!(s.messages("abc").is_empty());
-    }
-
-    #[test]
     fn statuses_and_read_receipts() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::new(dir.path());
@@ -986,15 +894,9 @@ mod tests {
         // A copy can move a message forward to read, never back.
         assert!(!s.merge("dev", msg("out", true, Status::Delivered)).unwrap());
         drop(s);
-        // All of it survives a restart; "Sent" from before reads as
-        // delivered.
+        // All of it survives a restart.
         let mut s = Store::new(dir.path());
-        assert!(!s.get("dev", "in").unwrap().receipt.eq(&false));
-        let old: Message = serde_json::from_str(
-            r#"{"id":"x","ts":1,"outgoing":true,"body":{"Text":"t"},"status":"Sent"}"#,
-        )
-        .unwrap();
-        assert_eq!(old.status, Status::Delivered);
+        assert!(s.get("dev", "in").unwrap().receipt);
     }
 
     #[test]

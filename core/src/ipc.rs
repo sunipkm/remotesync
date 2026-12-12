@@ -148,8 +148,10 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
                 }
                 let resp = match serde_json::from_str::<IpcRequest>(&line) {
                     Ok(req) => handle(&node, req),
-                    // Older/simpler clients just poke the socket: treat as "show".
-                    Err(_) => handle(&node, IpcRequest::Show),
+                    Err(e) => IpcResponse {
+                        ok: false,
+                        message: format!("bad request: {e}"),
+                    },
                 };
                 let mut out = serde_json::to_string(&resp).unwrap_or_default();
                 out.push('\n');

@@ -117,8 +117,7 @@ attach them. Enter sends; Shift+Enter starts a new line.
   30 days on a device (that device only).
 - History is stored in the app's config folder, in `chat/chat.redb` (redb: pure Rust,
   crash-safe; each message saved as it changes); attachments in `chat/media/`. Sent
-  attachments stay where they are. Histories from earlier versions (`chat/*.jsonl`) are
-  imported on first start and kept in `chat/imported/`.
+  attachments stay where they are.
 - From the command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync msg me
   "note to my devices"`, and `remotesync history <device>`.
 

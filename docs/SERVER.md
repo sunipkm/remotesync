@@ -169,8 +169,6 @@ sudo systemctl start remotesync-server
 ```
 
 Sessions ended after that backup come back with it; run `revoke` again for anyone you'd cut off.
-(Servers from before redb used SQLite; the first start sets that file aside as
-`server.db.sqlite-old`, and everyone signs in again.)
 
 ## Hardening checklist
 
