@@ -83,7 +83,7 @@ fn parse_sig(s: &str) -> Result<[u8; 64]> {
 }
 
 pub fn parse_hex(s: &str) -> Result<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         bail!("odd-length hex");
     }
     (0..s.len())

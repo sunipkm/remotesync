@@ -109,6 +109,10 @@ pub struct RemoteConfig {
     /// Sent to the relay as a bearer token (the device's session token, so
     /// the relay admits only signed-in devices).
     pub relay_token: Option<String>,
+    /// UDP port of the relay's QUIC address discovery, if it runs one.
+    /// Without it devices can't learn their public address, and most NAT
+    /// pairs stay on the relay.
+    pub relay_quic_port: Option<u16>,
     /// UDP port to bind (0: any).
     pub port: u16,
     /// Bind to loopback only (tests).
@@ -155,7 +159,8 @@ impl Remote {
         let relay_mode = match &cfg.relay_url {
             Some(url) => {
                 let url = RelayUrl::from_str(url).context("bad relay URL")?;
-                let mut rc = RelayConfig::from(url);
+                let quic = cfg.relay_quic_port.map(iroh_relay::RelayQuicConfig::new);
+                let mut rc = RelayConfig::new(url, quic);
                 if let Some(t) = &cfg.relay_token {
                     rc = rc.with_auth_token(t.clone());
                 }
