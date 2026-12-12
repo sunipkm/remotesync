@@ -203,7 +203,8 @@ pub struct App {
 impl App {
     pub fn new(cfg: Config, db: Db, provider: Arc<dyn Provider>) -> Arc<App> {
         let info = ServerInfo {
-            protocol: PROTOCOL,
+            protocol: PROTOCOL.current,
+            protocol_min_major: PROTOCOL.min_major,
             relay_url: cfg.relay.as_ref().map(|r| r.url.clone()),
             relay_quic_port: cfg
                 .relay
@@ -335,6 +336,7 @@ impl App {
         };
         let ClientMsg::Hello {
             protocol,
+            protocol_min_major,
             cert,
             name,
             platform,
@@ -345,8 +347,18 @@ impl App {
         else {
             bail!("expected hello");
         };
-        if protocol != PROTOCOL {
-            bail!("protocol {protocol} not supported (server speaks {PROTOCOL})");
+        // The device checked this already (it knows the server's window
+        // from the challenge); a device that didn't is turned away.
+        let device = remotesync_coord::version::Window {
+            current: protocol,
+            min_major: protocol_min_major,
+        };
+        if let Err(m) = PROTOCOL.agree(device) {
+            bail!(
+                "device protocol {protocol} not supported ({m:?}; server speaks {}, majors from {})",
+                PROTOCOL.current,
+                PROTOCOL.min_major
+            );
         }
         let cert_der = parse_hex(&cert)?;
         let key = identity::cert_public_key(&cert_der)
@@ -653,6 +665,8 @@ impl App {
     fn handle(&self, key: &str, account: u64, conn_id: u64, msg: ClientMsg) -> Result<()> {
         match msg {
             ClientMsg::Hello { .. } | ClientMsg::SignOut => bail!("unexpected message"),
+            // From a newer device: nothing this server can do with it.
+            ClientMsg::Unknown => {}
             ClientMsg::Presence { addr } => {
                 if addr.key != key {
                     bail!("presence for another key");

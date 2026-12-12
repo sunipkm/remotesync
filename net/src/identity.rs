@@ -91,25 +91,29 @@ impl Identity {
             .map_err(|e| anyhow!("invalid identity key: {e}"))
     }
 
-    pub fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
+    /// TLS for accepting connections. `alpns`: the protocols this side
+    /// speaks, preferred first (the newest version); the connection uses
+    /// the first of them the other side offers too.
+    pub fn server_config(&self, alpns: &[Vec<u8>]) -> Result<Arc<rustls::ServerConfig>> {
         let provider = provider();
         let mut cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(AnyCert(provider)))
             .with_single_cert(vec![self.cert.clone()], self.key()?)?;
-        // Required by QUIC; harmless on TCP.
-        cfg.alpn_protocols = vec![crate::transport::ALPN.to_vec()];
+        // Required by QUIC; on TCP too, it's how versions are agreed.
+        cfg.alpn_protocols = alpns.to_vec();
         Ok(Arc::new(cfg))
     }
 
-    pub fn client_config(&self) -> Result<Arc<rustls::ClientConfig>> {
+    /// TLS for connecting: offers `alpns` (see [`Identity::server_config`]).
+    pub fn client_config(&self, alpns: &[Vec<u8>]) -> Result<Arc<rustls::ClientConfig>> {
         let provider = provider();
         let mut cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
             .with_client_auth_cert(vec![self.cert.clone()], self.key()?)?;
-        cfg.alpn_protocols = vec![crate::transport::ALPN.to_vec()];
+        cfg.alpn_protocols = alpns.to_vec();
         Ok(Arc::new(cfg))
     }
 }
@@ -388,8 +392,8 @@ mod tests {
         // Reloading gives the same identity.
         let again = Identity::load_or_create(dir.path()).unwrap();
         assert_eq!(again.id, id.id);
-        id.server_config().unwrap();
-        id.client_config().unwrap();
+        id.server_config(&[b"test/1".to_vec()]).unwrap();
+        id.client_config(&[b"test/1".to_vec()]).unwrap();
     }
 
     #[test]

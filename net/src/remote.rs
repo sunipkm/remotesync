@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{
-    AfterHandshakeOutcome, Connection, EndpointHooks, QuicTransportConfig, RecvStream, SendStream,
-    VarInt,
+    AfterHandshakeOutcome, ConnectOptions, Connection, EndpointHooks, QuicTransportConfig,
+    RecvStream, SendStream, VarInt,
 };
 use iroh::{
     EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 use crate::identity::{self, Identity};
-use crate::transport::{ALPN, Inner, Stream};
+use crate::transport::{Inner, Stream};
 
 /// How long an iroh connection attempt may take, relay setup included.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -119,6 +119,10 @@ pub struct RemoteConfig {
     pub loopback: bool,
     /// Relay only, no direct (IP) paths: for measuring the relay.
     pub relay_only: bool,
+    /// The protocols (TLS ALPN) this endpoint speaks, preferred first:
+    /// accepted connections use the first the other side offers too, and
+    /// outgoing ones offer all of them.
+    pub alpns: Vec<Vec<u8>>,
 }
 
 /// Decides which device keys may connect to this one. Checked after the
@@ -152,10 +156,14 @@ pub struct Remote {
     ep: iroh::Endpoint,
     lookup: iroh::address_lookup::memory::MemoryLookup,
     cert: Arc<Vec<u8>>,
+    alpns: Arc<Vec<Vec<u8>>>,
 }
 
 impl Remote {
     pub async fn bind(identity: &Identity, cfg: RemoteConfig, allow: AllowFn) -> Result<Remote> {
+        if cfg.alpns.is_empty() {
+            bail!("an endpoint needs at least one protocol (ALPN)");
+        }
         let secret = SecretKey::from_bytes(&identity.signing_key()?.to_bytes());
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         let relay_mode = match &cfg.relay_url {
@@ -172,7 +180,7 @@ impl Remote {
         };
         let mut builder = iroh::endpoint::Builder::empty()
             .secret_key(secret)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(cfg.alpns.clone())
             .relay_mode(relay_mode)
             .address_lookup(lookup.clone())
             .hooks(Gate(allow))
@@ -199,6 +207,7 @@ impl Remote {
             ep,
             lookup,
             cert: Arc::new(identity.cert.as_ref().to_vec()),
+            alpns: Arc::new(cfg.alpns),
         })
     }
 
@@ -240,10 +249,21 @@ impl Remote {
     /// Connects to the device with this key, by any path iroh can find.
     pub async fn connect(&self, key: &[u8; 32]) -> Result<Stream> {
         let id = endpoint_id(key)?;
-        let conn = tokio::time::timeout(CONNECT_TIMEOUT, self.ep.connect(id, ALPN))
-            .await
-            .map_err(|_| anyhow!("connection timed out"))?
-            .map_err(|e| anyhow!("{e}"))?;
+        let (first, rest) = self
+            .alpns
+            .split_first()
+            .ok_or_else(|| anyhow!("no protocol to offer"))?;
+        let opts = ConnectOptions::new().with_additional_alpns(rest.to_vec());
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            self.ep
+                .connect_with_opts(id, first, opts)
+                .await
+                .map_err(|e| anyhow!("{e}"))?
+                .await
+                .map_err(|e| anyhow!("{e}"))
+        })
+        .await
+        .map_err(|_| anyhow!("connection timed out"))??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let peer_id = exchange_certs(&mut send, &mut recv, &self.cert, &conn).await?;
         Ok(stream(conn, send, recv, peer_id))
@@ -282,6 +302,7 @@ fn stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String)
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
     watch_path(&conn, identity::short_id(&peer_id));
     Stream {
+        alpn: conn.alpn().to_vec(),
         inner: Inner::Iroh { send, recv, conn },
         peer_id,
         peer_addr,
@@ -406,6 +427,7 @@ mod tests {
         let cfg = RemoteConfig {
             loopback: true,
             relay_only: false,
+            alpns: vec![b"test/1".to_vec()],
             ..Default::default()
         };
         let r = Remote::bind(&id, cfg, allow).await.unwrap();

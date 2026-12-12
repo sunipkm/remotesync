@@ -395,7 +395,8 @@ impl Node {
             Event::Server(m) => m,
         };
         match msg {
-            ServerMsg::Challenge { .. } => {}
+            // `Unknown`: from a newer server, nothing this app knows to do.
+            ServerMsg::Challenge { .. } | ServerMsg::Unknown => {}
             ServerMsg::LoginRequired { url } => {
                 self.log(format!("Sign in to your RemoteSync account: {url}"));
                 self.account.locked().status = Status::SignIn(url.clone());
@@ -478,6 +479,7 @@ impl Node {
             loopback: false,
             // Testing: no direct paths at all (measures the relay alone).
             relay_only: std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some(),
+            alpns: crate::protocol::alpns(),
         };
         let remote = Remote::bind(
             &self.identity,
