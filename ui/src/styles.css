@@ -206,3 +206,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .tab { background: none; border: none; color: var(--dim); padding: 6px 12px; border-radius: var(--radius); font-weight: 500; cursor: pointer; }
 .tab:hover { background: var(--hover); color: var(--text); }
 .tab.active { background: var(--accent-soft); color: var(--text); }
+
+/* Two or three choices side by side (Transfers' grouping and order). */
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.segmented button { background: none; border: none; color: var(--dim); padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button:hover { background: var(--hover); color: var(--text); }
+.segmented button.active { background: var(--accent-soft); color: var(--text); }
