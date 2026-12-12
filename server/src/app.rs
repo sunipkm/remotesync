@@ -5,6 +5,7 @@
 //! to the devices it concerns: the account's own devices, and the devices
 //! of accounts that accepted it as a contact.
 
+use remotesync_net::Locked;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,10 +42,10 @@ pub enum LoginError {
 /// A connection silent this long is dropped (clients ping every 25 s).
 const IDLE: Duration = Duration::from_secs(90);
 
-pub fn random_hex(bytes: usize) -> String {
+pub fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
-    getrandom::fill(&mut b).expect("OS randomness");
-    hex(&b)
+    getrandom::fill(&mut b).map_err(|e| anyhow!("no randomness from the OS: {e}"))?;
+    Ok(hex(&b))
 }
 
 struct Conn {
@@ -68,7 +69,7 @@ struct RateLimiter(Mutex<HashMap<IpAddr, (Instant, u32)>>);
 
 impl RateLimiter {
     fn allow(&self, ip: IpAddr, per_minute: u32) -> bool {
-        let mut m = self.0.lock().unwrap();
+        let mut m = self.0.locked();
         let now = Instant::now();
         if m.len() > 10_000 {
             m.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60));
@@ -166,7 +167,7 @@ impl App {
 
     /// The browser opened the sign-in link: where to send it.
     pub fn login_redirect(&self, state: &str) -> Option<String> {
-        let logins = self.logins.lock().unwrap();
+        let logins = self.logins.locked();
         let l = logins.get(state)?;
         (l.created.elapsed() < LOGIN_TIMEOUT).then(|| {
             self.provider
@@ -182,8 +183,7 @@ impl App {
     ) -> std::result::Result<String, LoginError> {
         let pending = self
             .logins
-            .lock()
-            .unwrap()
+            .locked()
             .remove(state)
             .ok_or(LoginError::Expired)?;
         let res = self
@@ -227,7 +227,7 @@ impl App {
     }
 
     async fn socket(self: Arc<Self>, ws: &mut WebSocket, ip: IpAddr) -> Result<()> {
-        let nonce = random_hex(32);
+        let nonce = random_hex(32)?;
         send(
             ws,
             &ServerMsg::Challenge {
@@ -273,11 +273,15 @@ impl App {
 
         // Resume, or sign in through the browser.
         let resumed = match &session {
-            Some(tok) => self.db.session(tok)?.filter(|s| s.device == key),
+            Some(tok) => self
+                .db
+                .session(tok)?
+                .filter(|s| s.device == key)
+                .map(|s| (tok.clone(), s.account)),
             None => None,
         };
         let (token, account) = match (resumed, enroll_key) {
-            (Some(s), _) => (session.unwrap(), s.account),
+            (Some(resumed), _) => resumed,
             (None, Some(k)) => match self.enroll(ws, &k, &key, &cert, &name, &platform).await? {
                 Some(v) => v,
                 None => return Ok(()),
@@ -313,7 +317,7 @@ impl App {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
-        self.conns.lock().unwrap().insert(
+        self.conns.locked().insert(
             conn_id,
             Conn {
                 key: key.clone(),
@@ -335,7 +339,7 @@ impl App {
             .connected(ws, &mut rx, &key, account, &token, conn_id)
             .await;
 
-        let was_live = self.conns.lock().unwrap().remove(&conn_id).is_some();
+        let was_live = self.conns.locked().remove(&conn_id).is_some();
         if was_live {
             let _ = self.db.seen(&key);
             self.push_devices(account);
@@ -413,7 +417,7 @@ impl App {
                 return Ok(None);
             }
         }
-        let token = random_hex(32);
+        let token = random_hex(32)?;
         self.db.create_session(&token, key, account)?;
         send(
             ws,
@@ -435,10 +439,10 @@ impl App {
         name: &str,
         platform: &str,
     ) -> Result<Option<(String, u64)>> {
-        let state = random_hex(24);
+        let state = random_hex(24)?;
         let (done_tx, done_rx) = oneshot::channel();
         {
-            let mut logins = self.logins.lock().unwrap();
+            let mut logins = self.logins.locked();
             logins.retain(|_, l| l.created.elapsed() < LOGIN_TIMEOUT);
             if logins.len() >= self.cfg.limits.pending_logins {
                 bail!("too many sign-ins in progress; try again shortly");
@@ -446,7 +450,7 @@ impl App {
             logins.insert(
                 state.clone(),
                 PendingLogin {
-                    verifier: random_hex(32),
+                    verifier: random_hex(32)?,
                     created: Instant::now(),
                     done: done_tx,
                 },
@@ -468,14 +472,14 @@ impl App {
                     m = recv(ws) => match m {
                         Ok(Some(_)) => continue,
                         _ => {
-                            self.logins.lock().unwrap().remove(&state);
+                            self.logins.locked().remove(&state);
                             return Ok(None);
                         }
                     },
                 }
             }
         };
-        self.logins.lock().unwrap().remove(&state);
+        self.logins.locked().remove(&state);
         let id = match result {
             Ok(Ok(Ok(id))) => id,
             Ok(Ok(Err(reason))) => {
@@ -554,7 +558,7 @@ impl App {
                 if addr.direct.len() > 32 {
                     bail!("too many addresses");
                 }
-                if let Some(c) = self.conns.lock().unwrap().get_mut(&conn_id) {
+                if let Some(c) = self.conns.locked().get_mut(&conn_id) {
                     c.addr = Some(addr);
                 }
                 self.push_devices(account);
@@ -595,8 +599,9 @@ impl App {
                 self.push_contacts(account);
                 self.push_contacts(from);
             }
+            // Answered with the socket (they reply on it), before here.
             ClientMsg::CreateKey { .. } | ClientMsg::RevokeKey { .. } => {
-                unreachable!("handled with the socket")
+                bail!("enrollment keys are handled on the connection")
             }
             ClientMsg::RemoveContact { account: other } => {
                 self.db.remove_contact(account, other)?;
@@ -670,7 +675,7 @@ impl App {
                 bail!("not allowed to connect to that device");
             }
         }
-        let conns = self.conns.lock().unwrap();
+        let conns = self.conns.locked();
         let me_conn = conns
             .get(&conn_id)
             .filter(|c| c.key == me)
@@ -680,7 +685,9 @@ impl App {
             .clone()
             .ok_or_else(|| anyhow!("publish presence first"))?;
         let theirs = reachable(&conns, target).ok_or_else(|| anyhow!("{} is offline", t.name))?;
-        let their_addr = theirs.addr.clone().expect("reachable has an address");
+        let Some(their_addr) = theirs.addr.clone() else {
+            bail!("{} is offline", t.name);
+        };
         crate::stats::Counters::bump(&self.stats.counters.introductions);
         let _ = theirs.tx.send(ServerMsg::Introduce { addr: mine, own });
         let _ = me_conn.tx.send(ServerMsg::Introduce {
@@ -702,7 +709,7 @@ impl App {
     }
 
     fn kick(&self, key: &str, reason: &str) {
-        self.conns.lock().unwrap().retain(|_, c| {
+        self.conns.locked().retain(|_, c| {
             if c.key == key {
                 let _ = c.tx.send(ServerMsg::Denied {
                     reason: reason.into(),
@@ -712,7 +719,7 @@ impl App {
                 true
             }
         });
-        self.admitted.lock().unwrap().remove(key);
+        self.admitted.locked().remove(key);
         if let (Some(relay), Ok(k)) = (self.relay.get(), parse_key(key))
             && let Ok(id) = iroh_base::EndpointId::from_bytes(&k)
         {
@@ -778,7 +785,7 @@ impl App {
 
     /// Devices with a live connection now.
     pub fn devices_online(&self) -> u32 {
-        let c = self.conns.lock().unwrap();
+        let c = self.conns.locked();
         c.values().map(|c| &c.key).collect::<HashSet<_>>().len() as u32
     }
 
@@ -786,7 +793,7 @@ impl App {
     pub fn admin_snapshot(&self) -> Result<crate::admin::Snapshot> {
         use crate::admin::{AccountView, ConnView, DeviceView, Snapshot};
         let conns: Vec<(u64, String, IpAddr, i64, Vec<String>, u64)> = {
-            let c = self.conns.lock().unwrap();
+            let c = self.conns.locked();
             let mut v: Vec<_> = c
                 .iter()
                 .map(|(id, c)| {
@@ -801,7 +808,7 @@ impl App {
             v.sort_by_key(|x| std::cmp::Reverse(x.5));
             v
         };
-        let on_relay: HashSet<String> = self.admitted.lock().unwrap().keys().cloned().collect();
+        let on_relay: HashSet<String> = self.admitted.locked().keys().cloned().collect();
         let mut accounts = Vec::new();
         let mut names: HashMap<String, (String, String)> = HashMap::new();
         for (a, _) in self.db.accounts()? {
@@ -860,12 +867,12 @@ impl App {
             org: self.info.github_org.clone(),
             started_ms: self.started_ms,
             now_ms: crate::db::now_ms(),
-            pending_logins: self.logins.lock().unwrap().len(),
+            pending_logins: self.logins.locked().len(),
             relay_clients: on_relay.len(),
             accounts,
             connections,
             log: crate::logbuf::recent(),
-            update: self.update_available.lock().unwrap().clone(),
+            update: self.update_available.locked().clone(),
             stats: self.stats.view(
                 self.devices_online(),
                 crate::stats::system(&self.cfg.database),
@@ -910,7 +917,7 @@ impl App {
     // ───────────────────────────── pushes ─────────────────────────────
 
     fn with_presence(&self, mut devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
-        let conns = self.conns.lock().unwrap();
+        let conns = self.conns.locked();
         for d in &mut devices {
             d.online = conns.values().any(|c| c.key == d.key);
             d.addr = reachable(&conns, &d.key).and_then(|c| c.addr.clone());
@@ -919,7 +926,7 @@ impl App {
     }
 
     fn send_account(&self, account: u64, msg: &ServerMsg) {
-        for c in self.conns.lock().unwrap().values() {
+        for c in self.conns.locked().values() {
             if c.account == account {
                 let _ = c.tx.send(msg.clone());
             }
@@ -979,7 +986,7 @@ impl App {
     }
 
     pub fn online_count(&self) -> usize {
-        self.conns.lock().unwrap().len()
+        self.conns.locked().len()
     }
 
     pub fn account_of_device(&self, key: &str) -> Option<Account> {

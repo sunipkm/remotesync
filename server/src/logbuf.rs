@@ -1,6 +1,7 @@
 //! Logging: env_logger as usual (to the journal under systemd), plus the
 //! latest lines kept in memory for the admin screen.
 
+use remotesync_net::Locked;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
@@ -34,7 +35,7 @@ pub fn init(default_filter: &str) {
 /// The latest lines, oldest first (empty if [`init`] wasn't called).
 pub fn recent() -> Vec<LogLine> {
     LOG.get()
-        .map(|t| t.lines.lock().unwrap().iter().cloned().collect())
+        .map(|t| t.lines.locked().iter().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -54,7 +55,7 @@ impl log::Log for Tee {
             format!("{target}: {}", record.args())
         };
         {
-            let mut l = self.lines.lock().unwrap();
+            let mut l = self.lines.locked();
             if l.len() == KEEP {
                 l.pop_front();
             }

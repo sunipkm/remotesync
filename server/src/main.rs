@@ -99,7 +99,9 @@ fn main() -> Result<()> {
     }
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => unreachable!(),
+        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => {
+            bail!("handled before opening the database")
+        }
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
                 println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);

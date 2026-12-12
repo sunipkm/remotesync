@@ -17,6 +17,7 @@
 //! a named pipe scoped by a hash of the home directory, so instances with
 //! different `REMOTESYNC_HOME`s don't collide.
 
+use crate::Locked;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -135,7 +136,7 @@ pub fn request(home: &Path, req: &IpcRequest) -> Result<Option<IpcResponse>> {
 }
 
 pub fn serve(listener: Listener, node: Arc<Node>) {
-    std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("ipc".into())
         .spawn(move || {
             for conn in listener.incoming() {
@@ -154,8 +155,12 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
                 out.push('\n');
                 let _ = reader.get_mut().write_all(out.as_bytes());
             }
-        })
-        .expect("failed to spawn the IPC thread");
+        });
+    // Without it a second launch can't hand over to this one; the app
+    // still works.
+    if let Err(e) = started {
+        log::warn!("single-instance socket unavailable: couldn't start its thread: {e}");
+    }
 }
 
 fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
@@ -188,7 +193,7 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
             },
         },
         IpcRequest::Prompts => {
-            let prompts = node.prompts.lock().unwrap();
+            let prompts = node.prompts.locked();
             let message = if prompts.is_empty() {
                 "No pending requests.".to_string()
             } else {

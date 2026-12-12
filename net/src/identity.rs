@@ -34,11 +34,14 @@ pub const KEY_FILE: &str = "identity.key";
 /// fingerprint, never by name, so this is just a fixed placeholder.
 pub const SERVER_NAME: &str = "remotesync";
 
+#[derive(Clone)]
 pub struct Identity {
     pub cert: CertificateDer<'static>,
     key_pem: String,
     /// Hex BLAKE3 of the certificate DER: this device's ID.
     pub id: String,
+    /// The certificate's Ed25519 key (checked at load).
+    public_key: [u8; 32],
 }
 
 impl Identity {
@@ -58,7 +61,14 @@ impl Identity {
         let cert_pem = std::fs::read_to_string(&cert_path)?;
         let id = validate(&cert_pem, &key_pem)
             .with_context(|| format!("device identity in {} is damaged", home.display()))?;
-        Ok(Identity { cert, key_pem, id })
+        let public_key = cert_public_key(cert.as_ref())
+            .with_context(|| format!("device identity in {} is damaged", home.display()))?;
+        Ok(Identity {
+            cert,
+            key_pem,
+            id,
+            public_key,
+        })
     }
 
     /// The Ed25519 signing key (also the iroh secret key).
@@ -68,7 +78,7 @@ impl Identity {
 
     /// The Ed25519 public key: the device's iroh endpoint ID.
     pub fn public_key(&self) -> [u8; 32] {
-        cert_public_key(self.cert.as_ref()).expect("validated at load")
+        self.public_key
     }
 
     pub fn sign(&self, msg: &[u8]) -> Result<[u8; 64]> {
@@ -240,10 +250,10 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 /// A short, human-comparable form of a device ID, e.g. `3FA9-1C07`.
 pub fn short_id(id: &str) -> String {
     let up = id.to_uppercase();
-    if up.len() >= 8 {
-        format!("{}-{}", &up[0..4], &up[4..8])
-    } else {
-        up
+    // `get`, not slicing: an ID from elsewhere may not be ASCII.
+    match (up.get(..4), up.get(4..8)) {
+        (Some(a), Some(b)) => format!("{a}-{b}"),
+        _ => up,
     }
 }
 
@@ -257,12 +267,13 @@ pub fn pairing_code(a: &str, b: &str) -> String {
     h.update(lo.as_bytes());
     h.update(hi.as_bytes());
     let bytes = h.finalize();
-    let n = u32::from_le_bytes(bytes.as_bytes()[0..4].try_into().unwrap()) % 1_000_000;
+    let b = bytes.as_bytes();
+    let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
-pub fn server_name() -> ServerName<'static> {
-    ServerName::try_from(SERVER_NAME).expect("static name is valid")
+pub fn server_name() -> Result<ServerName<'static>> {
+    ServerName::try_from(SERVER_NAME).map_err(|e| anyhow::anyhow!("TLS name: {e}"))
 }
 
 /// Accepts any certificate at the TLS layer, but still verifies the
@@ -379,5 +390,14 @@ mod tests {
         assert_eq!(again.id, id.id);
         id.server_config().unwrap();
         id.client_config().unwrap();
+    }
+
+    #[test]
+    fn short_ids_never_split_a_character() {
+        assert_eq!(short_id("3fa91c07abcd"), "3FA9-1C07");
+        assert_eq!(short_id("abc"), "ABC");
+        // Not hex (from elsewhere): shown as is, no crash.
+        assert_eq!(short_id("ééééé"), "ÉÉ-ÉÉ");
+        assert_eq!(short_id("aé€bcdefgh"), "AÉ€BCDEFGH");
     }
 }

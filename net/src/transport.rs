@@ -12,6 +12,7 @@
 //! [`QUIC_ATTEMPT`] falls back, and the address is remembered as
 //! UDP-blocked for a while so later operations don't pay that delay again.
 
+use crate::Locked;
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
@@ -104,7 +105,7 @@ impl PathProbe {
         match &self.0 {
             Probe::Fixed(k) => *k,
             Probe::Iroh { conn, last } => {
-                let mut last = last.lock().unwrap();
+                let mut last = last.locked();
                 if let Some(c) = conn.upgrade() {
                     *last = if crate::remote::is_relayed(&c) {
                         Kind::Relay
@@ -236,7 +237,8 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     // while a user decides on an offer or a pairing.
     tc.keep_alive_interval(Some(Duration::from_secs(4)));
     tc.max_idle_timeout(Some(
-        quinn::IdleTimeout::try_from(Duration::from_secs(12)).expect("valid idle timeout"),
+        // 12 s, in milliseconds.
+        quinn::IdleTimeout::from(quinn::VarInt::from_u32(12_000)),
     ));
     // Large windows so a single stream can fill fast LAN links (the
     // defaults are sized for the internet).
@@ -393,12 +395,12 @@ impl Transports {
         // The default client config lives on this handle, not the shared
         // endpoint state, so it must be set before handing out clones.
         ep.set_default_client_config(self.quic_client.clone());
-        *self.endpoint.lock().unwrap() = Some(ep.clone());
+        *self.endpoint.locked() = Some(ep.clone());
         Ok(ep)
     }
 
     fn client_endpoint(&self) -> Result<quinn::Endpoint> {
-        let mut guard = self.endpoint.lock().unwrap();
+        let mut guard = self.endpoint.locked();
         if let Some(ep) = guard.as_ref() {
             return Ok(ep.clone());
         }
@@ -409,7 +411,7 @@ impl Transports {
     }
 
     fn udp_blocked(&self, addr: SocketAddr) -> bool {
-        let mut map = self.udp_blocked.lock().unwrap();
+        let mut map = self.udp_blocked.locked();
         map.retain(|_, at| at.elapsed() < UDP_BLOCKED_FOR);
         map.contains_key(&addr)
     }
@@ -424,26 +426,21 @@ impl Transports {
         };
         let mut quic_err = None;
         if try_quic {
-            match tokio::time::timeout(QUIC_ATTEMPT, self.connect_quic(addr)).await {
+            let e = match tokio::time::timeout(QUIC_ATTEMPT, self.connect_quic(addr)).await {
                 Ok(Ok(s)) => return Ok(s),
-                Ok(Err(e)) => quic_err = Some(e),
-                Err(_) => quic_err = Some(anyhow!("QUIC handshake timed out")),
-            }
+                Ok(Err(e)) => e,
+                Err(_) => anyhow!("QUIC handshake timed out"),
+            };
             if pref == Preference::Quic {
-                return Err(quic_err.unwrap());
+                return Err(e);
             }
-            if quic_err.as_ref().is_some_and(is_refusal) {
+            if is_refusal(&e) {
                 log::info!("{addr} only accepts TCP; using TCP");
             } else {
-                log::info!(
-                    "QUIC to {addr} failed ({}); falling back to TCP",
-                    quic_err.as_ref().unwrap()
-                );
-                self.udp_blocked
-                    .lock()
-                    .unwrap()
-                    .insert(addr, Instant::now());
+                log::info!("QUIC to {addr} failed ({e}); falling back to TCP");
+                self.udp_blocked.locked().insert(addr, Instant::now());
             }
+            quic_err = Some(e);
         }
         // Keep the TCP error as the source (callers classify it); the QUIC
         // outcome is context, for the debug log.
@@ -473,7 +470,7 @@ impl Transports {
         let connector = tokio_rustls::TlsConnector::from(self.client_tls.clone());
         let tls = tokio::time::timeout(
             Duration::from_secs(10),
-            connector.connect(identity::server_name(), tcp),
+            connector.connect(identity::server_name()?, tcp),
         )
         .await
         .map_err(|_| anyhow!("TLS handshake timed out"))??;

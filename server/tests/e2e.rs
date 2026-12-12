@@ -2,6 +2,10 @@
 //! in (which makes them the account's devices), are introduced, and
 //! connect through the relay.
 
+// Test code: unwrap, expect and panic say what failed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use remotesync_net::Locked;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -187,7 +191,7 @@ async fn remote_with(
             loopback: true,
             relay_only,
         },
-        Arc::new(move |k| allow.lock().unwrap().contains(k)),
+        Arc::new(move |k| allow.locked().contains(k)),
     )
     .await
     .unwrap()
@@ -239,7 +243,7 @@ async fn sign_in_introduce_relay_and_remove() {
 
     // ── B on the relay; A asks to be introduced ──
     let b_allow = Arc::new(Mutex::new(HashSet::from([a.id.public_key()])));
-    a_allow.lock().unwrap().insert(b.id.public_key());
+    a_allow.locked().insert(b.id.public_key());
     let rb = remote_with(&b, &relay_url, &b_relay, b_allow, true).await;
     assert!(
         rb.online(Duration::from_secs(10)).await,
@@ -539,7 +543,9 @@ async fn admin_socket_shows_and_acts() {
             .unwrap();
         serde_json::from_str(&l).unwrap()
     };
-    w.write_all(&encode(&Request::Subscribe)).await.unwrap();
+    w.write_all(&encode(&Request::Subscribe).unwrap())
+        .await
+        .unwrap();
     let snap: Snapshot = loop {
         if let Response::Snapshot(s) = next().await
             && !s.connections.is_empty()
@@ -558,7 +564,7 @@ async fn admin_socket_shows_and_acts() {
     assert_eq!(snap.connections[0].ip, "127.0.0.1");
 
     // An unknown device: refused, and said so.
-    w.write_all(&encode(&Request::RemoveDevice { key: "00".into() }))
+    w.write_all(&encode(&Request::RemoveDevice { key: "00".into() }).unwrap())
         .await
         .unwrap();
     loop {
@@ -569,7 +575,7 @@ async fn admin_socket_shows_and_acts() {
     }
 
     // Revoke: the device is told at once and its connection is gone.
-    w.write_all(&encode(&Request::RevokeAccount { account: ann.id }))
+    w.write_all(&encode(&Request::RevokeAccount { account: ann.id }).unwrap())
         .await
         .unwrap();
     loop {
@@ -588,7 +594,7 @@ async fn admin_socket_shows_and_acts() {
     }
 
     // Delete: the account is gone from the view.
-    w.write_all(&encode(&Request::DeleteAccount { account: ann.id }))
+    w.write_all(&encode(&Request::DeleteAccount { account: ann.id }).unwrap())
         .await
         .unwrap();
     loop {

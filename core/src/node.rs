@@ -9,6 +9,7 @@
 //! dialogs, the CLI asks on stdin, and the daemon waits for
 //! `remotesync accept <id>`.
 
+use crate::Locked;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -159,25 +160,25 @@ pub struct SyncOpts {
 
 impl Transfer {
     fn set_stream(&self, s: &Stream) {
-        *self.transport.lock().unwrap() = Some(s.kind());
-        *self.path.lock().unwrap() = Some(s.probe());
+        *self.transport.locked() = Some(s.kind());
+        *self.path.locked() = Some(s.probe());
     }
 
     /// The path the transfer runs over now (or ran over last).
     pub fn path_kind(&self) -> Option<transport::Kind> {
-        let probe = self.path.lock().unwrap().clone();
+        let probe = self.path.locked().clone();
         match probe {
             Some(p) if !self.is_finished() => {
                 let k = p.kind();
-                *self.transport.lock().unwrap() = Some(k);
+                *self.transport.locked() = Some(k);
                 Some(k)
             }
-            _ => *self.transport.lock().unwrap(),
+            _ => *self.transport.locked(),
         }
     }
 
     pub fn state(&self) -> TransferState {
-        self.state.lock().unwrap().clone()
+        self.state.locked().clone()
     }
     pub fn is_finished(&self) -> bool {
         matches!(
@@ -186,7 +187,7 @@ impl Transfer {
         )
     }
     fn set(&self, s: TransferState) {
-        *self.state.lock().unwrap() = s;
+        *self.state.locked() = s;
     }
 }
 
@@ -290,19 +291,19 @@ impl Node {
     }
 
     pub fn name(&self) -> String {
-        self.config.lock().unwrap().name.clone()
+        self.config.locked().name.clone()
     }
 
     pub fn set_notifier(&self, f: impl Fn(()) + Send + Sync + 'static) {
-        *self.notifier.lock().unwrap() = Some(Arc::new(f));
+        *self.notifier.locked() = Some(Arc::new(f));
     }
 
     pub fn set_prompt_hook(&self, f: impl Fn(Arc<Prompt>) + Send + Sync + 'static) {
-        *self.prompt_hook.lock().unwrap() = Some(Arc::new(f));
+        *self.prompt_hook.locked() = Some(Arc::new(f));
     }
 
     pub fn notify(&self) {
-        let f = self.notifier.lock().unwrap().clone();
+        let f = self.notifier.locked().clone();
         if let Some(f) = f {
             f(());
         }
@@ -311,7 +312,7 @@ impl Node {
     pub fn log(&self, msg: impl Into<String>) {
         let msg = msg.into();
         log::info!("{msg}");
-        let mut log = self.log.lock().unwrap();
+        let mut log = self.log.locked();
         log.push_back(msg);
         while log.len() > MAX_LOG {
             log.pop_front();
@@ -321,17 +322,17 @@ impl Node {
     }
 
     pub fn push_ui_event(&self, ev: UiEvent) {
-        self.ui_events.lock().unwrap().push(ev);
+        self.ui_events.locked().push(ev);
         self.notify();
     }
 
     /// Re-reads config.toml after another process (a CLI command) changed it.
     pub fn reload_config(&self) -> Result<()> {
         let cfg = Config::load(&self.home)?;
-        *self.config.lock().unwrap() = cfg;
+        *self.config.locked() = cfg;
         // Chat history may have been written by another process too.
         {
-            let mut chat = self.chat.lock().unwrap();
+            let mut chat = self.chat.locked();
             let unread = std::mem::take(&mut chat.unread);
             *chat = chat::Store::new(&self.home);
             chat.unread = unread;
@@ -341,7 +342,7 @@ impl Node {
     }
 
     pub fn save_config(&self) -> Result<()> {
-        self.config.lock().unwrap().save(&self.home)
+        self.config.locked().save(&self.home)
     }
 
     fn next_id(&self) -> u64 {
@@ -350,7 +351,7 @@ impl Node {
 
     /// "@bob" for a person (account ID), or "your devices" for this account.
     pub fn person_label(&self, id: &str) -> String {
-        let cfg = self.config.lock().unwrap();
+        let cfg = self.config.locked();
         if cfg
             .account
             .as_ref()
@@ -370,7 +371,7 @@ impl Node {
     /// "laptop" for this account's devices, "laptop (@bob)" for a
     /// collaborator's.
     pub fn peer_label(&self, id: &str) -> String {
-        let cfg = self.config.lock().unwrap();
+        let cfg = self.config.locked();
         let name = cfg
             .peer(id)
             .map(|p| p.name.clone())
@@ -383,14 +384,10 @@ impl Node {
 
     /// A display name for a device ID: its name on the account, else mDNS.
     pub fn device_name(&self, id: &str) -> Option<String> {
-        if let Some(p) = self.config.lock().unwrap().peer(id) {
+        if let Some(p) = self.config.locked().peer(id) {
             return Some(p.name.clone());
         }
-        self.discovered
-            .lock()
-            .unwrap()
-            .get(id)
-            .map(|d| d.name.clone())
+        self.discovered.locked().get(id).map(|d| d.name.clone())
     }
 
     pub fn target_label(&self, t: &Target) -> String {
@@ -413,17 +410,17 @@ impl Node {
             kind,
             tx: Mutex::new(Some(tx)),
         });
-        self.prompts.lock().unwrap().push(prompt.clone());
+        self.prompts.locked().push(prompt.clone());
         struct Remove<'a>(&'a Node, u64);
         impl Drop for Remove<'_> {
             fn drop(&mut self) {
-                self.0.prompts.lock().unwrap().retain(|p| p.id != self.1);
+                self.0.prompts.locked().retain(|p| p.id != self.1);
                 self.0.notify();
             }
         }
         let _guard = Remove(self, prompt.id);
         self.notify();
-        let hook = self.prompt_hook.lock().unwrap().clone();
+        let hook = self.prompt_hook.locked().clone();
         if let Some(hook) = hook {
             hook(prompt);
         }
@@ -436,12 +433,11 @@ impl Node {
     pub fn answer(&self, prompt_id: u64, answer: Answer) -> bool {
         let prompt = self
             .prompts
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .find(|p| p.id == prompt_id)
             .cloned();
-        match prompt.and_then(|p| p.tx.lock().unwrap().take()) {
+        match prompt.and_then(|p| p.tx.locked().take()) {
             Some(tx) => tx.send(answer).is_ok(),
             None => false,
         }
@@ -452,7 +448,7 @@ impl Node {
     /// Binds TCP and UDP (QUIC) on the configured port (falling back to an
     /// OS-assigned port if it's taken) and serves both forever.
     pub async fn start_server(self: &Arc<Self>) -> Result<u16> {
-        let port = self.config.lock().unwrap().port;
+        let port = self.config.locked().port;
         let listener = match TcpListener::bind(("0.0.0.0", port)).await {
             Ok(l) => l,
             Err(e) => {
@@ -461,7 +457,7 @@ impl Node {
             }
         };
         let port = listener.local_addr()?.port();
-        *self.listen_port.lock().unwrap() = Some(port);
+        *self.listen_port.locked() = Some(port);
 
         let acceptor = self.transports.tls_acceptor();
         let node = self.clone();
@@ -511,8 +507,7 @@ impl Node {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let peers: Vec<String> = node
                     .config
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .peers
                     .iter()
                     .map(|p| p.id.clone())
@@ -531,7 +526,7 @@ impl Node {
                     while let Some(incoming) = endpoint.accept().await {
                         // "TCP only" holds whichever side connects: turn
                         // QUIC away so the other device switches to TCP.
-                        if node.config.lock().unwrap().transport == transport::Preference::Tcp {
+                        if node.config.locked().transport == transport::Preference::Tcp {
                             incoming.refuse();
                             continue;
                         }
@@ -565,7 +560,7 @@ impl Node {
         // What the other device may do here is decided by this device's own
         // record of it (from the account server), never by anything the
         // other side claims.
-        let relation = self.config.lock().unwrap().relation(&peer_id);
+        let relation = self.config.locked().relation(&peer_id);
         let own = relation == Some(Relation::Device);
         let known = relation.is_some();
         const OWNER_ONLY: &str = "only its owner's devices can browse it";
@@ -589,7 +584,7 @@ impl Node {
                     reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
                 } else {
                     let listing = {
-                        let cfg = self.config.lock().unwrap().clone();
+                        let cfg = self.config.locked().clone();
                         if path.trim_matches('/').is_empty() {
                             Ok(fsutil::list_shares(&cfg))
                         } else {
@@ -643,7 +638,7 @@ impl Node {
                 if !own {
                     reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
                 } else {
-                    let cfg = self.config.lock().unwrap().clone();
+                    let cfg = self.config.locked().clone();
                     let roots: Result<Vec<(String, PathBuf)>> = if path.trim_matches('/').is_empty()
                     {
                         Ok(cfg
@@ -778,7 +773,7 @@ impl Node {
             reject(&mut stream, "only the account's own devices can do that").await?;
             return Ok(Some(stream));
         }
-        let cfg = self.config.lock().unwrap().clone();
+        let cfg = self.config.locked().clone();
         let resolved: Result<Vec<PathBuf>> = paths
             .iter()
             .map(|p| {
@@ -807,7 +802,7 @@ impl Node {
         write_msg(&mut stream, &Msg::Accepted).await?;
         let peer = self.device_name(peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, label(&manifest.roots));
-        *t.place.lock().unwrap() = first;
+        *t.place.locked() = first;
         t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -827,7 +822,7 @@ impl Node {
         relation: Option<Relation>,
         offer: PushOffer,
     ) -> Result<Option<Stream>> {
-        let cfg = self.config.lock().unwrap().clone();
+        let cfg = self.config.locked().clone();
         // Own devices send straight into a folder; collaborators offer, and
         // this device's user accepts and places it.
         let own = relation == Some(Relation::Device);
@@ -841,7 +836,7 @@ impl Node {
         let previous = self.interrupted_incoming(&peer_id, &offer.items);
         let previous_dest = previous
             .as_ref()
-            .and_then(|p| p.origin.lock().unwrap().as_ref().map(|o| o.dest.clone()));
+            .and_then(|p| p.origin.locked().as_ref().map(|o| o.dest.clone()));
         let (dest, rename_roots) = if own {
             match &offer.dest {
                 Some(d) => match fsutil::resolve_share_path(&cfg, d, true) {
@@ -891,7 +886,7 @@ impl Node {
         }
         write_msg(&mut tls, &Msg::Accepted).await?;
         let t = self.new_transfer(Direction::Incoming, &peer_name, label(&offer.items));
-        *t.origin.lock().unwrap() = Some(Origin {
+        *t.origin.locked() = Some(Origin {
             peer_id: peer_id.clone(),
             items: offer.items.clone(),
             dest: dest.clone(),
@@ -899,11 +894,8 @@ impl Node {
         if let Some(p) = previous {
             // Take over its record of what was written (for Discard, and
             // the renamed top-level names) and replace its row.
-            *t.journal.lock().unwrap() = std::mem::take(&mut *p.journal.lock().unwrap());
-            self.transfers
-                .lock()
-                .unwrap()
-                .retain(|x| !Arc::ptr_eq(x, &p));
+            *t.journal.locked() = std::mem::take(&mut *p.journal.locked());
+            self.transfers.locked().retain(|x| !Arc::ptr_eq(x, &p));
             self.log(format!("Resuming {} from {peer_name}", t.label));
         }
         t.set_stream(&tls);
@@ -932,8 +924,8 @@ impl Node {
             tls.finish().await;
             // Where the first item landed (`Photos (2)` if it was renamed).
             if let Some(first) = offer.items.first() {
-                let name = journal.lock().unwrap().roots.get(first).cloned();
-                *t2.place.lock().unwrap() = Some(dest.join(name.as_deref().unwrap_or(first)));
+                let name = journal.locked().roots.get(first).cloned();
+                *t2.place.locked() = Some(dest.join(name.as_deref().unwrap_or(first)));
             }
             res
         })
@@ -946,19 +938,17 @@ impl Node {
     /// running (its connection died without either side noticing).
     fn interrupted_incoming(&self, peer_id: &str, items: &[String]) -> Option<Arc<Transfer>> {
         self.transfers
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .rev()
             .find(|t| {
                 let same = t
                     .origin
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .as_ref()
                     .is_some_and(|o| o.peer_id == peer_id && o.items == items);
                 same && match t.state() {
-                    TransferState::Failed(_) => !t.journal.lock().unwrap().is_empty(),
+                    TransferState::Failed(_) => !t.journal.locked().is_empty(),
                     TransferState::Done(_) => false,
                     _ => true,
                 }
@@ -1009,10 +999,10 @@ impl Node {
         let Target::Device(id) = target else {
             bail!("connect to one device at a time");
         };
-        if let Some(d) = self.discovered.lock().unwrap().get(id) {
+        if let Some(d) = self.discovered.locked().get(id) {
             out.extend(d.addrs.iter().copied());
         }
-        if let Some(p) = self.config.lock().unwrap().peer(id) {
+        if let Some(p) = self.config.locked().peer(id) {
             out.extend(p.last_addrs.iter().copied());
         }
         // IPv4 first: link-local IPv6 from mDNS often lacks a usable scope.
@@ -1032,7 +1022,7 @@ impl Node {
     /// Failures are reported as one plain sentence ("bravo is offline");
     /// the per-address, per-transport details go to the debug log.
     pub async fn connect(&self, target: &Target) -> Result<Stream> {
-        let pref = self.config.lock().unwrap().transport;
+        let pref = self.config.locked().transport;
         let label = self.target_label(target);
         let mut failure = ConnectFailure::Other;
         // Seen on the LAN: our own QUIC/TCP first. Otherwise, a device the
@@ -1041,7 +1031,7 @@ impl Node {
         let Target::Device(id) = target else {
             bail!("connect to one device at a time");
         };
-        let lan_seen = self.discovered.lock().unwrap().contains_key(id);
+        let lan_seen = self.discovered.locked().contains_key(id);
         let remote_key = self.remote_key(id).filter(|_| self.online_via_account(id));
         let addrs = match self.candidates(target).await {
             Ok(a) => a,
@@ -1106,7 +1096,7 @@ impl Node {
 
     fn remember_addr(&self, id: &str, addr: SocketAddr) {
         let changed = {
-            let mut cfg = self.config.lock().unwrap();
+            let mut cfg = self.config.locked();
             match cfg.peer_mut(id) {
                 Some(p) if p.last_addrs.first() != Some(&addr) => {
                     p.last_addrs.retain(|a| *a != addr);
@@ -1203,17 +1193,17 @@ impl Node {
             origin: Mutex::new(None),
             place: Mutex::new(None),
         });
-        self.transfers.lock().unwrap().push(t.clone());
+        self.transfers.locked().push(t.clone());
         self.notify();
         t
     }
 
     fn finish(&self, t: &Transfer, res: Result<Summary>) {
-        t.activity.lock().unwrap().take();
+        t.activity.locked().take();
         t.progress.mark_ended();
         if res.is_ok() {
             // Complete: nothing to discard.
-            *t.journal.lock().unwrap() = sync::Journal::default();
+            *t.journal.locked() = sync::Journal::default();
         }
         match res {
             Ok(s) => {
@@ -1261,7 +1251,7 @@ impl Node {
                     "transfer of {} with {} failed (via {:?}, cancel flag {}): {e:#}",
                     t.label,
                     t.peer,
-                    *t.transport.lock().unwrap(),
+                    *t.transport.locked(),
                     t.progress.is_cancelled()
                 );
                 let msg = describe_failure(&e, &t.peer);
@@ -1312,7 +1302,7 @@ impl Node {
             label,
             Some(spec),
         );
-        *t.place.lock().unwrap() = sources.first().cloned();
+        *t.place.locked() = sources.first().cloned();
         let node = self.clone();
         let t2 = t.clone();
         self.rt.spawn(async move {
@@ -1326,10 +1316,7 @@ impl Node {
     /// row. Completed files are skipped; partial ones continue.
     pub fn resume_transfer(self: &Arc<Self>, t: &Arc<Transfer>) -> Option<Arc<Transfer>> {
         let spec = t.resume.clone()?;
-        self.transfers
-            .lock()
-            .unwrap()
-            .retain(|x| !Arc::ptr_eq(x, t));
+        self.transfers.locked().retain(|x| !Arc::ptr_eq(x, t));
         Some(match spec {
             ResumeSpec::Push {
                 target,
@@ -1349,7 +1336,7 @@ impl Node {
     /// Deletes what an interrupted incoming transfer created here (new
     /// files and folders, partial files). Returns how many were removed.
     pub fn discard_transfer(&self, t: &Transfer) -> usize {
-        let n = t.journal.lock().unwrap().discard();
+        let n = t.journal.locked().discard();
         if let TransferState::Failed(why) = t.state() {
             t.set(TransferState::Failed(format!(
                 "{why} · received files removed"
@@ -1368,7 +1355,7 @@ impl Node {
         opts: SyncOpts,
         t: &Transfer,
     ) -> Result<Summary> {
-        let gitignore = self.config.lock().unwrap().respect_gitignore && !opts.include_ignored;
+        let gitignore = self.config.locked().respect_gitignore && !opts.include_ignored;
         let manifest =
             tokio::task::spawn_blocking(move || fsutil::build_manifest(&sources, gitignore))
                 .await??;
@@ -1404,8 +1391,7 @@ impl Node {
         let who = self.person_label(person);
         let devices = self
             .config
-            .lock()
-            .unwrap()
+            .locked()
             .people
             .iter()
             .find(|p| p.id == person)
@@ -1506,7 +1492,7 @@ impl Node {
         t.set_stream(tls);
         // A folder on the other side only for our own devices; a
         // collaborator picks where files go.
-        let own = self.config.lock().unwrap().is_own_device(&peer_id);
+        let own = self.config.locked().is_own_device(&peer_id);
         t.set(TransferState::Waiting("Waiting for the receiver…".into()));
         let offer = PushOffer {
             sender_name: self.name(),
@@ -1564,9 +1550,9 @@ impl Node {
             label(&names),
             Some(spec),
         );
-        *t.place.lock().unwrap() = names.first().map(|n| local_dest.join(n));
+        *t.place.locked() = names.first().map(|n| local_dest.join(n));
         let journal = t.journal.clone();
-        let gitignore = self.config.lock().unwrap().respect_gitignore && !opts.include_ignored;
+        let gitignore = self.config.locked().respect_gitignore && !opts.include_ignored;
         let delete = opts.delete;
         let node = self.clone();
         let t2 = t.clone();
@@ -1574,7 +1560,7 @@ impl Node {
             let fut = async {
                 t2.set(TransferState::Waiting("Connecting…".into()));
                 let mut tls = node.connect(&target).await?;
-                *t2.transport.lock().unwrap() = Some(tls.kind());
+                *t2.transport.locked() = Some(tls.kind());
                 let res = async {
                     let req = Request::Pull {
                         paths,
@@ -1612,7 +1598,7 @@ impl Node {
     /// A person by "@login" (or plain login), or "me" for this account.
     /// Returns the account ID.
     pub fn find_person(&self, query: &str) -> Option<String> {
-        let cfg = self.config.lock().unwrap();
+        let cfg = self.config.locked();
         if query.eq_ignore_ascii_case("me") {
             return cfg.account.as_ref()?.id.map(|id| id.to_string());
         }
@@ -1629,7 +1615,7 @@ impl Node {
         // IDs are matched by prefix, ignoring the dash of the short form
         // (`3FA9-1C07`); names exactly (they may contain dashes).
         let q = name_q.replace('-', "");
-        let cfg = self.config.lock().unwrap();
+        let cfg = self.config.locked();
         let candidates = cfg.peers.iter().map(|p| (p.id.clone(), p.name.clone()));
         let mut found = None;
         for (id, name) in candidates {
@@ -1651,8 +1637,7 @@ impl Node {
     /// Answered a sync exchange recently (online even without mDNS).
     pub fn is_reachable(&self, id: &str) -> bool {
         self.reachable
-            .lock()
-            .unwrap()
+            .locked()
             .get(id)
             .is_some_and(|t| t.elapsed() < REACHABLE_FOR)
     }
@@ -1660,8 +1645,7 @@ impl Node {
     fn mark_reachable(&self, id: &str) {
         let was = self.is_reachable(id);
         self.reachable
-            .lock()
-            .unwrap()
+            .locked()
             .insert(id.to_string(), std::time::Instant::now());
         if !was {
             self.notify();
@@ -1678,8 +1662,8 @@ impl Node {
         }
         s.finish().await;
         self.mark_reachable(peer);
-        if self.config.lock().unwrap().is_own_device(peer)
-            && !self.account.lock().unwrap().passive
+        if self.config.locked().is_own_device(peer)
+            && !self.account.locked().passive
             && let Err(e) = self.catch_up_chat(peer).await
         {
             log::debug!("chat catch-up with {}: {e:#}", identity::short_id(peer));
@@ -1692,8 +1676,7 @@ impl Node {
     pub async fn sync_all(self: &Arc<Self>) -> (usize, usize) {
         let peers: Vec<String> = self
             .config
-            .lock()
-            .unwrap()
+            .locked()
             .peers
             .iter()
             .map(|p| p.id.clone())
@@ -1856,7 +1839,7 @@ impl Node {
     ) {
         let copy_id = id.clone();
         {
-            let mut store = self.chat.lock().unwrap();
+            let mut store = self.chat.locked();
             if store.contains(peer, &id) {
                 return; // a retry of something we already have
             }
@@ -1895,7 +1878,7 @@ impl Node {
     ) -> Result<()> {
         // A retry of something already here: done, or still waiting for
         // this user to accept it.
-        let existing = self.chat.lock().unwrap().get(&peer_id, &id);
+        let existing = self.chat.locked().get(&peer_id, &id);
         if let Some(m) = existing {
             let waiting = matches!(m.status, chat::Status::Offered | chat::Status::Receiving);
             write_msg(
@@ -1926,14 +1909,14 @@ impl Node {
             stream.finish().await;
             return Ok(());
         }
-        let dir = self.chat.lock().unwrap().media_dir(&peer_id);
+        let dir = self.chat.locked().media_dir(&peer_id);
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(fsutil::unique_child(&dir, &safe));
         write_msg(&mut stream, &Msg::Accepted).await?;
 
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Incoming, &peer, safe.clone());
-        *t.place.lock().unwrap() = Some(target.clone());
+        *t.place.locked() = Some(target.clone());
         t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
@@ -1976,7 +1959,7 @@ impl Node {
         peer_id: String,
         id: String,
     ) -> Result<()> {
-        let msg = self.chat.lock().unwrap().get(&peer_id, &id);
+        let msg = self.chat.locked().get(&peer_id, &id);
         let offer = msg.and_then(|m| match (&m.body, &m.path) {
             (chat::Body::File { name, .. }, Some(path))
                 if m.outgoing && m.status == chat::Status::Awaiting =>
@@ -1989,8 +1972,7 @@ impl Node {
         // it, and the offer ends on the others.
         let taken = self.sibling_devices(&peer_id).iter().any(|d| {
             self.chat
-                .lock()
-                .unwrap()
+                .locked()
                 .get(d, &id)
                 .is_some_and(|m| matches!(m.status, chat::Status::Sending | chat::Status::Sent))
         });
@@ -2016,13 +1998,12 @@ impl Node {
         write_msg(&mut stream, &Msg::Accepted).await?;
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, name.clone());
-        *t.place.lock().unwrap() = Some(path.clone());
+        *t.place.locked() = Some(path.clone());
         t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress
-            .lock()
-            .unwrap()
+            .locked()
             .insert(progress_key(&peer_id, &id), prog.clone());
         self.set_chat_status(&peer_id, &id, chat::Status::Sending);
         let res = cancellable(&prog, async {
@@ -2038,8 +2019,7 @@ impl Node {
         }
         stream.finish().await;
         self.chat_progress
-            .lock()
-            .unwrap()
+            .locked()
             .remove(&progress_key(&peer_id, &id));
         // Not delivered: still on offer, they can accept again.
         let status = if res.is_ok() {
@@ -2053,8 +2033,7 @@ impl Node {
             for d in self.sibling_devices(&peer_id) {
                 let awaiting = self
                     .chat
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&d, &id)
                     .is_some_and(|m| m.status == chat::Status::Awaiting);
                 if awaiting {
@@ -2068,7 +2047,7 @@ impl Node {
     }
 
     fn set_chat_status(&self, peer: &str, id: &str, status: chat::Status) {
-        if let Err(e) = self.chat.lock().unwrap().set_status(peer, id, status) {
+        if let Err(e) = self.chat.locked().set_status(peer, id, status) {
             log::warn!("chat: {e:#}");
         }
         self.notify();
@@ -2079,8 +2058,7 @@ impl Node {
     fn chat_offer_declined(&self, peer: &str, id: &str) {
         let awaiting = self
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .get(peer, id)
             .is_some_and(|m| m.outgoing && m.status == chat::Status::Awaiting);
         if awaiting {
@@ -2091,7 +2069,7 @@ impl Node {
     /// Downloads an attachment a contact offered (status `Offered`).
     /// Returns once it's here, or fails, leaving it on offer.
     pub async fn chat_accept(self: &Arc<Self>, peer: &str, id: &str) -> Result<()> {
-        let msg = self.chat.lock().unwrap().get(peer, id);
+        let msg = self.chat.locked().get(peer, id);
         let Some((name, size)) = msg.and_then(|m| match m.body {
             chat::Body::File { name, size, .. }
                 if !m.outgoing && m.status == chat::Status::Offered =>
@@ -2107,7 +2085,7 @@ impl Node {
         match &res {
             Ok(target) => {
                 let target = target.clone();
-                let _ = self.chat.lock().unwrap().update(peer, id, |m| {
+                let _ = self.chat.locked().update(peer, id, |m| {
                     m.status = chat::Status::Received;
                     m.path = Some(target);
                 });
@@ -2116,10 +2094,7 @@ impl Node {
             }
             Err(_) => self.set_chat_status(peer, id, chat::Status::Offered),
         }
-        self.chat_progress
-            .lock()
-            .unwrap()
-            .remove(&progress_key(peer, id));
+        self.chat_progress.locked().remove(&progress_key(peer, id));
         let who = self.device_name(peer).unwrap_or_default();
         res.map(|_| ())
             .map_err(|e| anyhow!(describe_failure(&e, &who)))
@@ -2143,18 +2118,17 @@ impl Node {
             Msg::Error(e) => bail!("{e}"),
             other => bail!("unexpected reply {other:?}"),
         }
-        let dir = self.chat.lock().unwrap().media_dir(peer);
+        let dir = self.chat.locked().media_dir(peer);
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(fsutil::unique_child(&dir, name));
         let who = self.device_name(peer).unwrap_or_default();
         let t = self.new_transfer(Direction::Incoming, &who, name.to_string());
-        *t.place.lock().unwrap() = Some(target.clone());
-        *t.transport.lock().unwrap() = Some(s.kind());
+        *t.place.locked() = Some(target.clone());
+        *t.transport.locked() = Some(s.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress
-            .lock()
-            .unwrap()
+            .locked()
             .insert(progress_key(peer, id), prog.clone());
         let res = cancellable(&prog, async {
             receive_blob(&mut s, &target, size, &prog).await?;
@@ -2179,8 +2153,7 @@ impl Node {
     pub async fn chat_decline(self: &Arc<Self>, peer: &str, id: &str) -> Result<()> {
         let offered = self
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .get(peer, id)
             .is_some_and(|m| !m.outgoing && m.status == chat::Status::Offered);
         if !offered {
@@ -2258,7 +2231,7 @@ impl Node {
     }
 
     fn chat_queue(self: &Arc<Self>, peer: &str, msg: chat::Message) {
-        if let Err(e) = self.chat.lock().unwrap().add(peer, msg.clone()) {
+        if let Err(e) = self.chat.locked().add(peer, msg.clone()) {
             log::warn!("chat: {e:#}");
         }
         self.notify();
@@ -2267,7 +2240,7 @@ impl Node {
 
     pub fn chat_retry(self: &Arc<Self>, peer: &str, id: &str) {
         let msg = {
-            let mut store = self.chat.lock().unwrap();
+            let mut store = self.chat.locked();
             let msg = store.messages(peer).iter().find(|m| m.id == id).cloned();
             if msg.is_some() {
                 let _ = store.set_status(peer, id, chat::Status::Sending);
@@ -2283,12 +2256,12 @@ impl Node {
     /// Retries undelivered messages to `peer`, at most every 30 seconds
     /// (called when the device shows up on the network).
     pub fn chat_retry_failed(self: &Arc<Self>, peer: &str) {
-        let failed = self.chat.lock().unwrap().failed(peer);
+        let failed = self.chat.locked().failed(peer);
         if failed.is_empty() {
             return;
         }
         {
-            let mut last = self.chat_retry.lock().unwrap();
+            let mut last = self.chat_retry.locked();
             if last
                 .get(peer)
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(25))
@@ -2314,10 +2287,9 @@ impl Node {
                     chat::Status::Failed(describe_failure(&e, &name))
                 }
             };
-            let _ = node.chat.lock().unwrap().set_status(&peer, &msg.id, status);
+            let _ = node.chat.locked().set_status(&peer, &msg.id, status);
             node.chat_progress
-                .lock()
-                .unwrap()
+                .locked()
                 .remove(&progress_key(&peer, &msg.id));
             node.notify();
             node.copy_chat(&peer, &msg.id);
@@ -2380,13 +2352,12 @@ impl Node {
         }
         let peer_name = self.device_name(peer).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer_name, name.to_string());
-        *t.place.lock().unwrap() = Some(path.clone());
-        *t.transport.lock().unwrap() = Some(s.kind());
+        *t.place.locked() = Some(path.clone());
+        *t.transport.locked() = Some(s.kind());
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress
-            .lock()
-            .unwrap()
+            .locked()
             .insert(progress_key(peer, &msg.id), prog.clone());
         let res = cancellable(&prog, async {
             send_blob(s, &path, size, &prog).await?;
@@ -2580,8 +2551,7 @@ impl Node {
     /// The other devices of the person `device` belongs to.
     fn sibling_devices(&self, device: &str) -> Vec<String> {
         self.config
-            .lock()
-            .unwrap()
+            .locked()
             .person_of(device)
             .map(|p| p.devices.iter().filter(|d| *d != device).cloned().collect())
             .unwrap_or_default()
@@ -2590,8 +2560,7 @@ impl Node {
     /// This account's other devices.
     fn own_devices(&self) -> Vec<String> {
         self.config
-            .lock()
-            .unwrap()
+            .locked()
             .peers
             .iter()
             .filter(|p| p.relation == Relation::Device)
@@ -2604,15 +2573,15 @@ impl Node {
     /// they're next synced with, see `catch_up_chat`). Small attachments go
     /// along; larger ones are fetched when first opened there.
     pub fn copy_chat(&self, peer: &str, id: &str) {
-        if self.config.lock().unwrap().relation(peer) != Some(Relation::Contact) {
+        if self.config.locked().relation(peer) != Some(Relation::Contact) {
             return;
         }
         // A one-shot CLI command exits before copies would land; the
         // running app catches up instead.
-        if self.account.lock().unwrap().passive {
+        if self.account.locked().passive {
             return;
         }
-        let Some(msg) = self.chat.lock().unwrap().get(peer, id) else {
+        let Some(msg) = self.chat.locked().get(peer, id) else {
             return;
         };
         if !chat::copyable(&msg.status) {
@@ -2677,15 +2646,14 @@ impl Node {
         if media {
             let have = self
                 .chat
-                .lock()
-                .unwrap()
+                .locked()
                 .get(&peer, &msg.id)
                 .and_then(|m| m.path)
                 .is_some_and(|p| p.exists());
             if have {
                 write_msg(&mut stream, &Msg::Done).await?;
             } else if let chat::Body::File { name, size, .. } = &msg.body {
-                let dir = self.chat.lock().unwrap().media_dir(&peer);
+                let dir = self.chat.locked().media_dir(&peer);
                 std::fs::create_dir_all(&dir)?;
                 let target = dir.join(fsutil::unique_child(&dir, &safe_attachment_name(name)));
                 write_msg(&mut stream, &Msg::Accepted).await?;
@@ -2699,7 +2667,7 @@ impl Node {
             write_msg(&mut stream, &Msg::Accepted).await?;
         }
         stream.finish().await;
-        let changed = self.chat.lock().unwrap().merge(&peer, msg)?;
+        let changed = self.chat.locked().merge(&peer, msg)?;
         if changed {
             self.notify();
         }
@@ -2711,15 +2679,14 @@ impl Node {
         const MAX: usize = 2000;
         let peers: Vec<String> = self
             .config
-            .lock()
-            .unwrap()
+            .locked()
             .peers
             .iter()
             .filter(|p| p.relation == Relation::Contact)
             .map(|p| p.id.clone())
             .collect();
         let mut out = Vec::new();
-        let mut store = self.chat.lock().unwrap();
+        let mut store = self.chat.locked();
         for p in peers {
             out.extend(store.since(&p, since).into_iter().map(|m| (p.clone(), m)));
         }
@@ -2734,8 +2701,7 @@ impl Node {
     pub(crate) async fn catch_up_chat(&self, device: &str) -> Result<()> {
         let since = self
             .chat_caught_up
-            .lock()
-            .unwrap()
+            .locked()
             .get(device)
             .copied()
             .unwrap_or(0);
@@ -2749,7 +2715,7 @@ impl Node {
         s.finish().await;
         let mut changed = false;
         {
-            let mut store = self.chat.lock().unwrap();
+            let mut store = self.chat.locked();
             for (peer, msg) in copies {
                 changed |= store.merge(&peer, chat::Message { path: None, ..msg })?;
             }
@@ -2757,8 +2723,7 @@ impl Node {
         // Clocks differ between devices: overlap a little (merging twice
         // changes nothing).
         self.chat_caught_up
-            .lock()
-            .unwrap()
+            .locked()
             .insert(device.to_string(), started - 10 * 60 * 1000);
         if changed {
             self.notify();
@@ -2774,8 +2739,7 @@ impl Node {
     ) -> Result<()> {
         let file = self
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .get(&peer, &id)
             .and_then(|m| m.path)
             .filter(|p| p.exists());
@@ -2801,14 +2765,13 @@ impl Node {
     pub async fn chat_fetch_copy(self: &Arc<Self>, peer: &str, id: &str) -> Result<()> {
         let msg = self
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .get(peer, id)
             .ok_or_else(|| anyhow!("no such message"))?;
         let chat::Body::File { name, size, .. } = &msg.body else {
             bail!("not an attachment");
         };
-        let dir = self.chat.lock().unwrap().media_dir(peer);
+        let dir = self.chat.locked().media_dir(peer);
         std::fs::create_dir_all(&dir)?;
         for device in self.own_devices() {
             let got = async {
@@ -2828,8 +2791,7 @@ impl Node {
                 let target = dir.join(fsutil::unique_child(&dir, &safe_attachment_name(name)));
                 let prog = self
                     .chat_progress
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .entry(progress_key(peer, id))
                     .or_default()
                     .clone();
@@ -2839,15 +2801,11 @@ impl Node {
                 anyhow::Ok(target)
             }
             .await;
-            self.chat_progress
-                .lock()
-                .unwrap()
-                .remove(&progress_key(peer, id));
+            self.chat_progress.locked().remove(&progress_key(peer, id));
             match got {
                 Ok(target) => {
                     self.chat
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .update(peer, id, |m| m.path = Some(target))?;
                     self.notify();
                     return Ok(());

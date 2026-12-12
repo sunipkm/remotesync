@@ -8,6 +8,7 @@
 //! was: a .deb or .rpm on Linux (asking for an administrator password), the
 //! app bundle on macOS, the installer on Windows.
 
+use remotesync_core::Locked;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,7 +56,7 @@ impl Updates {
     }
 
     pub fn get(&self) -> UpdateDto {
-        self.state.lock().unwrap().clone()
+        self.state.locked().clone()
     }
 }
 
@@ -70,7 +71,7 @@ fn now_ms() -> i64 {
 fn publish(app: &AppHandle, f: impl FnOnce(&mut UpdateDto)) -> UpdateDto {
     let state = {
         let updates = app.state::<Updates>();
-        let mut s = updates.state.lock().unwrap();
+        let mut s = updates.state.locked();
         f(&mut s);
         s.clone()
     };
@@ -105,7 +106,7 @@ pub async fn check(app: &AppHandle) -> UpdateDto {
             if let Some(v) = &version {
                 log::info!("update available: {v}");
             }
-            *app.state::<Updates>().pending.lock().unwrap() = found;
+            *app.state::<Updates>().pending.locked() = found;
             publish(app, |s| {
                 s.busy = None;
                 s.available = version;
@@ -140,7 +141,7 @@ pub fn spawn_checks(app: AppHandle) {
 }
 
 fn transfers_running(node: &Node) -> bool {
-    node.transfers.lock().unwrap().iter().any(|t| {
+    node.transfers.locked().iter().any(|t| {
         matches!(
             t.state(),
             TransferState::Running | TransferState::Waiting(_)
@@ -154,7 +155,7 @@ pub async fn install(app: &AppHandle, node: &Arc<Node>) -> Result<(), String> {
     if transfers_running(node) {
         return Err("Transfers are running: update once they finish (or cancel them).".into());
     }
-    let Some(update) = app.state::<Updates>().pending.lock().unwrap().clone() else {
+    let Some(update) = app.state::<Updates>().pending.locked().clone() else {
         return Err("No update to install: check again.".into());
     };
     if app.state::<Updates>().get().busy.is_some() {

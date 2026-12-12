@@ -738,14 +738,18 @@ impl Db {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         restrict_dir(dir);
         let stamp = utc_stamp(now_ms());
-        let (name, path) = (0..)
-            .map(|i| match i {
+        let mut n = 0;
+        let (name, path) = loop {
+            let name = match n {
                 0 => format!("server-{stamp}.redb"),
-                i => format!("server-{stamp}-{i}.redb"),
-            })
-            .map(|n| (n.clone(), dir.join(n)))
-            .find(|(_, p)| !p.exists())
-            .expect("a free name");
+                n => format!("server-{stamp}-{n}.redb"),
+            };
+            let path = dir.join(&name);
+            if !path.exists() {
+                break (name, path);
+            }
+            n += 1;
+        };
         let part = dir.join(format!(".{name}.part"));
         let _ = std::fs::remove_file(&part);
         let records = (|| -> Result<usize> {

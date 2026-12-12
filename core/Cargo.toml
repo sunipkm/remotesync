@@ -55,3 +55,6 @@ remotesync-server = { path = "../server" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
 remotesync-coord = { path = "../coord" }
+
+[lints]
+workspace = true

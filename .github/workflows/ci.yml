@@ -73,6 +73,14 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # No #[non_exhaustive]: it forces catch-all arms that hide new
+      # variants (unwrap/expect/panic are clippy's, see Cargo.toml).
+      - name: Rules
+        shell: bash
+        run: |
+          if grep -rn --include='*.rs' '#\[non_exhaustive' core net coord server cli src-tauri; then
+            echo "::error::#[non_exhaustive] isn't allowed"; exit 1
+          fi
 
       # macOS signing. Without Apple secrets the app is ad-hoc signed
       # (tauri.conf.json `signingIdentity: "-"`): it opens after the user

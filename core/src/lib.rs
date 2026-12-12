@@ -21,6 +21,7 @@ pub mod notify;
 pub mod power;
 pub mod protocol;
 pub mod sync;
+pub use remotesync_net::Locked;
 pub use remotesync_net::transport;
 
 /// The app icon (generated into `src-tauri/icons` by `cargo tauri icon`),

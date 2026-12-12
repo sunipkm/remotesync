@@ -32,8 +32,8 @@ pub fn parse(key: &str) -> Option<(&str, &str)> {
 /// How people tell keys apart: the ID as `1F2E-3D4C` (it's not secret).
 pub fn fingerprint(id: &str) -> String {
     let up = id.to_ascii_uppercase();
-    match up.len() {
-        8 => format!("{}-{}", &up[..4], &up[4..]),
+    match (up.len(), up.get(..4), up.get(4..)) {
+        (8, Some(a), Some(b)) => format!("{a}-{b}"),
         _ => up,
     }
 }
@@ -77,6 +77,7 @@ mod tests {
         assert_eq!(parse("rsk_1f2e3d4c_"), None);
         assert_eq!(fingerprint("1f2e3d4c"), "1F2E-3D4C");
         assert_eq!(id_from("1F2E-3D4C"), "1f2e3d4c");
+        assert_eq!(fingerprint("é€é"), "é€é", "not an ID: as is, no crash");
         assert!(valid_hash(&hash("x")) && !valid_hash("abc"));
 
         assert_eq!(name("  lab-nas01 \n").unwrap(), "lab-nas01");

@@ -384,7 +384,9 @@ mod imp {
 
     fn write_exec(path: &Path, text: &str) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         std::fs::write(path, text)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
         Ok(())
@@ -501,7 +503,9 @@ fn register_desktop_entry(data_home: &Path) -> Result<()> {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(format!("{APP_ID}.png")), png)?;
     }
-    std::fs::create_dir_all(desktop_path.parent().unwrap())?;
+    if let Some(dir) = desktop_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     // No MimeType=: that could make RemoteSync the default handler for
     // folders. "Send" lives in the file manager context menu instead.
     std::fs::write(

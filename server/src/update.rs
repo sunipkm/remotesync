@@ -9,6 +9,7 @@
 //! public key built in here, and it's bound to the version announced, so
 //! an old release can't be passed off as a new one.
 
+use remotesync_net::Locked;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -145,7 +146,7 @@ pub fn spawn_checks(app: std::sync::Arc<crate::App>) {
                         );
                         told = v.clone();
                     }
-                    *app.update_available.lock().unwrap() = v;
+                    *app.update_available.locked() = v;
                 }
                 Err(e) => log::debug!("update check: {e:#}"),
             }

@@ -1,6 +1,7 @@
 //! Command-line entry point: GUI/daemon start-up (with single-instance
 //! forwarding) and the one-shot commands (`pair`, `push`, `pull`, `msg`, ...).
 
+use crate::Locked;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -487,7 +488,7 @@ fn run_primary(
     if let Some(port) = port {
         // Persisted, so CLI commands sharing this home (which announce the
         // port when pairing) and later launches agree on it.
-        node.config.lock().unwrap().port = port;
+        node.config.locked().port = port;
         node.save_config()?;
     }
     if let Some(l) = listener {
@@ -589,7 +590,7 @@ async fn resolve_target(node: &Arc<Node>, query: &str) -> Result<Target> {
 async fn wait_for(node: &Arc<Node>, id: &str, secs: f32) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f32(secs);
     while tokio::time::Instant::now() < deadline {
-        if node.discovered.lock().unwrap().contains_key(id) {
+        if node.discovered.locked().contains_key(id) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -598,7 +599,7 @@ async fn wait_for(node: &Arc<Node>, id: &str, secs: f32) {
 
 /// A chat message by ID or unambiguous ID prefix (as `history` shows).
 fn chat_message(node: &Node, peer: &str, query: &str) -> Result<String> {
-    let mut chat = node.chat.lock().unwrap();
+    let mut chat = node.chat.locked();
     let ids: Vec<String> = chat
         .messages(peer)
         .iter()
@@ -638,10 +639,10 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     }
     // Reach the account's devices anywhere, without standing in for the
     // running app (see `account::State::passive`).
-    node.account.lock().unwrap().passive = true;
+    node.account.locked().passive = true;
     let needs_account =
         needs_discovery || matches!(cmd, Cmd::Account { .. } | Cmd::Logout | Cmd::Probe { .. });
-    if needs_account && node.config.lock().unwrap().account.is_some() {
+    if needs_account && node.config.locked().account.is_some() {
         node.start_account();
         node.account_ready(Duration::from_secs(10)).await;
     }
@@ -675,7 +676,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             crate::account_cli::wait_signed_in(node).await?;
         }
         Cmd::Logout => {
-            if node.config.lock().unwrap().account.is_none() {
+            if node.config.locked().account.is_none() {
                 println!("Not signed in.");
             } else {
                 node.sign_out();
@@ -687,7 +688,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
         Cmd::Probe { device, mb } => crate::account_cli::probe(node, &device, mb).await?,
         Cmd::Id => {
-            let cfg = node.config.lock().unwrap();
+            let cfg = node.config.locked();
             println!("name:  {}", cfg.name);
             println!("id:    {} ({})", node.id(), identity::short_id(node.id()));
             println!("port:  {}", cfg.port);
@@ -695,7 +696,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Devices { wait } => {
             tokio::time::sleep(Duration::from_secs_f32(wait)).await;
-            let cfg = node.config.lock().unwrap().clone();
+            let cfg = node.config.locked().clone();
             let me = cfg
                 .account
                 .as_ref()
@@ -719,7 +720,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 }
                 for id in &person.devices {
                     let name = node.device_name(id).unwrap_or_default();
-                    let state = if node.discovered.lock().unwrap().contains_key(id) {
+                    let state = if node.discovered.locked().contains_key(id) {
                         "on this network"
                     } else if node.online_via_account(id) || node.is_reachable(id) {
                         "online"
@@ -733,13 +734,12 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
                 .config
-                .lock()
-                .unwrap()
+                .locked()
                 .peers
                 .iter()
                 .map(|p| (p.id.clone(), p.name.clone()))
                 .collect();
-            let before = node.config.lock().unwrap().peers.len();
+            let before = node.config.locked().peers.len();
             for (id, name) in peers {
                 match node.sync_with(&id).await {
                     Ok(()) => println!("  {name:<24} {}  reachable", identity::short_id(&id)),
@@ -750,7 +750,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     ),
                 }
             }
-            let after = node.config.lock().unwrap().peers.len();
+            let after = node.config.locked().peers.len();
             if after != before {
                 println!("Devices: {before} → {after} after syncing.");
             }
@@ -847,8 +847,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             // A person (all their devices) or one device.
             let person = node.find_person(&device).and_then(|id| {
                 node.config
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .people
                     .iter()
                     .find(|p| p.id == id)
@@ -877,8 +876,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             // Wait for every queued message to be delivered or fail.
             let sending = |id: &String| {
                 node.chat
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .messages(id)
                     .iter()
                     .filter(|m| m.status == chat::Status::Sending)
@@ -890,7 +888,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             let mut failed = 0;
             for id in &ids {
                 let name = node.device_name(id).unwrap_or_default();
-                for m in node.chat.lock().unwrap().messages(id).iter().rev().take(16) {
+                for m in node.chat.locked().messages(id).iter().rev().take(16) {
                     if let chat::Status::Failed(e) = &m.status {
                         eprintln!("Not delivered to {name}: {} ({e})", m.preview());
                         failed += 1;
@@ -905,7 +903,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::History { device, limit } => {
             let id = paired_id(node, &device)?;
             let name = node.device_name(&id).unwrap_or_default();
-            let msgs = node.chat.lock().unwrap().messages(&id).clone();
+            let msgs = node.chat.locked().messages(&id).clone();
             for m in msgs.iter().rev().take(limit).rev() {
                 let when = chrono::DateTime::from_timestamp_millis(m.ts)
                     .map(|t| {
@@ -936,7 +934,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Share { cmd } => {
             {
-                let mut cfg = node.config.lock().unwrap();
+                let mut cfg = node.config.locked();
                 match cmd {
                     ShareCmd::List => {}
                     ShareCmd::Add {
@@ -975,7 +973,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
         | Cmd::Integrate { .. }
-        | Cmd::Autostart { .. } => unreachable!(),
+        | Cmd::Autostart { .. } => bail!("handled before connecting"),
     }
     Ok(())
 }
@@ -1030,7 +1028,7 @@ async fn report(t: &node::Transfer) -> Result<()> {
                     eta,
                     p.done_files.load(Relaxed),
                     p.total_files.load(Relaxed),
-                    p.current.lock().unwrap()
+                    p.current.locked()
                 );
             }
             node::TransferState::Done(s) => {

@@ -397,6 +397,7 @@ fn transport_config() -> QuicTransportConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Locked;
     use crate::transport::Kind;
     use tokio::io::AsyncWriteExt;
 
@@ -417,14 +418,10 @@ mod tests {
         let a_key = Arc::new(std::sync::Mutex::new([0u8; 32]));
         let gate_key = a_key.clone();
         // B admits only A.
-        let (b, rb) = endpoint(
-            dirs[1].path(),
-            Arc::new(move |k| *k == *gate_key.lock().unwrap()),
-        )
-        .await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(move |k| *k == *gate_key.locked())).await;
         let (a, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
         let (_c, rc) = endpoint(dirs[2].path(), Arc::new(|_| true)).await;
-        *a_key.lock().unwrap() = a.public_key();
+        *a_key.locked() = a.public_key();
         assert_eq!(ra.key(), a.public_key());
 
         let server = tokio::spawn({

@@ -433,10 +433,14 @@ fn push_tree(
                 continue;
             }
         };
-        let rel = item
-            .path()
-            .strip_prefix(src)
-            .expect("walkdir yields paths under its root");
+        let Ok(rel) = item.path().strip_prefix(src) else {
+            m.skipped.push(format!(
+                "{}: outside {}",
+                item.path().display(),
+                src.display()
+            ));
+            continue;
+        };
         let mut rel_str = name.to_string();
         for comp in rel.components() {
             rel_str.push('/');
@@ -499,13 +503,14 @@ pub fn unique_child(dir: &Path, name: &str) -> String {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    for n in 2.. {
+    let mut n = 2u64;
+    loop {
         let candidate = format!("{stem} ({n}){ext}");
         if !dir.join(&candidate).exists() {
             return candidate;
         }
+        n += 1;
     }
-    unreachable!()
 }
 
 #[cfg(test)]

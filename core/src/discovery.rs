@@ -5,6 +5,7 @@
 //! purely a convenience: nothing advertised is trusted. Every connection
 //! is still authenticated against the fingerprint (see `node::connect`).
 
+use crate::Locked;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ pub fn start(node: &Arc<Node>, advertise_port: Option<u16>) -> Result<()> {
         None => {}
     }
     let rx = daemon.browse(SERVICE_TYPE)?;
-    *node.mdns.lock().unwrap() = Some(daemon);
+    *node.mdns.locked() = Some(daemon);
 
     let node = node.clone();
     std::thread::Builder::new()
@@ -86,10 +87,10 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
 
 /// Re-announces after the device name changed.
 pub fn readvertise(node: &Arc<Node>, old_name: &str) {
-    let Some(port) = *node.listen_port.lock().unwrap() else {
+    let Some(port) = *node.listen_port.locked() else {
         return;
     };
-    let guard = node.mdns.lock().unwrap();
+    let guard = node.mdns.locked();
     let Some(daemon) = guard.as_ref() else { return };
     let old = format!("{} {}.{SERVICE_TYPE}", old_name, &node.id()[..12]);
     let _ = daemon.unregister(&escape_dots(&old));
@@ -138,11 +139,11 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
             // Loopback only shows up for instances on this same machine
             // (handy for testing); prefer real interfaces otherwise.
             addrs.sort_by_key(|a| (a.ip().is_loopback(), a.is_ipv6()));
-            if node.config.lock().unwrap().peer(&id).is_some() {
+            if node.config.locked().peer(&id).is_some() {
                 // Deliver chat messages that failed while it was away.
                 node.chat_retry_failed(&id);
             }
-            node.discovered.lock().unwrap().insert(
+            node.discovered.locked().insert(
                 id.clone(),
                 Discovered {
                     id,
@@ -155,8 +156,7 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
         }
         ServiceEvent::ServiceRemoved(_, fullname) => {
             node.discovered
-                .lock()
-                .unwrap()
+                .locked()
                 .retain(|_, d| d.fullname != fullname);
             node.notify();
         }
@@ -171,7 +171,7 @@ pub const HOST_TTL_SECS: u32 = 30;
 /// goodbye packets) so they show it offline at once. Waits briefly for
 /// those to go out: the process usually exits right after.
 pub fn shutdown(node: &Node) {
-    if let Some(d) = node.mdns.lock().unwrap().take()
+    if let Some(d) = node.mdns.locked().take()
         && let Ok(done) = d.shutdown()
     {
         let _ = done.recv_timeout(std::time::Duration::from_secs(1));

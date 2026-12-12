@@ -4,6 +4,7 @@
 //! sign-in pages. No scripts and nothing loaded from elsewhere; light or
 //! dark as the system is.
 
+use remotesync_net::Locked;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -85,8 +86,9 @@ fn pick(assets: &[Asset], kind: Kind) -> Option<&Asset> {
 pub struct Site {
     /// "owner/repo" on GitHub.
     repo: Option<String>,
-    /// Made on first use (it needs the TLS provider installed at start).
-    http: OnceLock<reqwest::Client>,
+    /// Made on first use (it needs the TLS provider installed at start);
+    /// None if it couldn't be.
+    http: OnceLock<Option<reqwest::Client>>,
     latest: Mutex<Option<(Instant, Vec<Asset>)>>,
 }
 
@@ -99,14 +101,17 @@ impl Site {
         }
     }
 
-    fn http(&self) -> &reqwest::Client {
-        self.http.get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(concat!("remotesync-server/", env!("CARGO_PKG_VERSION")))
-                .timeout(Duration::from_secs(10))
-                .build()
-                .expect("an HTTP client")
-        })
+    fn http(&self) -> Option<&reqwest::Client> {
+        self.http
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .user_agent(concat!("remotesync-server/", env!("CARGO_PKG_VERSION")))
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .inspect_err(|e| log::warn!("no HTTP client for release lookups: {e}"))
+                    .ok()
+            })
+            .as_ref()
     }
 
     pub fn has_downloads(&self) -> bool {
@@ -116,15 +121,22 @@ impl Site {
     /// The latest release's assets: cached; on a failed lookup, the last
     /// ones known.
     async fn assets(&self, repo: &str) -> Vec<Asset> {
-        if let Some((at, assets)) = &*self.latest.lock().unwrap()
+        if let Some((at, assets)) = &*self.latest.locked()
             && at.elapsed() < RELEASE_TTL
         {
             return assets.clone();
         }
         let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let Some(http) = self.http() else {
+            return self
+                .latest
+                .locked()
+                .as_ref()
+                .map(|(_, a)| a.clone())
+                .unwrap_or_default();
+        };
         let found = async {
-            self.http()
-                .get(&url)
+            http.get(&url)
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await?
@@ -133,7 +145,7 @@ impl Site {
                 .await
         }
         .await;
-        let mut latest = self.latest.lock().unwrap();
+        let mut latest = self.latest.locked();
         match found {
             Ok(r) => {
                 *latest = Some((Instant::now(), r.assets.clone()));

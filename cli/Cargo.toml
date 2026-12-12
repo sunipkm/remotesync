@@ -12,3 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 remotesync-core = { path = "../core" }
+
+[lints]
+workspace = true
