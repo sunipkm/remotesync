@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
-use remotesync_coord::proto::{ClientMsg, DeviceInfo, DeviceStatus, ServerMsg};
+use remotesync_coord::proto::{ClientMsg, DeviceInfo, DeviceStatus, Role, ServerMsg};
 use remotesync_net::identity::Identity;
 use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex};
 use remotesync_net::transport::Kind;
@@ -352,6 +352,7 @@ async fn sign_in_introduce_relay_and_remove() {
         label: label.into(),
         hours: 1,
         hash: remotesync_coord::keys::hash(secret),
+        role: Role::Sender,
     };
     let refused = |m: &ServerMsg| match m {
         ServerMsg::Error { message } => Some(message.clone()),
@@ -396,6 +397,68 @@ async fn sign_in_introduce_relay_and_remove() {
         })
         .await;
     assert!(reason.contains("enrollment key"), "{reason}");
+    assert_eq!(me.0.role, Role::Sender, "the key's role");
+    // A sender can't make keys (nor can any device of a service account).
+    t.client.send(create("2a2b2c2d", "lab-nas-2", "s4"));
+    let why = t.wait(refused).await;
+    assert!(why.contains("both sends and receives"), "{why}");
+
+    // ── The administrator: a service account, and a key for it ──
+    use remotesync_server::admin::Request;
+    let made = running
+        .app
+        .admin(Request::CreateService {
+            name: "nasd".into(),
+        })
+        .unwrap();
+    assert!(made.contains("@nasd"), "{made}");
+    let svc = running.app.db.account_by_login("nasd").unwrap().unwrap();
+    let issued = running
+        .app
+        .admin(Request::CreateKey {
+            account: svc.id,
+            name: "spectrometer-1".into(),
+            hours: 0,
+            role: Role::Sender,
+        })
+        .unwrap();
+    let key = issued.split_whitespace().next().unwrap().to_string();
+    assert!(remotesync_coord::keys::parse(&key).is_some(), "{issued}");
+    let listed = running
+        .app
+        .admin(Request::Keys { account: svc.id })
+        .unwrap();
+    assert!(listed.contains("spectrometer-1") && listed.contains("sender"));
+    let mut inst = start_device_with_key(&public, "spectro", Some(key));
+    let (inst_me, inst_acct) = inst
+        .wait(|m| match m {
+            ServerMsg::Welcome { me, account, .. } => Some((me.clone(), account.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!((inst_acct.id, inst_me.role), (svc.id, Role::Sender));
+    inst.client.send(create("3a3b3c3d", "another-key", "s5"));
+    let why = inst.wait(refused).await;
+    assert!(why.contains("administrator"), "{why}");
+    // Revoked by name, the key is gone.
+    running
+        .app
+        .admin(Request::CreateKey {
+            account: svc.id,
+            name: "spare-key".into(),
+            hours: 1,
+            role: Role::Both,
+        })
+        .unwrap();
+    let gone = running
+        .app
+        .admin(Request::RevokeKey {
+            account: svc.id,
+            key: "SPARE-KEY".into(),
+        })
+        .unwrap();
+    assert!(gone.contains("Revoked"), "{gone}");
+    assert!(running.app.db.keys(svc.id).unwrap().is_empty());
 
     // ── A removes B: B is told, and dropped from the list ──
     a.client.send(ClientMsg::Remove { key: b_key.clone() });

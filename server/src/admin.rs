@@ -32,6 +32,20 @@ pub enum Request {
     /// Copies the database, as it is now, into `backups/` beside it,
     /// keeping the newest `keep` backups if given.
     Backup { keep: Option<usize> },
+    /// Makes a service account (machines only, no GitHub).
+    CreateService { name: String },
+    /// Makes an enrollment key for the account; the reply shows it once.
+    CreateKey {
+        account: u64,
+        name: String,
+        /// 0: until used or revoked.
+        hours: u32,
+        role: remotesync_coord::proto::Role,
+    },
+    /// The account's live enrollment keys, as text.
+    Keys { account: u64 },
+    /// Revokes a key, by fingerprint, ID or name.
+    RevokeKey { account: u64, key: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

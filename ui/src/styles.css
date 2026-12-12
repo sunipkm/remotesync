@@ -220,10 +220,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 
 /* Enrollment keys: an aligned table. */
 .keys {
-  display: grid; grid-template-columns: 130px minmax(140px, 1fr) 130px max-content;
+  display: grid; grid-template-columns: 130px minmax(140px, 1fr) 150px 130px max-content;
   /* Cells fill their row (each centers its own content), so the row lines
      meet. */
-  align-items: stretch; margin-top: 14px; max-width: 760px;
+  align-items: stretch; margin-top: 14px; max-width: 900px;
 }
 .keys > * { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--border); min-height: 44px; display: flex; align-items: center; }
 .keys > .head {

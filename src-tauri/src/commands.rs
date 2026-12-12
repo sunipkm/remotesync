@@ -647,10 +647,19 @@ pub fn account_uncontact(state: State<AppState>, account_id: u64) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn account_create_key(state: State<AppState>, name: String, hours: u32) -> Res<()> {
+pub fn account_create_key(
+    state: State<AppState>,
+    name: String,
+    hours: u32,
+    role: Option<String>,
+) -> Res<()> {
+    let role = match role {
+        Some(r) => r.parse()?,
+        None => Default::default(),
+    };
     state
         .node
-        .create_enroll_key(&name, hours)
+        .create_enroll_key(&name, hours, role)
         .map_err(|e| format!("{e:#}"))
 }
 

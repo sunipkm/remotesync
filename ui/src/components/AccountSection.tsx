@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
+import type { Role } from "../types";
 
 /** The server takes 1 hour to 30 days, or 0 (no expiry); names of at
  *  least 6 characters, unique among the account's keys. */
@@ -24,6 +25,14 @@ function expiry(ms: number): string {
 
 /** Creating an enrollment key: its name, and how long it lasts. Each key
  *  signs in one device. */
+const ROLES: [Role, string][] = [["both", "Sends and receives"], ["sender", "Sends only"], ["receiver", "Receives only"]];
+const ROLE_HINT: Record<Role, string> = {
+  both: "Like any of your devices.",
+  sender: "Offers and pushes files; takes none in. E.g. an instrument.",
+  receiver: "Takes files in; gives none out, can't be browsed. E.g. a data store.",
+};
+export const roleLabel = (r: Role) => ROLES.find(([x]) => x === r)?.[1] ?? r;
+
 function NewKeyForm({ taken, done, run }: {
   taken: string[];
   done: () => void;
@@ -33,6 +42,7 @@ function NewKeyForm({ taken, done, run }: {
   const [preset, setPreset] = useState<string>("24");
   const [amount, setAmount] = useState(3);
   const [unit, setUnit] = useState<"hours" | "days">("days");
+  const [role, setRole] = useState<Role>("both");
   // 0: no expiry.
   const hours = preset === "custom" ? amount * (unit === "days" ? 24 : 1) : Number(preset);
   const clean = name.trim();
@@ -42,7 +52,7 @@ function NewKeyForm({ taken, done, run }: {
     : null;
   const hoursOk = preset === "0" || (hours >= 1 && hours <= MAX_HOURS);
   const valid = nameProblem === null && hoursOk;
-  const create = () => valid && run(() => api.account.createKey(clean, hours)).then(done);
+  const create = () => valid && run(() => api.account.createKey(clean, hours, role)).then(done);
   const num = (v: string) => Math.max(0, Math.floor(Number(v.replace(/\D/g, "")) || 0));
 
   return (
@@ -71,6 +81,13 @@ function NewKeyForm({ taken, done, run }: {
           </>
         )}
         {preset === "0" && <span className="faint">Until it's used or you revoke it.</span>}
+      </div>
+      <div className="hstack">
+        <span className="faint" style={{ width: 64 }}>Role</span>
+        <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+          {ROLES.map(([r, label]) => <option key={r} value={r}>{label}</option>)}
+        </select>
+        <span className="faint">{ROLE_HINT[role]}</span>
       </div>
       <div className="hstack">
         <button className="btn primary" disabled={!valid} onClick={create}>Create Key</button>
@@ -143,12 +160,14 @@ export function AccountSection({ shell }: { shell: Shell }) {
             <div className="keys">
               <span className="head" title="The key's fingerprint: its start, after rsk_">Fingerprint</span>
               <span className="head">Name</span>
+              <span className="head">Role</span>
               <span className="head">Expires</span>
               <span className="head" />
               {a.keys.map((k) => (
                 <Fragment key={k.id}>
                   <span className="mono faint">{k.fingerprint}</span>
                   <span className="truncate">{k.label}</span>
+                  <span className="faint">{roleLabel(k.role)}</span>
                   <span className="faint">{expiry(k.expiresMs)}</span>
                   <span className="end">
                     <button className="btn" onClick={async () => {

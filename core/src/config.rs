@@ -12,7 +12,8 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use remotesync_coord::proto::Role;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 47831;
@@ -64,6 +65,9 @@ pub struct Peer {
     /// The account it belongs to.
     #[serde(default)]
     pub account: u64,
+    /// What it may do with files (from the account server).
+    #[serde(default)]
+    pub role: Role,
 }
 
 /// A person: an account (this device's own, or a collaborator's) and its
@@ -133,6 +137,10 @@ pub struct AccountConfig {
     /// that appear from now on are new (and announced).
     #[serde(default)]
     pub listed: bool,
+    /// What this device may do with files: the role of the enrollment key
+    /// that signed it in (from the account server).
+    #[serde(default)]
+    pub role: Role,
 }
 
 fn yes() -> bool {
@@ -229,6 +237,39 @@ impl Config {
         self.peer(id).map(|p| p.relation)
     }
 
+    /// This device's role.
+    pub fn my_role(&self) -> Role {
+        self.account.as_ref().map_or(Role::Both, |a| a.role)
+    }
+
+    /// A known device's role.
+    pub fn role_of(&self, id: &str) -> Role {
+        self.peer(id).map_or(Role::Both, |p| p.role)
+    }
+
+    /// Files may go from this device to `peer`: this one sends, it receives.
+    pub fn may_send_to(&self, peer: &str) -> Result<()> {
+        if !self.my_role().sends() {
+            bail!("this device only receives files");
+        }
+        if !self.role_of(peer).receives() {
+            bail!("that device only sends files");
+        }
+        Ok(())
+    }
+
+    /// Files may come from `peer` to this device: it sends, this one
+    /// receives.
+    pub fn may_take_from(&self, peer: &str) -> Result<()> {
+        if !self.my_role().receives() {
+            bail!("this device only sends files");
+        }
+        if !self.role_of(peer).sends() {
+            bail!("that device only receives files");
+        }
+        Ok(())
+    }
+
     /// One of this account's other devices (full access).
     pub fn is_own_device(&self, id: &str) -> bool {
         self.relation(id) == Some(Relation::Device)
@@ -271,5 +312,41 @@ mod relation_tests {
         assert_eq!(cfg.relation("zz"), None);
         assert_eq!(cfg.person_of("ab").unwrap().name, "ann");
         assert!(Relation::Contact < Relation::Device);
+    }
+
+    #[test]
+    fn roles_decide_which_way_files_go() {
+        let text = r#"
+            name = "nas"
+            port = 47831
+            download_dir = "/tmp"
+            [account]
+            server = "https://sync.example.org"
+            role = "receiver"
+            [[peers]]
+            id = "inst"
+            name = "spectrometer"
+            role = "sender"
+            [[peers]]
+            id = "lab"
+            name = "laptop"
+        "#;
+        let mut cfg: Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.my_role(), Role::Receiver);
+        assert_eq!(cfg.role_of("lab"), Role::Both, "no role: both");
+        // The instrument sends here; nothing goes back to it.
+        assert!(cfg.may_take_from("inst").is_ok());
+        assert!(cfg.may_send_to("inst").is_err());
+        // A receiver gives nothing out, even to a device that does both.
+        let why = cfg.may_send_to("lab").unwrap_err().to_string();
+        assert!(why.contains("only receives"), "{why}");
+        assert!(cfg.may_take_from("lab").is_ok());
+        // As a sender itself: only out, and never to another sender.
+        if let Some(a) = cfg.account.as_mut() {
+            a.role = Role::Sender;
+        }
+        assert!(cfg.may_send_to("lab").is_ok());
+        assert!(cfg.may_send_to("inst").is_err());
+        assert!(cfg.may_take_from("lab").is_err());
     }
 }

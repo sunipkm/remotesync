@@ -112,6 +112,10 @@ rsadmin revoke <login>          # end all sessions: its devices must sign in aga
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
 rsadmin backup [--keep N]       # copy the database now (see Backups)
 rsadmin stats [--json]          # traffic, connections and load: totals
+rsadmin service <name>          # a service account (machines; no GitHub)
+rsadmin key create <account> --name <name> [--hours N] [--role sender|receiver|both]
+rsadmin key list <account>
+rsadmin key revoke <account> <fingerprint or name>
 sudo remotesync-server update   # install the latest release (--check: only look)
 ```
 
@@ -131,6 +135,33 @@ keeps running.
 `revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
 the GitHub organisation (or delete the account after that). To cut off a single device,
 remove it from one of the account's own devices.
+
+### Service accounts and keys
+
+Instruments, a NAS or other machines that belong to no one can sign in to a **service
+account** instead of a person's. It has no GitHub login and no browser sign-in; its devices
+sign in only with enrollment keys you make here, and they can't make keys themselves. They're
+each other's own devices, so they find and reach each other through this server and its relay,
+from any site.
+
+```sh
+rsadmin service nasd
+rsadmin key create nasd --name lab-nas01 --role receiver --hours 0
+rsadmin key create nasd --name spectrometer-1 --role sender
+```
+
+`key create` prints the key once (only its hash is kept), with the command to run on the
+device: `remotesync-cli login <server> --key rsk_…`, then `remotesync-cli daemon` (for example
+as a systemd service). `--hours` is how long the key can be used (default 24; 0: until used or
+revoked). `--role` limits what the device may do with files: a `sender` gives files out and takes
+none in, a `receiver` takes files in and gives none out (see the README's *Roles*). Its devices
+keep to the role, and the other devices refuse what it rules out.
+
+`<account>` is a login, a service account's name or an account ID (shown by `accounts`). If a
+GitHub user has the same login as a service account, give the ID. You can also make keys for a
+person's account; they're listed in that person's Settings like their own. A service account
+holds up to `devices_per_service` devices (default 1000; people's accounts: `devices_per_account`,
+32). To remove a service account with its devices: `delete-account <name>`.
 
 **Updates.** The server checks the latest release of its `releases` repository daily; the
 screen's top line and the log say when there's a newer one. `sudo remotesync-server update`

@@ -185,10 +185,12 @@ pub fn render_config(a: &Answers) -> String {
          \n\
          [limits]\n\
          devices_per_account = {}\n\
+         devices_per_service = {}\n\
          connects_per_minute = {}\n\
          pending_logins = {}\n\
          messages_per_minute = {}\n",
         l.devices_per_account,
+        l.devices_per_service,
         l.connects_per_minute,
         l.pending_logins,
         l.messages_per_minute,

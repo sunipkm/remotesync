@@ -566,6 +566,26 @@ impl Node {
         let relation = self.config.locked().relation(&peer_id);
         let own = relation == Some(Relation::Device);
         let known = relation.is_some();
+        // Roles (from the enrollment keys, as the account server lists
+        // them): whether files may go out to it, or come in from it.
+        let role_refuses = {
+            let cfg = self.config.locked();
+            match &req {
+                Request::List { .. } | Request::Search { .. } | Request::Pull { .. } if own => {
+                    cfg.may_send_to(&peer_id).err()
+                }
+                Request::ChatFetch { .. } if known => cfg.may_send_to(&peer_id).err(),
+                Request::Push(_) | Request::ChatFile { .. } if known => {
+                    cfg.may_take_from(&peer_id).err()
+                }
+                _ => None,
+            }
+        };
+        if let Some(why) = role_refuses {
+            reject(&mut stream, &why.to_string()).await?;
+            stream.finish().await;
+            return Ok(());
+        }
         const OWNER_ONLY: &str = "only its owner's devices can browse it";
         const UNKNOWN: &str = "not a device of this account or a collaborator";
 
@@ -1411,17 +1431,34 @@ impl Node {
         t: &Transfer,
     ) -> Result<Summary> {
         let who = self.person_label(person);
-        let devices = self
-            .config
-            .locked()
-            .people
-            .iter()
-            .find(|p| p.id == person)
-            .map(|p| p.devices.clone())
-            .unwrap_or_default();
-        if devices.is_empty() {
-            bail!("{who} has no devices");
-        }
+        let devices: Vec<String> = {
+            let cfg = self.config.locked();
+            let all = cfg
+                .people
+                .iter()
+                .find(|p| p.id == person)
+                .map(|p| p.devices.clone())
+                .unwrap_or_default();
+            if all.is_empty() {
+                bail!("{who} has no devices");
+            }
+            // Only those that take files in (and only if this one sends).
+            let mut why = None;
+            let able: Vec<String> = all
+                .into_iter()
+                .filter(|d| match cfg.may_send_to(d) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        why = Some(e);
+                        false
+                    }
+                })
+                .collect();
+            match (able.is_empty(), why) {
+                (true, Some(e)) => return Err(e),
+                _ => able,
+            }
+        };
         let offer = PushOffer {
             sender_name: self.name(),
             dest: None,
@@ -1512,6 +1549,7 @@ impl Node {
     ) -> Result<Summary> {
         let peer_id = tls.peer_id.clone();
         t.set_stream(tls);
+        self.config.locked().may_send_to(&peer_id)?;
         // A folder on the other side only for our own devices; a
         // collaborator picks where files go.
         let own = self.config.locked().is_own_device(&peer_id);
@@ -1583,6 +1621,7 @@ impl Node {
                 t2.set(TransferState::Waiting("Connecting…".into()));
                 let mut tls = node.connect(&target).await?;
                 *t2.transport.locked() = Some(tls.kind());
+                node.config.locked().may_take_from(&tls.peer_id)?;
                 let res = async {
                     let req = Request::Pull {
                         paths,
@@ -2455,6 +2494,7 @@ impl Node {
         name: &str,
         size: u64,
     ) -> Result<chat::Status> {
+        self.config.locked().may_send_to(&s.peer_id)?;
         let path = msg
             .path
             .clone()

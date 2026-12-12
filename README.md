@@ -86,6 +86,31 @@ the device itself, so either:
 
 Keep it reachable with `remotesync-cli daemon`.
 
+### Roles: senders and receivers
+
+A key also sets what the device it signs in may do with files (`--role`, or *Role* in Settings):
+
+| Role | Gives files out (offers, pushes, its shares browsed or pulled) | Takes files in (offers, pushes, pulls) |
+|---|---|---|
+| `both` (the default; every browser sign-in) | yes | yes |
+| `sender`, e.g. an instrument | yes | no |
+| `receiver`, e.g. a data store | no | yes |
+
+The server records the role with the device and lists it to the account's devices and
+collaborators. Both ends hold to it: the device keeps to its own, and every other device
+refuses what the role rules out, going by the server's list (never by what the device
+claims). So a sender can push into a receiver, but nothing can be pushed into a sender, and
+nothing can be browsed or pulled from a receiver. Signing in again with another key changes
+the role. Only devices that both send and receive can create keys.
+
+### Service accounts
+
+For machines that aren't anyone's (instruments, a NAS at another site), the server's
+administrator can create a **service account**: no GitHub, its devices sign in only with keys
+the administrator makes (`remotesync-server service` and `key create`, see
+[docs/SERVER.md](docs/SERVER.md#service-accounts-and-keys)). Its devices are each other's own
+devices, so they reach each other through the server and its relay from any site.
+
 ## Chat
 
 One conversation per person: **My devices** (notes and files between your own machines) and
@@ -251,7 +276,7 @@ remotesync account                          # who you are, devices, collaborator
 remotesync account add octocat              # ask someone to collaborate
 remotesync account answer octocat [--decline]
 remotesync account remove old-laptop        # take a device off your account
-remotesync account key create --label nas   # enrollment key for a terminal device
+remotesync account key create lab-nas01 --role receiver   # key for a terminal device
 remotesync probe laptop --mb 200            # path and throughput through the account
 remotesync logout
 ```
