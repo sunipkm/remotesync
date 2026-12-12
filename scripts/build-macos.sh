@@ -54,11 +54,41 @@ npx tauri build --bundles app,dmg --target "$target"
 app="$out/bundle/macos/RemoteSync.app"
 dmg=$(ls -t "$out"/bundle/dmg/*.dmg | head -1)
 
-# A bare linker signature shows as "damaged" once downloaded: make sure the
-# bundle is properly sealed (ad hoc or Developer ID).
-step "Checking the signature"
-codesign -dv "$app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|Sealed' || true
-codesign --verify --deep --strict "$app"
+# Check the copy that ships: the app inside the DMG. A bare linker signature
+# (no sealed resources) shows as "damaged" once downloaded. With a Developer
+# ID it must be signed with it, and with an Apple ID notarized and stapled:
+# missing or wrong credentials fail the build rather than ship quietly.
+step "Checking the app in the DMG"
+fail() { echo "error: $*" >&2; exit 1; }
+mnt=$(mktemp -d)
+hdiutil attach -nobrowse -readonly -noverify -mountpoint "$mnt" "$dmg" >/dev/null
+trap 'hdiutil detach -quiet "$mnt" 2>/dev/null || true' EXIT
+inner="$mnt/RemoteSync.app"
+[ -d "$inner" ] || fail "no RemoteSync.app in $(basename "$dmg")"
+info=$(codesign -dvv "$inner" 2>&1)
+echo "$info" | grep -E 'Signature|Authority|TeamIdentifier|Sealed|flags' || true
+codesign --verify --deep --strict "$inner"
+if echo "$info" | grep -q 'linker-signed' || echo "$info" | grep -q 'Sealed Resources=none'; then
+  fail "the app has only a linker signature (it would show as damaged)"
+fi
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  echo "$info" | grep -q 'Authority=Developer ID Application' ||
+    fail "APPLE_SIGNING_IDENTITY is set but the app isn't signed with a Developer ID"
+fi
+if [ -n "${APPLE_ID:-}" ]; then
+  xcrun stapler validate "$inner" || fail "no notarization ticket stapled to the app"
+  gk=$(spctl --assess --type execute -vv "$inner" 2>&1) || true
+  echo "$gk"
+  echo "$gk" | grep -q 'source=Notarized Developer ID' ||
+    fail "Gatekeeper doesn't accept the app as notarized"
+  echo "Notarized and stapled."
+elif [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  echo "Developer ID signed, not notarized (no APPLE_ID): Gatekeeper will still ask."
+else
+  echo "Ad-hoc signed: allow it under Privacy & Security on first open."
+fi
+hdiutil detach -quiet "$mnt"
+trap - EXIT
 cp "$dmg" dist/
 
 step "Checksums"

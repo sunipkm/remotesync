@@ -375,8 +375,10 @@ account is needed):
 | `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | For notarization: your Apple ID, an app-specific password, the team ID |
 
-Signing uses the first three; notarization needs all six. Either way the release checks that the
-app's signature seals the whole bundle.
+Signing uses the first three; notarization needs all six. `scripts/build-macos.sh` (locally and in
+CI) then checks the app inside the DMG: its signature must seal the whole bundle (a bare linker
+signature shows as "damaged" once downloaded), with a Developer ID when one is set, and with an
+Apple ID it must be notarized with the ticket stapled. Otherwise the build fails.
 
 ## Credits
 
