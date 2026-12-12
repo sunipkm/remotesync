@@ -6,6 +6,7 @@
 //! as a callback, run when the program starts in GUI mode.
 
 pub mod account;
+mod account_cli;
 pub mod autostart;
 pub mod chat;
 pub mod cli;

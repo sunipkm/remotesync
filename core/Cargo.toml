@@ -54,3 +54,7 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 tempfile = "3.27.0"
+remotesync-server = { path = "../server" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
+remotesync-coord = { path = "../coord" }

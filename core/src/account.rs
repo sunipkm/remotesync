@@ -70,6 +70,9 @@ pub struct State {
     pub keys: Vec<remotesync_coord::proto::KeyInfo>,
     /// The last enrollment key created here (shown once).
     pub new_key: Option<String>,
+    /// A one-shot CLI command: reach out, but don't publish presence or
+    /// accept connections (the running app stays the device others reach).
+    pub passive: bool,
 }
 
 impl State {
@@ -255,7 +258,9 @@ impl Node {
             let mut st = self.account.lock().unwrap();
             let c = st.client.take();
             let r = st.remote.take();
+            let passive = st.passive;
             *st = State::default();
+            st.passive = passive;
             (c, r)
         };
         if let Some(c) = client {
@@ -471,6 +476,9 @@ impl Node {
         .await?;
         self.account.lock().unwrap().remote = Some(remote.clone());
 
+        if self.account.lock().unwrap().passive {
+            return Ok(());
+        }
         // Incoming connections from anywhere: same handling as on the LAN.
         let node = self.clone();
         let r = remote.clone();
@@ -781,7 +789,17 @@ impl Node {
     pub(crate) async fn connect_remote(&self, key: &str) -> Result<Stream> {
         let (remote, addr, client) = {
             let st = self.account.lock().unwrap();
-            (st.remote.clone(), st.addr_of(key), st.client.clone())
+            let client = if st.passive { None } else { st.client.clone() };
+            // Not announced yet: every device attaches to the server's
+            // relay, so the key and that relay are enough to reach it.
+            let addr = st.addr_of(key).or_else(|| {
+                Some(PeerAddr {
+                    key: key.to_string(),
+                    relay: st.info.as_ref()?.relay_url.clone(),
+                    direct: Vec::new(),
+                })
+            });
+            (st.remote.clone(), addr, client)
         };
         let remote = remote.context("not signed in to an account")?;
         let addr = addr.ok_or_else(|| anyhow!("offline"))?;

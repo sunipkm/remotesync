@@ -5516,6 +5516,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remotesync-cli"
+version = "0.0.1"
+dependencies = [
+ "remotesync-core",
+]
+
+[[package]]
 name = "remotesync-coord"
 version = "0.0.1"
 dependencies = [
@@ -5558,6 +5565,8 @@ dependencies = [
  "rcgen",
  "remotesync-coord",
  "remotesync-net",
+ "remotesync-server",
+ "reqwest",
  "rpassword",
  "rustls",
  "serde",
