@@ -83,6 +83,41 @@ pub(crate) enum Inner {
     },
 }
 
+/// Reports the path a stream runs over, for as long as anyone asks: an
+/// iroh connection can move from the relay to a direct path (or back)
+/// while a transfer runs. Doesn't keep the connection alive.
+#[derive(Clone)]
+pub struct PathProbe(Probe);
+
+#[derive(Clone)]
+enum Probe {
+    Fixed(Kind),
+    Iroh {
+        conn: iroh::endpoint::WeakConnectionHandle,
+        last: Arc<Mutex<Kind>>,
+    },
+}
+
+impl PathProbe {
+    /// The current path, or the last one seen once the connection closed.
+    pub fn kind(&self) -> Kind {
+        match &self.0 {
+            Probe::Fixed(k) => *k,
+            Probe::Iroh { conn, last } => {
+                let mut last = last.lock().unwrap();
+                if let Some(c) = conn.upgrade() {
+                    *last = if crate::remote::is_relayed(&c) {
+                        Kind::Relay
+                    } else {
+                        Kind::Direct
+                    };
+                }
+                *last
+            }
+        }
+    }
+}
+
 /// One authenticated, bidirectional byte stream to a peer.
 pub struct Stream {
     pub(crate) inner: Inner,
@@ -100,6 +135,16 @@ impl Stream {
             Inner::Iroh { conn, .. } if crate::remote::is_relayed(conn) => Kind::Relay,
             Inner::Iroh { .. } => Kind::Direct,
         }
+    }
+
+    pub fn probe(&self) -> PathProbe {
+        PathProbe(match &self.inner {
+            Inner::Iroh { conn, .. } => Probe::Iroh {
+                conn: conn.weak_handle(),
+                last: Arc::new(Mutex::new(self.kind())),
+            },
+            _ => Probe::Fixed(self.kind()),
+        })
     }
 
     /// Ends the stream gracefully, making sure everything written has

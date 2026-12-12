@@ -120,6 +120,8 @@ pub struct Transfer {
     pub state: Mutex<TransferState>,
     /// Which transport carried it, once connected.
     pub transport: Mutex<Option<transport::Kind>>,
+    /// Follows the path while it runs (relay → direct), see `path_kind`.
+    pub path: Mutex<Option<transport::PathProbe>>,
     /// Held while the transfer runs (see `power.rs`).
     activity: Mutex<Option<crate::power::Activity>>,
     /// What an incoming transfer created here, for discarding it if it's
@@ -173,6 +175,24 @@ pub struct SyncOpts {
 }
 
 impl Transfer {
+    fn set_stream(&self, s: &Stream) {
+        *self.transport.lock().unwrap() = Some(s.kind());
+        *self.path.lock().unwrap() = Some(s.probe());
+    }
+
+    /// The path the transfer runs over now (or ran over last).
+    pub fn path_kind(&self) -> Option<transport::Kind> {
+        let probe = self.path.lock().unwrap().clone();
+        match probe {
+            Some(p) if !self.is_finished() => {
+                let k = p.kind();
+                *self.transport.lock().unwrap() = Some(k);
+                Some(k)
+            }
+            _ => *self.transport.lock().unwrap(),
+        }
+    }
+
     pub fn state(&self) -> TransferState {
         self.state.lock().unwrap().clone()
     }
@@ -743,7 +763,7 @@ impl Node {
         let peer = self.device_name(peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, label(&manifest.roots));
         *t.place.lock().unwrap() = first;
-        *t.transport.lock().unwrap() = Some(stream.kind());
+        t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.run_transfer(&t, async move {
@@ -917,7 +937,7 @@ impl Node {
                 .retain(|x| !Arc::ptr_eq(x, &p));
             self.log(format!("Resuming {} from {peer_name}", t.label));
         }
-        *t.transport.lock().unwrap() = Some(tls.kind());
+        t.set_stream(&tls);
         t.set(TransferState::Running);
         self.log(format!(
             "Receiving {} from {peer_name} into {}",
@@ -1307,6 +1327,7 @@ impl Node {
             progress: Arc::new(Progress::default()),
             state: Mutex::new(TransferState::Waiting("Preparing…".into())),
             transport: Mutex::new(None),
+            path: Mutex::new(None),
             activity: Mutex::new(Some(crate::power::Activity::begin("Transferring files"))),
             journal: Default::default(),
             resume,
@@ -1508,7 +1529,7 @@ impl Node {
         t: &Transfer,
     ) -> Result<Summary> {
         let peer_id = tls.peer_id.clone();
-        *t.transport.lock().unwrap() = Some(tls.kind());
+        t.set_stream(tls);
         // A folder on the other side only for our own devices; a contact or
         // an unpaired device picks where files go.
         let own = self.config.lock().unwrap().is_own_device(&peer_id);
@@ -2180,7 +2201,7 @@ impl Node {
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Incoming, &peer, safe.clone());
         *t.place.lock().unwrap() = Some(target.clone());
-        *t.transport.lock().unwrap() = Some(stream.kind());
+        t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         let res = cancellable(&prog, async {
@@ -2252,7 +2273,7 @@ impl Node {
         let peer = self.device_name(&peer_id).unwrap_or_default();
         let t = self.new_transfer(Direction::Outgoing, &peer, name.clone());
         *t.place.lock().unwrap() = Some(path.clone());
-        *t.transport.lock().unwrap() = Some(stream.kind());
+        t.set_stream(&stream);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress
