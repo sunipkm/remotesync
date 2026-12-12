@@ -59,51 +59,111 @@ fn main() -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cfg = Config::load(&cli.config)?;
+    if let Cmd::Serve = cli.cmd {
+        let db = Db::open(&cfg.database)?;
+        return serve(cfg, db);
+    }
+    // The database is the running server's alone: ask it, through its
+    // admin socket; open the database only when it isn't running.
+    if let Some(done) = through_server(&cfg, &cli.cmd)? {
+        return Ok(done);
+    }
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
-        Cmd::Serve => serve(cfg, db),
-        Cmd::Tui { .. } | Cmd::Setup => unreachable!(),
+        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup => unreachable!(),
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
                 println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);
             }
-            Ok(())
         }
         Cmd::Devices { login } => {
             let a = find(&db, &login)?;
             for d in db.devices(a.id)? {
-                println!(
-                    "{}  {:<24} {:?}  {}",
-                    &d.key[..16],
-                    d.name,
-                    d.status,
-                    d.platform
-                );
+                println!("{}  {:<24} {}", &d.key[..16], d.name, d.platform);
             }
-            Ok(())
         }
-        // These act on the database directly. A running server notices the
-        // change within a second and cuts the devices off the API and the
-        // relay (`App::reconcile`).
         Cmd::Revoke { login } => {
             let a = find(&db, &login)?;
             db.delete_sessions_of_account(a.id)?;
-            println!(
-                "Ended all sessions of @{}; a running server disconnects its devices now.",
-                a.login
-            );
-            Ok(())
+            db.delete_keys_of_account(a.id)?;
+            println!("Signed out @{} (the server isn't running).", a.login);
         }
         Cmd::DeleteAccount { login } => {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
-            println!(
-                "Deleted @{}; a running server disconnects its devices now.",
-                a.login
-            );
-            Ok(())
+            println!("Deleted @{} (the server isn't running).", a.login);
         }
     }
+    Ok(())
+}
+
+/// Runs an admin command through the running server (acting at once).
+/// `None` when the server isn't running.
+#[cfg(unix)]
+fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
+    use remotesync_server::admin::{Request, ask};
+    let Some(sock) = &cfg.admin_socket else {
+        return Ok(None);
+    };
+    let rt = tokio::runtime::Runtime::new()?;
+    let Some((snap, _)) = rt.block_on(ask(sock, None))? else {
+        return Ok(None);
+    };
+    let find = |login: &str| {
+        let login = login.trim_start_matches('@');
+        snap.accounts
+            .iter()
+            .find(|a| a.login.eq_ignore_ascii_case(login))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no account @{login}"))
+    };
+    let req = match cmd {
+        Cmd::Accounts => {
+            for a in &snap.accounts {
+                let online = a.devices.iter().filter(|d| d.connections > 0).count();
+                println!(
+                    "@{:<24} {:>12}  {} device(s), {online} online",
+                    a.login,
+                    a.id,
+                    a.devices.len()
+                );
+            }
+            return Ok(Some(()));
+        }
+        Cmd::Devices { login } => {
+            for d in find(login)?.devices {
+                let state = if d.connections > 0 {
+                    "online"
+                } else {
+                    "offline"
+                };
+                println!(
+                    "{}  {:<24} {:<8} {}",
+                    &d.key[..16],
+                    d.name,
+                    state,
+                    d.platform
+                );
+            }
+            return Ok(Some(()));
+        }
+        Cmd::Revoke { login } => Request::RevokeAccount {
+            account: find(login)?.id,
+        },
+        Cmd::DeleteAccount { login } => Request::DeleteAccount {
+            account: find(login)?.id,
+        },
+        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup => return Ok(None),
+    };
+    if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {
+        println!("{message}; its devices are disconnected.");
+    }
+    Ok(Some(()))
+}
+
+#[cfg(not(unix))]
+fn through_server(_: &Config, _: &Cmd) -> Result<Option<()>> {
+    Ok(None)
 }
 
 fn find(db: &Db, login: &str) -> Result<remotesync_coord::proto::Account> {

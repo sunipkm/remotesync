@@ -112,9 +112,11 @@ with one Let's Encrypt certificate:
   server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
 - **Admin socket** (`/run/remotesync/admin.sock`): owner-only Unix socket, never on the network.
   `remotesync-server tui` attaches to it (JSON lines, a snapshot a second). Its actions (sign out,
-  delete, remove) go through the running server and cut devices off at once. The command-line
-  admin commands edit the database instead; the server notices the change (SQLite
-  `data_version`) within a second and does the same.
+  delete, remove) go through the running server and cut devices off at once; so do the
+  command-line admin commands, which open the database themselves only when the server isn't
+  running.
+- **Database**: one [redb](https://www.redb.org) file (pure Rust, ACID), open in one process at a
+  time: the server. Text keys, JSON records; deleting an account or device cascades by hand.
 
 Setup: `docs/SERVER.md`.
 
