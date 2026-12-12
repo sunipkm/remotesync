@@ -11,3 +11,14 @@ authors = ["Sunip K. Mukherjee"]
 [profile.release]
 lto = "thin"
 strip = true
+
+# As in nasd: no unwrap, expect or panic outside tests (clippy.toml lets
+# tests use them), nor their relatives. CI runs clippy with -D warnings, so
+# these fail the build. Mutexes: `Locked::locked()` (remotesync-net).
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+todo = "warn"
+unimplemented = "warn"

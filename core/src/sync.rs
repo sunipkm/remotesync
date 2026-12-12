@@ -21,6 +21,7 @@
 //!    `--delete` pass removes receiver files missing from the manifest,
 //!    scoped to the transferred top-level directories only.
 
+use crate::Locked;
 use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -91,14 +92,14 @@ const RATE_WINDOW: Duration = Duration::from_secs(3);
 
 impl Progress {
     pub fn mark_started(&self) {
-        let mut span = self.span.lock().unwrap();
+        let mut span = self.span.locked();
         if span.0.is_none() {
             span.0 = Some(Instant::now());
         }
     }
 
     pub fn mark_ended(&self) {
-        self.span.lock().unwrap().1 = Some(Instant::now());
+        self.span.locked().1 = Some(Instant::now());
     }
 
     /// Current rate in bytes/s over the last few seconds. `None` until
@@ -107,7 +108,7 @@ impl Progress {
     pub fn rate(&self) -> Option<f64> {
         let now = Instant::now();
         let done = self.done_bytes.load(Ordering::Relaxed);
-        let mut q = self.samples.lock().unwrap();
+        let mut q = self.samples.locked();
         if q.back()
             .is_none_or(|(t, _)| now.duration_since(*t) >= Duration::from_millis(200))
         {
@@ -142,7 +143,7 @@ impl Progress {
 
     /// Average rate over the whole transfer, once it has ended.
     pub fn average_rate(&self) -> Option<f64> {
-        let (Some(start), Some(end)) = *self.span.lock().unwrap() else {
+        let (Some(start), Some(end)) = *self.span.locked() else {
             return None;
         };
         let secs = end.duration_since(start).as_secs_f64();
@@ -151,12 +152,12 @@ impl Progress {
 
     /// How long data was flowing (start to end, or to now).
     pub fn elapsed(&self) -> Option<Duration> {
-        let (start, end) = *self.span.lock().unwrap();
+        let (start, end) = *self.span.locked();
         Some(end.unwrap_or_else(Instant::now).duration_since(start?))
     }
 
     fn set_current(&self, s: &str) {
-        *self.current.lock().unwrap() = s.to_string();
+        *self.current.locked() = s.to_string();
     }
     fn check(&self) -> Result<()> {
         if self.is_cancelled() {
@@ -591,7 +592,7 @@ where
         }
     }
     if opts.rename_existing_roots {
-        let mut journal = opts.journal.lock().unwrap();
+        let mut journal = opts.journal.locked();
         rename_roots(&opts.dest, &mut entries, &mut journal.roots);
     }
 
@@ -635,7 +636,7 @@ where
                         Err(_) => {
                             std::fs::create_dir_all(t)
                                 .with_context(|| format!("creating {}", t.display()))?;
-                            journal.lock().unwrap().created_dirs.push(t.clone());
+                            journal.locked().created_dirs.push(t.clone());
                         }
                     }
                 }
@@ -940,7 +941,7 @@ impl Drop for TempGuard<'_> {
             Ok(md) if md.len() > 0 => {
                 let partial = partial_path(&self.target);
                 if std::fs::rename(&self.tmp, &partial).is_ok() {
-                    let mut j = self.journal.lock().unwrap();
+                    let mut j = self.journal.locked();
                     if !j.partials.contains(&partial) {
                         j.partials.push(partial);
                     }
@@ -984,14 +985,10 @@ async fn receive_file<R: AsyncRead + Unpin>(
     // Done: any partial from an earlier attempt is no longer needed.
     let partial = partial_path(target);
     if std::fs::remove_file(&partial).is_ok() {
-        journal.lock().unwrap().partials.retain(|p| *p != partial);
+        journal.locked().partials.retain(|p| *p != partial);
     }
     if !existed {
-        journal
-            .lock()
-            .unwrap()
-            .created_files
-            .push(target.to_path_buf());
+        journal.locked().created_files.push(target.to_path_buf());
     }
     Ok(Ok(wire))
 }
@@ -1533,7 +1530,7 @@ mod tests {
 
         let journal =
             cancelled_run_into(&dir, dst.path(), 2 * 1024 * 1024, true, Default::default()).await;
-        assert_eq!(journal.lock().unwrap().roots["set"], "set (2)");
+        assert_eq!(journal.locked().roots["set"], "set (2)");
         let target = dst.path().join("set (2)/big.bin");
         let kept = std::fs::metadata(partial_path(&target)).unwrap().len();
 
@@ -1606,7 +1603,7 @@ mod tests {
             "partial has {kept} bytes"
         );
         {
-            let j = journal.lock().unwrap();
+            let j = journal.locked();
             assert_eq!(j.partials, vec![partial.clone()]);
             assert_eq!(j.created_dirs, vec![dst.path().join("set")]);
         }
@@ -1660,7 +1657,7 @@ mod tests {
         let _ = sender.await;
         let partial = partial_path(&dst.path().join("big.bin"));
         assert!(std::fs::metadata(&partial).unwrap().len() > 0);
-        assert_eq!(journal.lock().unwrap().partials, vec![partial]);
+        assert_eq!(journal.locked().partials, vec![partial]);
         // No stray temp files.
         let names: Vec<String> = std::fs::read_dir(dst.path())
             .unwrap()
@@ -1684,7 +1681,7 @@ mod tests {
 
         let journal = cancelled_run(&dir, dst.path(), 2 << 20).await;
         assert!(dst.path().join("set/a-small.txt").exists());
-        let removed = journal.lock().unwrap().discard();
+        let removed = journal.locked().discard();
         assert!(removed >= 3, "removed {removed}");
         assert!(!dst.path().join("set/a-small.txt").exists());
         assert!(!dst.path().join("set/sub").exists());
@@ -1693,7 +1690,7 @@ mod tests {
             dst.path().join("set/keep.txt").exists(),
             "pre-existing file kept"
         );
-        assert!(journal.lock().unwrap().is_empty());
+        assert!(journal.locked().is_empty());
     }
 
     #[test]

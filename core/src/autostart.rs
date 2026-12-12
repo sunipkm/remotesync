@@ -224,7 +224,9 @@ mod imp {
     }
 
     pub fn enable(path: &Path, exe: &Path) -> Result<()> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         // Loaded by launchd at the next login; not loaded now, which would
         // start a second copy.
         std::fs::write(path, render(exe)).with_context(|| format!("writing {}", path.display()))
@@ -368,7 +370,9 @@ mod imp {
     }
 
     pub fn enable(path: &Path, exe: &Path) -> Result<()> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         std::fs::write(path, render(exe)).with_context(|| format!("writing {}", path.display()))
     }
 

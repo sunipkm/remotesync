@@ -204,8 +204,9 @@ impl Store {
     }
 
     pub fn messages(&mut self, peer: &str) -> &mut Vec<Message> {
-        if !self.convos.contains_key(peer) {
-            let mut msgs: Vec<Message> = std::fs::read_to_string(self.file(peer))
+        let file = self.file(peer);
+        self.convos.entry(peer.to_string()).or_insert_with(|| {
+            let mut msgs: Vec<Message> = std::fs::read_to_string(&file)
                 .map(|t| {
                     t.lines()
                         .filter_map(|l| serde_json::from_str(l).ok())
@@ -222,9 +223,8 @@ impl Store {
                     _ => {}
                 }
             }
-            self.convos.insert(peer.to_string(), msgs);
-        }
-        self.convos.get_mut(peer).unwrap()
+            msgs
+        })
     }
 
     pub fn last(&mut self, peer: &str) -> Option<Message> {

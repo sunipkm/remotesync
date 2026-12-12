@@ -9,6 +9,7 @@
 //! their public address so hole punching can work. It needs a TLS
 //! certificate for the relay's hostname, and must be reachable directly.
 
+use remotesync_net::Locked;
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
@@ -35,8 +36,7 @@ impl AccessControl for Gate {
         if ok {
             if let Some(t) = token {
                 app.admitted
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .entry(key)
                     .or_default()
                     .insert(crate::db::hash_token(&t));

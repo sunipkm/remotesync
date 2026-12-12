@@ -1,5 +1,8 @@
 //! The API over its own TLS (no proxy in front).
 
+// Test code: unwrap, expect and panic say what failed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

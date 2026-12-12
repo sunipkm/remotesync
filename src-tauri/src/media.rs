@@ -40,7 +40,9 @@ pub fn handle(node: &Arc<Node>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
 }
 
 fn status(code: StatusCode) -> Response<Vec<u8>> {
-    Response::builder().status(code).body(Vec::new()).unwrap()
+    let mut r = Response::new(Vec::new());
+    *r.status_mut() = code;
+    r
 }
 
 fn serve(
@@ -68,7 +70,7 @@ fn serve(
             .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
             .header(header::CONTENT_LENGTH, buf.len())
             .body(buf)
-            .unwrap());
+            .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR)));
     }
     let mut buf = Vec::with_capacity(len as usize);
     f.read_to_end(&mut buf)?;
@@ -76,7 +78,7 @@ fn serve(
         .status(StatusCode::OK)
         .header(header::CONTENT_LENGTH, buf.len())
         .body(buf)
-        .unwrap())
+        .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
 /// `bytes=START-[END]` or `bytes=-SUFFIX` → inclusive (start, end).

@@ -2,6 +2,11 @@
 //! runtime; errors come back as one plain sentence for the UI (see
 //! `node::describe_failure`).
 
+// `#[tauri::command]` expands async commands with `unreachable!()`; none is
+// written here.
+#![allow(clippy::unreachable)]
+
+use remotesync_core::Locked;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -95,12 +100,7 @@ pub fn pull(
 }
 
 fn find_transfer(node: &Node, id: u64) -> Option<Arc<remotesync_core::node::Transfer>> {
-    node.transfers
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|t| t.id == id)
-        .cloned()
+    node.transfers.locked().iter().find(|t| t.id == id).cloned()
 }
 
 #[tauri::command]
@@ -129,7 +129,7 @@ pub fn discard_transfer(state: State<AppState>, id: u64) -> usize {
 #[tauri::command]
 pub fn show_transfer(state: State<AppState>, id: u64) -> Res<()> {
     let place = find_transfer(&state.node, id)
-        .and_then(|t| t.place.lock().unwrap().clone())
+        .and_then(|t| t.place.locked().clone())
         .ok_or("Nothing to show for this transfer")?;
     if place.exists() {
         return tauri_plugin_opener::reveal_item_in_dir(&place).map_err(|e| e.to_string());
@@ -142,12 +142,7 @@ pub fn show_transfer(state: State<AppState>, id: u64) -> Res<()> {
 
 #[tauri::command]
 pub fn clear_finished(state: State<AppState>) {
-    state
-        .node
-        .transfers
-        .lock()
-        .unwrap()
-        .retain(|t| !t.is_finished());
+    state.node.transfers.locked().retain(|t| !t.is_finished());
     state.node.notify();
 }
 
@@ -211,7 +206,7 @@ const PERSON: &str = "person:";
 
 /// The devices a conversation goes to.
 fn devices_of(node: &Node, conv: &str) -> Vec<String> {
-    let cfg = node.config.lock().unwrap();
+    let cfg = node.config.locked();
     match conv.strip_prefix(PERSON) {
         Some(id) => cfg
             .people
@@ -239,11 +234,11 @@ fn rank(status: &str) -> u8 {
 #[tauri::command]
 pub fn chat_messages(state: State<AppState>, peer: String) -> Vec<MessageDto> {
     let node = &state.node;
-    let progress = node.chat_progress.lock().unwrap().clone();
+    let progress = node.chat_progress.locked().clone();
     let mut out: Vec<MessageDto> = Vec::new();
     let mut outgoing: std::collections::HashMap<String, usize> = Default::default();
     for device in devices_of(node, &peer) {
-        let msgs = node.chat.lock().unwrap().messages(&device).clone();
+        let msgs = node.chat.locked().messages(&device).clone();
         for m in &msgs {
             let p = progress.get(&progress_key(&device, &m.id));
             let dto = dto::message(m, p.map(|p| p.as_ref()), &device);
@@ -288,8 +283,7 @@ pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
     for device in devices_of(node, &peer) {
         let failed = node
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .get(&device, &id)
             .is_some_and(|m| matches!(m.status, remotesync_core::chat::Status::Failed(_)));
         if failed {
@@ -301,7 +295,7 @@ pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
 #[tauri::command]
 pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
     for device in devices_of(&state.node, &peer) {
-        let _ = state.node.chat.lock().unwrap().delete(&device, &id);
+        let _ = state.node.chat.locked().delete(&device, &id);
     }
     state.node.notify();
 }
@@ -310,7 +304,7 @@ pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
 pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
     let mut r = Ok(());
     for device in devices_of(&state.node, &peer) {
-        if let Err(e) = state.node.chat.lock().unwrap().delete_chat(&device) {
+        if let Err(e) = state.node.chat.locked().delete_chat(&device) {
             r = Err(format!("{e:#}"));
         }
     }
@@ -322,14 +316,7 @@ pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
 pub fn chat_mark_read(state: State<AppState>, peer: String) {
     let mut changed = false;
     for device in devices_of(&state.node, &peer) {
-        changed |= state
-            .node
-            .chat
-            .lock()
-            .unwrap()
-            .unread
-            .remove(&device)
-            .is_some();
+        changed |= state.node.chat.locked().unread.remove(&device).is_some();
     }
     if changed {
         state.node.notify();
@@ -340,8 +327,7 @@ pub fn chat_mark_read(state: State<AppState>, peer: String) {
 /// from the frontend, so the webview can only reach files chat references.
 pub fn message_file(node: &Node, peer: &str, id: &str) -> Option<PathBuf> {
     node.chat
-        .lock()
-        .unwrap()
+        .locked()
         .messages(peer)
         .iter()
         .find(|m| m.id == id)
@@ -376,7 +362,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
         }
     }
     let old_name = {
-        let mut c = node.config.lock().unwrap();
+        let mut c = node.config.locked();
         let old = c.name.clone();
         c.name = settings.name.trim().to_string();
         c.port = settings.port;
@@ -603,7 +589,7 @@ pub fn account_sign_out(state: State<AppState>) {
 /// Opens the pending sign-in link again (e.g. the browser tab was closed).
 #[tauri::command]
 pub fn account_open_sign_in(state: State<AppState>) -> Res<()> {
-    let url = match &state.node.account.lock().unwrap().status {
+    let url = match &state.node.account.locked().status {
         remotesync_core::account::Status::SignIn(u) => u.clone(),
         _ => return Err("No sign-in in progress".into()),
     };
@@ -680,7 +666,7 @@ pub async fn chat_fetch_copy(state: State<'_, AppState>, peer: String, id: Strin
 
 #[tauri::command]
 pub fn account_clear_new_key(state: State<AppState>) {
-    state.node.account.lock().unwrap().new_key = None;
+    state.node.account.locked().new_key = None;
 }
 
 // ────────────────────────────── updates ──────────────────────────────

@@ -119,10 +119,10 @@ pub struct LogLine {
     pub text: String,
 }
 
-pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
-    let mut v = serde_json::to_vec(m).expect("serializable");
+pub fn encode<T: Serialize>(m: &T) -> anyhow::Result<Vec<u8>> {
+    let mut v = serde_json::to_vec(m)?;
     v.push(b'\n');
-    v
+    Ok(v)
 }
 
 #[cfg(unix)]
@@ -220,7 +220,7 @@ mod server {
                 .context("the server closed the connection")?;
             Ok(serde_json::from_str(&line)?)
         };
-        write.write_all(&encode(&Request::Subscribe)).await?;
+        write.write_all(&encode(&Request::Subscribe)?).await?;
         let snap = loop {
             if let Response::Snapshot(s) = next().await? {
                 break s;
@@ -229,7 +229,7 @@ mod server {
         let Some(req) = req else {
             return Ok(Some((snap, None)));
         };
-        write.write_all(&encode(&req)).await?;
+        write.write_all(&encode(&req)?).await?;
         loop {
             if let Response::Done { ok, message } = next().await? {
                 if !ok {
@@ -272,7 +272,7 @@ mod server {
                 }
             }
             for r in out {
-                tokio::time::timeout(WRITE_TIMEOUT, write.write_all(&encode(&r)))
+                tokio::time::timeout(WRITE_TIMEOUT, write.write_all(&encode(&r)?))
                     .await
                     .context("client too slow")??;
             }

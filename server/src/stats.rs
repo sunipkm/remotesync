@@ -6,6 +6,7 @@
 //! or addresses). A sampler adds what happened each minute to the current
 //! hour's totals; hours are kept for [`KEEP_HOURS`].
 
+use remotesync_net::Locked;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -198,7 +199,7 @@ impl Stats {
     pub fn sample(&self, devices_now: u32, system: &System) -> (Hour, Option<i64>) {
         let now = self.totals();
         let d = {
-            let mut last = self.last.lock().unwrap();
+            let mut last = self.last.locked();
             let d = Totals {
                 relay_in: now.relay_in.saturating_sub(last.relay_in),
                 relay_out: now.relay_out.saturating_sub(last.relay_out),
@@ -227,11 +228,14 @@ impl Stats {
             load_max: system.load[0],
             mem_used_max: system.mem_total.saturating_sub(system.mem_available),
         };
-        self.peaks.lock().unwrap().add(&Hour { hour: 0, ..minute });
-        let mut hours = self.hours.lock().unwrap();
+        self.peaks.locked().add(&Hour { hour: 0, ..minute });
+        let mut hours = self.hours.locked();
         let mut dropped = None;
-        match hours.last_mut() {
-            Some(h) if h.hour == minute.hour => h.add(&minute),
+        let current = match hours.last_mut() {
+            Some(h) if h.hour == minute.hour => {
+                h.add(&minute);
+                *h
+            }
             _ => {
                 hours.push(minute);
                 let cutoff = minute.hour - KEEP_HOURS;
@@ -239,17 +243,18 @@ impl Stats {
                     hours.retain(|h| h.hour >= cutoff);
                     dropped = Some(cutoff);
                 }
+                minute
             }
-        }
-        (*hours.last().unwrap(), dropped)
+        };
+        (current, dropped)
     }
 
     pub fn view(&self, devices_now: u32, system: System) -> View {
-        let hours = self.hours.lock().unwrap();
+        let hours = self.hours.locked();
         let now = hour_now();
         let within = |n: i64| hours.iter().filter(move |h| h.hour > now - n);
         let t = self.totals();
-        let peaks = *self.peaks.lock().unwrap();
+        let peaks = *self.peaks.locked();
         View {
             system,
             devices_now,

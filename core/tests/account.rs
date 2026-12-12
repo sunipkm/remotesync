@@ -2,6 +2,10 @@
 //! server and relay. No mDNS and no LAN addresses: everything goes through
 //! the account (iroh).
 
+// Test code: unwrap, expect and panic say what failed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use remotesync_core::Locked;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,7 +65,7 @@ fn device(name: &str, accept: bool) -> Dev {
     let dir = tempfile::tempdir().unwrap();
     let node = Node::new(dir.path().to_path_buf(), tokio::runtime::Handle::current()).unwrap();
     {
-        let mut cfg = node.config.lock().unwrap();
+        let mut cfg = node.config.locked();
         cfg.name = name.into();
         cfg.download_dir = dir.path().join("Downloads");
     }
@@ -72,7 +76,7 @@ fn device(name: &str, accept: bool) -> Dev {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let Some(node) = n.upgrade() else { return };
-                let ids: Vec<u64> = node.prompts.lock().unwrap().iter().map(|p| p.id).collect();
+                let ids: Vec<u64> = node.prompts.locked().iter().map(|p| p.id).collect();
                 for id in ids {
                     node.answer(id, Answer::Accept(None));
                 }
@@ -94,7 +98,7 @@ async fn sign_in(d: &Dev, server: &str, who: &str) {
     d.node.sign_in(server).unwrap();
     let mut url = None;
     until("sign-in link", || {
-        if let Status::SignIn(u) = &d.node.account.lock().unwrap().status {
+        if let Status::SignIn(u) = &d.node.account.locked().status {
             url = Some(u.clone());
         }
         url.is_some()
@@ -115,7 +119,7 @@ async fn sign_in(d: &Dev, server: &str, who: &str) {
             .is_success()
     );
     until("signed in with a remote endpoint", || {
-        let st = d.node.account.lock().unwrap();
+        let st = d.node.account.locked();
         st.status == Status::Online && st.remote().is_some()
     })
     .await;
@@ -131,11 +135,11 @@ fn key(d: &Dev) -> String {
 }
 
 fn relation(d: &Dev, id: &str) -> Option<Relation> {
-    d.node.config.lock().unwrap().relation(id)
+    d.node.config.locked().relation(id)
 }
 
 fn account_id(d: &Dev) -> u64 {
-    d.node.account.lock().unwrap().account.as_ref().unwrap().id
+    d.node.account.locked().account.as_ref().unwrap().id
 }
 
 /// The whole Parsec-style flow, through the account only (iroh): devices
@@ -170,8 +174,7 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     until("A told about B", || {
         a.node
             .ui_events
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .any(|e| matches!(e, UiEvent::NewDevice { name, .. } if name == "ann-desktop"))
     })
@@ -182,13 +185,7 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     sign_in(&d2, &server, "2:dan").await;
     a.node.invite_contact("dan").unwrap();
     until("Dan sees the request", || {
-        !d1.node
-            .account
-            .lock()
-            .unwrap()
-            .contacts
-            .invites_in
-            .is_empty()
+        !d1.node.account.locked().contacts.invites_in.is_empty()
     })
     .await;
     d1.node.answer_invite(account_id(&a), true).unwrap();
@@ -223,10 +220,10 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
         SyncOpts::default(),
     );
     until("both of Dan's devices ask", || {
-        !d1.node.prompts.lock().unwrap().is_empty() && !d2.node.prompts.lock().unwrap().is_empty()
+        !d1.node.prompts.locked().is_empty() && !d2.node.prompts.locked().is_empty()
     })
     .await;
-    let on_laptop = d1.node.prompts.lock().unwrap()[0].id;
+    let on_laptop = d1.node.prompts.locked()[0].id;
     d1.node.answer(on_laptop, Answer::Accept(None));
     until("offer finished", || t.is_finished()).await;
     match t.state() {
@@ -238,7 +235,7 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
         b"the plan"
     );
     until("withdrawn from the phone", || {
-        d2.node.prompts.lock().unwrap().is_empty()
+        d2.node.prompts.locked().is_empty()
     })
     .await;
     assert!(!d2.dir.path().join("Downloads/plan.txt").exists());
@@ -249,15 +246,14 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     until("Dan's laptop got it", || {
         d1.node
             .chat
-            .lock()
-            .unwrap()
+            .locked()
             .messages(a.node.id())
             .iter()
             .any(|m| matches!(&m.body, chat::Body::Text(t) if t == "see you at 3"))
     })
     .await;
     until("B has a copy of what A sent", || {
-        let mut store = b.node.chat.lock().unwrap();
+        let mut store = b.node.chat.locked();
         dan_devices.iter().any(|d| {
             store.messages(d).iter().any(|m| {
                 m.outgoing
@@ -273,7 +269,7 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     std::fs::write(&pic, vec![7u8; 300_000]).unwrap();
     a.node.chat_send_files(&dan_devices, vec![pic]);
     until("B has the picture itself", || {
-        let mut store = b.node.chat.lock().unwrap();
+        let mut store = b.node.chat.locked();
         dan_devices.iter().any(|d| {
             store.messages(d).iter().any(|m| {
                 matches!(&m.body, chat::Body::File { name, .. } if name == "map.png")
@@ -295,7 +291,7 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     until("A online for E", || e.node.online_via_account(a.node.id())).await;
     e.node.sync_with(a.node.id()).await.unwrap();
     {
-        let mut store = e.node.chat.lock().unwrap();
+        let mut store = e.node.chat.locked();
         let texts: Vec<String> = dan_devices
             .iter()
             .flat_map(|d| store.messages(d).clone())
@@ -313,12 +309,9 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     // ── A removes B from the account: B is cut off, A drops it ──
     a.node.remove_account_device(&key(&b)).unwrap();
     until("B told it was removed", || {
-        matches!(b.node.account.lock().unwrap().status, Status::Denied(_))
+        matches!(b.node.account.locked().status, Status::Denied(_))
     })
     .await;
     until("A dropped B", || relation(&a, b.node.id()).is_none()).await;
-    assert!(
-        b.node.config.lock().unwrap().peers.is_empty(),
-        "B forgot everyone"
-    );
+    assert!(b.node.config.locked().peers.is_empty(), "B forgot everyone");
 }

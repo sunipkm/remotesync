@@ -1,5 +1,6 @@
 //! The desktop app: window, tray, events to the frontend, notifications.
 
+use remotesync_core::Locked;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -125,7 +126,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
-                && window_node.config.lock().unwrap().close_to_tray
+                && window_node.config.locked().close_to_tray
             {
                 // Keep running (and receiving) in the tray.
                 api.prevent_close();
@@ -228,10 +229,10 @@ fn drive_on_main_thread(
 ) {
     let slot = Arc::new(Mutex::new(Some(fut)));
     std::thread::spawn(move || {
-        while slot.lock().unwrap().is_some() {
+        while slot.locked().is_some() {
             let s = slot.clone();
             let _ = app.run_on_main_thread(move || {
-                let mut g = s.lock().unwrap();
+                let mut g = s.locked();
                 if let Some(f) = g.as_mut()
                     && notify::poll_permission(f)
                 {
@@ -273,7 +274,7 @@ struct Navigate {
 /// transfers run so progress and rates move), and turns core UI events
 /// into window actions, frontend events or OS notifications.
 fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Arc<AtomicBool>) {
-    std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("ui-pump".into())
         .spawn(move || {
             let mut seen_prompts: HashSet<u64> = HashSet::new();
@@ -281,26 +282,24 @@ fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Ar
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 tick += 1;
-                let busy = node
-                    .transfers
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|t| !t.is_finished());
+                let busy = node.transfers.locked().iter().any(|t| !t.is_finished());
                 if dirty.swap(false, Ordering::Relaxed) || (busy && tick.is_multiple_of(2)) {
                     let _ = app.emit("state", dto::snapshot(&node));
                 }
                 if !ready.load(Ordering::Relaxed) {
                     continue;
                 }
-                let events: Vec<UiEvent> = std::mem::take(&mut *node.ui_events.lock().unwrap());
+                let events: Vec<UiEvent> = std::mem::take(&mut *node.ui_events.locked());
                 for ev in events {
                     handle_ui_event(&app, &node, ev);
                 }
                 announce_prompts(&app, &node, &mut seen_prompts);
             }
-        })
-        .expect("spawn ui pump");
+        });
+    // The window then doesn't update; the node itself keeps working.
+    if let Err(e) = started {
+        log::error!("couldn't start the UI update thread: {e}");
+    }
 }
 
 fn alert(
@@ -331,8 +330,7 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
             let name = node.device_name(&peer).unwrap_or_default();
             let preview = node
                 .chat
-                .lock()
-                .unwrap()
+                .locked()
                 .last(&peer)
                 .map(|m| m.preview())
                 .unwrap_or_default();
@@ -433,8 +431,7 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
 fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
     let prompts: Vec<(u64, PromptKind)> = node
         .prompts
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .map(|p| (p.id, p.kind.clone()))
         .collect();

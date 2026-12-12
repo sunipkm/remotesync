@@ -13,3 +13,17 @@
 pub mod identity;
 pub mod remote;
 pub mod transport;
+
+/// Locks a mutex, carrying on if a thread panicked while holding it: the
+/// data is still there, and one crash shouldn't make every later lock
+/// crash too (instead of `lock().unwrap()`).
+pub trait Locked<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for std::sync::Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}

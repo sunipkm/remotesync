@@ -1,5 +1,6 @@
 //! `remotesync login` and `remotesync account …`.
 
+use crate::Locked;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
     loop {
         let (status, login, pending) = {
-            let st = node.account.lock().unwrap();
+            let st = node.account.locked();
             (
                 st.status.clone(),
                 st.account.as_ref().map(|a| a.login.clone()),
@@ -62,7 +63,7 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
 }
 
 fn require_online(node: &Node) -> Result<()> {
-    let st = node.account.lock().unwrap();
+    let st = node.account.locked();
     match &st.status {
         Status::Online => Ok(()),
         Status::SignedOut => bail!("Not signed in (see `remotesync login`)"),
@@ -75,7 +76,7 @@ fn require_online(node: &Node) -> Result<()> {
 
 /// Finds one of the account's devices by name, short ID or key prefix.
 fn find_device(node: &Node, query: &str) -> Result<DeviceInfo> {
-    let st = node.account.lock().unwrap();
+    let st = node.account.locked();
     let q = query.to_lowercase().replace('-', "");
     let matches: Vec<&DeviceInfo> = st
         .devices
@@ -95,7 +96,7 @@ fn find_device(node: &Node, query: &str) -> Result<DeviceInfo> {
 
 fn contact_account(node: &Node, login: &str) -> Result<u64> {
     let login = login.trim_start_matches('@').to_lowercase();
-    let st = node.account.lock().unwrap();
+    let st = node.account.locked();
     st.contacts
         .accepted
         .iter()
@@ -121,7 +122,7 @@ fn ago(ms: i64) -> String {
 }
 
 fn print_status(node: &Node) {
-    let st = node.account.lock().unwrap();
+    let st = node.account.locked();
     let server = st.server.clone().unwrap_or_default();
     match &st.account {
         Some(a) => println!("Signed in as @{} on {server}", a.login),
@@ -224,7 +225,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                 node.create_enroll_key(&name, hours)?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let new = loop {
-                    if let Some(k) = node.account.lock().unwrap().new_key.take() {
+                    if let Some(k) = node.account.locked().new_key.take() {
                         break k;
                     }
                     if tokio::time::Instant::now() > deadline {
@@ -232,13 +233,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 };
-                let server = node
-                    .account
-                    .lock()
-                    .unwrap()
-                    .server
-                    .clone()
-                    .unwrap_or_default();
+                let server = node.account.locked().server.clone().unwrap_or_default();
                 let expiry = match hours {
                     0 => "never expires".to_string(),
                     h => format!("expires in {h} h"),

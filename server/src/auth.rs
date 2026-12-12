@@ -159,16 +159,16 @@ impl GitHub {
 
 impl Provider for GitHub {
     fn authorize_url(&self, state: &str, pkce_challenge: &str) -> String {
-        let mut u = url::Url::parse("https://github.com/login/oauth/authorize").unwrap();
-        u.query_pairs_mut()
+        let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("client_id", &self.client_id)
             .append_pair("redirect_uri", &self.callback)
             .append_pair("scope", if self.org.is_some() { "read:org" } else { "" })
             .append_pair("state", state)
             .append_pair("code_challenge", pkce_challenge)
             .append_pair("code_challenge_method", "S256")
-            .append_pair("allow_signup", "false");
-        u.into()
+            .append_pair("allow_signup", "false")
+            .finish();
+        format!("https://github.com/login/oauth/authorize?{query}")
     }
 
     fn complete<'a>(

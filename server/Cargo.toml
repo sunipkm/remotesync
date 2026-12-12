@@ -75,3 +75,6 @@ ratatui = "0.30"
 [dev-dependencies]
 rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

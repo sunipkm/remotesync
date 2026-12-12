@@ -5,6 +5,7 @@
 //! backend pushes a fresh snapshot as the `state` event whenever something
 //! changes (see `app.rs`).
 
+use remotesync_core::Locked;
 use std::sync::atomic::Ordering::Relaxed;
 
 use remotesync_core::chat;
@@ -107,8 +108,8 @@ pub fn account(node: &Node) -> AccountDto {
     use remotesync_coord::ids;
     use remotesync_core::account::Status;
     // Signed in earlier: known even while the server is unreachable.
-    let saved = node.config.lock().unwrap().account.clone();
-    let mut st = node.account.lock().unwrap();
+    let saved = node.config.locked().account.clone();
+    let mut st = node.account.locked();
     let new_key = st.shown_key().map(|k| NewKeyDto {
         key: k.key.clone(),
         fingerprint: remotesync_coord::keys::fingerprint(&k.id),
@@ -394,7 +395,7 @@ pub enum TargetDto {
 }
 
 pub fn settings(node: &Node) -> Settings {
-    let c = node.config.lock().unwrap();
+    let c = node.config.locked();
     Settings {
         name: c.name.clone(),
         port: c.port,
@@ -415,9 +416,9 @@ pub fn settings(node: &Node) -> Settings {
 }
 
 pub fn snapshot(node: &Node) -> Snapshot {
-    let cfg = node.config.lock().unwrap().clone();
-    let disc = node.discovered.lock().unwrap().clone();
-    let port = node.listen_port.lock().unwrap().unwrap_or(cfg.port);
+    let cfg = node.config.locked().clone();
+    let disc = node.discovered.locked().clone();
+    let port = node.listen_port.locked().unwrap_or(cfg.port);
 
     let peers = cfg
         .peers
@@ -441,8 +442,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
 
     let transfers = node
         .transfers
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .rev()
         .map(|t| {
@@ -485,16 +485,15 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 eta_secs: (state == "running")
                     .then(|| p.eta().map(|d| d.as_secs_f64()))
                     .flatten(),
-                current: p.current.lock().unwrap().clone(),
+                current: p.current.locked().clone(),
                 elapsed_secs: p.elapsed().map(|d| d.as_secs_f64()),
                 average_rate: p.average_rate(),
                 summary,
                 can_resume: failed && t.resume.is_some(),
-                can_discard: failed && !t.journal.lock().unwrap().is_empty(),
+                can_discard: failed && !t.journal.locked().is_empty(),
                 can_show: t
                     .place
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .as_ref()
                     .is_some_and(|p| p.exists() || p.parent().is_some_and(|d| d.is_dir())),
             }
@@ -503,8 +502,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
 
     let prompts = node
         .prompts
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .map(|p| match &p.kind {
             PromptKind::IncomingOffer {
@@ -527,7 +525,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
         .collect();
 
     let chats = {
-        let mut store = node.chat.lock().unwrap();
+        let mut store = node.chat.locked();
         cfg.peers
             .iter()
             .map(|p| ChatSummary {
@@ -563,7 +561,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 devices: p.devices.clone(),
             })
             .collect(),
-        log: node.log.lock().unwrap().iter().rev().cloned().collect(),
+        log: node.log.locked().iter().rev().cloned().collect(),
         integration_installed: remotesync_core::integration::is_installed(),
         autostart: remotesync_core::autostart::is_enabled(),
         account: account(node),

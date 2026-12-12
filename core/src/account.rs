@@ -11,6 +11,7 @@
 //! The lists are kept in the config, so known devices stay reachable on the
 //! LAN while the server is down. Signing out forgets them.
 
+use crate::Locked;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
 use remotesync_coord::ids;
 use remotesync_coord::proto::{Account, ClientMsg, Contacts, DeviceInfo, ServerInfo, ServerMsg};
-use remotesync_net::identity::{self, Identity};
+use remotesync_net::identity;
 use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex, parse_key};
 
 use crate::config::{AccountConfig, Config, Peer, Person, Relation};
@@ -143,10 +144,10 @@ impl Node {
     /// Connects to the account server if this device is signed in (or
     /// signing in). Called at start-up and after the config changes.
     pub fn start_account(self: &Arc<Self>) {
-        let Some(acct) = self.config.lock().unwrap().account.clone() else {
+        let Some(acct) = self.config.locked().account.clone() else {
             return;
         };
-        let mut st = self.account.lock().unwrap();
+        let mut st = self.account.locked();
         if st.client.is_some() && st.server.as_deref() == Some(&acct.server) {
             return;
         }
@@ -165,7 +166,7 @@ impl Node {
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
             },
-            Arc::new(Identity::load_or_create(&self.home).expect("identity loaded at start")),
+            Arc::new(self.identity.clone()),
         );
         st.client = Some(client);
         drop(st);
@@ -179,13 +180,12 @@ impl Node {
     pub fn follow_account_config(self: &Arc<Self>) {
         let want = self
             .config
-            .lock()
-            .unwrap()
+            .locked()
             .account
             .as_ref()
             .map(|a| a.server.clone());
         let (have, stuck) = {
-            let st = self.account.lock().unwrap();
+            let st = self.account.locked();
             (
                 st.server.clone(),
                 matches!(st.status, Status::Denied(_) | Status::SignedOut) || st.client.is_none(),
@@ -195,7 +195,7 @@ impl Node {
             return;
         }
         let (client, remote) = {
-            let mut st = self.account.lock().unwrap();
+            let mut st = self.account.locked();
             let c = st.client.take();
             let r = st.remote.take();
             *st = State::default();
@@ -220,7 +220,7 @@ impl Node {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             {
-                let st = self.account.lock().unwrap();
+                let st = self.account.locked();
                 let done = match st.status {
                     Status::Online => st.remote.is_some() && !st.devices.is_empty(),
                     Status::Connecting | Status::Offline(_) => false,
@@ -250,9 +250,9 @@ impl Node {
         let server = server.trim().trim_end_matches('/').to_string();
         remotesync_coord::client::ws_url(&server)?;
         self.sign_out();
-        self.account.lock().unwrap().enroll_key = enroll_key;
+        self.account.locked().enroll_key = enroll_key;
         {
-            let mut cfg = self.config.lock().unwrap();
+            let mut cfg = self.config.locked();
             cfg.account = Some(AccountConfig {
                 server,
                 login: None,
@@ -269,7 +269,7 @@ impl Node {
     /// collaborators.
     pub fn sign_out(&self) {
         let (client, remote) = {
-            let mut st = self.account.lock().unwrap();
+            let mut st = self.account.locked();
             let c = st.client.take();
             let r = st.remote.take();
             let passive = st.passive;
@@ -285,7 +285,7 @@ impl Node {
         }
         write_session(&self.home, None);
         let had = {
-            let mut cfg = self.config.lock().unwrap();
+            let mut cfg = self.config.locked();
             forget_people(&mut cfg);
             cfg.account.take().is_some()
         };
@@ -296,7 +296,7 @@ impl Node {
     }
 
     fn send_server(&self, msg: ClientMsg) -> Result<()> {
-        let st = self.account.lock().unwrap();
+        let st = self.account.locked();
         let c = st.client.as_ref().ok_or_else(|| anyhow!("not signed in"))?;
         c.send(msg);
         Ok(())
@@ -331,7 +331,7 @@ impl Node {
         use remotesync_coord::keys;
         let name = keys::name(name).map_err(|e| anyhow!(e))?;
         let (id, secret) = {
-            let mut st = self.account.lock().unwrap();
+            let mut st = self.account.locked();
             if keys::name_taken(&name, st.keys.iter().map(|k| k.label.as_str())) {
                 bail!("you already have a key named “{name}”");
             }
@@ -373,7 +373,7 @@ impl Node {
     async fn account_event(self: &Arc<Self>, ev: Event) -> Result<()> {
         let msg = match ev {
             Event::Connecting => {
-                let mut st = self.account.lock().unwrap();
+                let mut st = self.account.locked();
                 if !matches!(st.status, Status::SignIn(_)) {
                     st.status = Status::Connecting;
                 }
@@ -381,11 +381,11 @@ impl Node {
             }
             Event::Disconnected { error } => {
                 log::info!("account server: {error}");
-                self.account.lock().unwrap().status = Status::Offline(error);
+                self.account.locked().status = Status::Offline(error);
                 return Ok(());
             }
             Event::Stopped => {
-                self.account.lock().unwrap().client = None;
+                self.account.locked().client = None;
                 return Ok(());
             }
             Event::Server(m) => m,
@@ -394,13 +394,13 @@ impl Node {
             ServerMsg::Challenge { .. } => {}
             ServerMsg::LoginRequired { url } => {
                 self.log(format!("Sign in to your RemoteSync account: {url}"));
-                self.account.lock().unwrap().status = Status::SignIn(url.clone());
+                self.account.locked().status = Status::SignIn(url.clone());
                 self.push_ui_event(UiEvent::OpenUrl(url));
             }
             ServerMsg::LoggedIn { session } => write_session(&self.home, Some(&session)),
             ServerMsg::Welcome { account, me, info } => {
                 {
-                    let mut cfg = self.config.lock().unwrap();
+                    let mut cfg = self.config.locked();
                     if let Some(a) = cfg.account.as_mut() {
                         a.login = Some(account.login.clone());
                         a.id = Some(account.id);
@@ -408,7 +408,7 @@ impl Node {
                 }
                 let _ = self.save_config();
                 {
-                    let mut st = self.account.lock().unwrap();
+                    let mut st = self.account.locked();
                     st.status = Status::Online;
                     st.account = Some(account.clone());
                     st.me = Some(me);
@@ -420,7 +420,7 @@ impl Node {
             ServerMsg::Devices { devices } => self.account_devices(devices),
             ServerMsg::Contacts { contacts } => self.account_contacts(contacts),
             ServerMsg::Introduce { addr, .. } => {
-                if let Some(r) = self.account.lock().unwrap().remote.clone() {
+                if let Some(r) = self.account.locked().remote.clone() {
                     r.add_peer(&addr)?;
                 }
             }
@@ -429,10 +429,10 @@ impl Node {
                 write_session(&self.home, None);
                 // Removed from the account (or refused): this device no
                 // longer belongs with the others.
-                forget_people(&mut self.config.lock().unwrap());
+                forget_people(&mut self.config.locked());
                 let _ = self.save_config();
                 let remote = {
-                    let mut st = self.account.lock().unwrap();
+                    let mut st = self.account.locked();
                     st.status = Status::Denied(reason);
                     st.client = None;
                     st.remote.take()
@@ -441,9 +441,9 @@ impl Node {
                     r.close().await;
                 }
             }
-            ServerMsg::Keys { keys } => self.account.lock().unwrap().keys = keys,
+            ServerMsg::Keys { keys } => self.account.locked().keys = keys,
             ServerMsg::KeyCreated { id } => {
-                let mut st = self.account.lock().unwrap();
+                let mut st = self.account.locked();
                 if let Some((secret, name)) = st.pending_keys.remove(&id) {
                     st.new_key = Some(NewKey {
                         key: format!("rsk_{id}_{secret}"),
@@ -461,10 +461,10 @@ impl Node {
     /// Binds the iroh endpoint once signed in, and keeps the server told
     /// where it can be reached.
     async fn ensure_remote(self: &Arc<Self>, info: &ServerInfo) -> Result<()> {
-        if self.account.lock().unwrap().remote.is_some() {
+        if self.account.locked().remote.is_some() {
             return Ok(());
         }
-        let allow = self.account.lock().unwrap().allow.clone();
+        let allow = self.account.locked().allow.clone();
         let cfg = RemoteConfig {
             relay_url: info.relay_url.clone(),
             relay_token: read_session(&self.home),
@@ -477,12 +477,12 @@ impl Node {
         let remote = Remote::bind(
             &self.identity,
             cfg,
-            Arc::new(move |k| allow.lock().unwrap().contains(k)),
+            Arc::new(move |k| allow.locked().contains(k)),
         )
         .await?;
-        self.account.lock().unwrap().remote = Some(remote.clone());
+        self.account.locked().remote = Some(remote.clone());
 
-        if self.account.lock().unwrap().passive {
+        if self.account.locked().passive {
             return Ok(());
         }
         // Incoming connections from anywhere: same handling as on the LAN.
@@ -524,7 +524,7 @@ impl Node {
                     // Re-announce now and then (the server forgets on reconnect).
                     _ = tokio::time::sleep(Duration::from_secs(300)) => {}
                 }
-                if node.account.lock().unwrap().remote.is_none() {
+                if node.account.locked().remote.is_none() {
                     return;
                 }
             }
@@ -533,14 +533,14 @@ impl Node {
     }
 
     fn update_allow(&self) {
-        let st = self.account.lock().unwrap();
+        let st = self.account.locked();
         let keys: HashSet<[u8; 32]> = st
             .devices
             .iter()
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
             .filter_map(|d| parse_key(&d.key).ok())
             .collect();
-        *st.allow.lock().unwrap() = keys;
+        *st.allow.locked() = keys;
         if let Some(r) = &st.remote {
             for d in st
                 .devices
@@ -558,14 +558,14 @@ impl Node {
     /// (full access). One that joins after the first list is announced.
     fn account_devices(self: &Arc<Self>, devices: Vec<DeviceInfo>) {
         let my_key = hex(&self.identity.public_key());
-        let Some(account) = self.account.lock().unwrap().account.clone() else {
+        let Some(account) = self.account.locked().account.clone() else {
             return;
         };
         let mut joined = Vec::new();
         let mut logs = Vec::new();
         {
-            let mut st = self.account.lock().unwrap();
-            let mut cfg = self.config.lock().unwrap();
+            let mut st = self.account.locked();
+            let mut cfg = self.config.locked();
             let listed_before = cfg.account.as_ref().is_some_and(|a| a.listed);
             st.me = devices
                 .iter()
@@ -638,8 +638,8 @@ impl Node {
         let mut logs = Vec::new();
         let mut requests = Vec::new();
         {
-            let mut st = self.account.lock().unwrap();
-            let mut cfg = self.config.lock().unwrap();
+            let mut st = self.account.locked();
+            let mut cfg = self.config.locked();
             let mut keep: HashSet<String> = st.account.iter().map(|a| a.id.to_string()).collect();
             let mut theirs: HashSet<String> = HashSet::new();
             for c in &contacts.accepted {
@@ -700,16 +700,10 @@ impl Node {
 
     /// The iroh key of a device, if it can be reached through the account.
     pub(crate) fn remote_key(&self, id: &str) -> Option<String> {
-        if let Some(k) = self
-            .config
-            .lock()
-            .unwrap()
-            .peer(id)
-            .and_then(|p| p.key.clone())
-        {
+        if let Some(k) = self.config.locked().peer(id).and_then(|p| p.key.clone()) {
             return Some(k);
         }
-        let st = self.account.lock().unwrap();
+        let st = self.account.locked();
         st.devices
             .iter()
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
@@ -722,7 +716,7 @@ impl Node {
         let Some(key) = self.remote_key(id) else {
             return false;
         };
-        let st = self.account.lock().unwrap();
+        let st = self.account.locked();
         st.devices
             .iter()
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
@@ -733,7 +727,7 @@ impl Node {
     /// introduce both sides (so both start punching), then connects.
     pub(crate) async fn connect_remote(&self, key: &str) -> Result<Stream> {
         let (remote, addr, client) = {
-            let st = self.account.lock().unwrap();
+            let st = self.account.locked();
             let client = if st.passive { None } else { st.client.clone() };
             // Not announced yet: every device attaches to the server's
             // relay, so the key and that relay are enough to reach it.

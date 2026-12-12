@@ -119,7 +119,7 @@ impl Ui {
             KeyCode::Esc => return Some(Act::Quit),
             KeyCode::Tab | KeyCode::BackTab => {
                 let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats];
-                let i = tabs.iter().position(|t| *t == self.tab).unwrap();
+                let i = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let step = if k.code == KeyCode::Tab {
                     1
                 } else {
@@ -586,7 +586,7 @@ pub async fn run(socket: &Path) -> Result<()> {
         )
     })?;
     let (read, mut write) = stream.into_split();
-    write.write_all(&encode(&Request::Subscribe)).await?;
+    write.write_all(&encode(&Request::Subscribe)?).await?;
     let mut lines = BufReader::new(read).lines();
 
     let mut term = ratatui::init();
@@ -605,7 +605,7 @@ pub async fn run(socket: &Path) -> Result<()> {
                     Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => {
                         match ui.on_key(k) {
                             Some(Act::Quit) => return Ok(()),
-                            Some(Act::Send(r)) => write.write_all(&encode(&r)).await?,
+                            Some(Act::Send(r)) => write.write_all(&encode(&r)?).await?,
                             None => {}
                         }
                     }

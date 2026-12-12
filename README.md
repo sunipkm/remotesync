@@ -344,6 +344,16 @@ node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 
 The same binary is the CLI: `remotesync --help`.
 
+### Code rules
+
+As in nasd, the code doesn't crash on purpose: outside tests there's no `unwrap`, `expect`,
+`panic!`, `unreachable!`, `todo!` or `unimplemented!` (workspace lints in `Cargo.toml`; tests may
+use them, `clippy.toml`). Errors are returned, or handled where they happen. Mutexes are locked
+with `Locked::locked()` (`remotesync-net`), which carries on if another thread panicked while
+holding one. Strings are cut with `get()`, not byte slicing, where they may not be ASCII. No
+`#[non_exhaustive]`: it forces catch-all arms that hide new variants. CI enforces all of this
+(clippy with `-D warnings`, and a check for `#[non_exhaustive]`).
+
 ### Release builds
 
 Builds are done locally with one script per platform; each runs the tests and leaves its
