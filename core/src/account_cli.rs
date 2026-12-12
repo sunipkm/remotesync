@@ -1,0 +1,268 @@
+//! `remotesync login` and `remotesync account …`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use remotesync_coord::endorse;
+use remotesync_coord::proto::{DeviceInfo, DeviceStatus};
+
+use crate::account::Status;
+use crate::cli::{AccountCmd, KeyCmd};
+use crate::identity;
+use crate::node::Node;
+
+/// Waits for the sign-in to finish, printing the link to open if the
+/// server asks for a browser sign-in.
+pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
+    let mut shown = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+    loop {
+        let (status, login, pending) = {
+            let st = node.account.lock().unwrap();
+            (
+                st.status.clone(),
+                st.account.as_ref().map(|a| a.login.clone()),
+                st.me
+                    .as_ref()
+                    .is_some_and(|m| m.status == DeviceStatus::Pending),
+            )
+        };
+        match status {
+            Status::SignIn(url) if !shown => {
+                println!(
+                    "Open this link in a browser, on this or any other device, to sign in:\n\n  {url}\n"
+                );
+                println!("Waiting…");
+                shown = true;
+            }
+            Status::Online => {
+                println!("Signed in as @{}.", login.unwrap_or_default());
+                if pending {
+                    println!(
+                        "This device ({} , {}) needs approval. On one of your devices run\n  \
+                         remotesync account approve \"{}\"\nor use Settings → Account, and \
+                         confirm the same code on both. Keep this device running (e.g. \
+                         `remotesync daemon`) meanwhile.",
+                        node.name(),
+                        identity::short_id(node.id()),
+                        node.name()
+                    );
+                }
+                return Ok(());
+            }
+            Status::Denied(reason) => bail!("{reason}"),
+            _ => {}
+        }
+        if tokio::time::Instant::now() > deadline {
+            bail!("sign-in timed out");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn require_online(node: &Node) -> Result<()> {
+    let st = node.account.lock().unwrap();
+    match &st.status {
+        Status::Online => Ok(()),
+        Status::SignedOut => bail!("Not signed in (see `remotesync login`)"),
+        Status::SignIn(url) => bail!("Sign-in not finished: open {url}"),
+        Status::Denied(r) => bail!("{r} Sign in again with `remotesync login`."),
+        Status::Connecting => bail!("Couldn't reach the account server"),
+        Status::Offline(e) => bail!("Couldn't reach the account server: {e}"),
+    }
+}
+
+/// Finds one of the account's devices by name, short ID or key prefix.
+fn find_device(node: &Node, query: &str, pending_only: bool) -> Result<DeviceInfo> {
+    let st = node.account.lock().unwrap();
+    let q = query.to_lowercase().replace('-', "");
+    let matches: Vec<&DeviceInfo> = st
+        .devices
+        .iter()
+        .filter(|d| !pending_only || d.status == DeviceStatus::Pending)
+        .filter(|d| {
+            d.name.to_lowercase() == query.to_lowercase()
+                || d.key.starts_with(&q)
+                || endorse::device_id(d).is_ok_and(|id| id.starts_with(&q))
+        })
+        .collect();
+    match matches.as_slice() {
+        [d] => Ok((*d).clone()),
+        [] if pending_only => bail!("no device waiting for approval matches {query:?}"),
+        [] => bail!("no device of your account matches {query:?}"),
+        _ => bail!("{query:?} matches several devices; use its ID"),
+    }
+}
+
+fn contact_account(node: &Node, login: &str) -> Result<u64> {
+    let login = login.trim_start_matches('@').to_lowercase();
+    let st = node.account.lock().unwrap();
+    st.contacts
+        .accepted
+        .iter()
+        .map(|c| &c.account)
+        .chain(st.contacts.invites_in.iter())
+        .chain(st.contacts.invites_out.iter())
+        .find(|a| a.login.to_lowercase() == login)
+        .map(|a| a.id)
+        .ok_or_else(|| anyhow!("no contact or invitation from @{login}"))
+}
+
+fn ago(ms: i64) -> String {
+    if ms == 0 {
+        return "never".into();
+    }
+    let s = (chrono::Utc::now().timestamp_millis() - ms).max(0) / 1000;
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+fn print_status(node: &Node) {
+    let st = node.account.lock().unwrap();
+    let server = st.server.clone().unwrap_or_default();
+    match &st.account {
+        Some(a) => println!("Signed in as @{} on {server}", a.login),
+        None => println!("Server: {server} ({:?})", st.status),
+    }
+    if let Some(org) = st.info.as_ref().and_then(|i| i.github_org.clone()) {
+        println!("Limited to members of {org}");
+    }
+    let my_key = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
+    println!("\nDevices:");
+    for d in &st.devices {
+        let id = endorse::device_id(d).unwrap_or_default();
+        let trust = if d.key == my_key {
+            "this device".to_string()
+        } else if d.status == DeviceStatus::Pending {
+            "waiting for approval".to_string()
+        } else if st.trusted.contains(&d.key) {
+            "trusted".to_string()
+        } else {
+            "NOT trusted (not approved by a device this one trusts)".to_string()
+        };
+        let seen = if d.online {
+            "online".to_string()
+        } else {
+            format!("seen {}", ago(d.last_seen_ms))
+        };
+        println!(
+            "  {:<24} {}  {:<10} {:<12} {}",
+            d.name,
+            identity::short_id(&id),
+            seen,
+            d.platform,
+            trust
+        );
+    }
+    if !st.contacts.accepted.is_empty() {
+        println!("\nContacts:");
+        for c in &st.contacts.accepted {
+            let online = c.devices.iter().filter(|d| d.online).count();
+            println!(
+                "  @{:<24} {} device(s), {online} online",
+                c.account.login,
+                c.devices.len()
+            );
+        }
+    }
+    for a in &st.contacts.invites_in {
+        println!(
+            "\n@{} invited you as a contact: remotesync account answer {} [--decline]",
+            a.login, a.login
+        );
+    }
+    for a in &st.contacts.invites_out {
+        println!("Invitation to @{} not answered yet", a.login);
+    }
+    if !st.keys.is_empty() {
+        println!("\nEnrollment keys:");
+        for k in &st.keys {
+            let left = (k.expires_ms - chrono::Utc::now().timestamp_millis()) / 3_600_000;
+            println!(
+                "  {}  {:<24} {} use(s) left, expires in {left} h",
+                k.id, k.label, k.uses_left
+            );
+        }
+    }
+}
+
+pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()> {
+    require_online(node)?;
+    match cmd.unwrap_or(AccountCmd::Status) {
+        AccountCmd::Status => print_status(node),
+        AccountCmd::Approve { device } => {
+            let d = find_device(node, &device, true)?;
+            println!(
+                "Approving {}: confirm the code shown on both devices.",
+                d.name
+            );
+            node.approve_device(&d.key).await?;
+            println!("{} is now one of your devices.", d.name);
+        }
+        AccountCmd::Remove { device } => {
+            let d = find_device(node, &device, false)?;
+            node.remove_account_device(&d.key)?;
+            println!("Removed {} from your account.", d.name);
+        }
+        AccountCmd::Rename { device, name } => {
+            let d = find_device(node, &device, false)?;
+            node.rename_account_device(&d.key, &name)?;
+            println!("Renamed {} to {name}.", d.name);
+        }
+        AccountCmd::Invite { login } => {
+            node.invite_contact(&login)?;
+            println!("Invited @{}.", login.trim_start_matches('@'));
+        }
+        AccountCmd::Answer { login, decline } => {
+            node.answer_invite(contact_account(node, &login)?, !decline)?;
+            println!("{}", if decline { "Declined." } else { "Accepted." });
+        }
+        AccountCmd::Uncontact { login } => {
+            node.remove_contact_account(contact_account(node, &login)?)?;
+            println!(
+                "No longer contacts with @{}.",
+                login.trim_start_matches('@')
+            );
+        }
+        AccountCmd::Key { cmd } => match cmd {
+            KeyCmd::Create { label, uses, hours } => {
+                node.create_enroll_key(&label, uses, hours)?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let key = loop {
+                    if let Some(k) = node.account.lock().unwrap().new_key.take() {
+                        break k;
+                    }
+                    if tokio::time::Instant::now() > deadline {
+                        bail!("the server didn't answer");
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                };
+                let server = node
+                    .account
+                    .lock()
+                    .unwrap()
+                    .server
+                    .clone()
+                    .unwrap_or_default();
+                println!(
+                    "Enrollment key ({uses} use(s), expires in {hours} h; shown only now):\n\n  {key}\n\n\
+                     On the terminal device:\n  remotesync-cli login {server} --key {key}\n\
+                     Then approve it here with `remotesync account approve <name>`."
+                );
+            }
+            KeyCmd::List => print_status(node),
+            KeyCmd::Revoke { id } => {
+                node.revoke_enroll_key(&id)?;
+                println!("Revoked {id}.");
+            }
+        },
+    }
+    // Let requests reach the server before the process exits.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    Ok(())
+}

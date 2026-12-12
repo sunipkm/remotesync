@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
 use crate::config::Relation;
@@ -44,6 +44,53 @@ pub fn started_in_background() -> bool {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum AccountCmd {
+    /// Who this device is signed in as, and the account's devices (default).
+    Status,
+    /// Approve a new device of your account (compare the code on both).
+    Approve { device: String },
+    /// Remove a device from your account (it loses access everywhere).
+    Remove { device: String },
+    /// Rename one of your account's devices.
+    Rename { device: String, name: String },
+    /// Invite a GitHub user (who has signed in to this server) as a contact.
+    Invite { login: String },
+    /// Answer a contact invitation.
+    Answer {
+        login: String,
+        #[arg(long)]
+        decline: bool,
+    },
+    /// Stop being contacts with a GitHub user.
+    Uncontact { login: String },
+    /// Enrollment keys, for signing in terminal-only devices.
+    Key {
+        #[command(subcommand)]
+        cmd: KeyCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum KeyCmd {
+    /// Create a key. It's shown once.
+    Create {
+        /// What it's for, e.g. the device's name.
+        #[arg(long, default_value = "terminal device")]
+        label: String,
+        /// How many devices may use it.
+        #[arg(long, default_value_t = 1)]
+        uses: u32,
+        /// Hours until it expires.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+    },
+    List,
+    Revoke {
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Open the app window (the default).
     Gui,
@@ -62,6 +109,24 @@ enum Cmd {
     },
     /// Show this device's name, ID and listening port.
     Id,
+    /// Sign in to a RemoteSync account server. Without --key, prints a
+    /// link to open in a browser on any device; with an enrollment key
+    /// (from `account key create` on one of your devices), no browser is
+    /// needed. A new device then waits for approval from one of yours.
+    Login {
+        /// The server, e.g. https://sync.example.org
+        server: String,
+        /// Enrollment key (`rsk_…`). Also read from REMOTESYNC_ENROLL_KEY.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Sign this device out of its account.
+    Logout,
+    /// Your account: its devices, approvals, contacts and enrollment keys.
+    Account {
+        #[command(subcommand)]
+        cmd: Option<AccountCmd>,
+    },
     /// List paired and nearby devices.
     Devices {
         /// Seconds to listen for nearby devices.
@@ -242,7 +307,39 @@ enum IntegrateCmd {
 /// Program entry point. `gui` runs the desktop UI when RemoteSync starts in
 /// GUI mode (no subcommand, `gui`, or `send`).
 pub fn main(gui: GuiRunner) {
+    main_with(Some(gui))
+}
+
+/// The terminal-only client (`remotesync-cli`): every command except the
+/// window ones. Without a command it prints help.
+pub fn main_terminal() {
+    use clap::{CommandFactory, FromArgMatches};
+    let cmd = Cli::command()
+        .name("remotesync-cli")
+        .bin_name("remotesync-cli")
+        .about("RemoteSync for the terminal: send, sync and chat with your devices, anywhere")
+        .mut_arg("background", |a| a.hide(true))
+        .mut_arg("paths", |a| a.hide(true))
+        .mut_subcommand("gui", |c| c.hide(true))
+        .mut_subcommand("send", |c| c.hide(true))
+        .mut_subcommand("integrate", |c| c.hide(true))
+        .mut_subcommand("autostart", |c| c.hide(true));
+    let matches = cmd.clone().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if cli.cmd.is_none() && cli.paths.is_empty() {
+        let _ = cmd.clone().print_help();
+        println!();
+        return;
+    }
+    run_main(cli, None)
+}
+
+fn main_with(gui: Option<GuiRunner>) {
     let cli = Cli::parse();
+    run_main(cli, gui)
+}
+
+fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     BACKGROUND.store(cli.background, std::sync::atomic::Ordering::Relaxed);
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
     if !gui_mode {
@@ -319,11 +416,21 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-fn run(cli: Cli, gui: GuiRunner) -> Result<()> {
+fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
     let home = config::home_dir();
+    let no_gui = || {
+        anyhow!(
+            "this is the terminal client: no window. Use `push`/`pull`/`msg`, or \
+             `daemon` to stay reachable (see --help)"
+        )
+    };
     match cli.cmd {
-        None | Some(Cmd::Gui) => run_primary(home, cli.paths, Some(gui), None, true),
-        Some(Cmd::Send { paths }) => run_primary(home, paths, Some(gui), None, true),
+        None | Some(Cmd::Gui) => {
+            run_primary(home, cli.paths, Some(gui.ok_or_else(no_gui)?), None, true)
+        }
+        Some(Cmd::Send { paths }) => {
+            run_primary(home, paths, Some(gui.ok_or_else(no_gui)?), None, true)
+        }
         Some(Cmd::Daemon { port, no_advertise }) => {
             run_primary(home, Vec::new(), None, port, !no_advertise)
         }
@@ -682,10 +789,21 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     if needs_discovery && let Err(e) = discovery::start(&node, None) {
         log::warn!("mDNS unavailable: {e:#}");
     }
+    // Reach the account's devices anywhere, without standing in for the
+    // running app (see `account::State::passive`).
+    node.account.lock().unwrap().passive = true;
+    let needs_account = needs_discovery || matches!(cmd, Cmd::Account { .. } | Cmd::Logout);
+    if needs_account && node.config.lock().unwrap().account.is_some() {
+        node.start_account();
+        node.account_ready(Duration::from_secs(10)).await;
+    }
     let is_msg = matches!(cmd, Cmd::Msg { .. });
     let changes_config = matches!(
         cmd,
-        Cmd::Pair { .. }
+        Cmd::Login { .. }
+            | Cmd::Logout
+            | Cmd::Account { .. }
+            | Cmd::Pair { .. }
             | Cmd::Unpair { .. }
             | Cmd::Share { .. }
             | Cmd::Msg { .. }
@@ -707,6 +825,22 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
 
 async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
     match cmd {
+        Cmd::Login { server, key } => {
+            let key = key.or_else(|| std::env::var("REMOTESYNC_ENROLL_KEY").ok());
+            node.sign_in_with(&server, key)?;
+            crate::account_cli::wait_signed_in(node).await?;
+        }
+        Cmd::Logout => {
+            if node.config.lock().unwrap().account.is_none() {
+                println!("Not signed in.");
+            } else {
+                node.sign_out();
+                // Let the sign-out reach the server.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                println!("Signed out. Devices paired so far stay paired.");
+            }
+        }
+        Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
         Cmd::Id => {
             let cfg = node.config.lock().unwrap();
             println!("name:  {}", cfg.name);
