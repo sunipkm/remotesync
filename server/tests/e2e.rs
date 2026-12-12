@@ -114,7 +114,8 @@ async fn browser_sign_in(url: &str, who: &str) -> reqwest::StatusCode {
         .status()
 }
 
-/// Signs a device in as `who`; returns its relay token.
+/// Signs a device in as `who`; returns its session token (which also
+/// admits it to the relay).
 async fn sign_in(d: &mut Device, who: &str) -> String {
     let url = d
         .wait(|m| match m {
@@ -123,11 +124,15 @@ async fn sign_in(d: &mut Device, who: &str) -> String {
         })
         .await;
     assert!(browser_sign_in(&url, who).await.is_success());
-    d.wait(|m| match m {
-        ServerMsg::Welcome { relay_token, .. } => Some(relay_token.clone()),
-        _ => None,
-    })
-    .await
+    let session = d
+        .wait(|m| match m {
+            ServerMsg::LoggedIn { session } => Some(session.clone()),
+            _ => None,
+        })
+        .await;
+    d.wait(|m| matches!(m, ServerMsg::Welcome { .. }).then_some(()))
+        .await;
+    session
 }
 
 async fn remote(

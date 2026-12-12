@@ -160,11 +160,11 @@ pub enum ServerMsg {
     LoggedIn {
         session: String,
     },
-    /// Signed in: who this is, and the relay token for this session.
+    /// Signed in: who this is. The session token also admits the device
+    /// to the relay.
     Welcome {
         account: Account,
         me: DeviceInfo,
-        relay_token: String,
         info: ServerInfo,
     },
     /// The account's devices (all of them, this one included).

@@ -47,7 +47,6 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS devices_account ON devices(account);
 CREATE TABLE IF NOT EXISTS sessions (
     hash TEXT PRIMARY KEY,
-    relay_hash TEXT NOT NULL,
     device TEXT NOT NULL REFERENCES devices(key) ON DELETE CASCADE,
     account INTEGER NOT NULL,
     created_ms INTEGER NOT NULL,
@@ -330,24 +329,12 @@ impl Db {
         })
     }
 
-    pub fn create_session(
-        &self,
-        token: &str,
-        relay_token: &str,
-        device: &str,
-        account: u64,
-    ) -> Result<()> {
+    pub fn create_session(&self, token: &str, device: &str, account: u64) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO sessions (hash, relay_hash, device, account, created_ms, last_used_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![
-                    hash_token(token),
-                    hash_token(relay_token),
-                    device,
-                    account as i64,
-                    now_ms()
-                ],
+                "INSERT INTO sessions (hash, device, account, created_ms, last_used_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![hash_token(token), device, account as i64, now_ms()],
             )
             .map(|_| ())
         })
@@ -379,24 +366,13 @@ impl Db {
         })
     }
 
-    /// Replaces the relay token of the session `token` (each connection
-    /// gets a fresh one).
-    pub fn set_relay_token(&self, token: &str, relay_token: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE sessions SET relay_hash = ?2 WHERE hash = ?1",
-                params![hash_token(token), hash_token(relay_token)],
-            )
-            .map(|_| ())
-        })
-    }
-
-    /// Whether `device` may use the relay with `relay_token`.
-    pub fn relay_allowed(&self, device: &str, relay_token: &str) -> Result<bool> {
+    /// Whether `device` may use the relay: `token` is a live session of
+    /// that same device.
+    pub fn relay_allowed(&self, device: &str, token: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM sessions WHERE device = ?1 AND relay_hash = ?2",
-                params![device, hash_token(relay_token)],
+                "SELECT COUNT(*) FROM sessions WHERE hash = ?1 AND device = ?2",
+                params![hash_token(token), device],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
@@ -571,8 +547,9 @@ mod tests {
             db.register_device(1, "k3", "c", "x", "", 2).unwrap(),
             Registered::TooManyDevices
         ));
-        db.create_session("tok", "rt", "k2", 1).unwrap();
-        assert!(db.relay_allowed("k2", "rt").unwrap());
+        db.create_session("tok", "k2", 1).unwrap();
+        assert!(db.relay_allowed("k2", "tok").unwrap());
+        assert!(!db.relay_allowed("k1", "tok").unwrap());
         assert!(!db.relay_allowed("k2", "other").unwrap());
         db.remove_device("k2").unwrap();
         assert!(db.session("tok").unwrap().is_none());

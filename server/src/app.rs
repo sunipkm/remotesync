@@ -39,7 +39,7 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 struct Conn {
-    id: u64,
+    key: String,
     account: u64,
     tx: mpsc::UnboundedSender<ServerMsg>,
     addr: Option<PeerAddr>,
@@ -76,7 +76,10 @@ pub struct App {
     pub db: Db,
     pub provider: Arc<dyn Provider>,
     pub info: ServerInfo,
-    conns: Mutex<HashMap<String, Conn>>,
+    /// Live connections by connection ID. A device may hold several (the
+    /// app, and a CLI command run meanwhile); the newest one with an
+    /// address is where others reach it, as on the relay.
+    conns: Mutex<HashMap<u64, Conn>>,
     logins: Mutex<HashMap<String, PendingLogin>>,
     next_conn: AtomicU64,
     limiter: RateLimiter,
@@ -257,15 +260,12 @@ impl App {
             .await?;
             return Ok(());
         };
-        let relay_token = random_hex(32);
-        self.db.set_relay_token(&token, &relay_token)?;
         self.db.seen(&key)?;
         send(
             ws,
             &ServerMsg::Welcome {
                 account: acct.clone(),
                 me,
-                relay_token,
                 info: self.info.clone(),
             },
         )
@@ -273,11 +273,10 @@ impl App {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
-        // A second connection from the same device replaces the first.
         self.conns.lock().unwrap().insert(
-            key.clone(),
+            conn_id,
             Conn {
-                id: conn_id,
+                key: key.clone(),
                 account,
                 tx,
                 addr: None,
@@ -290,19 +289,11 @@ impl App {
 
         let res = self
             .clone()
-            .connected(ws, &mut rx, &key, account, &token)
+            .connected(ws, &mut rx, &key, account, &token, conn_id)
             .await;
 
-        let mine = {
-            let mut conns = self.conns.lock().unwrap();
-            if conns.get(&key).is_some_and(|c| c.id == conn_id) {
-                conns.remove(&key);
-                true
-            } else {
-                false
-            }
-        };
-        if mine {
+        let was_live = self.conns.lock().unwrap().remove(&conn_id).is_some();
+        if was_live {
             let _ = self.db.seen(&key);
             self.push_devices(account);
             self.push_to_contacts(account);
@@ -403,8 +394,7 @@ impl App {
             }
         }
         let token = random_hex(32);
-        self.db
-            .create_session(&token, &random_hex(32), key, id.account.id)?;
+        self.db.create_session(&token, key, id.account.id)?;
         send(
             ws,
             &ServerMsg::LoggedIn {
@@ -422,6 +412,7 @@ impl App {
         key: &str,
         account: u64,
         token: &str,
+        conn_id: u64,
     ) -> Result<()> {
         let mut window = (Instant::now(), 0u32);
         loop {
@@ -440,7 +431,7 @@ impl App {
                         log::info!("signed out: {}", &key[..8]);
                         return Ok(());
                     }
-                    if let Err(e) = self.handle(key, account, msg) {
+                    if let Err(e) = self.handle(key, account, conn_id, msg) {
                         send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
                     }
                 }
@@ -457,7 +448,7 @@ impl App {
         }
     }
 
-    fn handle(&self, key: &str, account: u64, msg: ClientMsg) -> Result<()> {
+    fn handle(&self, key: &str, account: u64, conn_id: u64, msg: ClientMsg) -> Result<()> {
         match msg {
             ClientMsg::Hello { .. } | ClientMsg::SignOut => bail!("unexpected message"),
             ClientMsg::Presence { addr } => {
@@ -467,13 +458,13 @@ impl App {
                 if addr.direct.len() > 32 {
                     bail!("too many addresses");
                 }
-                if let Some(c) = self.conns.lock().unwrap().get_mut(key) {
+                if let Some(c) = self.conns.lock().unwrap().get_mut(&conn_id) {
                     c.addr = Some(addr);
                 }
                 self.push_devices(account);
                 self.push_to_contacts(account);
             }
-            ClientMsg::Connect { key: target } => self.introduce(key, account, &target)?,
+            ClientMsg::Connect { key: target } => self.introduce(key, account, conn_id, &target)?,
             ClientMsg::Approve { endorsement } => self.approve(key, account, endorsement)?,
             ClientMsg::Rename { key: target, name } => {
                 self.own_device(account, &target)?;
@@ -533,7 +524,7 @@ impl App {
         Ok(matches!(self.db.device(key)?, Some((_, d)) if d.status == DeviceStatus::Approved))
     }
 
-    fn introduce(&self, me: &str, account: u64, target: &str) -> Result<()> {
+    fn introduce(&self, me: &str, account: u64, conn_id: u64, target: &str) -> Result<()> {
         let (t_account, t) = self
             .db
             .device(target)?
@@ -549,24 +540,21 @@ impl App {
             }
         }
         let conns = self.conns.lock().unwrap();
-        let mine = conns
-            .get(me)
-            .and_then(|c| c.addr.clone())
-            .ok_or_else(|| anyhow!("publish presence first"))?;
-        let theirs = conns
-            .get(target)
-            .ok_or_else(|| anyhow!("{} is offline", t.name))?;
-        let their_addr = theirs
+        let me_conn = conns
+            .get(&conn_id)
+            .filter(|c| c.key == me)
+            .ok_or_else(|| anyhow!("not connected"))?;
+        let mine = me_conn
             .addr
             .clone()
-            .ok_or_else(|| anyhow!("{} is offline", t.name))?;
+            .ok_or_else(|| anyhow!("publish presence first"))?;
+        let theirs = reachable(&conns, target).ok_or_else(|| anyhow!("{} is offline", t.name))?;
+        let their_addr = theirs.addr.clone().expect("reachable has an address");
         let _ = theirs.tx.send(ServerMsg::Introduce { addr: mine, own });
-        if let Some(c) = conns.get(me) {
-            let _ = c.tx.send(ServerMsg::Introduce {
-                addr: their_addr,
-                own,
-            });
-        }
+        let _ = me_conn.tx.send(ServerMsg::Introduce {
+            addr: their_addr,
+            own,
+        });
         Ok(())
     }
 
@@ -601,11 +589,16 @@ impl App {
     }
 
     fn kick(&self, key: &str, reason: &str) {
-        if let Some(c) = self.conns.lock().unwrap().remove(key) {
-            let _ = c.tx.send(ServerMsg::Denied {
-                reason: reason.into(),
-            });
-        }
+        self.conns.lock().unwrap().retain(|_, c| {
+            if c.key == key {
+                let _ = c.tx.send(ServerMsg::Denied {
+                    reason: reason.into(),
+                });
+                false
+            } else {
+                true
+            }
+        });
         if let (Some(relay), Ok(k)) = (self.relay.get(), parse_key(key))
             && let Ok(id) = iroh_base::EndpointId::from_bytes(&k)
         {
@@ -651,10 +644,8 @@ impl App {
     fn with_presence(&self, mut devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
         let conns = self.conns.lock().unwrap();
         for d in &mut devices {
-            if let Some(c) = conns.get(&d.key) {
-                d.online = true;
-                d.addr = c.addr.clone();
-            }
+            d.online = conns.values().any(|c| c.key == d.key);
+            d.addr = reachable(&conns, &d.key).and_then(|c| c.addr.clone());
         }
         devices
     }
@@ -727,6 +718,15 @@ impl App {
         let (a, _) = self.db.device(key).ok()??;
         self.db.account(a).ok()?
     }
+}
+
+/// A device's newest connection that published an address.
+fn reachable<'a>(conns: &'a HashMap<u64, Conn>, key: &str) -> Option<&'a Conn> {
+    conns
+        .iter()
+        .filter(|(_, c)| c.key == key && c.addr.is_some())
+        .max_by_key(|(id, _)| **id)
+        .map(|(_, c)| c)
 }
 
 /// Device names: printable, trimmed, at most 64 characters.
