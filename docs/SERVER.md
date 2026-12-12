@@ -5,13 +5,14 @@ small Linux VM with a public IPv4 address, such as Oracle Cloud's *Always Free* 
 Everything uses one hostname, here `sync.example.org`:
 
 ```
-devices ── HTTPS :8443 (WebSocket) ──► VM   API: sign-in, presence, introductions
-devices ── HTTPS :443 ───────────────► VM   relay (only when there's no direct path)
-devices ── UDP :7842 ────────────────► VM   QUIC address discovery (hole punching)
-devices ◄──── direct, hole-punched QUIC ────► devices
+devices ── HTTPS :443 ──► VM   API: sign-in, presence, introductions (WebSocket)
+                               relay at /relay (only when there's no direct path)
+devices ── UDP :7842 ───► VM   QUIC address discovery (hole punching)
+devices ◄── direct, hole-punched QUIC ──► devices
 ```
 
-The API and the relay share a Let's Encrypt certificate, which certbot renews over port 80.
+The API and the relay share port 443 and a Let's Encrypt certificate, which certbot renews
+over port 80.
 
 ## 1. The VM
 
@@ -28,12 +29,12 @@ pay-as-you-go: Always Free resources stay free, and idle reclamation no longer a
 1. **DNS.** An A record for `sync.example.org` pointing at the VM's public IP. If the domain is
    on Cloudflare, set it to *DNS only* (grey cloud): devices must reach the VM itself.
 2. **Cloud firewall.** In the subnet's security list (Oracle) allow inbound:
-   TCP 22 from your own address (SSH); TCP 80, 443 and 8443 and UDP 7842 from anywhere.
+   TCP 22 from your own address (SSH); TCP 80 and 443 and UDP 7842 from anywhere.
    (The VM's own iptables rules are opened by setup.)
 3. **GitHub OAuth app.** GitHub → *Settings → Developer settings → OAuth Apps → New OAuth App*
    (create it under the organisation if you'll limit sign-in to it):
-   - Homepage URL: `https://sync.example.org:8443`
-   - Authorization callback URL: `https://sync.example.org:8443/v1/oauth/github`
+   - Homepage URL: `https://sync.example.org`
+   - Authorization callback URL: `https://sync.example.org/v1/oauth/github`
 
    Then generate a client secret. To limit sign-in to an organisation, setup asks for it; if
    the organisation restricts third-party OAuth apps, approve this app in its settings.
@@ -53,7 +54,7 @@ The package installs the program, the systemd service and certbot, and creates t
 Encrypt, and the GitHub client ID, secret and organisation (optional). Then it:
 
 - checks that the hostname resolves;
-- opens TCP 80, 443, 8443 and UDP 7842 in the VM's own firewall, if it has one (Oracle's Ubuntu
+- opens TCP 80 and 443 and UDP 7842 in the VM's own firewall, if it has one (Oracle's Ubuntu
   images reject everything but SSH);
 - gets the certificate with certbot, with a hook that copies each renewal to
   `/etc/remotesync/tls/` and restarts the server;
@@ -77,13 +78,13 @@ and enrollment keys. With an organisation configured, it also holds each account
 ## 4. Check it
 
 ```sh
-curl https://sync.example.org:8443/healthz                 # ok
+curl https://sync.example.org/healthz                      # ok
 curl -s -o /dev/null -w "%{http_code}\n" https://sync.example.org/ping   # 200 (relay)
 journalctl -u remotesync-server -f
 ```
 
-Then sign in from the app (*Settings → Account*, server `https://sync.example.org:8443`), or
-with `remotesync login https://sync.example.org:8443`. The server log shows `sign-in: @you` and
+Then sign in from the app (server `https://sync.example.org`), or with
+`remotesync login https://sync.example.org`. The server log shows `sign-in: @you` and
 `online: <device>`. A device's log shows its path to each peer (`connection to …: direct …`).
 
 **Behind a proxy instead.** To put the API behind a reverse proxy or tunnel, edit
@@ -129,7 +130,7 @@ other keep working on the LAN.
 
 ## Hardening checklist
 
-- [ ] Ingress open only for TCP 80, 443, 8443 and UDP 7842 (and SSH from your address).
+- [ ] Ingress open only for TCP 80 and 443 and UDP 7842 (and SSH from your address).
 - [ ] `[github] org` set, if the server is for one organisation; OAuth app approved there.
 - [ ] Secret files `0640 root:remotesync`; database `0600` (setup and the package do this).
 - [ ] Certificate renewing: `sudo certbot renew --dry-run`.

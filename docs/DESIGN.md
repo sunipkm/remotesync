@@ -99,11 +99,13 @@ less than on a fast LAN, which keeps our own stack.
 
 Each listener is configured separately; `remotesync-server setup` puts them all on one hostname
 with one Let's Encrypt certificate:
-- **API** (`/v1/*`, login callback): HTTPS on 8443, served by the server itself. (It can instead
-  listen on loopback behind a proxy or tunnel; with `behind_cloudflare`, client IPs come from
-  `CF-Connecting-IP`, trusted only on loopback connections.)
-- **Relay**: HTTPS on 443 on the VM's own public address. iroh clients run QUIC address
-  discovery against the *relay's hostname*, so it must resolve to the VM (not proxied).
+- **API and relay on one listener** (HTTPS, 443; `web.rs`): requests for `/relay` go to iroh's
+  relay service (`RelayService`, embedded, served as its `MaybeTlsStream`), everything else to
+  the API router; the relay's `/ping` and `/generate_204` probes are ours. iroh clients run QUIC
+  address discovery against the *relay's hostname*, so it must resolve to the VM (not proxied).
+  The API can instead listen on loopback behind a proxy or tunnel (with `behind_cloudflare`,
+  client IPs come from `CF-Connecting-IP`, trusted only on loopback connections); the relay
+  then gets a listener of its own (`[relay] listen`, iroh's full server).
   No proxy in front means nothing between devices and the server can read API traffic either.
 - **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
   Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The

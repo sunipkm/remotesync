@@ -2,19 +2,20 @@
 # `sudo remotesync-server setup` writes this file for you; this example
 # explains each setting. See docs/SERVER.md.
 
-# One hostname, pointing straight at this machine ("DNS only" on Cloudflare):
-# the API on 8443 and the relay on 443, with the same certificate.
-public_url = "https://sync.example.org:8443"
-listen = "0.0.0.0:8443"
+# One hostname, pointing straight at this machine ("DNS only" on Cloudflare),
+# and one port: the API, and the relay at /relay, with one certificate.
+public_url = "https://sync.example.org"
+listen = "0.0.0.0:443"
 cert = "/etc/remotesync/tls/fullchain.pem"
 key = "/etc/remotesync/tls/privkey.pem"
 database = "/var/lib/remotesync/server.db"
 # For `remotesync-server tui`; owner-only (this is the default).
 admin_socket = "/run/remotesync/admin.sock"
 
-# Behind a proxy or tunnel instead: listen on loopback with no cert/key, and
-# set behind_cloudflare = true to take client addresses from CF-Connecting-IP
-# (trusted only on connections from loopback).
+# Behind a proxy or tunnel instead: the API listens on loopback with no
+# cert/key (behind_cloudflare = true takes client addresses from
+# CF-Connecting-IP, trusted only from loopback), and the relay gets a
+# listener of its own below, since devices must reach it directly.
 # listen = "127.0.0.1:8080"
 # behind_cloudflare = true
 
@@ -25,10 +26,13 @@ client_secret_file = "/etc/remotesync/github-client-secret"
 org = "my-lab"
 
 [relay]
+# What devices connect to: the same origin as public_url when the relay is on
+# the API's listener (no `listen` here).
 url = "https://sync.example.org"
-listen = "0.0.0.0:443"
-cert = "/etc/remotesync/tls/fullchain.pem"
-key = "/etc/remotesync/tls/privkey.pem"
+# A listener of its own instead (with the API behind a proxy):
+# listen = "0.0.0.0:443"
+# cert = "/etc/remotesync/tls/fullchain.pem"
+# key = "/etc/remotesync/tls/privkey.pem"
 # QUIC address discovery, needed for hole punching. Open UDP 7842.
 quic_listen = "0.0.0.0:7842"
 # Per-device relay bandwidth (bytes/s); about 100 Mbit/s here. Omit for none.

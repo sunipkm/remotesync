@@ -13,6 +13,7 @@ pub mod setup;
 pub mod tls;
 #[cfg(unix)]
 pub mod tui;
+pub mod web;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -36,40 +37,41 @@ pub struct Running {
 /// Starts the API, the relay (if configured) and the periodic membership
 /// check. Returns once everything listens.
 pub async fn start(app: Arc<App>) -> Result<Running> {
-    let relay = match app.cfg.relay.clone() {
-        Some(r) => Some(relay::start(&app, &r).await?),
-        None => None,
+    let api_tls = match (&app.cfg.cert, &app.cfg.key) {
+        (Some(cert), Some(key)) => Some(tls::server_config(cert, key)?),
+        _ => None,
     };
-    let router = axum::Router::new()
+    // The relay on the API's own listener (one port, one certificate), or
+    // on a listener of its own.
+    let (embedded, relay) = match app.cfg.relay.clone() {
+        Some(r) => match r.listen {
+            Some(listen) => (None, Some(relay::start(&app, &r, listen).await?)),
+            None => {
+                let (svc, running) = relay::embedded(&app, &r, api_tls.clone()).await?;
+                (Some(svc), Some(running))
+            }
+        },
+        None => (None, None),
+    };
+    let mut router = axum::Router::new()
         .route("/v1/ws", get(ws))
         .route("/v1/login/{state}", get(login))
         .route("/v1/oauth/github", get(callback))
-        .route("/healthz", get(|| async { "ok" }))
-        .with_state(app.clone());
+        .route("/healthz", get(|| async { "ok" }));
+    if embedded.is_some() {
+        router = router
+            .route("/ping", get(web::ping))
+            .route("/generate_204", get(web::no_content));
+    }
+    let router = router.with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(app.cfg.listen)
         .await
         .with_context(|| format!("binding {}", app.cfg.listen))?;
     let api_addr = listener.local_addr()?;
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
-    match (&app.cfg.cert, &app.cfg.key) {
-        (Some(cert), Some(key)) => {
-            use axum::serve::ListenerExt;
-            let tls = tls::Listener::new(listener, tls::server_config(cert, key)?)?
-                // (Wrapped so axum passes the client address through.)
-                .tap_io(|_| ());
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(tls, service).await {
-                    log::error!("API server stopped: {e}");
-                }
-            });
-        }
-        _ => {
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(listener, service).await {
-                    log::error!("API server stopped: {e}");
-                }
-            });
-        }
+    if let Some(relay) = embedded {
+        web::serve(listener, api_tls, router, relay);
+    } else {
+        serve_api(listener, api_tls, router);
     }
     // The admin commands edit the database from another process; apply
     // what they did within a fraction of a second.
@@ -114,6 +116,38 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         api_addr,
         relay,
     })
+}
+
+/// The API alone (the relay has a listener of its own).
+fn serve_api(
+    listener: tokio::net::TcpListener,
+    tls: Option<rustls::ServerConfig>,
+    router: axum::Router,
+) {
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    match tls {
+        Some(cfg) => {
+            use axum::serve::ListenerExt;
+            let Ok(tls) = tls::Listener::new(listener, cfg) else {
+                log::error!("API listener lost its address");
+                return;
+            };
+            // (Wrapped so axum passes the client address through.)
+            let tls = tls.tap_io(|_| ());
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(tls, service).await {
+                    log::error!("API server stopped: {e}");
+                }
+            });
+        }
+        None => {
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, service).await {
+                    log::error!("API server stopped: {e}");
+                }
+            });
+        }
+    }
 }
 
 async fn ws(

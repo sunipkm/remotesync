@@ -1,7 +1,7 @@
 //! `sudo remotesync-server setup`: configures a server installed from the
 //! .deb, then opens the admin screen. Run it again to change the settings.
 //!
-//! One hostname for everything: the relay on 443, the API on 8443, both
+//! One hostname and one port (443) for the API and the relay, both
 //! with a Let's Encrypt certificate that certbot gets and renews on port 80
 //! (any DNS provider). Before it, done by hand (`BEFORE`): the DNS record,
 //! the cloud firewall, and the GitHub OAuth app.
@@ -23,7 +23,6 @@ use crate::config::{Config, Limits};
 
 const ETC: &str = "/etc/remotesync";
 const HOOK: &str = "/usr/share/remotesync-server/certbot-deploy-hook.sh";
-const API_PORT: u16 = 8443;
 const QAD_PORT: u16 = 7842;
 const DIM: Color = Color::Indexed(244);
 
@@ -65,11 +64,11 @@ Before `sudo remotesync-server setup`:
   1. DNS: an A record for this machine's hostname (e.g. sync.example.org)
      pointing at its public IP. On Cloudflare: DNS only (grey cloud).
   2. Cloud firewall (Oracle: the subnet's security list): allow inbound
-     TCP 80, 443, 8443 and UDP 7842.
+     TCP 80, 443 and UDP 7842.
   3. GitHub > Settings > Developer settings > OAuth Apps > New (under the
      organisation, to limit sign-in to it):
-       Homepage URL  https://<hostname>:8443
-       Callback URL  https://<hostname>:8443/v1/oauth/github
+       Homepage URL  https://<hostname>
+       Callback URL  https://<hostname>/v1/oauth/github
      then generate a client secret.";
 
 impl Answers {
@@ -154,9 +153,9 @@ pub fn render_config(a: &Answers) -> String {
     let l = a.limits.clone().unwrap_or_default();
     let mut s = format!(
         "# Written by `remotesync-server setup`; run it again to change these.\n\
-         # The relay is https://{host} (443), the API https://{host}:{API_PORT}.\n\
+         # The API and the relay (at /relay) on https://{host}.\n\
          public_url = {public}\n\
-         listen = \"0.0.0.0:{API_PORT}\"\n\
+         listen = \"0.0.0.0:443\"\n\
          cert = {cert}\n\
          key = {key}\n\
          database = \"/var/lib/remotesync/server.db\"\n\
@@ -166,7 +165,7 @@ pub fn render_config(a: &Answers) -> String {
          client_id = {id}\n\
          client_secret_file = {secret}\n",
         host = a.host,
-        public = q(&format!("https://{}:{API_PORT}", a.host)),
+        public = q(&format!("https://{}", a.host)),
         cert = q(&format!("{tls}/fullchain.pem")),
         key = q(&format!("{tls}/privkey.pem")),
         admin = q(crate::admin::DEFAULT_SOCKET),
@@ -179,9 +178,6 @@ pub fn render_config(a: &Answers) -> String {
     s += &format!(
         "\n[relay]\n\
          url = {url}\n\
-         listen = \"0.0.0.0:443\"\n\
-         cert = {cert}\n\
-         key = {key}\n\
          # QUIC address discovery, for hole punching.\n\
          quic_listen = \"0.0.0.0:{QAD_PORT}\"\n\
          # Per-device relay bandwidth (bytes/s), about 100 Mbit/s.\n\
@@ -197,8 +193,6 @@ pub fn render_config(a: &Answers) -> String {
         l.pending_logins,
         l.messages_per_minute,
         url = q(&format!("https://{}", a.host)),
-        cert = q(&format!("{tls}/fullchain.pem")),
-        key = q(&format!("{tls}/privkey.pem")),
     );
     s
 }
@@ -297,7 +291,7 @@ impl Form {
             (Some(e), _) => Span::styled(e.clone(), Style::default().fg(Color::Red)),
             (None, Some((_, h))) if self.sel == 2 || self.sel == 3 => Span::styled(
                 format!(
-                    "{h} (callback https://{}:{API_PORT}/v1/oauth/github)",
+                    "{h} (callback https://{}/v1/oauth/github)",
                     if self.a.host.is_empty() {
                         "<hostname>"
                     } else {
@@ -416,12 +410,7 @@ fn firewall() -> Result<bool> {
         return Ok(false);
     }
     // 80: certbot's challenge, at issue and at each renewal.
-    for (proto, port) in [
-        ("tcp", 80),
-        ("tcp", 443),
-        ("tcp", API_PORT),
-        ("udp", QAD_PORT),
-    ] {
+    for (proto, port) in [("tcp", 80), ("tcp", 443), ("udp", QAD_PORT)] {
         let rule = [
             "INPUT",
             "-p",
@@ -506,9 +495,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
 
     // Before certbot: its challenge comes in on port 80.
     if firewall()? {
-        ok(&format!(
-            "firewall: TCP 80, 443, {API_PORT}, UDP {QAD_PORT} open"
-        ));
+        ok(&format!("firewall: TCP 80, 443, UDP {QAD_PORT} open"));
     }
 
     let live = format!("/etc/letsencrypt/live/{}", a.host);
@@ -566,7 +553,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
     }
     ok("server running");
 
-    let api = format!("https://{}:{API_PORT}", a.host);
+    let api = format!("https://{}", a.host);
     println!(
         "\nDone. Devices sign in with the server {api}\n\
          (GitHub app callback: {api}/v1/oauth/github)\n\
@@ -601,11 +588,8 @@ mod tests {
         let text = render_config(&a);
         let c: Config = toml::from_str(&text).unwrap();
         c.check().unwrap();
-        assert_eq!(c.public_url, "https://sync.example.org:8443");
-        assert_eq!(
-            c.callback_url(),
-            "https://sync.example.org:8443/v1/oauth/github"
-        );
+        assert_eq!(c.public_url, "https://sync.example.org");
+        assert_eq!(c.callback_url(), "https://sync.example.org/v1/oauth/github");
         assert_eq!(c.relay.as_ref().unwrap().url, "https://sync.example.org");
         assert!(c.cert.is_some() && !c.behind_cloudflare);
         let back = Answers::from_config(&c);

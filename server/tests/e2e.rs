@@ -23,21 +23,32 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// The relay on a listener of its own.
 async fn server() -> (remotesync_server::Running, String) {
-    server_with(Db::memory().unwrap()).await
+    server_full(Db::memory().unwrap(), None, true).await
 }
 
+/// The relay on the API's listener (the default).
 async fn server_with(db: Db) -> (remotesync_server::Running, String) {
-    server_full(db, None).await
+    server_full(db, None, false).await
 }
 
 async fn server_full(
     db: Db,
     admin_socket: Option<std::path::PathBuf>,
+    own_relay_port: bool,
 ) -> (remotesync_server::Running, String) {
     let api = free_port();
     let relay = free_port();
     let public = format!("http://127.0.0.1:{api}");
+    let (relay_url, relay_listen) = if own_relay_port {
+        (
+            format!("http://127.0.0.1:{relay}"),
+            Some(format!("127.0.0.1:{relay}").parse().unwrap()),
+        )
+    } else {
+        (public.clone(), None)
+    };
     let cfg = config::Config {
         public_url: public.clone(),
         listen: format!("127.0.0.1:{api}").parse().unwrap(),
@@ -47,8 +58,8 @@ async fn server_full(
         key: None,
         github: None,
         relay: Some(config::Relay {
-            url: format!("http://127.0.0.1:{relay}"),
-            listen: format!("127.0.0.1:{relay}").parse().unwrap(),
+            url: relay_url,
+            listen: relay_listen,
             cert: None,
             key: None,
             quic_listen: None,
@@ -480,7 +491,7 @@ async fn admin_socket_shows_and_acts() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("run/admin.sock");
-    let (_running, public) = server_full(Db::memory().unwrap(), Some(sock.clone())).await;
+    let (_running, public) = server_full(Db::memory().unwrap(), Some(sock.clone()), false).await;
     let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "socket is owner-only");
 

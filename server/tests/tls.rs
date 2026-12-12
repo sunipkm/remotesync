@@ -32,7 +32,15 @@ async fn api_serves_https_and_slow_clients_dont_block() {
         cert: Some(cert),
         key: Some(key),
         github: None,
-        relay: None,
+        // The relay on the same HTTPS listener.
+        relay: Some(config::Relay {
+            url: public.clone(),
+            listen: None,
+            cert: None,
+            key: None,
+            quic_listen: None,
+            client_rate: None,
+        }),
         limits: Default::default(),
         admin_socket: None,
     };
@@ -59,6 +67,21 @@ async fn api_serves_https_and_slow_clients_dont_block() {
     let r = http.get(format!("{public}/healthz")).send().await.unwrap();
     assert!(r.status().is_success());
     assert_eq!(r.text().await.unwrap(), "ok");
+
+    // The relay's latency probe and captive-portal check, on the same port.
+    let r = http.get(format!("{public}/ping")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let r = http
+        .get(format!("{public}/generate_204"))
+        .header("X-Iroh-Challenge", "abc-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()["x-iroh-response"], "response abc-123");
+    // `/relay` is the relay's (a plain GET isn't a valid upgrade).
+    let r = http.get(format!("{public}/relay")).send().await.unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
 
     // Plain HTTP on the TLS port gets nowhere.
     let plain = reqwest::Client::builder()
