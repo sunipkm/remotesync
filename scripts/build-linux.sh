@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Builds the Linux client into dist/: the desktop app as a .deb, and the
+# terminal-only client (remotesync-cli) as a plain binary, with checksums.
+#
+#   scripts/build-linux.sh                # tests, then both
+#   scripts/build-linux.sh --cli-only     # just remotesync-cli (no GUI toolkit needed)
+#   scripts/build-linux.sh --skip-tests
+#   scripts/build-linux.sh --deps         # first apt-get install the build dependencies
+#   scripts/build-linux.sh --install      # then install the .deb (sudo)
+#
+# Needs Rust and, for the app, Node.js 20+ and WebKitGTK 4.1 (see --deps).
+# Builds for this machine's architecture (x86_64 on the usual PC).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cli_only=false; tests=true; deps=false; install=false
+for a in "$@"; do
+  case "$a" in
+    --cli-only) cli_only=true ;;
+    --skip-tests) tests=false ;;
+    --deps) deps=true ;;
+    --install) install=true ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown option $a" >&2; exit 2 ;;
+  esac
+done
+
+step() { printf '\n==> %s\n' "$*"; }
+arch=$(uname -m)
+
+if $deps; then
+  step "Installing build dependencies"
+  sudo apt-get update
+  sudo apt-get install -y build-essential pkg-config curl libssl-dev
+  $cli_only || sudo apt-get install -y libwebkit2gtk-4.1-dev \
+    libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+fi
+
+command -v cargo >/dev/null || { echo "cargo not found: install Rust from https://rustup.rs" >&2; exit 1; }
+if ! $cli_only; then
+  command -v npm >/dev/null || { echo "npm not found: install Node.js 20+" >&2; exit 1; }
+  pkg-config --exists webkit2gtk-4.1 ||
+    { echo "WebKitGTK 4.1 not found: run with --deps (or --cli-only)" >&2; exit 1; }
+fi
+
+if ! $cli_only; then
+  step "Frontend"
+  npm ci --no-audit --no-fund
+  # The app crate embeds the built frontend, so build it before any cargo step.
+  npm run build
+fi
+
+if $tests; then
+  step "Tests"
+  if $cli_only; then
+    cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-core -p remotesync-server
+  else
+    npm test
+    cargo test --locked --workspace
+  fi
+fi
+
+mkdir -p dist
+
+step "Terminal client"
+cargo build --release --locked -p remotesync-cli
+cli="remotesync-cli-linux-$arch"
+cp target/release/remotesync-cli "dist/$cli"
+"./dist/$cli" --version
+
+if ! $cli_only; then
+  step "Desktop app (.deb)"
+  npx tauri build --bundles deb
+  deb=$(ls -t target/release/bundle/deb/*.deb | head -1)
+  cp "$deb" dist/
+fi
+
+step "Checksums"
+(
+  cd dist
+  for f in "$cli" $($cli_only || basename "$deb"); do
+    sha256sum "$f" > "$f.sha256"
+    cat "$f.sha256"
+  done
+)
+
+if $install && ! $cli_only; then
+  step "Installing"
+  sudo apt-get install -y "./dist/$(basename "$deb")"
+fi
+echo
+echo "Done: $(cd dist && ls -1 | tr '\n' ' ')"

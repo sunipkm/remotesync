@@ -1,52 +1,48 @@
 name: ci
 
-# Every push/PR: fmt, clippy and tests (Rust workspace + frontend) on all
-# three OSes, and the standalone binaries: the coordination server for
-# Linux aarch64 (it runs on an Oracle Ampere A1) and the terminal client
-# for Linux x86-64. A version tag also builds the app bundles with Tauri
-# and publishes everything: an Apple-silicon macOS DMG, the Windows NSIS
-# installer (zipped), a Linux .deb, and the two binaries.
+# Runs only when a version tag is pushed (or by hand from the Actions tab),
+# never on ordinary pushes: day-to-day builds are done locally with the
+# same scripts this workflow calls (scripts/build-*.sh / .ps1).
+#
+# Each OS runs fmt and clippy, then its build script, which runs the tests
+# and puts its outputs in dist/:
+#   Linux x86-64   the app as a .deb, and remotesync-cli
+#   macOS          an Apple-silicon DMG, and remotesync-cli
+#   Windows        the NSIS installer (zipped), and remotesync-cli
+#   Linux aarch64  remotesync-server (it runs on an Oracle Ampere A1)
+# A tag run then publishes everything as a GitHub release.
 
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        # `artifacts`: what a release publishes from each OS.
         include:
           - os: ubuntu-22.04
-            bundles: deb
-            artifacts: target/release/bundle/deb/*.deb
-          # Apple silicon only (explicit, whatever the runner's own arch).
+            name: linux
           - os: macos-latest
-            bundles: dmg
-            build_args: --target aarch64-apple-darwin
+            name: macos
             rust_targets: aarch64-apple-darwin
-            artifacts: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          # The NSIS installer, zipped (see "Zip the Windows installer").
           - os: windows-latest
-            bundles: nsis
-            artifacts: target/release/bundle/nsis/*-setup.zip
+            name: windows
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
       # No debug info for clippy/test builds: it's most of target/'s size,
       # and the Linux runner otherwise runs out of disk.
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
-      # Hosted Ubuntu runners have ~14 GB free; debug + release builds, the
-      # bundles and the cache archive don't fit. Drop SDKs we don't use.
+      # Hosted Ubuntu runners have ~14 GB free; debug + release builds and
+      # the bundles don't fit. Drop SDKs we don't use.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
-          df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
           sudo docker image prune --all --force >/dev/null 2>&1 || true
@@ -57,10 +53,6 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
-        with:
-          # Release (tag) builds are the largest and aren't reused: don't
-          # spend disk and time saving them.
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -74,27 +66,22 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev libssl-dev
 
-      - run: npm ci
-      # The Tauri crate embeds the built frontend at compile time.
-      - name: Frontend typecheck, tests, build
-        run: npm run build && npm test
-
+      # Clippy compiles the app crate, which embeds the built frontend.
+      - run: npm ci && npm run build
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --workspace
 
       # macOS signing. Without Apple secrets the app is ad-hoc signed
       # (tauri.conf.json `signingIdentity: "-"`): it opens after the user
       # allows it under System Settings → Privacy & Security. With a
       # Developer ID certificate it's signed properly, and with an Apple ID
-      # too it's notarized, so it opens without any prompt. Tauri does both
-      # from these variables; they're only set when the secrets exist (an
-      # empty APPLE_CERTIFICATE would make it fail).
+      # too it's notarized. Tauri does both from these variables; they're
+      # only set when the secrets exist (an empty APPLE_CERTIFICATE would
+      # make it fail).
       - name: Apple signing (when configured)
-        if: env.RELEASE == 'true' && runner.os == 'macOS'
+        if: runner.os == 'macOS'
         env:
           CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -119,79 +106,42 @@ jobs:
             echo "No Apple secrets: ad-hoc signed (allow it under Privacy & Security on first open)"
           fi
 
-      - name: Build bundles
-        if: env.RELEASE == 'true'
-        run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.build_args }}
-
-      # Fail the release if the app isn't a properly sealed bundle (a bare
-      # linker signature shows as "damaged" once downloaded).
-      - name: Verify the macOS signature
-        if: env.RELEASE == 'true' && runner.os == 'macOS'
-        run: |
-          dmg=$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)
-          mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | grep -o '/Volumes/.*' | head -1)
-          codesign -dv "$mnt/RemoteSync.app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|Sealed'
-          codesign --verify --deep --strict "$mnt/RemoteSync.app"
-          hdiutil detach "$mnt"
-
-      # Published zipped: a bare .exe download trips browser and mail
-      # filters more often than a .zip.
-      - name: Zip the Windows installer
-        if: env.RELEASE == 'true' && runner.os == 'Windows'
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/build-linux.sh
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/build-macos.sh
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          if (-not $setup) { throw "no NSIS installer was built" }
-          $zip = [IO.Path]::ChangeExtension($setup.FullName, ".zip")
-          Compress-Archive -Path $setup.FullName -DestinationPath $zip -Force
-          Get-Item $zip | Format-List Name, Length
+        run: ./scripts/build-windows.ps1
 
       - uses: actions/upload-artifact@v4
-        if: env.RELEASE == 'true'
         with:
-          name: remotesync-${{ runner.os }}
-          path: ${{ matrix.artifacts }}
-          # A missing bundle fails the build instead of a silent release
+          name: remotesync-${{ matrix.name }}
+          path: dist/*
+          # A missing output fails the build instead of a silent release
           # without it.
           if-no-files-found: error
 
-  # Plain binaries, no GUI toolkit needed.
-  binaries:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04-arm
-            package: remotesync-server
-            name: remotesync-server-linux-aarch64
-          - os: ubuntu-22.04
-            package: remotesync-cli
-            name: remotesync-cli-linux-x86_64
-    runs-on: ${{ matrix.os }}
+  # The server, built natively on an ARM runner (no GUI toolkit needed).
+  server:
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.package }}
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Build
-        run: cargo build --release --locked -p ${{ matrix.package }}
-      - name: Package
-        run: |
-          mkdir -p dist
-          cp target/release/${{ matrix.package }} dist/${{ matrix.name }}
-          strip dist/${{ matrix.name }} || true
-          ./dist/${{ matrix.name }} --version
-          (cd dist && sha256sum ${{ matrix.name }} > ${{ matrix.name }}.sha256)
+        run: scripts/build-server.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: remotesync-server-linux-aarch64
           path: dist/*
           if-no-files-found: error
 
   release:
-    needs: [build, binaries]
+    needs: [build, server]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
