@@ -696,3 +696,22 @@ pub async fn update_install(app: tauri::AppHandle, state: State<'_, AppState>) -
     let node = state.node.clone();
     crate::update::install(&app, &node).await
 }
+
+/// Space chat takes on this device.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStorageDto {
+    /// The history database.
+    pub messages: u64,
+    /// Received attachments.
+    pub attachments: u64,
+}
+
+#[tauri::command]
+pub fn chat_storage(state: State<AppState>) -> ChatStorageDto {
+    let (messages, attachments) = state.node.chat.locked().usage();
+    ChatStorageDto {
+        messages,
+        attachments,
+    }
+}

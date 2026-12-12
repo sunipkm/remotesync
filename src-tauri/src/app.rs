@@ -74,6 +74,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_delete,
             commands::chat_delete_chat,
             commands::chat_delete_range,
+            commands::chat_storage,
             commands::chat_accept_file,
             commands::chat_decline_file,
             commands::pick_items,
