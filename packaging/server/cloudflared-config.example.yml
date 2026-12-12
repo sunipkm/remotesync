@@ -1,8 +1,0 @@
-# /etc/cloudflared/config.yml: publishes only the API through the tunnel.
-# The relay is NOT here: it listens on the VM's public IP (see server.toml).
-tunnel: <TUNNEL-UUID>
-credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
-ingress:
-  - hostname: sync.example.org
-    service: http://127.0.0.1:8080
-  - service: http_status:404

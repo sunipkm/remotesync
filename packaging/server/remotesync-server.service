@@ -1,11 +1,12 @@
-# /etc/systemd/system/remotesync-server.service
+# Installed by the remotesync-server package; started by `remotesync-server setup`.
 [Unit]
 Description=RemoteSync coordination server and relay
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/etc/remotesync/server.toml
 
 [Service]
-ExecStart=/usr/local/bin/remotesync-server --config /etc/remotesync/server.toml serve
+ExecStart=/usr/bin/remotesync-server --config /etc/remotesync/server.toml serve
 Restart=on-failure
 RestartSec=3
 User=remotesync

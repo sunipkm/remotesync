@@ -1,0 +1,17 @@
+#!/bin/sh
+# Purging removes the configuration and secrets; the database stays.
+set -e
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        ;;
+    purge)
+        rm -rf /etc/remotesync
+        if [ -d /var/lib/remotesync ]; then
+            echo "Kept /var/lib/remotesync (the accounts database); delete it to start over."
+        fi
+        ;;
+esac
+exit 0

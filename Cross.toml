@@ -1,0 +1,8 @@
+# cross-compiling the server (scripts/build-server.sh). Pinned to images with
+# an old glibc (Ubuntu 20.04, 2.31) so the binary runs on Ubuntu 22.04 and
+# later; the newer images link symbols that only glibc 2.39 has.
+[target.aarch64-unknown-linux-gnu]
+image = "ghcr.io/cross-rs/aarch64-unknown-linux-gnu:0.2.5"
+
+[target.x86_64-unknown-linux-gnu]
+image = "ghcr.io/cross-rs/x86_64-unknown-linux-gnu:0.2.5"

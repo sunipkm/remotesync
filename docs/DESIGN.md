@@ -91,14 +91,16 @@ less than on a fast LAN, which keeps our own stack.
   (`server/clients.rs`, `send_packet`); not done yet.
 - The relay carries only ciphertext (QUIC/TLS 1.3 between devices).
 
-## Deployment shape (Oracle A1 behind a Cloudflare Tunnel)
+## Deployment shape (one VM, one hostname)
 
-Each listener is configured separately:
-- **API** (`/v1/*`, login callback): plain HTTP on localhost, published through the Cloudflare
-  Tunnel. Client IPs come from `CF-Connecting-IP` only when the request arrives from the tunnel.
-- **Relay**: HTTPS on the VM's own public address, with its own certificate. iroh clients run
-  QUIC address discovery against the *relay's hostname*, so that hostname must resolve to the
-  VM (Cloudflare "DNS only"); this also keeps bulk data out of Cloudflare and saves a hop.
+Each listener is configured separately; `remotesync-server setup` puts them all on one hostname
+with one Let's Encrypt certificate:
+- **API** (`/v1/*`, login callback): HTTPS on 8443, served by the server itself. (It can instead
+  listen on loopback behind a proxy or tunnel; with `behind_cloudflare`, client IPs come from
+  `CF-Connecting-IP`, trusted only on loopback connections.)
+- **Relay**: HTTPS on 443 on the VM's own public address. iroh clients run QUIC address
+  discovery against the *relay's hostname*, so it must resolve to the VM (not proxied).
+  No proxy in front means nothing between devices and the server can read API traffic either.
 - **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
   Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The
   server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).

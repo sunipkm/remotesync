@@ -487,8 +487,18 @@ fn draw(f: &mut Frame, ui: &Ui) {
     f.render_widget(Paragraph::new(line), bottom);
 }
 
+/// Screens need one (over SSH: `ssh -t`).
+pub fn need_terminal() -> Result<()> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        anyhow::bail!("needs a terminal (over SSH, use ssh -t)");
+    }
+    Ok(())
+}
+
 /// Attaches to the server at `socket` until the user quits.
 pub async fn run(socket: &Path) -> Result<()> {
+    need_terminal()?;
     let stream = UnixStream::connect(socket).await.with_context(|| {
         format!(
             "can't open {} (is the server running, and are you its user? \

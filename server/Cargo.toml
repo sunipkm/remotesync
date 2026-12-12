@@ -6,6 +6,24 @@ license.workspace = true
 authors.workspace = true
 description = "RemoteSync coordination server and relay"
 
+[package.metadata.deb]
+maintainer = "Sunip K. Mukherjee"
+section = "net"
+priority = "optional"
+# Explicit (the binary is cross-compiled; see Cross.toml for the glibc).
+depends = "libc6 (>= 2.31), adduser, systemd, certbot"
+extended-description = """\
+The coordination server and relay for RemoteSync devices: GitHub sign-in, \
+device registry, introductions and an end-to-end-encrypted relay. \
+After installing, run: sudo remotesync-server setup"""
+maintainer-scripts = "../packaging/server/debian/"
+assets = [
+    ["target/release/remotesync-server", "usr/bin/", "755"],
+    ["../packaging/server/remotesync-server.service", "lib/systemd/system/", "644"],
+    ["../packaging/server/certbot-deploy-hook.sh", "usr/share/remotesync-server/", "755"],
+    ["../packaging/server/server.example.toml", "usr/share/doc/remotesync-server/", "644"],
+]
+
 [lib]
 name = "remotesync_server"
 
@@ -33,6 +51,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
 tokio = { version = "1.54.1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 toml = "1.2.3"
 url = "2.5"
 
@@ -43,5 +62,6 @@ futures-util = "0.3"
 ratatui = "0.30"
 
 [dev-dependencies]
+rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
 tempfile = "3.27.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

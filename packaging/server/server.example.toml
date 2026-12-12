@@ -1,16 +1,22 @@
-# RemoteSync coordination server: /etc/remotesync/server.toml
-# See docs/SERVER.md for the whole setup (Oracle A1 + Cloudflare Tunnel).
+# RemoteSync server: /etc/remotesync/server.toml
+# `sudo remotesync-server setup` writes this file for you; this example
+# explains each setting. See docs/SERVER.md.
 
-# The API's public address (published through the Cloudflare Tunnel).
-# GitHub's callback URL is <public_url>/v1/oauth/github.
-public_url = "https://sync.example.org"
-# Loopback only: cloudflared on this host forwards to it.
-listen = "127.0.0.1:8080"
+# One hostname, pointing straight at this machine ("DNS only" on Cloudflare):
+# the API on 8443 and the relay on 443, with the same certificate.
+public_url = "https://sync.example.org:8443"
+listen = "0.0.0.0:8443"
+cert = "/etc/remotesync/tls/fullchain.pem"
+key = "/etc/remotesync/tls/privkey.pem"
 database = "/var/lib/remotesync/server.db"
-# Trust CF-Connecting-IP for client addresses (only on loopback connections).
-behind_cloudflare = true
 # For `remotesync-server tui`; owner-only (this is the default).
 admin_socket = "/run/remotesync/admin.sock"
+
+# Behind a proxy or tunnel instead: listen on loopback with no cert/key, and
+# set behind_cloudflare = true to take client addresses from CF-Connecting-IP
+# (trusted only on connections from loopback).
+# listen = "127.0.0.1:8080"
+# behind_cloudflare = true
 
 [github]
 client_id = "Ov23liXXXXXXXXXXXXXX"
@@ -19,9 +25,7 @@ client_secret_file = "/etc/remotesync/github-client-secret"
 org = "my-lab"
 
 [relay]
-# Its DNS record must point straight at this VM ("DNS only" in Cloudflare):
-# devices discover their public UDP address through it.
-url = "https://relay.example.org"
+url = "https://sync.example.org"
 listen = "0.0.0.0:443"
 cert = "/etc/remotesync/tls/fullchain.pem"
 key = "/etc/remotesync/tls/privkey.pem"
