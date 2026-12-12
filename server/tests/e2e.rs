@@ -444,14 +444,18 @@ async fn admin_revoke_cuts_off_at_once() {
     // The admin command (`remotesync-server revoke ann`), through the socket.
     let t = std::time::Instant::now();
     let ann = running.app.db.account_by_login("ann").unwrap().unwrap();
-    let (_, said) = remotesync_server::admin::ask(
-        &sock,
-        Some(remotesync_server::admin::Request::RevokeAccount { account: ann.id }),
-    )
-    .await
-    .unwrap()
-    .expect("the server answers on its admin socket");
-    assert!(said.unwrap().contains("@ann"));
+    let revoke = remotesync_server::admin::Request::RevokeAccount { account: ann.id };
+    #[cfg(unix)]
+    let said = remotesync_server::admin::ask(&sock, Some(revoke))
+        .await
+        .unwrap()
+        .expect("the server answers on its admin socket")
+        .1
+        .unwrap();
+    // No admin socket off Unix: the same action, straight to the server.
+    #[cfg(not(unix))]
+    let said = running.app.admin(revoke).unwrap();
+    assert!(said.contains("@ann"), "{said}");
 
     let reason = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
