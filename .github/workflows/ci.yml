@@ -1,9 +1,11 @@
 name: ci
 
 # Every push/PR: fmt, clippy and tests (Rust workspace + frontend) on all
-# three OSes. A version tag also builds the bundles with Tauri and
-# publishes them: an Apple-silicon macOS DMG, the Windows NSIS installer
-# (zipped), and a Linux .deb.
+# three OSes, and the standalone binaries: the coordination server for
+# Linux aarch64 (it runs on an Oracle Ampere A1) and the terminal client
+# for Linux x86-64. A version tag also builds the app bundles with Tauri
+# and publishes everything: an Apple-silicon macOS DMG, the Windows NSIS
+# installer (zipped), a Linux .deb, and the two binaries.
 
 on:
   push:
@@ -153,8 +155,43 @@ jobs:
           # without it.
           if-no-files-found: error
 
+  # Plain binaries, no GUI toolkit needed.
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            package: remotesync-server
+            name: remotesync-server-linux-aarch64
+          - os: ubuntu-22.04
+            package: remotesync-cli
+            name: remotesync-cli-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.package }}
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Build
+        run: cargo build --release --locked -p ${{ matrix.package }}
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/${{ matrix.package }} dist/${{ matrix.name }}
+          strip dist/${{ matrix.name }} || true
+          ./dist/${{ matrix.name }} --version
+          (cd dist && sha256sum ${{ matrix.name }} > ${{ matrix.name }}.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, binaries]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

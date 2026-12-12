@@ -122,6 +122,16 @@ enum Cmd {
     },
     /// Sign this device out of its account.
     Logout,
+    /// Measure the connection to one of your devices through the account
+    /// (not the LAN): time to connect, path (direct or relay), time until
+    /// a direct path forms, and throughput second by second. Set
+    /// REMOTESYNC_RELAY_ONLY=1 to measure the relay alone.
+    Probe {
+        device: String,
+        /// Megabytes to send.
+        #[arg(long, default_value_t = 100)]
+        mb: u64,
+    },
     /// Your account: its devices, approvals, contacts and enrollment keys.
     Account {
         #[command(subcommand)]
@@ -792,7 +802,8 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     // Reach the account's devices anywhere, without standing in for the
     // running app (see `account::State::passive`).
     node.account.lock().unwrap().passive = true;
-    let needs_account = needs_discovery || matches!(cmd, Cmd::Account { .. } | Cmd::Logout);
+    let needs_account =
+        needs_discovery || matches!(cmd, Cmd::Account { .. } | Cmd::Logout | Cmd::Probe { .. });
     if needs_account && node.config.lock().unwrap().account.is_some() {
         node.start_account();
         node.account_ready(Duration::from_secs(10)).await;
@@ -841,6 +852,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
+        Cmd::Probe { device, mb } => crate::account_cli::probe(node, &device, mb).await?,
         Cmd::Id => {
             let cfg = node.config.lock().unwrap();
             println!("name:  {}", cfg.name);

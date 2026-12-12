@@ -266,3 +266,88 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
     tokio::time::sleep(Duration::from_millis(300)).await;
     Ok(())
 }
+
+/// `remotesync probe`: connects through the account only and reports the
+/// path and throughput, for comparing networks (see docs/NAT-TESTING.md).
+pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> {
+    use crate::protocol::{Msg, Request, read_msg, write_msg};
+    use tokio::io::AsyncWriteExt;
+
+    require_online(node)?;
+    let d = find_device(node, query, false)?;
+    if !d.online {
+        bail!("{} is offline", d.name);
+    }
+    let relay_only = std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some();
+    println!(
+        "Probing {} ({}) through the account{}",
+        d.name,
+        d.platform,
+        if relay_only { ", relay only" } else { "" }
+    );
+    let t0 = std::time::Instant::now();
+    let mut s = node.connect_remote(&d.key).await?;
+    let probe = s.probe();
+    println!(
+        "connected in {:.2} s over {}",
+        t0.elapsed().as_secs_f64(),
+        probe.kind()
+    );
+
+    let total = mb << 20;
+    write_msg(&mut s, &Msg::Request(Request::Probe { bytes: total })).await?;
+    let chunk = vec![0x5au8; 256 << 10];
+    let start = std::time::Instant::now();
+    let (mut sent, mut tick_bytes, mut tick) = (0u64, 0u64, std::time::Instant::now());
+    let mut first_direct: Option<f64> = None;
+    let mut per_path: std::collections::BTreeMap<String, (u64, f64)> = Default::default();
+    while sent < total {
+        let n = chunk.len().min((total - sent) as usize);
+        s.write_all(&chunk[..n]).await?;
+        sent += n as u64;
+        tick_bytes += n as u64;
+        let dt = tick.elapsed().as_secs_f64();
+        if dt >= 1.0 || sent == total {
+            let kind = probe.kind().to_string();
+            if kind == "direct" && first_direct.is_none() {
+                first_direct = Some(t0.elapsed().as_secs_f64());
+            }
+            let e = per_path.entry(kind.clone()).or_default();
+            e.0 += tick_bytes;
+            e.1 += dt;
+            println!(
+                "  {:>5.1} s  {:>8.1} MB  {:>7.1} Mbit/s  {kind}",
+                start.elapsed().as_secs_f64(),
+                sent as f64 / 1e6,
+                tick_bytes as f64 * 8.0 / dt / 1e6
+            );
+            tick_bytes = 0;
+            tick = std::time::Instant::now();
+        }
+    }
+    match tokio::time::timeout(Duration::from_secs(60), read_msg(&mut s)).await {
+        Ok(Ok(Msg::Accepted)) => {}
+        Ok(Ok(Msg::Rejected(r))) | Ok(Ok(Msg::Error(r))) => bail!("{} refused: {r}", d.name),
+        Ok(Ok(other)) => bail!("unexpected reply {other:?}"),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => bail!("no answer after sending"),
+    }
+    let secs = start.elapsed().as_secs_f64();
+    s.finish().await;
+    println!(
+        "\n{} MB in {secs:.1} s: {:.1} Mbit/s average",
+        mb,
+        total as f64 * 8.0 / secs / 1e6
+    );
+    match first_direct {
+        Some(t) => println!("direct path from {t:.1} s after starting to connect"),
+        None => println!("no direct path formed"),
+    }
+    for (path, (bytes, t)) in per_path {
+        println!(
+            "  {path}: {:.1} Mbit/s over {t:.1} s",
+            bytes as f64 * 8.0 / t / 1e6
+        );
+    }
+    Ok(())
+}

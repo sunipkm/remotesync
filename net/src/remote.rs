@@ -117,6 +117,8 @@ pub struct RemoteConfig {
     pub port: u16,
     /// Bind to loopback only (tests).
     pub loopback: bool,
+    /// Relay only, no direct (IP) paths: for measuring the relay.
+    pub relay_only: bool,
 }
 
 /// Decides which device keys may connect to this one. Checked after the
@@ -176,7 +178,9 @@ impl Remote {
             .hooks(Gate(allow))
             .crypto_provider(identity::provider())
             .transport_config(transport_config());
-        if cfg.loopback || cfg.port != 0 {
+        if cfg.relay_only {
+            builder = builder.clear_ip_transports();
+        } else if cfg.loopback || cfg.port != 0 {
             let ip: std::net::IpAddr = if cfg.loopback {
                 [127, 0, 0, 1].into()
             } else {
@@ -400,6 +404,7 @@ mod tests {
         let id = Identity::load_or_create(dir).unwrap();
         let cfg = RemoteConfig {
             loopback: true,
+            relay_only: false,
             ..Default::default()
         };
         let r = Remote::bind(&id, cfg, allow).await.unwrap();

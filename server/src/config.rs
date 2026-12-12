@@ -132,3 +132,18 @@ impl Config {
         format!("{}/v1/oauth/github", self.public_url.trim_end_matches('/'))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../../packaging/server/server.example.toml");
+        let cfg: super::Config = toml::from_str(text).unwrap();
+        cfg.check().unwrap();
+        assert_eq!(
+            cfg.callback_url(),
+            "https://sync.example.org/v1/oauth/github"
+        );
+        assert_eq!(cfg.relay.unwrap().quic_listen.unwrap().port(), 7842);
+    }
+}

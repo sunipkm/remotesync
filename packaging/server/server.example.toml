@@ -1,0 +1,35 @@
+# RemoteSync coordination server: /etc/remotesync/server.toml
+# See docs/SERVER.md for the whole setup (Oracle A1 + Cloudflare Tunnel).
+
+# The API's public address (published through the Cloudflare Tunnel).
+# GitHub's callback URL is <public_url>/v1/oauth/github.
+public_url = "https://sync.example.org"
+# Loopback only: cloudflared on this host forwards to it.
+listen = "127.0.0.1:8080"
+database = "/var/lib/remotesync/server.db"
+# Trust CF-Connecting-IP for client addresses (only on loopback connections).
+behind_cloudflare = true
+
+[github]
+client_id = "Ov23liXXXXXXXXXXXXXX"
+client_secret_file = "/etc/remotesync/github-client-secret"
+# Only members of this organisation may sign in (remove for any GitHub user).
+org = "my-lab"
+
+[relay]
+# Its DNS record must point straight at this VM ("DNS only" in Cloudflare):
+# devices discover their public UDP address through it.
+url = "https://relay.example.org"
+listen = "0.0.0.0:443"
+cert = "/etc/remotesync/tls/fullchain.pem"
+key = "/etc/remotesync/tls/privkey.pem"
+# QUIC address discovery, needed for hole punching. Open UDP 7842.
+quic_listen = "0.0.0.0:7842"
+# Per-device relay bandwidth (bytes/s); about 100 Mbit/s here. Omit for none.
+client_rate = 12500000
+
+[limits]
+devices_per_account = 32
+connects_per_minute = 30
+pending_logins = 200
+messages_per_minute = 600

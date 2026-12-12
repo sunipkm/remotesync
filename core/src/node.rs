@@ -624,6 +624,18 @@ impl Node {
                     None => return Ok(()),
                 }
             }
+            Request::Probe { bytes } => {
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { "not paired" }).await?;
+                } else {
+                    let mut sink = tokio::io::sink();
+                    let n = tokio::io::copy(&mut (&mut stream).take(bytes), &mut sink).await?;
+                    if n == bytes {
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                    }
+                }
+                stream
+            }
             Request::Search {
                 path,
                 query,
