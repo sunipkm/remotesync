@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target } from "./types";
+import type { DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -27,6 +27,13 @@ const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { perso
 export const api = {
   state: () => call<Snapshot>("get_state"),
   ready: () => call<void>("ui_ready"),
+
+  update: {
+    state: () => call<UpdateInfo>("update_state"),
+    check: () => call<UpdateInfo>("update_check"),
+    /** Downloads, verifies and installs the update, then restarts. */
+    install: () => call<void>("update_install"),
+  },
 
   /** Checks every known device now; [reachable, known]. */
   syncNow: () => call<[number, number]>("sync_now"),
@@ -141,6 +148,7 @@ export const api = {
   onChatMessage: (cb: (m: { peer: string; name: string; preview: string }) => void) =>
     on("chat-message", cb),
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
+  onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
   async onDragDrop(cb: (e: { type: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten> {

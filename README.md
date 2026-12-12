@@ -344,17 +344,17 @@ outputs, with `.sha256` checksums, in `dist/`:
 
 | Script | Builds |
 |---|---|
-| `scripts/build-linux.sh [--cli-only] [--deps] [--install] [--skip-tests]` | the app as a `.deb`, and `remotesync-cli-linux-<arch>` |
+| `scripts/build-linux.sh [--cli-only] [--deps] [--install] [--skip-tests]` | the app as a `.deb` and an `.rpm` (one build), and `remotesync-cli-linux-<arch>` |
 | `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb] [--skip-tests]` | the server's `.deb` and bare binary, for Linux aarch64 by default (the Oracle A1); built with `cross` (Docker or Podman) in an old-glibc image so they run on Ubuntu 22.04+; needs `cargo-deb` |
-| `scripts/build-macos.sh [--install] [--skip-tests]` | an Apple-silicon DMG, and `remotesync-cli-macos-aarch64` |
-| `scripts\build-windows.ps1 [-Install] [-SkipTests]` | the NSIS installer (zipped), and `remotesync-cli-windows-x86_64.exe` |
+| `scripts/build-macos.sh [--install] [--skip-tests]` | an Apple-silicon DMG, the app as `.app.tar.gz` (its update file), and `remotesync-cli-macos-aarch64` |
+| `scripts\build-windows.ps1 [-Install] [-SkipTests]` | the NSIS installer (zipped, and bare as the update file), and `remotesync-cli-windows-x86_64.exe` |
 
 `--deps` installs the Linux build packages with apt; `--install` installs what was built.
 
 CI (`.github/workflows/ci.yml`) doesn't run on ordinary pushes. Pushing a `vX.Y.Z` tag (or
 starting it by hand from the Actions tab) runs fmt and clippy on each OS, then the same scripts,
 on Linux x86-64, macOS, Windows and Linux aarch64 (the server); a tag run publishes everything
-as a GitHub release.
+as a GitHub release (see *Releases and updates*).
 
 The tests include the whole system in one process: a server and relay, and devices that sign
 in and become each other's devices, add a collaborator, offer a file to all of a person's
@@ -379,6 +379,58 @@ Signing uses the first three; notarization needs all six. `scripts/build-macos.s
 CI) then checks the app inside the DMG: its signature must seal the whole bundle (a bare linker
 signature shows as "damaged" once downloaded), with a Developer ID when one is set, and with an
 Apple ID it must be notarized with the ticket stapled. Otherwise the build fails.
+
+### Releases and updates
+
+The app updates itself from this repository's GitHub releases (*Settings → Updates*; it also
+checks a minute after starting and every six hours, and says when there's a new version). It
+installs the update the way it was installed: the `.deb` or `.rpm` on Linux (asking for an
+administrator password), the app bundle on macOS, the installer on Windows; then it restarts. It
+waits while transfers are running.
+
+Every update file is signed with the project's **updater key**, and the app installs only what
+that key signed, bound to the version it claims, wherever it was downloaded from. The public key
+is in `src-tauri/tauri.conf.json`; the private key is the repository's only release secret.
+GitHub's "latest" release never points at a pre-release or a draft, so a tag like `v1.2.0-rc1`
+reaches no one's updater.
+
+The release job (`.github/workflows/ci.yml`) runs only for a `v*` tag and, before signing:
+
+1. checks the tag is signed by the release GPG key (`scripts/verify-tag.sh`, against a key held
+   in the `release` environment, not in the repository);
+2. checks the tag matches the version in `Cargo.toml` and `src-tauri/tauri.conf.json`;
+3. signs the `.deb`, `.rpm`, `.app.tar.gz` and setup `.exe`, and writes `latest.json`
+   (`scripts/release-updates.sh`, which also works by hand for signing locally).
+
+**One-time setup** (repository *Settings*):
+
+- *Environments → New environment* `release`: under *Deployment branches and tags* choose
+  *Selected*, and add the tag rule `v*`. Optionally add yourself as a required reviewer, so every
+  release waits for your approval.
+- In that environment, the secret `TAURI_SIGNING_PRIVATE_KEY`: the contents of
+  `~/.tauri/remotesync-updater.key` (made with `npx tauri signer generate -w <file>`; if it has a
+  password, also `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`).
+- In that environment, the variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and
+  `RELEASE_GPG_FINGERPRINT` (its primary key's fingerprint).
+- *Rules → Rulesets → New tag ruleset*: target `v*`, restrict creations, updates and deletions,
+  with only you allowed to bypass.
+- Keep a copy of the updater private key somewhere safe and offline. If it's lost, installed
+  apps can't be updated any more (only reinstalled); if it leaks, make a new one, release with it
+  and ask everyone to reinstall.
+
+**To release:** set the version in `Cargo.toml` (`[workspace.package]`) and
+`src-tauri/tauri.conf.json`, commit, then:
+
+```sh
+git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "What changed, for the release notes."
+git push origin v1.2.0
+```
+
+The tag's message becomes the release notes and what the app shows next to *Update and Restart*.
+
+This trusts GitHub's runners and the build's dependencies while a release is built. Signing on
+your own machine instead (download the outputs, run `scripts/release-updates.sh` with the key
+file, upload) would remove that, without changing the app.
 
 ## Credits
 

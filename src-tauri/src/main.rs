@@ -7,6 +7,7 @@ mod app;
 mod commands;
 mod dto;
 mod media;
+mod update;
 
 fn main() {
     remotesync_core::cli::main(Box::new(app::run));

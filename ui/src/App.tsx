@@ -45,6 +45,8 @@ export default function App() {
   const viewRef = useRef(view);
   const chatRef = useRef(chatPeer);
   const snapRef = useRef(snap);
+  /** The update already announced (one toast per version). */
+  const offeredRef = useRef<string | null>(null);
   viewRef.current = view;
   chatRef.current = chatPeer;
   snapRef.current = snap;
@@ -93,6 +95,18 @@ export default function App() {
           ? [{ label: "Remove", run: () => { close(); api.account.remove(n.key!).catch((e) => toast(String(e), false)); } }]
           : [{ label: "Show", run: () => { close(); setView("devices"); } }];
         setToasts((t) => [...t, { id, text: `${n.title}. ${n.body}`, ok: true, actions }]);
+        setTimeout(close, 30000);
+      }),
+      api.onUpdate((u) => {
+        // Once per version, when found (not on every check).
+        if (!u.available || u.busy || offeredRef.current === u.available) return;
+        offeredRef.current = u.available;
+        const id = Math.random();
+        const close = () => setToasts((t) => t.filter((x) => x.id !== id));
+        setToasts((t) => [...t, {
+          id, text: `RemoteSync ${u.available} is available.`, ok: true,
+          actions: [{ label: "Update", run: () => { close(); setView("settings"); } }],
+        }]);
         setTimeout(close, 30000);
       }),
       api.onChatMessage(({ peer, name, preview }) => {

@@ -33,6 +33,10 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(crate::update::Updates::new(
+            env!("CARGO_PKG_VERSION").to_string(),
+        ))
         .manage(AppState {
             node: node.clone(),
             ready: ready.clone(),
@@ -80,6 +84,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_reveal_file,
             commands::save_settings,
             commands::set_integration,
+            commands::update_state,
+            commands::update_check,
+            commands::update_install,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let node = media_node.clone();
@@ -102,6 +109,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             if let Some(permission) = notify::init(&setup_node) {
                 drive_on_main_thread(app.handle().clone(), permission);
             }
+            crate::update::spawn_checks(app.handle().clone());
             start_pump(
                 app.handle().clone(),
                 setup_node.clone(),

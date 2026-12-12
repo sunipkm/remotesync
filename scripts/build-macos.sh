@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds RemoteSync for macOS (Apple silicon) into dist/: the app as a DMG,
-# and the terminal-only client (remotesync-cli), with checksums.
+# the app as a .app.tar.gz (the update file), and the terminal-only client
+# (remotesync-cli), with checksums.
 #
 #   scripts/build-macos.sh               # tests, then the DMG and the CLI
 #   scripts/build-macos.sh --skip-tests
@@ -91,10 +92,16 @@ hdiutil detach -quiet "$mnt"
 trap - EXIT
 cp "$dmg" dist/
 
+# The update file: the app itself, gzipped (the updater swaps it in place).
+# COPYFILE_DISABLE: no AppleDouble ._ files in the archive.
+version=$(basename "$dmg" | sed -E 's/^RemoteSync_([^_]+)_.*/\1/')
+update="RemoteSync_${version}_aarch64.app.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "dist/$update" -C "$(dirname "$app")" RemoteSync.app
+
 step "Checksums"
 (
   cd dist
-  for f in "$cli" "$(basename "$dmg")"; do
+  for f in "$cli" "$(basename "$dmg")" "$update"; do
     shasum -a 256 "$f" > "$f.sha256"
     cat "$f.sha256"
   done
