@@ -71,7 +71,10 @@ pub async fn embedded(
     use iroh_relay::server::http_server::RelayService;
     use iroh_relay::server::{QuicConfig, ServerConfig};
 
+    let metrics = Arc::new(iroh_relay::server::Metrics::default());
+    app.stats.set_relay(metrics.clone());
     let mut builder = RelayService::builder()
+        .metrics(metrics)
         .access(Arc::new(Gate(Arc::downgrade(app))))
         .relay_urls(iroh_relay::server::RelayUrls::new([cfg.url.parse()?])?);
     if let Some(rate) = cfg.client_rate.and_then(std::num::NonZeroU32::new) {
@@ -150,6 +153,7 @@ pub async fn start(app: &Arc<App>, cfg: &config::Relay, listen: SocketAddr) -> R
     if let Some(svc) = server.relay_service() {
         let _ = app.relay.set(svc.clone());
     }
+    app.stats.set_relay(server.metrics().server.clone());
     let addr = server
         .https_addr()
         .or(server.http_addr())

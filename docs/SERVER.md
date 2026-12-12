@@ -105,12 +105,13 @@ Run the admin commands as the service's user (or root):
 
 ```sh
 alias rsadmin='sudo -u remotesync remotesync-server'
-rsadmin tui                     # live screen: accounts, devices, connections, log
+rsadmin tui                     # live screen: accounts, devices, connections, log, stats
 rsadmin accounts
 rsadmin devices <login>
 rsadmin revoke <login>          # end all sessions: its devices must sign in again
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
 rsadmin backup [--keep N]       # copy the database now (see Backups)
+rsadmin stats [--json]          # traffic, connections and load: totals
 ```
 
 While the server runs, these commands go through it (its admin socket), so `revoke` and
@@ -129,6 +130,13 @@ keeps running.
 `revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
 the GitHub organisation (or delete the account after that). To cut off a single device,
 remove it from one of the account's own devices.
+
+**Statistics.** The server counts, for its admin only (the screen's *Stats* tab and `stats`;
+nothing on its web pages): bytes and packets the relay carried, packets it dropped, connections,
+sign-ins, introductions, enrollment-key sign-ins, peak devices online and on the relay, and the
+machine's load, memory and disk. Totals only, never who: no accounts, device keys or addresses.
+They're kept as hourly totals for 90 days in the database; `stats` reads them even while the
+server is stopped.
 
 **Backups.** The database is one file, `/var/lib/remotesync/server.db` ([redb](https://www.redb.org),
 pure Rust; mode 0600). It holds the accounts (with each one's GitHub token when an organisation is

@@ -40,7 +40,9 @@ const SESSIONS: Def = TableDefinition::new("sessions");
 const KEYS: Def = TableDefinition::new("enroll_keys");
 /// "<lower account ID>:<higher account ID>" → [`ContactRec`].
 const CONTACTS: Def = TableDefinition::new("contacts");
-const ALL: [Def; 5] = [ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS];
+/// Hour (zero-padded hours since 1970) -> `stats::Hour`: totals only.
+const STATS: Def = TableDefinition::new("stats_hours");
+const ALL: [Def; 6] = [ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AccountRec {
@@ -88,6 +90,11 @@ struct ContactRec {
     inviter: u64,
     accepted: bool,
     created_ms: i64,
+}
+
+/// Sorts in time order as text.
+fn hour_key(hour: i64) -> String {
+    format!("{hour:012}")
 }
 
 /// A key's expiry: 0 is never.
@@ -563,6 +570,24 @@ impl Db {
     pub fn delete_keys_of_account(&self, account: u64) -> Result<()> {
         self.write(|w| {
             remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |_, k| k.account == account)?;
+            Ok(())
+        })
+    }
+
+    // ── statistics ──
+
+    pub fn put_stats_hour(&self, h: &crate::stats::Hour) -> Result<()> {
+        self.write(|w| put(&mut w.open_table(STATS)?, &hour_key(h.hour), h))
+    }
+
+    /// The kept hours, oldest first.
+    pub fn stats_hours(&self) -> Result<Vec<crate::stats::Hour>> {
+        Ok(self.read_all(STATS)?.into_iter().map(|(_, h)| h).collect())
+    }
+
+    pub fn drop_stats_before(&self, hour: i64) -> Result<()> {
+        self.write(|w| {
+            remove_where::<crate::stats::Hour>(&mut w.open_table(STATS)?, |_, h| h.hour < hour)?;
             Ok(())
         })
     }

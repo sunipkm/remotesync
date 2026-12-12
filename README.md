@@ -315,7 +315,8 @@ connections, log; sign out, delete, remove), over an owner-only Unix socket.
 `remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
 <login>` do the same from scripts; a running server disconnects the affected devices within a
 second. `remotesync-server backup` copies the database while it runs (a timer does it
-monthly). The example config, systemd units and package scripts are in `packaging/server/`.
+monthly); `remotesync-server stats` and the screen's Stats tab show traffic, connections and load
+(totals only). The example config, systemd units and package scripts are in `packaging/server/`.
 
 ## Building
 

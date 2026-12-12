@@ -11,6 +11,7 @@ pub mod relay;
 #[cfg(unix)]
 pub mod setup;
 pub mod site;
+pub mod stats;
 pub mod tls;
 #[cfg(unix)]
 pub mod tui;
@@ -77,6 +78,7 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
     } else {
         serve_api(listener, api_tls, router);
     }
+    stats::spawn_sampler(app.clone());
     if app.provider.org().is_some() {
         let app = app.clone();
         tokio::spawn(async move {

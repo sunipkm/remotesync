@@ -549,6 +549,11 @@ async fn admin_socket_shows_and_acts() {
     };
     let ann = &snap.accounts[0];
     assert_eq!(ann.login, "ann");
+    // Statistics: totals since start (no names), and the machine.
+    let st = &snap.stats.since_start;
+    assert!(st.connections >= 1 && st.sign_ins >= 1, "{st:?}");
+    assert_eq!(snap.stats.devices_now, 1);
+    assert!(snap.stats.system.cpus >= 1);
     assert_eq!(ann.devices[0].connections, 1);
     assert_eq!(snap.connections[0].ip, "127.0.0.1");
 
