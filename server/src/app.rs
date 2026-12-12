@@ -214,6 +214,7 @@ impl App {
             platform,
             proof,
             session,
+            enroll_key,
         } = hello
         else {
             bail!("expected hello");
@@ -240,9 +241,13 @@ impl App {
             Some(tok) => self.db.session(tok)?.filter(|s| s.device == key),
             None => None,
         };
-        let (token, account) = match resumed {
-            Some(s) => (session.unwrap(), s.account),
-            None => match self.sign_in(ws, &key, &cert, &name, &platform).await? {
+        let (token, account) = match (resumed, enroll_key) {
+            (Some(s), _) => (session.unwrap(), s.account),
+            (None, Some(k)) => match self.enroll(ws, &k, &key, &cert, &name, &platform).await? {
+                Some(v) => v,
+                None => return Ok(()),
+            },
+            (None, None) => match self.sign_in(ws, &key, &cert, &name, &platform).await? {
                 Some(v) => v,
                 None => return Ok(()),
             },
@@ -286,6 +291,7 @@ impl App {
         self.push_devices(account);
         self.push_contacts(account);
         self.push_to_contacts(account);
+        self.push_keys(account);
 
         let res = self
             .clone()
@@ -299,6 +305,87 @@ impl App {
             self.push_to_contacts(account);
         }
         res
+    }
+
+    /// Signs a device in with an enrollment key (no browser). The device
+    /// joins the account pending, like any other new device.
+    async fn enroll(
+        &self,
+        ws: &mut WebSocket,
+        enroll_key: &str,
+        key: &str,
+        cert: &str,
+        name: &str,
+        platform: &str,
+    ) -> Result<Option<(String, u64)>> {
+        let Some(account) = self.db.use_key(enroll_key.trim())? else {
+            // Don't make guessing fast.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            send(
+                ws,
+                &ServerMsg::Denied {
+                    reason: "That enrollment key isn't valid (unknown, used up or expired).".into(),
+                },
+            )
+            .await?;
+            return Ok(None);
+        };
+        log::info!("enrollment key used for account {account}");
+        self.register(ws, account, key, cert, name, platform).await
+    }
+
+    /// Adds the device to the account and starts a session.
+    async fn register(
+        &self,
+        ws: &mut WebSocket,
+        account: u64,
+        key: &str,
+        cert: &str,
+        name: &str,
+        platform: &str,
+    ) -> Result<Option<(String, u64)>> {
+        match self.db.register_device(
+            account,
+            key,
+            cert,
+            name,
+            platform,
+            self.cfg.limits.devices_per_account,
+        )? {
+            Registered::Ok(_) => {}
+            Registered::OtherAccount => {
+                send(
+                    ws,
+                    &ServerMsg::Denied {
+                        reason:
+                            "This device is registered to another account. Remove it there first."
+                                .into(),
+                    },
+                )
+                .await?;
+                return Ok(None);
+            }
+            Registered::TooManyDevices => {
+                send(
+                    ws,
+                    &ServerMsg::Denied {
+                        reason: "This account has too many devices. Remove one first.".into(),
+                    },
+                )
+                .await?;
+                return Ok(None);
+            }
+        }
+        let token = random_hex(32);
+        self.db.create_session(&token, key, account)?;
+        send(
+            ws,
+            &ServerMsg::LoggedIn {
+                session: token.clone(),
+            },
+        )
+        .await?;
+        Ok(Some((token, account)))
     }
 
     /// Runs the browser sign-in for a device without a session. Returns the
@@ -361,48 +448,8 @@ impl App {
             _ => bail!("sign-in timed out"),
         };
         self.db.upsert_account(&id.account, id.token.as_deref())?;
-        match self.db.register_device(
-            id.account.id,
-            key,
-            cert,
-            name,
-            platform,
-            self.cfg.limits.devices_per_account,
-        )? {
-            Registered::Ok(_) => {}
-            Registered::OtherAccount => {
-                send(
-                    ws,
-                    &ServerMsg::Denied {
-                        reason:
-                            "This device is registered to another account. Remove it there first."
-                                .into(),
-                    },
-                )
-                .await?;
-                return Ok(None);
-            }
-            Registered::TooManyDevices => {
-                send(
-                    ws,
-                    &ServerMsg::Denied {
-                        reason: "This account has too many devices. Remove one first.".into(),
-                    },
-                )
-                .await?;
-                return Ok(None);
-            }
-        }
-        let token = random_hex(32);
-        self.db.create_session(&token, key, id.account.id)?;
-        send(
-            ws,
-            &ServerMsg::LoggedIn {
-                session: token.clone(),
-            },
-        )
-        .await?;
-        Ok(Some((token, id.account.id)))
+        self.register(ws, id.account.id, key, cert, name, platform)
+            .await
     }
 
     async fn connected(
@@ -430,6 +477,18 @@ impl App {
                         self.db.delete_session(token)?;
                         log::info!("signed out: {}", &key[..8]);
                         return Ok(());
+                    }
+                    if let ClientMsg::CreateKey { label, uses, hours } = &msg {
+                        match self.create_key(key, account, label, *uses, *hours) {
+                            Ok(created) => send(ws, &created).await?,
+                            Err(e) => send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?,
+                        }
+                        continue;
+                    }
+                    if let ClientMsg::RevokeKey { id } = &msg {
+                        self.db.revoke_key(account, id)?;
+                        self.push_keys(account);
+                        continue;
                     }
                     if let Err(e) = self.handle(key, account, conn_id, msg) {
                         send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
@@ -504,6 +563,9 @@ impl App {
                 self.push_contacts(account);
                 self.push_contacts(from);
             }
+            ClientMsg::CreateKey { .. } | ClientMsg::RevokeKey { .. } => {
+                unreachable!("handled with the socket")
+            }
             ClientMsg::RemoveContact { account: other } => {
                 self.db.remove_contact(account, other)?;
                 self.push_contacts(account);
@@ -511,6 +573,41 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn create_key(
+        &self,
+        me: &str,
+        account: u64,
+        label: &str,
+        uses: u32,
+        hours: u32,
+    ) -> Result<ServerMsg> {
+        if !self.is_approved(me)? {
+            bail!("only an approved device can create enrollment keys");
+        }
+        if self.db.keys(account)?.len() >= 20 {
+            bail!("too many enrollment keys; revoke some first");
+        }
+        let uses = uses.clamp(1, 20);
+        let hours = hours.clamp(1, 24 * 30);
+        let id = random_hex(4);
+        let secret = random_hex(24);
+        let expires = crate::db::now_ms() + i64::from(hours) * 3_600_000;
+        self.db
+            .create_key(&id, account, &clean_name(label), &secret, uses, expires)?;
+        log::info!("enrollment key {id} created by {}", &me[..8]);
+        self.push_keys(account);
+        Ok(ServerMsg::KeyCreated {
+            id: id.clone(),
+            key: format!("rsk_{id}_{secret}"),
+        })
+    }
+
+    fn push_keys(&self, account: u64) {
+        if let Ok(keys) = self.db.keys(account) {
+            self.send_account(account, &ServerMsg::Keys { keys });
+        }
     }
 
     fn own_device(&self, account: u64, key: &str) -> Result<DeviceInfo> {
@@ -609,6 +706,7 @@ impl App {
     /// Ends every session of an account (e.g. it left the organisation).
     pub fn revoke_account(&self, account: u64, reason: &str) -> Result<()> {
         self.db.delete_sessions_of_account(account)?;
+        self.db.delete_keys_of_account(account)?;
         for d in self.db.devices(account)? {
             self.kick(&d.key, reason);
         }

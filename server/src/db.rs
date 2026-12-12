@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use remotesync_coord::endorse::Endorsement;
-use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus};
+use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub struct Db(Mutex<Connection>);
@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_used_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_device ON sessions(device);
+CREATE TABLE IF NOT EXISTS enroll_keys (
+    id TEXT PRIMARY KEY,
+    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    uses_left INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contacts (
     a INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     b INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -390,6 +399,99 @@ impl Db {
         self.with(|c| {
             c.execute("DELETE FROM sessions WHERE account = ?1", [account as i64])
                 .map(|_| ())
+        })
+    }
+
+    // ── enrollment keys ──
+
+    pub fn create_key(
+        &self,
+        id: &str,
+        account: u64,
+        label: &str,
+        secret: &str,
+        uses: u32,
+        expires_ms: i64,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO enroll_keys (id, account, label, hash, uses_left, expires_ms, created_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, account as i64, label, hash_token(secret), uses, expires_ms, now_ms()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn keys(&self, account: u64) -> Result<Vec<KeyInfo>> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM enroll_keys WHERE expires_ms < ?1 OR uses_left <= 0",
+                [now_ms()],
+            )?;
+            let mut st = c.prepare(
+                "SELECT id, label, uses_left, expires_ms, created_ms FROM enroll_keys
+                 WHERE account = ?1 ORDER BY created_ms",
+            )?;
+            st.query_map([account as i64], |r| {
+                Ok(KeyInfo {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    uses_left: r.get::<_, i64>(2)? as u32,
+                    expires_ms: r.get(3)?,
+                    created_ms: r.get(4)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Spends one use of the key `rsk_<id>_<secret>`; returns its account.
+    pub fn use_key(&self, key: &str) -> Result<Option<u64>> {
+        let Some((id, secret)) = key.strip_prefix("rsk_").and_then(|k| k.split_once('_')) else {
+            return Ok(None);
+        };
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT account, hash FROM enroll_keys
+                 WHERE id = ?1 AND uses_left > 0 AND expires_ms >= ?2",
+                params![id, now_ms()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((account, hash)) = row else {
+            return Ok(None);
+        };
+        if hash != hash_token(secret) {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE enroll_keys SET uses_left = uses_left - 1 WHERE id = ?1",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(Some(account as u64))
+    }
+
+    pub fn revoke_key(&self, account: u64, id: &str) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM enroll_keys WHERE id = ?1 AND account = ?2",
+                params![id, account as i64],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    pub fn delete_keys_of_account(&self, account: u64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM enroll_keys WHERE account = ?1",
+                [account as i64],
+            )
+            .map(|_| ())
         })
     }
 

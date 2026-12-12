@@ -80,6 +80,10 @@ impl Device {
 }
 
 fn start_device(server: &str, name: &str) -> Device {
+    start_device_with_key(server, name, None)
+}
+
+fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -> Device {
     let dir = tempfile::tempdir().unwrap();
     let id = Arc::new(Identity::load_or_create(dir.path()).unwrap());
     let (client, events) = Client::spawn(
@@ -88,6 +92,7 @@ fn start_device(server: &str, name: &str) -> Device {
             name: name.into(),
             platform: "test".into(),
             session: None,
+            enroll_key,
         },
         id.clone(),
     );
@@ -321,6 +326,39 @@ async fn sign_in_approve_introduce_relay_and_remove() {
     assert!(!browser_sign_in(&url, "3:mallory").await.is_success());
     m.wait(|msg| matches!(msg, ServerMsg::Denied { .. }).then_some(()))
         .await;
+
+    // ── Terminal client: enrollment key instead of a browser ──
+    a.client.send(ClientMsg::CreateKey {
+        label: "nas".into(),
+        uses: 1,
+        hours: 1,
+    });
+    let enroll = a
+        .wait(|m| match m {
+            ServerMsg::KeyCreated { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .await;
+    let mut t = start_device_with_key(&public, "nas", Some(enroll.clone()));
+    t.wait(|m| matches!(m, ServerMsg::LoggedIn { .. }).then_some(()))
+        .await;
+    let me = t
+        .wait(|m| match m {
+            ServerMsg::Welcome { me, account, .. } => Some((me.clone(), account.id)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(me.1, 1, "joined the key's account");
+    assert_eq!(me.0.status, DeviceStatus::Pending, "still needs approval");
+    // Single use: a second device can't reuse it.
+    let mut t2 = start_device_with_key(&public, "nas2", Some(enroll));
+    let reason = t2
+        .wait(|m| match m {
+            ServerMsg::Denied { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("enrollment key"), "{reason}");
 
     // ── A removes B: B is told, and dropped from the list ──
     a.client.send(ClientMsg::Remove { key: b_key.clone() });

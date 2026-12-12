@@ -106,6 +106,10 @@ pub enum ClientMsg {
         /// A session token from an earlier sign-in, if any.
         #[serde(default)]
         session: Option<String>,
+        /// An enrollment key, for signing in without a browser (terminal
+        /// clients). Used when there's no valid session.
+        #[serde(default)]
+        enroll_key: Option<String>,
     },
     /// Where this device can be reached now (sent again when it changes).
     Presence {
@@ -141,6 +145,27 @@ pub enum ClientMsg {
     },
     /// End this device's session.
     SignOut,
+    /// Create an enrollment key (approved devices only): lets a device
+    /// without a browser sign in to this account, `uses` times, until it
+    /// expires. Devices enrolled this way still need approval.
+    CreateKey {
+        label: String,
+        uses: u32,
+        hours: u32,
+    },
+    RevokeKey {
+        id: String,
+    },
+}
+
+/// An enrollment key as listed (never the secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyInfo {
+    pub id: String,
+    pub label: String,
+    pub uses_left: u32,
+    pub expires_ms: i64,
+    pub created_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +204,15 @@ pub enum ServerMsg {
         addr: PeerAddr,
         /// Same account (`true`) or a contact's device.
         own: bool,
+    },
+    /// The account's enrollment keys.
+    Keys {
+        keys: Vec<KeyInfo>,
+    },
+    /// A new enrollment key. `key` is shown once and can't be recovered.
+    KeyCreated {
+        id: String,
+        key: String,
     },
     /// Sign-in refused or session ended; don't retry until the user acts.
     Denied {

@@ -27,6 +27,9 @@ pub struct Config {
     pub platform: String,
     /// Session token from an earlier sign-in.
     pub session: Option<String>,
+    /// Enrollment key to sign in with when there's no session (terminal
+    /// clients). Dropped once signed in.
+    pub enroll_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +184,7 @@ async fn session(
                 platform: cfg.platform.clone(),
                 proof: hex(&identity.sign(&signed)?),
                 session: cfg.session.clone(),
+                enroll_key: cfg.enroll_key.clone(),
             },
         )
         .await?;
@@ -195,7 +199,10 @@ async fn session(
                 msg = recv(&mut ws) => {
                     let Some(msg) = msg? else { bail!("server closed the connection") };
                     match &msg {
-                        ServerMsg::LoggedIn { session } => cfg.session = Some(session.clone()),
+                        ServerMsg::LoggedIn { session } => {
+                            cfg.session = Some(session.clone());
+                            cfg.enroll_key = None;
+                        }
                         ServerMsg::Denied { .. } => {
                             cfg.session = None;
                             let _ = events.send(Event::Server(msg));

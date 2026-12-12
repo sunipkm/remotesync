@@ -65,6 +65,11 @@ pub struct State {
     allow: Arc<Mutex<HashSet<[u8; 32]>>>,
     /// Untrusted listed devices already reported, so the log isn't flooded.
     warned: HashSet<String>,
+    /// Enrollment key to sign in with (terminal clients), used once.
+    enroll_key: Option<String>,
+    pub keys: Vec<remotesync_coord::proto::KeyInfo>,
+    /// The last enrollment key created here (shown once).
+    pub new_key: Option<String>,
 }
 
 impl State {
@@ -142,6 +147,7 @@ impl Node {
                 name: self.name(),
                 platform: platform(),
                 session: read_session(&self.home),
+                enroll_key: st.enroll_key.take(),
             },
             Arc::new(Identity::load_or_create(&self.home).expect("identity loaded at start")),
         );
@@ -218,9 +224,17 @@ impl Node {
     /// Starts signing in to `server`. The sign-in URL arrives as
     /// [`Status::SignIn`] (and a [`UiEvent::OpenUrl`]).
     pub fn sign_in(self: &Arc<Self>, server: &str) -> Result<()> {
+        self.sign_in_with(server, None)
+    }
+
+    /// Signs in with an enrollment key (from `remotesync account key
+    /// create` on an approved device) or, without one, through the
+    /// browser. Either way a new device waits for approval.
+    pub fn sign_in_with(self: &Arc<Self>, server: &str, enroll_key: Option<String>) -> Result<()> {
         let server = server.trim().trim_end_matches('/').to_string();
         remotesync_coord::client::ws_url(&server)?;
         self.sign_out();
+        self.account.lock().unwrap().enroll_key = enroll_key;
         {
             let mut cfg = self.config.lock().unwrap();
             cfg.account = Some(AccountConfig {
@@ -284,6 +298,20 @@ impl Node {
 
     pub fn answer_invite(&self, account: u64, accept: bool) -> Result<()> {
         self.send_server(ClientMsg::Answer { account, accept })
+    }
+
+    /// Creates an enrollment key; it arrives in `State::new_key`.
+    pub fn create_enroll_key(&self, label: &str, uses: u32, hours: u32) -> Result<()> {
+        self.account.lock().unwrap().new_key = None;
+        self.send_server(ClientMsg::CreateKey {
+            label: label.into(),
+            uses,
+            hours,
+        })
+    }
+
+    pub fn revoke_enroll_key(&self, id: &str) -> Result<()> {
+        self.send_server(ClientMsg::RevokeKey { id: id.into() })
     }
 
     pub fn remove_contact_account(&self, account: u64) -> Result<()> {
@@ -414,6 +442,8 @@ impl Node {
                     r.close().await;
                 }
             }
+            ServerMsg::Keys { keys } => self.account.lock().unwrap().keys = keys,
+            ServerMsg::KeyCreated { key, .. } => self.account.lock().unwrap().new_key = Some(key),
             ServerMsg::Error { message } => self.log(format!("Account server: {message}")),
         }
         Ok(())
