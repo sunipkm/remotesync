@@ -40,7 +40,7 @@ export function UpdatesSection({ shell }: { shell: Shell }) {
           {u.available && !u.busy
             ? <button className="btn primary" onClick={install}
                 title="Downloads it, checks its signature, installs it and restarts RemoteSync">Update and Restart</button>
-            : <button className="btn" disabled={u.busy !== null} onClick={() => api.update.check()}>Check Now</button>}
+            : <button className="btn" disabled={u.busy !== null} onClick={() => api.update.check().then(setU).catch((e) => shell.toast(String(e), false))}>Check Now</button>}
         </div>
       </div>
       {u.available && u.notes && !u.busy && <div className="form-row"><span /><div className="faint" style={{ whiteSpace: "pre-wrap", maxWidth: 520 }}>{u.notes}</div></div>}
