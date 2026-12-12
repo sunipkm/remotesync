@@ -6,9 +6,18 @@ import type { Settings, Transport } from "../types";
 import { AccountSection } from "../components/AccountSection";
 import { UpdatesSection } from "../components/UpdatesSection";
 
+type Tab = "general" | "account" | "chat" | "network" | "folders" | "about";
+const TABS: [Tab, string][] = [
+  ["general", "General"], ["account", "Account"], ["chat", "Chat"],
+  ["network", "Network"], ["folders", "Shared Folders"], ["about", "About"],
+];
+
 export function SettingsView({ shell }: { shell: Shell }) {
   const { snap } = shell;
   const [s, setS] = useState<Settings>(snap.settings);
+  const [tab, setTab] = useState<Tab>("general");
+  // Unsaved changes, in any tab.
+  const dirty = JSON.stringify(s) !== JSON.stringify(snap.settings);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const isWindows = /Win/.test(navigator.platform);
   const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
@@ -37,17 +46,24 @@ export function SettingsView({ shell }: { shell: Shell }) {
     }
   };
 
+  const editable = tab === "general" || tab === "chat" || tab === "network" || tab === "folders";
   return (
     <>
       <div className="view-header">
         <h1>Settings</h1>
-        <button className="btn" onClick={() => setS(snap.settings)}>Revert</button>
-        <button className="btn primary" onClick={save}>Save</button>
+        {editable && <>
+          <button className="btn" disabled={!dirty} onClick={() => setS(snap.settings)}>Revert</button>
+          <button className="btn primary" disabled={!dirty} onClick={save} title={dirty ? "Unsaved changes" : "No changes"}>Save</button>
+        </>}
+      </div>
+      <div className="tabs">
+        {TABS.map(([id, label]) => (
+          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>{label}</button>
+        ))}
+        {dirty && <span className="faint" style={{ marginLeft: "auto", alignSelf: "center" }}>Unsaved changes</span>}
       </div>
       <div className="scroll">
-        <AccountSection shell={shell} />
-        <UpdatesSection shell={shell} />
-        <div className="section">General</div>
+        {tab === "general" && <>
         <div className="form-row"><span>Device name</span><input value={s.name} style={{ width: 260 }} onChange={(e) => set("name", e.target.value)} /></div>
         <div className="form-row">
           <span>Download folder</span>
@@ -71,7 +87,18 @@ export function SettingsView({ shell }: { shell: Shell }) {
         <div className="form-row"><span>Window</span>
           <label className="check"><input type="checkbox" checked={s.closeToTray} onChange={(e) => set("closeToTray", e.target.checked)} />Keep running in the tray when closed</label>
         </div>
-        <div className="form-row"><span>Chat</span>
+        <div className="form-row"><span>{integrationLabel}</span>
+          <div className="hstack">
+            {snap.integrationInstalled
+              ? <><span className="ok">Installed</span><button className="btn" onClick={() => integration(false)}>Remove</button></>
+              : <button className="btn" onClick={() => integration(true)}>Install</button>}
+          </div>
+        </div>
+
+        </>}
+        {tab === "account" && <AccountSection shell={shell} />}
+        {tab === "chat" && <>
+        <div className="form-row"><span>Read receipts</span>
           <label className="check" title="When off, the people you chat with don't see when you've read their messages.">
             <input type="checkbox" checked={s.readReceipts} onChange={(e) => set("readReceipts", e.target.checked)} />Send read receipts
           </label>
@@ -89,7 +116,8 @@ export function SettingsView({ shell }: { shell: Shell }) {
           </div>
         </div>
 
-        <div className="section">Network</div>
+        </>}
+        {tab === "network" && <>
         <div className="form-row"><span>Port</span>
           <input value={s.port} style={{ width: 80 }} title="TCP and UDP. Applies after restart."
             onChange={(e) => set("port", Number(e.target.value.replace(/\D/g, "")) || 0)} />
@@ -102,6 +130,8 @@ export function SettingsView({ shell }: { shell: Shell }) {
           </select>
         </div>
 
+        </>}
+        {tab === "folders" && <>
         <div className="section">Shared folders <span>{s.shares.length}</span></div>
         {s.shares.map((sh, i) => (
           <div key={i} className="row" style={{ minHeight: 40 }}>
@@ -116,20 +146,13 @@ export function SettingsView({ shell }: { shell: Shell }) {
         ))}
         <button className="btn" style={{ marginTop: 8 }} onClick={addShare}>Add Folder…</button>
 
-        <div className="section">Integration</div>
-        <div className="form-row"><span>{integrationLabel}</span>
-          <div className="hstack">
-            {snap.integrationInstalled
-              ? <><span className="ok">Installed</span><button className="btn" onClick={() => integration(false)}>Remove</button></>
-              : <button className="btn" onClick={() => integration(true)}>Install</button>}
-          </div>
-        </div>
-
-        <div className="section">This device</div>
+        </>}
+        {tab === "about" && <>
+          <UpdatesSection shell={shell} />
+          <div className="section">This device</div>
         <div className="form-row"><span>Device ID</span><span className="mono dim selectable">{snap.me.id}</span></div>
 
-        <div className="section">About</div>
-        <div className="form-row"><span>Version</span><span className="dim">0.0.1</span></div>
+        </>}
       </div>
     </>
   );
