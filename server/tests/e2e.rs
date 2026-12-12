@@ -62,6 +62,7 @@ async fn server_full(
         }),
         limits: Default::default(),
         admin_socket,
+        releases: String::new(),
     };
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),

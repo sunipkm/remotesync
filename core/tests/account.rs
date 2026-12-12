@@ -41,6 +41,7 @@ async fn server() -> (remotesync_server::Running, String) {
         }),
         limits: Default::default(),
         admin_socket: None,
+        releases: String::new(),
     };
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),

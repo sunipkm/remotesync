@@ -30,6 +30,14 @@ pub struct Config {
     /// The admin socket `remotesync-server tui` attaches to (Unix only).
     #[serde(default = "default_admin_socket")]
     pub admin_socket: Option<PathBuf>,
+    /// The GitHub repository ("owner/repo") whose latest release the
+    /// landing page and `/install` offer; "" for none.
+    #[serde(default = "default_releases")]
+    pub releases: String,
+}
+
+fn default_releases() -> String {
+    "sunipkm/remotesync".into()
 }
 
 fn default_admin_socket() -> Option<PathBuf> {
@@ -111,6 +119,20 @@ impl Config {
         }
         if self.cert.is_some() != self.key.is_some() {
             bail!("give both cert and key for the API, or neither");
+        }
+        let repo_ok = |s: &str| {
+            let mut parts = s.split('/');
+            let ok = |p: Option<&str>| {
+                p.is_some_and(|p| {
+                    !p.is_empty()
+                        && p.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+                })
+            };
+            ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+        };
+        if !self.releases.is_empty() && !repo_ok(&self.releases) {
+            bail!("releases must be a GitHub repository, owner/repo (or \"\" for none)");
         }
         if let Some(r) = &self.relay {
             if r.cert.is_some() != r.key.is_some() {
