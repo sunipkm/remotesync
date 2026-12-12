@@ -597,15 +597,13 @@ impl Node {
                 };
                 if trusted.contains(&d.key) {
                     match cfg.peer_mut(&id) {
+                        // Already paired: fill in what the account knows, but
+                        // never raise its access (the user may have made it
+                        // a contact on purpose).
                         Some(p) => {
-                            if p.relation != Relation::Device
-                                || p.key.as_deref() != Some(&d.key)
-                                || p.name != d.name
-                            {
-                                p.relation = Relation::Device;
+                            if p.key.as_deref() != Some(&d.key) || p.name != d.name {
                                 p.key = Some(d.key.clone());
                                 p.name = d.name.clone();
-                                p.verified = true;
                                 changed = true;
                             }
                         }
