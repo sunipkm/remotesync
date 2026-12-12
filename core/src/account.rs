@@ -144,6 +144,8 @@ impl Node {
         }
         st.server = Some(acct.server.clone());
         st.status = Status::Connecting;
+        // Callers include the GUI's main thread, outside any runtime.
+        let _rt = self.rt.enter();
         let (client, events) = Client::spawn(
             ClientConfig {
                 server: acct.server.clone(),
