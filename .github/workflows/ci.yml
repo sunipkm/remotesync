@@ -9,7 +9,7 @@ name: ci
 #   Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
 #   macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
 #   Windows        the NSIS installer (zipped, and bare), and remotesync-cli
-#   Linux aarch64  remotesync-server as a .deb and a binary (Oracle Ampere A1)
+#   Linux aarch64 and x86-64: remotesync-server as a .deb and a binary
 # A tag run then signs the update files and publishes everything as a
 # GitHub release, with the latest.json the app's updater reads.
 
@@ -126,9 +126,14 @@ jobs:
           # without it.
           if-no-files-found: error
 
-  # The server for Linux aarch64: cross-compiled in an old-glibc image
-  # (Cross.toml) like local builds, as a .deb and a bare binary.
+  # The server for Linux aarch64 and x86-64: built with cross in an
+  # old-glibc image (Cross.toml) like local builds, as a .deb and a bare
+  # binary.
   server:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -138,10 +143,10 @@ jobs:
         with:
           tool: cross,cargo-deb
       - name: Build
-        run: scripts/build-server.sh
+        run: scripts/build-server.sh --arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: remotesync-server-linux-aarch64
+          name: remotesync-server-linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 

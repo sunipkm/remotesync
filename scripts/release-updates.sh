@@ -31,9 +31,12 @@ deb=$(one "RemoteSync_${version}_amd64.deb")
 rpm=$(one "RemoteSync-${version}-1.x86_64.rpm")
 app=$(one "RemoteSync_${version}_aarch64.app.tar.gz")
 exe=$(one "RemoteSync_${version}_x64-setup.exe")
+# The server's packages (`remotesync-server update` installs them).
+srv_x64=$(one "remotesync-server_${version}-1_amd64.deb")
+srv_arm=$(one "remotesync-server_${version}-1_arm64.deb")
 
 tauri() { npx --no-install tauri "$@"; }
-for f in "$deb" "$rpm" "$app" "$exe"; do
+for f in "$deb" "$rpm" "$app" "$exe" "$srv_x64" "$srv_arm"; do
   tauri signer sign --app-version "$version" "$f" >/dev/null
   echo "signed $(basename "$f")"
 done
@@ -46,8 +49,10 @@ jq -n \
   --rawfile notes "${notes:-/dev/null}" \
   --argjson deb "$(entry "$deb")" --argjson rpm "$(entry "$rpm")" \
   --argjson app "$(entry "$app")" --argjson exe "$(entry "$exe")" \
+  --argjson srv_x64 "$(entry "$srv_x64")" --argjson srv_arm "$(entry "$srv_arm")" \
   '{version: $version, notes: $notes, pub_date: $date, platforms: {
      "linux-x86_64-deb": $deb, "linux-x86_64-rpm": $rpm,
      "darwin-aarch64-app": $app, "darwin-aarch64": $app,
-     "windows-x86_64-nsis": $exe, "windows-x86_64": $exe }}' > "$dir/latest.json"
+     "windows-x86_64-nsis": $exe, "windows-x86_64": $exe,
+     "server-linux-x86_64": $srv_x64, "server-linux-aarch64": $srv_arm }}' > "$dir/latest.json"
 echo "wrote $dir/latest.json"

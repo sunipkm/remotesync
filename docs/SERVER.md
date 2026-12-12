@@ -112,6 +112,7 @@ rsadmin revoke <login>          # end all sessions: its devices must sign in aga
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
 rsadmin backup [--keep N]       # copy the database now (see Backups)
 rsadmin stats [--json]          # traffic, connections and load: totals
+sudo remotesync-server update   # install the latest release (--check: only look)
 ```
 
 While the server runs, these commands go through it (its admin socket), so `revoke` and
@@ -130,6 +131,14 @@ keeps running.
 `revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
 the GitHub organisation (or delete the account after that). To cut off a single device,
 remove it from one of the account's own devices.
+
+**Updates.** The server checks the latest release of its `releases` repository daily; the
+screen's top line and the log say when there's a newer one. `sudo remotesync-server update`
+downloads that release's package for this machine (x86-64 or aarch64), checks it's signed with
+the project's updater key for the version announced (the key is built into the server, the same
+as the apps'), asks, and installs it; the service restarts with it and devices reconnect.
+`--check` only says whether there's one; `--yes` doesn't ask. Update the server first, or with the
+apps: they share a protocol.
 
 **Statistics.** The server counts, for its admin only (the screen's *Stats* tab and `stats`;
 nothing on its web pages): bytes and packets the relay carried, packets it dropped, connections,

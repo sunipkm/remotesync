@@ -37,6 +37,15 @@ enum Cmd {
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
     DeleteAccount { login: String },
+    /// Install the latest release (as root: sudo remotesync-server update).
+    Update {
+        /// Only say whether there's one.
+        #[arg(long)]
+        check: bool,
+        /// Don't ask.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Traffic, connections and load: hourly totals (no names).
     Stats {
         /// As JSON.
@@ -72,6 +81,13 @@ fn main() -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cfg = Config::load(&cli.config)?;
+    if let Cmd::Update { check, yes } = cli.cmd {
+        return tokio::runtime::Runtime::new()?.block_on(remotesync_server::update::run(
+            &cfg.releases,
+            check,
+            yes,
+        ));
+    }
     if let Cmd::Serve = cli.cmd {
         let db = Db::open(&cfg.database)?;
         return serve(cfg, db);
@@ -83,7 +99,7 @@ fn main() -> Result<()> {
     }
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup => unreachable!(),
+        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => unreachable!(),
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
                 println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);
@@ -195,7 +211,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             }
             return Ok(Some(()));
         }
-        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup => return Ok(None),
+        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => return Ok(None),
     };
     if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {
         println!("{message}; its devices are disconnected.");
