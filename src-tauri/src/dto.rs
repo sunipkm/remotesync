@@ -66,6 +66,8 @@ pub struct AccountDeviceDto {
     pub online: bool,
     pub last_seen_ms: i64,
     pub is_me: bool,
+    /// "both" | "sender" | "receiver"
+    pub role: &'static str,
 }
 
 #[derive(Serialize, Clone)]
@@ -94,6 +96,8 @@ pub struct KeyDto {
     /// 0: never.
     pub expires_ms: i64,
     pub created_ms: i64,
+    /// "both" | "sender" | "receiver"
+    pub role: &'static str,
 }
 
 #[derive(Serialize, Clone)]
@@ -158,6 +162,7 @@ pub fn account(node: &Node) -> AccountDto {
                 online: d.online,
                 last_seen_ms: d.last_seen_ms,
                 is_me: d.key == me,
+                role: d.role.as_str(),
             })
             .collect(),
         contacts: st
@@ -182,6 +187,7 @@ pub fn account(node: &Node) -> AccountDto {
                 label: k.label.clone(),
                 expires_ms: k.expires_ms,
                 created_ms: k.created_ms,
+                role: k.role.as_str(),
             })
             .collect(),
         new_key,

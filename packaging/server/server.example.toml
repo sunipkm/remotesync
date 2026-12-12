@@ -45,6 +45,8 @@ client_rate = 12500000
 
 [limits]
 devices_per_account = 32
+# Devices per service account (instruments; see docs/SERVER.md).
+devices_per_service = 1000
 connects_per_minute = 30
 pending_logins = 200
 messages_per_minute = 600

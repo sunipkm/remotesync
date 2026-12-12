@@ -80,6 +80,10 @@ pub(crate) enum KeyCmd {
         /// Hours until it expires (at most 720); 0: until used or revoked.
         #[arg(long, default_value_t = 24)]
         hours: u32,
+        /// What the device may do with files: sender (only sends, e.g. an
+        /// instrument), receiver (only receives, e.g. a data store) or both.
+        #[arg(long, default_value = "both")]
+        role: remotesync_coord::proto::Role,
     },
     List,
     Revoke {

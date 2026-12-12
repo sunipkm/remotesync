@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use remotesync_coord::proto::Role;
 use remotesync_server::{App, auth, config::Config, db::Db};
 
 #[derive(Parser)]
@@ -52,6 +53,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Make a service account: for machines (instruments, a NAS) that sign
+    /// in only with enrollment keys you create, never through GitHub.
+    Service { name: String },
+    /// Enrollment keys: each signs in one device of an account, with a role.
+    Key {
+        #[command(subcommand)]
+        cmd: KeyCmd,
+    },
     /// Copy the database, as it is now, into backups/ beside it (the
     /// server keeps running).
     Backup {
@@ -59,6 +68,57 @@ enum Cmd {
         #[arg(long)]
         keep: Option<usize>,
     },
+}
+
+#[derive(Subcommand)]
+enum KeyCmd {
+    /// Create a key (shown once) for an account: its login, service
+    /// account name or ID.
+    Create {
+        account: String,
+        /// The key's name, unique among the account's keys (6+ characters).
+        #[arg(long)]
+        name: String,
+        /// Hours until it expires; 0: until it's used or revoked.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        /// What the device may do: sender, receiver or both.
+        #[arg(long, default_value = "both")]
+        role: Role,
+    },
+    /// List an account's live keys.
+    List { account: String },
+    /// Revoke a key by fingerprint (1F2E-3D4C) or name.
+    Revoke { account: String, key: String },
+}
+
+impl KeyCmd {
+    fn account(&self) -> &str {
+        match self {
+            KeyCmd::Create { account, .. }
+            | KeyCmd::List { account }
+            | KeyCmd::Revoke { account, .. } => account,
+        }
+    }
+
+    fn request(&self, account: u64) -> remotesync_server::admin::Request {
+        use remotesync_server::admin::Request;
+        match self {
+            KeyCmd::Create {
+                name, hours, role, ..
+            } => Request::CreateKey {
+                account,
+                name: name.clone(),
+                hours: *hours,
+                role: *role,
+            },
+            KeyCmd::List { .. } => Request::Keys { account },
+            KeyCmd::Revoke { key, .. } => Request::RevokeKey {
+                account,
+                key: key.clone(),
+            },
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -137,6 +197,22 @@ fn main() -> Result<()> {
             let b = db.backup_into(&remotesync_server::db::backups_dir(&cfg.database), keep)?;
             println!("{}", remotesync_server::app::backup_message(&b));
         }
+        Cmd::Service { name } => {
+            let a = db.create_service_account(&name)?;
+            println!("Created service account @{} (ID {})", a.login, a.id);
+        }
+        Cmd::Key { cmd } => {
+            use remotesync_server::app;
+            let id = find(&db, cmd.account())?.id;
+            let out = match cmd {
+                KeyCmd::Create {
+                    name, hours, role, ..
+                } => app::issue_key(&db, &cfg.public_url, id, &name, hours, role)?.message,
+                KeyCmd::List { .. } => app::list_keys(&db, id)?,
+                KeyCmd::Revoke { key, .. } => app::revoke_key(&db, id, &key)?,
+            };
+            println!("{out}");
+        }
     }
     Ok(())
 }
@@ -155,12 +231,34 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
     };
     let find = |login: &str| {
         let login = login.trim_start_matches('@');
-        snap.accounts
+        if let Some(a) = snap.accounts.iter().find(|a| a.id.to_string() == login) {
+            return Ok(a.clone());
+        }
+        let mut named = snap
+            .accounts
             .iter()
-            .find(|a| a.login.eq_ignore_ascii_case(login))
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("no account @{login}"))
+            .filter(|a| a.login.eq_ignore_ascii_case(login));
+        match (named.next(), named.next()) {
+            (Some(a), None) => Ok(a.clone()),
+            (Some(_), Some(_)) => Err(anyhow::anyhow!(
+                "more than one account is named @{login}; give its ID instead"
+            )),
+            (None, _) => Err(anyhow::anyhow!("no account @{login}")),
+        }
     };
+    // Replies printed as they are.
+    let plain = match cmd {
+        Cmd::Service { name } => Some(Request::CreateService { name: name.clone() }),
+        Cmd::Key { cmd } => Some(cmd.request(find(cmd.account())?.id)),
+        _ => None,
+    };
+    if let Some(req) = plain {
+        match rt.block_on(ask(sock, Some(req)))? {
+            Some((_, Some(message))) => println!("{message}"),
+            _ => bail!("the server didn't answer"),
+        }
+        return Ok(Some(()));
+    }
     let req = match cmd {
         Cmd::Accounts => {
             for a in &snap.accounts {
@@ -214,6 +312,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             return Ok(Some(()));
         }
         Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => return Ok(None),
+        Cmd::Service { .. } | Cmd::Key { .. } => bail!("answered above"),
     };
     if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {
         println!("{message}; its devices are disconnected.");

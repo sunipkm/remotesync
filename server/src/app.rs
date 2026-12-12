@@ -18,7 +18,7 @@ use remotesync_coord::PeerAddr;
 use remotesync_coord::ids::parse_hex;
 use remotesync_coord::proto::{
     Account, ClientMsg, Contact, Contacts, DeviceInfo, DeviceStatus, HELLO_CONTEXT, MAX_FRAME,
-    PROTOCOL, ServerInfo, ServerMsg,
+    PROTOCOL, Role, ServerInfo, ServerMsg,
 };
 use remotesync_net::identity;
 use remotesync_net::remote::{hex, parse_key};
@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::auth::{self, Membership, Provider};
 use crate::config::Config;
-use crate::db::{Db, Registered};
+use crate::db::{Db, NewDevice, Registered};
 
 /// How long a sign-in may wait for the browser.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -46,6 +46,97 @@ pub fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).map_err(|e| anyhow!("no randomness from the OS: {e}"))?;
     Ok(hex(&b))
+}
+
+/// An enrollment key the administrator made: shown once, then only its
+/// hash is kept.
+pub struct IssuedKey {
+    pub id: String,
+    pub key: String,
+    /// What to print.
+    pub message: String,
+}
+
+/// The administrator's enrollment key for `account`: signs in one device
+/// with `role`, within `hours` (0: until used or revoked).
+pub fn issue_key(
+    db: &Db,
+    server: &str,
+    account: u64,
+    name: &str,
+    hours: u32,
+    role: Role,
+) -> Result<IssuedKey> {
+    use remotesync_coord::keys;
+    let a = db
+        .account(account)?
+        .ok_or_else(|| anyhow!("no such account"))?;
+    let name = keys::name(name).map_err(|e| anyhow!(e))?;
+    let id = random_hex(4)?;
+    let secret = random_hex(24)?;
+    let expires = match hours {
+        0 => 0,
+        h => crate::db::now_ms() + i64::from(h) * 3_600_000,
+    };
+    db.create_key(&id, account, &name, &keys::hash(&secret), expires, role)?;
+    let key = format!("rsk_{id}_{secret}");
+    let until = match hours {
+        0 => "until it's used or revoked".to_string(),
+        h => format!("for {h} hour(s)"),
+    };
+    let message = format!(
+        "{key}\n\nEnrollment key “{name}” ({}) for @{}: signs in one {} device, {until}.\n\
+         It is shown only now. On the device:\n  \
+         remotesync-cli login {server} --key {key}",
+        keys::fingerprint(&id),
+        a.login,
+        role.as_str(),
+    );
+    Ok(IssuedKey { id, key, message })
+}
+
+/// The account's live enrollment keys, one per line.
+pub fn list_keys(db: &Db, account: u64) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for k in db.keys(account)? {
+        let until = match k.expires_ms {
+            0 => "no expiry".to_string(),
+            ms => format!(
+                "expires in {}h",
+                ((ms - crate::db::now_ms()).max(0) + 3_599_999) / 3_600_000
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "{}  {:<24} {:<8} {until}",
+            remotesync_coord::keys::fingerprint(&k.id),
+            k.label,
+            k.role.as_str()
+        );
+    }
+    if out.is_empty() {
+        out.push_str("No enrollment keys.\n");
+    }
+    Ok(out.trim_end().to_string())
+}
+
+/// Revokes a key by fingerprint (`1F2E-3D4C`), ID or name.
+pub fn revoke_key(db: &Db, account: u64, which: &str) -> Result<String> {
+    let id = remotesync_coord::keys::id_from(which);
+    let found = db
+        .keys(account)?
+        .into_iter()
+        .find(|k| k.id == id || k.label.eq_ignore_ascii_case(which.trim()));
+    let Some(k) = found else {
+        bail!("no live enrollment key “{which}” on that account");
+    };
+    db.revoke_key(account, &k.id)?;
+    Ok(format!(
+        "Revoked enrollment key {} ({})",
+        remotesync_coord::keys::fingerprint(&k.id),
+        k.label
+    ))
 }
 
 struct Conn {
@@ -358,7 +449,7 @@ impl App {
         name: &str,
         platform: &str,
     ) -> Result<Option<(String, u64)>> {
-        let Some(account) = self.db.use_key(enroll_key.trim())? else {
+        let Some((account, role)) = self.db.use_key(enroll_key.trim())? else {
             // Don't make guessing fast.
             tokio::time::sleep(Duration::from_secs(2)).await;
             send(
@@ -370,9 +461,18 @@ impl App {
             .await?;
             return Ok(None);
         };
-        log::info!("enrollment key used for account {account}");
+        log::info!(
+            "enrollment key used for account {account} ({})",
+            role.as_str()
+        );
         crate::stats::Counters::bump(&self.stats.counters.enrollments);
-        self.register(ws, account, key, cert, name, platform).await
+        let new = NewDevice {
+            key,
+            cert,
+            name,
+            platform,
+        };
+        self.register(ws, account, &new, Some(role)).await
     }
 
     /// Adds the device to the account and starts a session.
@@ -380,19 +480,16 @@ impl App {
         &self,
         ws: &mut WebSocket,
         account: u64,
-        key: &str,
-        cert: &str,
-        name: &str,
-        platform: &str,
+        new: &NewDevice<'_>,
+        role: Option<Role>,
     ) -> Result<Option<(String, u64)>> {
-        match self.db.register_device(
-            account,
-            key,
-            cert,
-            name,
-            platform,
-            self.cfg.limits.devices_per_account,
-        )? {
+        let key = new.key;
+        let max = if Account::is_service(account) {
+            self.cfg.limits.devices_per_service
+        } else {
+            self.cfg.limits.devices_per_account
+        };
+        match self.db.register_device(account, new, max, role)? {
             Registered::Ok(_) => {}
             Registered::OtherAccount => {
                 send(
@@ -489,8 +586,13 @@ impl App {
             _ => bail!("sign-in timed out"),
         };
         self.db.upsert_account(&id.account, id.token.as_deref())?;
-        self.register(ws, id.account.id, key, cert, name, platform)
-            .await
+        let new = NewDevice {
+            key,
+            cert,
+            name,
+            platform,
+        };
+        self.register(ws, id.account.id, &new, None).await
     }
 
     async fn connected(
@@ -519,8 +621,8 @@ impl App {
                         log::info!("signed out: {}", &key[..8]);
                         return Ok(());
                     }
-                    if let ClientMsg::CreateKey { id, label, hours, hash } = &msg {
-                        match self.create_key(key, account, id, label, *hours, hash) {
+                    if matches!(msg, ClientMsg::CreateKey { .. }) {
+                        match self.create_key(key, account, &msg) {
                             Ok(created) => send(ws, &created).await?,
                             Err(e) => send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?,
                         }
@@ -612,18 +714,25 @@ impl App {
         Ok(())
     }
 
-    fn create_key(
-        &self,
-        me: &str,
-        account: u64,
-        id: &str,
-        label: &str,
-        hours: u32,
-        hash: &str,
-    ) -> Result<ServerMsg> {
+    fn create_key(&self, me: &str, account: u64, msg: &ClientMsg) -> Result<ServerMsg> {
         use remotesync_coord::keys;
-        if !self.is_approved(me)? {
-            bail!("only an approved device can create enrollment keys");
+        let ClientMsg::CreateKey {
+            id,
+            label,
+            hours,
+            hash,
+            role,
+        } = msg
+        else {
+            bail!("not a key request");
+        };
+        let (hours, role) = (*hours, *role);
+        if Account::is_service(account) {
+            bail!("a service account's keys come from the server's administrator");
+        }
+        match self.db.device(me)? {
+            Some((_, d)) if d.status == DeviceStatus::Approved && d.role == Role::Both => {}
+            _ => bail!("only a device that both sends and receives can create enrollment keys"),
         }
         if !keys::valid_id(id) || !keys::valid_hash(hash) {
             bail!("malformed enrollment key");
@@ -637,7 +746,8 @@ impl App {
             0 => 0,
             h => crate::db::now_ms() + i64::from(h.min(24 * 30)) * 3_600_000,
         };
-        self.db.create_key(id, account, &label, hash, expires)?;
+        self.db
+            .create_key(id, account, &label, hash, expires, role)?;
         log::info!("enrollment key {id} ({label}) created by {}", &me[..8]);
         self.push_keys(account);
         Ok(ServerMsg::KeyCreated { id: id.into() })
@@ -770,6 +880,31 @@ impl App {
                     .backup_into(&crate::db::backups_dir(&self.cfg.database), keep)?;
                 log::info!("admin: backed up to {}", b.path.display());
                 Ok(backup_message(&b))
+            }
+            Request::CreateService { name } => {
+                let a = self.db.create_service_account(&name)?;
+                log::info!("admin: created service account @{}", a.login);
+                Ok(format!(
+                    "Created service account @{} (ID {})",
+                    a.login, a.id
+                ))
+            }
+            Request::CreateKey {
+                account,
+                name,
+                hours,
+                role,
+            } => {
+                let made = issue_key(&self.db, &self.cfg.public_url, account, &name, hours, role)?;
+                log::info!("admin: created enrollment key {} ({name})", made.id);
+                self.push_keys(account);
+                Ok(made.message)
+            }
+            Request::Keys { account } => list_keys(&self.db, account),
+            Request::RevokeKey { account, key } => {
+                let message = revoke_key(&self.db, account, &key)?;
+                self.push_keys(account);
+                Ok(message)
             }
             Request::RemoveDevice { key } => {
                 let (account, d) = self

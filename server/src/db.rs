@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use redb::{Database, ReadableDatabase, ReadableTable, Table, TableDefinition, WriteTransaction};
-use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo};
+use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo, Role, SERVICE_BASE};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,9 @@ struct DeviceRec {
     platform: String,
     created_ms: i64,
     last_seen_ms: i64,
+    /// From the enrollment key that signed it in.
+    #[serde(default)]
+    role: Role,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +86,9 @@ struct KeyRec {
     /// 0: never.
     expires_ms: i64,
     created_ms: i64,
+    /// What the device it signs in may do.
+    #[serde(default)]
+    role: Role,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +136,7 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         online: false,
         addr: None,
         last_seen_ms: d.last_seen_ms,
+        role: d.role,
     }
 }
 
@@ -192,6 +199,16 @@ pub struct Session {
 }
 
 #[allow(clippy::large_enum_variant)]
+/// A device signing in.
+pub struct NewDevice<'a> {
+    /// Its public key (hex).
+    pub key: &'a str,
+    /// Its certificate (hex DER).
+    pub cert: &'a str,
+    pub name: &'a str,
+    pub platform: &'a str,
+}
+
 pub enum Registered {
     /// Device row exists for this account (new or already known).
     Ok(DeviceInfo),
@@ -278,12 +295,65 @@ impl Db {
             .map(|a| account_of(id, &a)))
     }
 
+    /// The account with this login, or this ID. A GitHub login and a
+    /// service account's name can be the same: then only the ID will do.
     pub fn account_by_login(&self, login: &str) -> Result<Option<Account>> {
-        Ok(self
-            .read_all::<AccountRec>(ACCOUNTS)?
-            .into_iter()
-            .find(|(_, a)| a.login.eq_ignore_ascii_case(login))
-            .and_then(|(k, a)| Some(account_of(k.parse().ok()?, &a))))
+        let all = self.read_all::<AccountRec>(ACCOUNTS)?;
+        if let Some((k, a)) = all.iter().find(|(k, _)| k.as_str() == login) {
+            return Ok(k.parse().ok().map(|id| account_of(id, a)));
+        }
+        let mut found = all
+            .iter()
+            .filter(|(_, a)| a.login.eq_ignore_ascii_case(login))
+            .filter_map(|(k, a)| Some(account_of(k.parse().ok()?, a)));
+        let first = found.next();
+        if found.next().is_some() {
+            bail!("more than one account is named @{login}; give its ID instead");
+        }
+        Ok(first)
+    }
+
+    /// Makes a service account: no GitHub, its devices sign in only with
+    /// enrollment keys the administrator creates. `name` is its login.
+    pub fn create_service_account(&self, name: &str) -> Result<Account> {
+        let name = name.trim().trim_start_matches('@');
+        if !(3..=39).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            bail!("a service account's name is 3 to 39 letters, digits, '-', '_' or '.'");
+        }
+        self.write(|w| {
+            let mut t = w.open_table(ACCOUNTS)?;
+            let all = all::<AccountRec>(&t)?;
+            if all.iter().any(|(_, a)| a.login.eq_ignore_ascii_case(name)) {
+                bail!("there's already an account named @{name}");
+            }
+            let id = all
+                .iter()
+                .filter_map(|(k, _)| k.parse::<u64>().ok())
+                .filter(|&id| Account::is_service(id))
+                .max()
+                .map_or(SERVICE_BASE, |m| m + 1);
+            let now = now_ms();
+            put(
+                &mut t,
+                &id.to_string(),
+                &AccountRec {
+                    login: name.into(),
+                    name: None,
+                    gh_token: None,
+                    created_ms: now,
+                    checked_ms: now,
+                },
+            )?;
+            Ok(Account {
+                id,
+                login: name.into(),
+                name: None,
+            })
+        })
     }
 
     pub fn accounts(&self) -> Result<Vec<(Account, usize)>> {
@@ -341,17 +411,21 @@ impl Db {
     pub fn register_device(
         &self,
         account: u64,
-        key: &str,
-        cert: &str,
-        name: &str,
-        platform: &str,
+        new: &NewDevice<'_>,
         max_devices: usize,
+        role: Option<Role>,
     ) -> Result<Registered> {
+        let key = new.key;
         self.write(|w| {
             let mut t = w.open_table(DEVICES)?;
-            if let Some(d) = get::<DeviceRec>(&t, key)? {
+            if let Some(mut d) = get::<DeviceRec>(&t, key)? {
                 if d.account != account {
                     return Ok(Registered::OtherAccount);
+                }
+                // Signed in again with a key: the key's role now.
+                if let Some(role) = role.filter(|&r| r != d.role) {
+                    d.role = role;
+                    put(&mut t, key, &d)?;
                 }
                 return Ok(Registered::Ok(device_info(key, &d)));
             }
@@ -364,11 +438,12 @@ impl Db {
             }
             let d = DeviceRec {
                 account,
-                cert: cert.into(),
-                name: name.into(),
-                platform: platform.into(),
+                cert: new.cert.into(),
+                name: new.name.into(),
+                platform: new.platform.into(),
                 created_ms: now_ms(),
                 last_seen_ms: 0,
+                role: role.unwrap_or_default(),
             };
             put(&mut t, key, &d)?;
             Ok(Registered::Ok(device_info(key, &d)))
@@ -485,6 +560,7 @@ impl Db {
         label: &str,
         hash: &str,
         expires_ms: i64,
+        role: Role,
     ) -> Result<()> {
         let now = now_ms();
         self.write(|w| {
@@ -510,6 +586,7 @@ impl Db {
                     hash: hash.into(),
                     expires_ms,
                     created_ms: now,
+                    role,
                 },
             )
         })
@@ -534,14 +611,15 @@ impl Db {
                     label: k.label,
                     expires_ms: k.expires_ms,
                     created_ms: k.created_ms,
+                    role: k.role,
                 })
                 .collect())
         })
     }
 
     /// Spends the key `rsk_<id>_<secret>`: it signs in this one device,
-    /// and is gone. Returns its account.
-    pub fn use_key(&self, key: &str) -> Result<Option<u64>> {
+    /// and is gone. Returns its account and the role it gives.
+    pub fn use_key(&self, key: &str) -> Result<Option<(u64, Role)>> {
         let Some((id, secret)) = remotesync_coord::keys::parse(key) else {
             return Ok(None);
         };
@@ -554,7 +632,7 @@ impl Db {
                 return Ok(None);
             }
             t.remove(id)?;
-            Ok(Some(k.account))
+            Ok(Some((k.account, k.role)))
         })
     }
 
@@ -820,6 +898,15 @@ fn restrict(path: &Path) {
 mod tests {
     use super::*;
 
+    fn dev<'a>(key: &'a str, name: &'a str) -> NewDevice<'a> {
+        NewDevice {
+            key,
+            cert: "c",
+            name,
+            platform: "",
+        }
+    }
+
     fn acct(id: u64, login: &str) -> Account {
         Account {
             id,
@@ -833,20 +920,20 @@ mod tests {
         let db = Db::memory().unwrap();
         db.upsert_account(&acct(1, "ann"), None).unwrap();
         db.upsert_account(&acct(2, "bob"), None).unwrap();
-        let Registered::Ok(d) = db.register_device(1, "k1", "c", "a", "", 4).unwrap() else {
+        let Registered::Ok(d) = db.register_device(1, &dev("k1", "a"), 4, None).unwrap() else {
             panic!()
         };
         assert_eq!(d.status, DeviceStatus::Approved);
-        let Registered::Ok(d) = db.register_device(1, "k2", "c", "b", "", 4).unwrap() else {
+        let Registered::Ok(d) = db.register_device(1, &dev("k2", "b"), 4, None).unwrap() else {
             panic!()
         };
         assert_eq!(d.status, DeviceStatus::Approved);
         assert!(matches!(
-            db.register_device(2, "k1", "c", "x", "", 4).unwrap(),
+            db.register_device(2, &dev("k1", "x"), 4, None).unwrap(),
             Registered::OtherAccount
         ));
         assert!(matches!(
-            db.register_device(1, "k3", "c", "x", "", 2).unwrap(),
+            db.register_device(1, &dev("k3", "x"), 2, None).unwrap(),
             Registered::TooManyDevices
         ));
         db.create_session("tok", "k2", 1).unwrap();
@@ -855,6 +942,44 @@ mod tests {
         assert!(!db.relay_allowed("k2", "other").unwrap());
         db.remove_device("k2").unwrap();
         assert!(db.session("tok").unwrap().is_none());
+    }
+
+    #[test]
+    fn service_accounts_and_roles() {
+        let db = Db::memory().unwrap();
+        db.upsert_account(&acct(7, "lab"), None).unwrap();
+        let s = db.create_service_account("nasd").unwrap();
+        assert!(Account::is_service(s.id) && s.id == SERVICE_BASE);
+        assert!(db.create_service_account("x").is_err(), "too short");
+        assert!(db.create_service_account("NASD").is_err(), "name taken");
+        assert!(db.create_service_account("bad name").is_err());
+        let t = db.create_service_account("inst").unwrap();
+        assert_eq!(t.id, SERVICE_BASE + 1);
+        assert_eq!(db.account_by_login("nasd").unwrap().unwrap().id, s.id);
+        assert_eq!(
+            db.account_by_login(&s.id.to_string())
+                .unwrap()
+                .unwrap()
+                .login,
+            "nasd"
+        );
+        // No GitHub token: never re-checked against the organisation.
+        assert!(db.accounts_to_check(i64::MAX).unwrap().is_empty());
+        // A GitHub user can share the name; then only the ID finds either.
+        db.upsert_account(&acct(9, "inst"), None).unwrap();
+        assert!(db.account_by_login("inst").is_err());
+        assert_eq!(db.account_by_login("9").unwrap().unwrap().id, 9);
+
+        // The key's role goes to the device, also when it signs in again.
+        let r = |key: &str, role| match db.register_device(s.id, &dev(key, "n"), 10, role).unwrap()
+        {
+            Registered::Ok(d) => d.role,
+            _ => panic!("not registered"),
+        };
+        assert_eq!(r("i1", Some(Role::Sender)), Role::Sender);
+        assert_eq!(r("i1", None), Role::Sender, "a browser sign-in keeps it");
+        assert_eq!(r("i1", Some(Role::Both)), Role::Both);
+        assert_eq!(r("i2", None), Role::Both);
     }
 
     #[test]
@@ -892,28 +1017,38 @@ mod tests {
             db.accounts_to_check(i64::MAX).unwrap(),
             [(1, "gho_1".into())]
         );
-        db.register_device(1, "k1", "c", "a", "", 4).unwrap();
+        db.register_device(1, &dev("k1", "a"), 4, None).unwrap();
         db.create_session("tok", "k1", 1).unwrap();
         let h = remotesync_coord::keys::hash;
-        db.create_key("1d1d1d1d", 1, "lab-nas01", &h("sec"), now_ms() + 60_000)
-            .unwrap();
+        db.create_key(
+            "1d1d1d1d",
+            1,
+            "lab-nas01",
+            &h("sec"),
+            now_ms() + 60_000,
+            Role::Sender,
+        )
+        .unwrap();
         assert_eq!(db.use_key("rsk_1d1d1d1d_wrong").unwrap(), None);
-        assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), Some(1));
+        assert_eq!(
+            db.use_key("rsk_1d1d1d1d_sec").unwrap(),
+            Some((1, Role::Sender))
+        );
         // One device: the key is spent.
         assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), None, "single use");
         assert!(db.keys(1).unwrap().is_empty());
         // Names are unique per account, ignoring case; IDs are unique.
-        db.create_key("2d2d2d2d", 1, "Lab-Box", &h("s2"), 0)
+        db.create_key("2d2d2d2d", 1, "Lab-Box", &h("s2"), 0, Role::Both)
             .unwrap();
         assert!(
-            db.create_key("3d3d3d3d", 1, "lab-box", &h("s3"), 0)
+            db.create_key("3d3d3d3d", 1, "lab-box", &h("s3"), 0, Role::Both)
                 .is_err()
         );
         assert!(
-            db.create_key("2d2d2d2d", 1, "other-box", &h("s3"), 0)
+            db.create_key("2d2d2d2d", 1, "other-box", &h("s3"), 0, Role::Both)
                 .is_err()
         );
-        db.create_key("4d4d4d4d", 2, "lab-box", &h("s4"), 0)
+        db.create_key("4d4d4d4d", 2, "lab-box", &h("s4"), 0, Role::Both)
             .expect("another account may use the name");
         // No expiry (0): listed, good once.
         assert!(
@@ -922,13 +1057,16 @@ mod tests {
                 .iter()
                 .any(|k| k.id == "2d2d2d2d" && k.expires_ms == 0)
         );
-        assert_eq!(db.use_key("rsk_2d2d2d2d_s2").unwrap(), Some(1));
+        assert_eq!(
+            db.use_key("rsk_2d2d2d2d_s2").unwrap(),
+            Some((1, Role::Both))
+        );
         // An expired key is refused and dropped; its name is free again.
-        db.create_key("5d5d5d5d", 1, "old-box", &h("s5"), now_ms() - 1)
+        db.create_key("5d5d5d5d", 1, "old-box", &h("s5"), now_ms() - 1, Role::Both)
             .unwrap();
         assert_eq!(db.use_key("rsk_5d5d5d5d_s5").unwrap(), None);
         assert!(!db.keys(1).unwrap().iter().any(|k| k.id == "5d5d5d5d"));
-        db.create_key("6d6d6d6d", 1, "old-box", &h("s6"), 0)
+        db.create_key("6d6d6d6d", 1, "old-box", &h("s6"), 0, Role::Both)
             .unwrap();
         db.invite(1, 2).unwrap();
         assert_eq!(db.accounts().unwrap()[0].1, 1, "Ann has one device");

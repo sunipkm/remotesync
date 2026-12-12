@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
+import type { DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -50,7 +50,7 @@ export const api = {
     answer: (accountId: number, accept: boolean) => call<void>("account_answer", { accountId, accept }),
     removeCollaborator: (accountId: number) => call<void>("account_uncontact", { accountId }),
     /** A key for one device, valid `hours` (0: until used or revoked). */
-    createKey: (name: string, hours: number) => call<void>("account_create_key", { name, hours }),
+    createKey: (name: string, hours: number, role: Role = "both") => call<void>("account_create_key", { name, hours, role }),
     revokeKey: (id: string) => call<void>("account_revoke_key", { id }),
     clearNewKey: () => call<void>("account_clear_new_key"),
   },

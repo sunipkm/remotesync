@@ -46,12 +46,15 @@ export interface AccountDevice {
   online: boolean;
   lastSeenMs: number;
   isMe: boolean;
+  role: Role;
 }
 
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
 /** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
-export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number }
+/** What a device may do with files (from its enrollment key). */
+export type Role = "both" | "sender" | "receiver";
+export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number; role: Role }
 export interface NewKey { key: string; fingerprint: string; name: string }
 
 export interface Settings {

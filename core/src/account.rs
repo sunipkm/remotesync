@@ -20,7 +20,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
 use remotesync_coord::ids;
-use remotesync_coord::proto::{Account, ClientMsg, Contacts, DeviceInfo, ServerInfo, ServerMsg};
+use remotesync_coord::proto::{
+    Account, ClientMsg, Contacts, DeviceInfo, Role, ServerInfo, ServerMsg,
+};
 use remotesync_net::identity;
 use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex, parse_key};
 
@@ -258,6 +260,7 @@ impl Node {
                 login: None,
                 id: None,
                 listed: false,
+                role: Default::default(),
             });
         }
         self.save_config()?;
@@ -327,7 +330,7 @@ impl Node {
     /// until used or revoked). This device makes the secret and sends the
     /// server only its hash; once the server confirms, the key is in
     /// `State::new_key`.
-    pub fn create_enroll_key(&self, name: &str, hours: u32) -> Result<()> {
+    pub fn create_enroll_key(&self, name: &str, hours: u32, role: Role) -> Result<()> {
         use remotesync_coord::keys;
         let name = keys::name(name).map_err(|e| anyhow!(e))?;
         let (id, secret) = {
@@ -347,6 +350,7 @@ impl Node {
             id,
             label: name,
             hours,
+            role,
         })
     }
 
@@ -404,6 +408,7 @@ impl Node {
                     if let Some(a) = cfg.account.as_mut() {
                         a.login = Some(account.login.clone());
                         a.id = Some(account.id);
+                        a.role = me.role;
                     }
                 }
                 let _ = self.save_config();
@@ -572,6 +577,9 @@ impl Node {
                 .find(|d| d.key == my_key)
                 .cloned()
                 .or(st.me.take());
+            if let (Some(me), Some(a)) = (&st.me, cfg.account.as_mut()) {
+                a.role = me.role;
+            }
             let mut mine = Vec::new();
             for d in &devices {
                 if d.key == my_key {
@@ -587,6 +595,7 @@ impl Node {
                         p.key = Some(d.key.clone());
                         p.relation = Relation::Device;
                         p.account = account.id;
+                        p.role = d.role;
                     }
                     None => {
                         cfg.peers.push(Peer {
@@ -595,6 +604,7 @@ impl Node {
                             relation: Relation::Device,
                             key: Some(d.key.clone()),
                             account: account.id,
+                            role: d.role,
                             ..Default::default()
                         });
                         if listed_before {
@@ -659,6 +669,7 @@ impl Node {
                             p.name = d.name.clone();
                             p.key = Some(d.key.clone());
                             p.account = c.account.id;
+                            p.role = d.role;
                         }
                         None => cfg.peers.push(Peer {
                             id,
@@ -666,6 +677,7 @@ impl Node {
                             relation: Relation::Contact,
                             key: Some(d.key.clone()),
                             account: c.account.id,
+                            role: d.role,
                             ..Default::default()
                         }),
                     }

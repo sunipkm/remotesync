@@ -19,13 +19,26 @@ pub const MAX_FRAME: usize = 256 << 10;
 /// server's nonce.
 pub const HELLO_CONTEXT: &[u8] = b"remotesync-coord-hello-v1\0";
 
-/// A GitHub account (by its numeric ID; logins can be renamed).
+/// An account: a GitHub account (by its numeric ID; logins can be
+/// renamed), or a service account the server's administrator made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: u64,
     pub login: String,
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Service accounts' IDs start here, far above GitHub's, and still below
+/// 2^53 so JavaScript holds them exactly.
+pub const SERVICE_BASE: u64 = 1 << 52;
+
+impl Account {
+    /// A service account: for machines (instruments, a NAS) that sign in
+    /// only with enrollment keys the administrator makes, never GitHub.
+    pub fn is_service(id: u64) -> bool {
+        id >= SERVICE_BASE
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +48,55 @@ pub enum DeviceStatus {
     /// current ones list every signed-in device as approved.
     Pending,
     Approved,
+}
+
+/// What a device may do with files, fixed by the enrollment key that
+/// signed it in. Each device keeps to its own role, and its peers hold
+/// it to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Sends and receives (every device signed in through a browser).
+    #[default]
+    Both,
+    /// Only sends: offers and pushes files; takes none in, and its
+    /// shares can't be written to. An instrument.
+    Sender,
+    /// Only receives: takes files in; offers none, and its shares can't
+    /// be browsed or read. A data store.
+    Receiver,
+}
+
+impl Role {
+    /// It may give files out (offer, push, serve its shares).
+    pub fn sends(self) -> bool {
+        self != Role::Receiver
+    }
+
+    /// It may take files in (accept offers and pushes).
+    pub fn receives(self) -> bool {
+        self != Role::Sender
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Both => "both",
+            Role::Sender => "sender",
+            Role::Receiver => "receiver",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "both" => Ok(Role::Both),
+            "sender" | "send" => Ok(Role::Sender),
+            "receiver" | "receive" => Ok(Role::Receiver),
+            other => Err(format!("no role “{other}” (sender, receiver or both)")),
+        }
+    }
 }
 
 /// A device as the server lists it. Every device signed in to an account
@@ -57,6 +119,8 @@ pub struct DeviceInfo {
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub last_seen_ms: i64,
+    #[serde(default)]
+    pub role: Role,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +210,8 @@ pub enum ClientMsg {
         label: String,
         hours: u32,
         hash: String,
+        #[serde(default)]
+        role: Role,
     },
     RevokeKey {
         id: String,
@@ -160,6 +226,8 @@ pub struct KeyInfo {
     /// When it expires; 0 if it never does.
     pub expires_ms: i64,
     pub created_ms: i64,
+    #[serde(default)]
+    pub role: Role,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

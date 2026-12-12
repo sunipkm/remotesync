@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use remotesync_coord::ids;
-use remotesync_coord::proto::{DeviceInfo, DeviceStatus};
+use remotesync_coord::proto::{DeviceInfo, DeviceStatus, Role};
 
 use crate::account::Status;
 use crate::cli::{AccountCmd, KeyCmd};
@@ -132,10 +132,18 @@ fn print_status(node: &Node) {
         println!("Limited to members of {org}");
     }
     let my_key = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
+    if let Some(me) = st.me.as_ref().filter(|m| m.role != Role::Both) {
+        println!("This device's role: {} only", me.role.as_str());
+    }
     println!("\nDevices:");
     for d in &st.devices {
         let id = ids::device_id(d).unwrap_or_default();
-        let trust = if d.key == my_key { "this device" } else { "" };
+        let trust = match (d.key == my_key, d.role) {
+            (true, _) => "this device",
+            (false, Role::Sender) => "sends only",
+            (false, Role::Receiver) => "receives only",
+            (false, Role::Both) => "",
+        };
         let seen = if d.online {
             "online".to_string()
         } else {
@@ -180,9 +188,10 @@ fn print_status(node: &Node) {
                 format!("expires in {left} h")
             };
             println!(
-                "  {}  {:<24} {expiry}",
+                "  {}  {:<24} {:<8} {expiry}",
                 remotesync_coord::keys::fingerprint(&k.id),
-                k.label
+                k.label,
+                k.role.as_str()
             );
         }
     }
@@ -221,8 +230,8 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
             );
         }
         AccountCmd::Key { cmd } => match cmd {
-            KeyCmd::Create { name, hours } => {
-                node.create_enroll_key(&name, hours)?;
+            KeyCmd::Create { name, hours, role } => {
+                node.create_enroll_key(&name, hours, role)?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let new = loop {
                     if let Some(k) = node.account.locked().new_key.take() {
@@ -239,10 +248,11 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     h => format!("expires in {h} h"),
                 };
                 println!(
-                    "Enrollment key “{}” ({}, one device, {expiry}). Shown only now:\n\n  {}\n\n\
+                    "Enrollment key “{}” ({}, one {} device, {expiry}). Shown only now:\n\n  {}\n\n\
                      On the device:\n  remotesync-cli login {server} --key {}",
                     new.name,
                     remotesync_coord::keys::fingerprint(&new.id),
+                    role.as_str(),
                     new.key,
                     new.key
                 );

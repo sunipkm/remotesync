@@ -80,6 +80,8 @@ pub struct Relay {
 pub struct Limits {
     /// Devices per account.
     pub devices_per_account: usize,
+    /// Devices per service account (instruments add up).
+    pub devices_per_service: usize,
     /// New WebSocket connections per client address per minute.
     pub connects_per_minute: u32,
     /// Sign-ins waiting for the browser, server-wide.
@@ -92,6 +94,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             devices_per_account: 32,
+            devices_per_service: 1000,
             connects_per_minute: 30,
             pending_logins: 200,
             messages_per_minute: 600,
