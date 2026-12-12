@@ -61,6 +61,8 @@ export interface Settings {
   closeToTray: boolean;
   /** Tell senders when their messages were read here. */
   readReceipts: boolean;
+  /** Days of chat history kept on this device (0: all). */
+  chatKeepDays: number;
   transport: Transport;
   respectGitignore: boolean;
   shares: Share[];

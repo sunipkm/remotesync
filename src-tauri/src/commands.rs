@@ -294,24 +294,35 @@ pub fn chat_retry(state: State<AppState>, peer: String, id: String) {
     }
 }
 
+// Deletions apply here and on the account's other devices (see
+// `Node::share_deletions`).
+
 #[tauri::command]
-pub fn chat_delete(state: State<AppState>, peer: String, id: String) {
-    for device in devices_of(&state.node, &peer) {
-        let _ = state.node.chat.locked().delete(&device, &id);
-    }
-    state.node.notify();
+pub fn chat_delete(state: State<AppState>, peer: String, id: String) -> Res<()> {
+    let devices = devices_of(&state.node, &peer);
+    state
+        .node
+        .chat_delete_message(&devices, &id)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
-    let mut r = Ok(());
-    for device in devices_of(&state.node, &peer) {
-        if let Err(e) = state.node.chat.locked().delete_chat(&device) {
-            r = Err(format!("{e:#}"));
-        }
-    }
-    state.node.notify();
-    r
+    let devices = devices_of(&state.node, &peer);
+    state
+        .node
+        .chat_delete_chat(&devices)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Deletes the conversation's messages sent from `from` up to `to` (ms).
+#[tauri::command]
+pub fn chat_delete_range(state: State<AppState>, peer: String, from: i64, to: i64) -> Res<()> {
+    let devices = devices_of(&state.node, &peer);
+    state
+        .node
+        .chat_delete_range(&devices, from, to)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -366,6 +377,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
         c.download_dir = PathBuf::from(settings.download_dir.trim());
         c.close_to_tray = settings.close_to_tray;
         c.read_receipts = settings.read_receipts;
+        c.chat_keep_days = settings.chat_keep_days;
         c.transport = settings.transport;
         c.respect_gitignore = settings.respect_gitignore;
         c.shares = settings

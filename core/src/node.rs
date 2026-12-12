@@ -252,7 +252,8 @@ pub struct Node {
     pub account: Mutex<crate::account::State>,
     /// When chat history was last caught up from each of the account's
     /// other devices (ms), see `catch_up_chat`.
-    chat_caught_up: Mutex<std::collections::HashMap<String, i64>>,
+    /// When the chat retention limit was last applied.
+    chat_swept: Mutex<Option<std::time::Instant>>,
 }
 
 impl Node {
@@ -262,7 +263,7 @@ impl Node {
         let transports = Transports::new(identity.server_config()?, identity.client_config()?)?;
         Ok(Arc::new_cyclic(|me| Node {
             me: me.clone(),
-            chat_caught_up: Default::default(),
+            chat_swept: Mutex::new(None),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
             chat_progress: Default::default(),
@@ -726,12 +727,21 @@ impl Node {
                     return self.serve_chat_copy(stream, peer, msg, media).await;
                 }
             }
-            Request::ChatCatchUp { since } => {
+            Request::ChatCatchUp { since, after } => {
                 if !own {
                     reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
                 } else {
-                    let copies = self.chat_copies_since(since);
-                    write_msg(&mut stream, &Msg::ChatCopies(copies)).await?;
+                    let page = self.chat_page(since, after);
+                    write_msg(&mut stream, &Msg::ChatPage(crate::protocol::pack(&page)?)).await?;
+                }
+                stream
+            }
+            Request::ChatDeleted { deletions } => {
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                } else {
+                    self.chat_apply_deletions(&peer_id, deletions);
+                    write_msg(&mut stream, &Msg::Accepted).await?;
                 }
                 stream
             }
@@ -1683,6 +1693,7 @@ impl Node {
     /// Syncs with every paired device at once; returns (reachable, total).
     /// Undelivered chat messages to the ones that answered are retried.
     pub async fn sync_all(self: &Arc<Self>) -> (usize, usize) {
+        self.chat_apply_retention();
         let peers: Vec<String> = self
             .config
             .locked()
@@ -2783,9 +2794,12 @@ impl Node {
         Ok(())
     }
 
-    /// Settled messages with every collaborator's device since `since`.
-    fn chat_copies_since(&self, since: i64) -> Vec<(String, chat::Message)> {
-        const MAX: usize = 2000;
+    /// One page of a chat catch-up (see `Request::ChatCatchUp`): settled
+    /// messages with collaborators' devices since `since`, oldest first,
+    /// after `after`; and, on the first page, the deletions since.
+    fn chat_page(&self, since: i64, after: Option<(i64, String)>) -> crate::protocol::ChatPage {
+        /// Messages per page (about 100 kB compressed).
+        const PAGE: usize = 2000;
         let peers: Vec<String> = self
             .config
             .locked()
@@ -2794,50 +2808,213 @@ impl Node {
             .filter(|p| p.relation == Relation::Contact)
             .map(|p| p.id.clone())
             .collect();
-        let mut out = Vec::new();
         let mut store = self.chat.locked();
+        let mut copies: Vec<(String, chat::Message)> = Vec::new();
         for p in peers {
-            out.extend(store.since(&p, since).into_iter().map(|m| (p.clone(), m)));
+            copies.extend(store.since(&p, since).into_iter().map(|m| (p.clone(), m)));
         }
-        // The newest, if there are too many.
-        out.sort_by_key(|(_, m)| std::cmp::Reverse(m.ts));
-        out.truncate(MAX);
-        out
+        copies.sort_by(|(_, a), (_, b)| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        if let Some((ts, id)) = &after {
+            copies.retain(|(_, m)| (m.ts, &m.id) > (*ts, id));
+        }
+        let more = copies.len() > PAGE;
+        copies.truncate(PAGE);
+        let deletions = if after.is_none() {
+            store.deletions_since(since)
+        } else {
+            Vec::new()
+        };
+        crate::protocol::ChatPage {
+            copies,
+            deletions,
+            more,
+        }
     }
 
     /// Takes in what another of the account's devices has of the
-    /// conversations with collaborators (since the last time).
+    /// conversations with collaborators, and the deletions made there,
+    /// since the last time (kept across restarts), page by page.
     pub(crate) async fn catch_up_chat(&self, device: &str) -> Result<()> {
-        let since = self
-            .chat_caught_up
-            .locked()
-            .get(device)
-            .copied()
-            .unwrap_or(0);
+        let since = self.chat.locked().caught_up(device);
         let started = chat::now_ms();
-        let mut s = self.connect(&Target::Device(device.to_string())).await?;
-        write_msg(&mut s, &Msg::Request(Request::ChatCatchUp { since })).await?;
-        let copies = match expect_msg(&mut s).await? {
-            Msg::ChatCopies(c) => c,
-            other => bail!("unexpected reply {other:?}"),
-        };
-        s.finish().await;
+        let mut after: Option<(i64, String)> = None;
         let mut changed = false;
-        {
-            let mut store = self.chat.locked();
-            for (peer, msg) in copies {
-                changed |= store.merge(&peer, chat::Message { path: None, ..msg })?;
+        // At most this many pages in one go (2,000 messages each).
+        for _ in 0..500 {
+            let mut s = self.connect(&Target::Device(device.to_string())).await?;
+            let req = Request::ChatCatchUp {
+                since,
+                after: after.clone(),
+            };
+            write_msg(&mut s, &Msg::Request(req)).await?;
+            let reply = expect_msg(&mut s).await;
+            s.finish().await;
+            let page: crate::protocol::ChatPage = match reply? {
+                Msg::ChatPage(bytes) => crate::protocol::unpack(&bytes)?,
+                other => bail!("unexpected reply {other:?}"),
+            };
+            // Deletions first, so no copy brings back what they removed.
+            changed |= self.chat_apply_deletions_quiet(device, page.deletions);
+            {
+                let mut store = self.chat.locked();
+                for (peer, msg) in &page.copies {
+                    changed |= store.merge(
+                        peer,
+                        chat::Message {
+                            path: None,
+                            ..msg.clone()
+                        },
+                    )?;
+                }
+            }
+            match (page.more, page.copies.last()) {
+                (true, Some((_, last))) => after = Some((last.ts, last.id.clone())),
+                _ => break,
             }
         }
         // Clocks differ between devices: overlap a little (merging twice
         // changes nothing).
-        self.chat_caught_up
+        self.chat
             .locked()
-            .insert(device.to_string(), started - 10 * 60 * 1000);
+            .set_caught_up(device, started - 10 * 60 * 1000)?;
         if changed {
             self.notify();
         }
         Ok(())
+    }
+
+    /// Deletions from another of the account's devices (`from`): a
+    /// conversation that device had with this one is, here, the one with
+    /// `from`. Returns whether anything went.
+    fn chat_apply_deletions_quiet(&self, from: &str, deletions: Vec<chat::Deletion>) -> bool {
+        let me = self.id().to_string();
+        let mut store = self.chat.locked();
+        let mut changed = false;
+        for d in deletions {
+            let d = if d.peer() == me { d.for_peer(from) } else { d };
+            match store.apply(&d, true) {
+                Ok(c) => changed |= c,
+                Err(e) => log::warn!("chat deletion: {e:#}"),
+            }
+        }
+        changed
+    }
+
+    fn chat_apply_deletions(&self, from: &str, deletions: Vec<chat::Deletion>) {
+        if self.chat_apply_deletions_quiet(from, deletions) {
+            self.notify();
+        }
+    }
+
+    /// Passes deletions made here on to the account's other devices; any
+    /// that's offline gets them with its next catch-up.
+    fn share_deletions(self: &Arc<Self>, deletions: Vec<chat::Deletion>) {
+        if deletions.is_empty() || self.account.locked().passive {
+            return;
+        }
+        for device in self.own_devices() {
+            let (node, deletions) = (self.clone(), deletions.clone());
+            self.rt.spawn(async move {
+                let send = async {
+                    let mut s = node.connect(&Target::Device(device.clone())).await?;
+                    write_msg(&mut s, &Msg::Request(Request::ChatDeleted { deletions })).await?;
+                    let reply = expect_msg(&mut s).await;
+                    s.finish().await;
+                    match reply? {
+                        Msg::Accepted => Ok(()),
+                        other => bail!("unexpected reply {other:?}"),
+                    }
+                };
+                if let Err(e) = send.await {
+                    log::debug!("chat deletions to {}: {e:#}", identity::short_id(&device));
+                }
+            });
+        }
+    }
+
+    fn chat_delete_with(
+        self: &Arc<Self>,
+        devices: &[String],
+        f: impl Fn(&mut chat::Store, &str) -> Result<chat::Deletion>,
+    ) -> Result<()> {
+        let mut deletions = Vec::new();
+        let mut first_error = None;
+        {
+            let mut store = self.chat.locked();
+            for d in devices {
+                match f(&mut store, d) {
+                    Ok(del) => deletions.push(del),
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            }
+        }
+        self.notify();
+        self.share_deletions(deletions);
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Deletes a message from the conversation with `devices` (one, or a
+    /// person's), here and on the account's other devices.
+    pub fn chat_delete_message(self: &Arc<Self>, devices: &[String], id: &str) -> Result<()> {
+        self.chat_delete_with(devices, |s, d| s.delete(d, id))
+    }
+
+    /// Deletes the messages sent between `from` and `to` (ms), here and on
+    /// the account's other devices.
+    pub fn chat_delete_range(
+        self: &Arc<Self>,
+        devices: &[String],
+        from: i64,
+        to: i64,
+    ) -> Result<()> {
+        if from >= to {
+            bail!("the range is empty");
+        }
+        self.chat_delete_with(devices, |s, d| s.delete_range(d, from, to, true))
+    }
+
+    /// Deletes the whole conversation, here and on the account's other
+    /// devices.
+    pub fn chat_delete_chat(self: &Arc<Self>, devices: &[String]) -> Result<()> {
+        self.chat_delete_with(devices, |s, d| s.delete_chat(d))
+    }
+
+    /// Applies this device's "keep chat history" limit, at most hourly:
+    /// older messages go here (not on the account's other devices, which
+    /// have their own setting).
+    fn chat_apply_retention(&self) {
+        let days = self.config.locked().chat_keep_days;
+        if days == 0 {
+            return;
+        }
+        {
+            let mut swept = self.chat_swept.locked();
+            if swept.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
+                return;
+            }
+            *swept = Some(std::time::Instant::now());
+        }
+        let before = chat::now_ms() - i64::from(days) * 86_400_000;
+        let mut store = self.chat.locked();
+        let mut changed = false;
+        for peer in store.peers() {
+            let gone = store.messages(&peer).iter().any(|m| m.ts < before);
+            if gone {
+                match store.delete_range(&peer, i64::MIN, before, false) {
+                    Ok(_) => changed = true,
+                    Err(e) => log::warn!("chat retention: {e:#}"),
+                }
+            }
+        }
+        drop(store);
+        if changed {
+            self.notify();
+        }
     }
 
     async fn serve_chat_media(

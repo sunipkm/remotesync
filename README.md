@@ -106,8 +106,15 @@ attach them. Enter sends; Shift+Enter starts a new line.
 - **Your devices share the history** of conversations with collaborators: each message is
   copied to your other devices once it's sent, received, accepted or declined, with its
   attachment if it's 2 MB or less. A device that was off catches up the next time it reaches
-  another of yours (about once a minute). A larger attachment shows **Get from your other
+  another of yours (about once a minute), in pages of 2,000 messages compressed with deflate
+  (about a quarter of the size), from where it left off. A larger attachment shows **Get from your other
   device**, which fetches it from one that has it.
+- **Deleting** a message, a whole chat, or the messages *older than* a week/month/3 months/year
+  or *between two dates* (*Delete Messages…* in the conversation's menu) deletes them on all
+  your devices: right away on those that are on, and on the others at their next catch-up; a
+  kept record of each deletion stops copies from bringing them back. The other person's copy
+  stays on their devices. *Settings → Chat history* can also keep only the last year, 90 or
+  30 days on a device (that device only).
 - History is stored in the app's config folder, in `chat/chat.redb` (redb: pure Rust,
   crash-safe; each message saved as it changes); attachments in `chat/media/`. Sent
   attachments stay where they are. Histories from earlier versions (`chat/*.jsonl`) are

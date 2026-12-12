@@ -205,6 +205,8 @@ pub struct Settings {
     pub download_dir: String,
     pub close_to_tray: bool,
     pub read_receipts: bool,
+    /// Days of chat history kept on this device (0: all).
+    pub chat_keep_days: u32,
     /// "auto" | "quic" | "tcp"
     pub transport: Preference,
     pub respect_gitignore: bool,
@@ -403,6 +405,7 @@ pub fn settings(node: &Node) -> Settings {
         download_dir: c.download_dir.display().to_string(),
         close_to_tray: c.close_to_tray,
         read_receipts: c.read_receipts,
+        chat_keep_days: c.chat_keep_days,
         transport: c.transport,
         respect_gitignore: c.respect_gitignore,
         shares: c

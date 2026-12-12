@@ -76,6 +76,18 @@ export function SettingsView({ shell }: { shell: Shell }) {
             <input type="checkbox" checked={s.readReceipts} onChange={(e) => set("readReceipts", e.target.checked)} />Send read receipts
           </label>
         </div>
+        <div className="form-row"><span>Chat history</span>
+          <div className="hstack">
+            <select value={s.chatKeepDays} onChange={(e) => set("chatKeepDays", Number(e.target.value))}
+              title="Older messages are deleted on this device only (your other devices have their own setting).">
+              <option value={0}>Keep everything</option>
+              <option value={365}>Keep 1 year</option>
+              <option value={90}>Keep 90 days</option>
+              <option value={30}>Keep 30 days</option>
+            </select>
+            <span className="faint">on this device</span>
+          </div>
+        </div>
 
         <div className="section">Network</div>
         <div className="form-row"><span>Port</span>
