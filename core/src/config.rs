@@ -65,6 +65,20 @@ pub struct Peer {
     /// devices can merge their contact books: the newest change wins.
     #[serde(default)]
     pub updated_ms: i64,
+    /// The device's Ed25519 key (hex): its iroh endpoint ID, for reaching it
+    /// outside the LAN. Known once it was seen through the account server
+    /// or over iroh.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Added through the account server (one of the account's devices, or
+    /// a contact's), so the server's list decides whether it stays.
+    #[serde(default)]
+    pub via_account: bool,
+    /// For contacts the server introduced: whether a pairing code was
+    /// compared with this device (or another of that person's devices).
+    /// Devices paired by code are verified.
+    #[serde(default = "yes")]
+    pub verified: bool,
 }
 
 /// A contact that was removed, remembered so syncing with the user's
@@ -119,6 +133,38 @@ pub struct Config {
     pub people: Vec<Person>,
     #[serde(default)]
     pub removed_contacts: Vec<Removed>,
+    /// The account this device is signed in to, if any. The session token
+    /// lives apart, in `session.token`.
+    #[serde(default)]
+    pub account: Option<AccountConfig>,
+}
+
+impl Default for Peer {
+    fn default() -> Self {
+        Peer {
+            id: String::new(),
+            name: String::new(),
+            relation: Relation::default(),
+            manual_addr: None,
+            last_addrs: Vec::new(),
+            updated_ms: 0,
+            key: None,
+            via_account: false,
+            verified: true,
+        }
+    }
+}
+
+/// Where this device's account lives.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountConfig {
+    /// The coordination server, e.g. `https://sync.example.org`.
+    pub server: String,
+    /// GitHub login and numeric ID, once signed in.
+    #[serde(default)]
+    pub login: Option<String>,
+    #[serde(default)]
+    pub id: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -149,6 +195,7 @@ impl Default for Config {
             peers: Vec::new(),
             people: Vec::new(),
             removed_contacts: Vec::new(),
+            account: None,
         }
     }
 }

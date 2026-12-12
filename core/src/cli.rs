@@ -509,6 +509,7 @@ fn run_primary(
         ipc::serve(l, node.clone());
     }
     let port = rt.block_on(node.start_server())?;
+    node.start_account();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
         node.log(format!("mDNS discovery unavailable: {e:#}"));
     }

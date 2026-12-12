@@ -163,7 +163,7 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
         .expect("failed to spawn the IPC thread");
 }
 
-fn handle(node: &Node, req: IpcRequest) -> IpcResponse {
+fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
     match req {
         IpcRequest::Show => {
             node.push_ui_event(UiEvent::Show);
@@ -180,10 +180,13 @@ fn handle(node: &Node, req: IpcRequest) -> IpcResponse {
             }
         }
         IpcRequest::Reload => match node.reload_config() {
-            Ok(()) => IpcResponse {
-                ok: true,
-                message: "reloaded".into(),
-            },
+            Ok(()) => {
+                node.follow_account_config();
+                IpcResponse {
+                    ok: true,
+                    message: "reloaded".into(),
+                }
+            }
             Err(e) => IpcResponse {
                 ok: false,
                 message: format!("{e:#}"),
