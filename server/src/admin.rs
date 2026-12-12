@@ -114,7 +114,7 @@ pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-pub use server::listen;
+pub use server::{ask, listen};
 
 #[cfg(unix)]
 mod server {
@@ -127,7 +127,7 @@ mod server {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{UnixListener, UnixStream};
 
-    use super::{Request, Response, encode};
+    use super::{Request, Response, Snapshot, encode};
     use crate::app::App;
 
     const SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
@@ -171,6 +171,61 @@ mod server {
             }
         });
         Ok(())
+    }
+
+    /// For the admin commands: the running server's snapshot, and the
+    /// outcome of `req` if given. `Ok(None)` when no server is listening
+    /// on `path` (then they use the database directly).
+    pub async fn ask(
+        path: &Path,
+        req: Option<Request>,
+    ) -> Result<Option<(Snapshot, Option<String>)>> {
+        let stream = match UnixStream::connect(path).await {
+            Ok(s) => s,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "opening {} (run it as the service's user: sudo -u remotesync …)",
+                        path.display()
+                    )
+                });
+            }
+        };
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut next = async || -> Result<Response> {
+            let line = tokio::time::timeout(WRITE_TIMEOUT, lines.next_line())
+                .await
+                .context("the server didn't answer")??
+                .context("the server closed the connection")?;
+            Ok(serde_json::from_str(&line)?)
+        };
+        write.write_all(&encode(&Request::Subscribe)).await?;
+        let snap = loop {
+            if let Response::Snapshot(s) = next().await? {
+                break s;
+            }
+        };
+        let Some(req) = req else {
+            return Ok(Some((snap, None)));
+        };
+        write.write_all(&encode(&req)).await?;
+        loop {
+            if let Response::Done { ok, message } = next().await? {
+                if !ok {
+                    bail!("{message}");
+                }
+                return Ok(Some((snap, Some(message))));
+            }
+        }
     }
 
     async fn serve(app: Arc<App>, stream: UnixStream) -> Result<()> {

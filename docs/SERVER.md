@@ -95,7 +95,7 @@ explains every setting.
 
 ## Administration
 
-Run the admin commands as the service's user, so the database files keep their owner:
+Run the admin commands as the service's user (or root):
 
 ```sh
 alias rsadmin='sudo -u remotesync remotesync-server'
@@ -106,11 +106,11 @@ rsadmin revoke <login>          # end all sessions: its devices must sign in aga
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
 ```
 
-`revoke` and `delete-account` edit the database, which works whether or not the server is
-running. A running server notices the change within a second: it tells the account's devices
-they were signed out, closes their connections and disconnects them from the relay, which then
-refuses them because their session is gone. The server log shows `session ended by admin` for
-each device.
+While the server runs, these commands go through it (its admin socket), so `revoke` and
+`delete-account` act at once: the account's devices are told they were signed out, their
+connections close and the relay drops them, then refuses them because their session is gone.
+When the server is stopped, they open the database directly instead (only one process can have
+it open at a time).
 
 **The screen** (`tui`) attaches to the running server through `/run/remotesync/admin.sock`,
 which only the service's user and root can open; it isn't reachable from the network. Over SSH:
@@ -123,10 +123,13 @@ keeps running.
 the GitHub organisation (or delete the account after that). To cut off a single device,
 remove it from one of the account's own devices.
 
-**Backups.** Back up `/var/lib/remotesync/server.db`, for example with
-`sqlite3 server.db ".backup /path/backup.db"`. If it's lost, every device has to sign in
-again and collaborators have to add each other again; meanwhile devices that already know each
-other keep working on the LAN.
+**Backups.** The database is one file, `/var/lib/remotesync/server.db` ([redb](https://www.redb.org),
+pure Rust; mode 0600). Copy it while the service is stopped, which takes seconds:
+`sudo systemctl stop remotesync-server && sudo cp -p /var/lib/remotesync/server.db /path/backup.db
+&& sudo systemctl start remotesync-server`. If it's lost, every device has to sign in again and
+collaborators have to add each other again; meanwhile devices that already know each other keep
+working on the LAN. (Servers from before redb used SQLite; the first start sets that file aside
+as `server.db.sqlite-old`, and everyone signs in again.)
 
 ## Hardening checklist
 

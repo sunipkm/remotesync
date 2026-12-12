@@ -28,11 +28,6 @@ async fn server() -> (remotesync_server::Running, String) {
     server_full(Db::memory().unwrap(), None, true).await
 }
 
-/// The relay on the API's listener (the default).
-async fn server_with(db: Db) -> (remotesync_server::Running, String) {
-    server_full(db, None, false).await
-}
-
 async fn server_full(
     db: Db,
     admin_socket: Option<std::path::PathBuf>,
@@ -392,16 +387,20 @@ async fn sign_in_introduce_relay_and_remove() {
         .await;
 }
 
-/// `remotesync-server revoke` edits the database from another process; the
-/// running server must cut the account's devices off the API and the relay
-/// at once.
+/// `remotesync-server revoke` goes through the running server's admin
+/// socket: the account's devices are cut off the API and the relay at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn admin_revoke_cuts_off_at_once() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("server.db");
-    let (running, public) = server_with(Db::open(&path).unwrap()).await;
+    let sock = dir.path().join("admin.sock");
+    let (running, public) = server_full(
+        Db::open(&dir.path().join("server.db")).unwrap(),
+        Some(sock.clone()),
+        false,
+    )
+    .await;
     let relay_url = running.app.info.relay_url.clone().unwrap();
 
     // X (account ann) and D (account dan), reachable only through the relay.
@@ -442,15 +441,19 @@ async fn admin_revoke_cuts_off_at_once() {
     s.read_exact(&mut b).await.unwrap();
     s.finish().await;
 
-    // The admin command, as another connection to the same database.
+    // The admin command (`remotesync-server revoke ann`), through the socket.
     let t = std::time::Instant::now();
-    let admin = Db::open(&path).unwrap();
-    let ann = admin.account_by_login("ann").unwrap().unwrap();
-    admin.delete_sessions_of_account(ann.id).unwrap();
+    let ann = running.app.db.account_by_login("ann").unwrap().unwrap();
+    let (_, said) = remotesync_server::admin::ask(
+        &sock,
+        Some(remotesync_server::admin::Request::RevokeAccount { account: ann.id }),
+    )
+    .await
+    .unwrap()
+    .expect("the server answers on its admin socket");
+    assert!(said.unwrap().contains("@ann"));
 
-    // Within a second where the server sees the commit (SQLite's
-    // data_version), within its 10 s backstop otherwise.
-    let reason = tokio::time::timeout(Duration::from_secs(15), async {
+    let reason = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Event::Server(ServerMsg::Denied { reason }) = x.events.recv().await.unwrap() {
                 return reason;
@@ -458,17 +461,9 @@ async fn admin_revoke_cuts_off_at_once() {
         }
     })
     .await
-    .expect("X wasn't cut off within 15 s");
+    .expect("X wasn't cut off");
     assert!(reason.contains("administrator"), "{reason}");
-    eprintln!(
-        "cut off after {:?} ({})",
-        t.elapsed(),
-        if t.elapsed() < Duration::from_secs(2) {
-            "the server saw the database change"
-        } else {
-            "by the periodic check: the database change went unseen"
-        }
-    );
+    eprintln!("cut off after {:?}", t.elapsed());
 
     // The relay dropped X and won't take it back: D can't reach it.
     let again = tokio::time::timeout(Duration::from_secs(10), async {
@@ -485,7 +480,7 @@ async fn admin_revoke_cuts_off_at_once() {
     );
 
     // D, of another account, is untouched.
-    assert!(admin.session(&d_tok).unwrap().is_some());
+    assert!(running.app.db.session(&d_tok).unwrap().is_some());
     rx.close().await;
     rd.close().await;
     drop(running);

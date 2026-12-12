@@ -1,14 +1,22 @@
-//! The server's state on disk (SQLite): accounts, devices, sessions,
-//! contacts. Session tokens are stored only as BLAKE3 hashes.
+//! The server's state on disk: accounts, devices, sessions, enrollment
+//! keys, contacts. One [redb] file (pure Rust, crash-safe transactions),
+//! open in one process at a time: the running server. The admin commands
+//! go through it (the admin socket) while it runs.
+//!
+//! Each table maps a text key to a JSON record. Session tokens and
+//! enrollment-key secrets are stored only as BLAKE3 hashes. There are few
+//! rows (one per account, device, session), so lookups other than by key
+//! scan a table.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
+use redb::{Database, ReadableDatabase, ReadableTable, Table, TableDefinition, WriteTransaction};
 use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo};
-use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-pub struct Db(Mutex<Connection>);
+pub struct Db(Database);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -21,92 +29,145 @@ pub fn hash_token(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
-const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY,
-    login TEXT NOT NULL,
-    name TEXT,
-    gh_token TEXT,
-    created_ms INTEGER NOT NULL,
-    checked_ms INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS devices (
-    key TEXT PRIMARY KEY,
-    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    cert TEXT NOT NULL,
-    name TEXT NOT NULL,
-    platform TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL,
-    endorsement TEXT,
-    created_ms INTEGER NOT NULL,
-    last_seen_ms INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS devices_account ON devices(account);
-CREATE TABLE IF NOT EXISTS sessions (
-    hash TEXT PRIMARY KEY,
-    device TEXT NOT NULL REFERENCES devices(key) ON DELETE CASCADE,
-    account INTEGER NOT NULL,
-    created_ms INTEGER NOT NULL,
-    last_used_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS sessions_device ON sessions(device);
-CREATE TABLE IF NOT EXISTS enroll_keys (
-    id TEXT PRIMARY KEY,
-    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    label TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    uses_left INTEGER NOT NULL,
-    expires_ms INTEGER NOT NULL,
-    created_ms INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS contacts (
-    a INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    b INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    inviter INTEGER NOT NULL,
-    accepted INTEGER NOT NULL DEFAULT 0,
-    created_ms INTEGER NOT NULL,
-    PRIMARY KEY (a, b)
-);
-";
+type Def = TableDefinition<'static, &'static str, &'static [u8]>;
+/// Account ID (decimal) → [`AccountRec`].
+const ACCOUNTS: Def = TableDefinition::new("accounts");
+/// Device key (hex) → [`DeviceRec`].
+const DEVICES: Def = TableDefinition::new("devices");
+/// Session token hash → [`SessionRec`].
+const SESSIONS: Def = TableDefinition::new("sessions");
+/// Enrollment key ID → [`KeyRec`].
+const KEYS: Def = TableDefinition::new("enroll_keys");
+/// "<lower account ID>:<higher account ID>" → [`ContactRec`].
+const CONTACTS: Def = TableDefinition::new("contacts");
+const ALL: [Def; 5] = [ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS];
 
-fn pair(x: u64, y: u64) -> (i64, i64) {
-    let (a, b) = if x < y { (x, y) } else { (y, x) };
-    (a as i64, b as i64)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AccountRec {
+    login: String,
+    name: Option<String>,
+    /// GitHub token (scope `read:org`), kept only with an organisation
+    /// configured, for the membership re-check.
+    gh_token: Option<String>,
+    created_ms: i64,
+    checked_ms: i64,
 }
 
-fn status_str(s: DeviceStatus) -> &'static str {
-    match s {
-        DeviceStatus::Pending => "pending",
-        DeviceStatus::Approved => "approved",
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DeviceRec {
+    account: u64,
+    cert: String,
+    name: String,
+    platform: String,
+    created_ms: i64,
+    last_seen_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionRec {
+    device: String,
+    account: u64,
+    created_ms: i64,
+    last_used_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KeyRec {
+    account: u64,
+    label: String,
+    hash: String,
+    uses_left: u32,
+    expires_ms: i64,
+    created_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ContactRec {
+    inviter: u64,
+    accepted: bool,
+    created_ms: i64,
+}
+
+fn pair(x: u64, y: u64) -> String {
+    let (a, b) = if x < y { (x, y) } else { (y, x) };
+    format!("{a}:{b}")
+}
+
+fn involves(pair: &str, account: u64) -> Option<u64> {
+    let (a, b) = pair.split_once(':')?;
+    let (a, b): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
+    if a == account {
+        Some(b)
+    } else if b == account {
+        Some(a)
+    } else {
+        None
     }
 }
 
-fn row_device(r: &rusqlite::Row) -> rusqlite::Result<DeviceInfo> {
-    let status: String = r.get("status")?;
-    Ok(DeviceInfo {
-        key: r.get("key")?,
-        cert: r.get("cert")?,
-        name: r.get("name")?,
-        platform: r.get("platform")?,
-        status: if status == "approved" {
-            DeviceStatus::Approved
-        } else {
-            DeviceStatus::Pending
-        },
+fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
+    DeviceInfo {
+        key: key.to_string(),
+        cert: d.cert.clone(),
+        name: d.name.clone(),
+        platform: d.platform.clone(),
+        // Signing in is enough: every device of an account belongs to it.
+        status: DeviceStatus::Approved,
         online: false,
         addr: None,
-        last_seen_ms: r.get("last_seen_ms")?,
-    })
+        last_seen_ms: d.last_seen_ms,
+    }
 }
 
-fn row_account(r: &rusqlite::Row) -> rusqlite::Result<Account> {
-    Ok(Account {
-        id: r.get::<_, i64>("id")? as u64,
-        login: r.get("login")?,
-        name: r.get("name")?,
-    })
+fn account_of(id: u64, a: &AccountRec) -> Account {
+    Account {
+        id,
+        login: a.login.clone(),
+        name: a.name.clone(),
+    }
+}
+
+// ── table helpers (inside one transaction) ──
+
+type T<'t> = Table<'t, &'static str, &'static [u8]>;
+
+fn get<R: DeserializeOwned>(
+    t: &impl ReadableTable<&'static str, &'static [u8]>,
+    key: &str,
+) -> Result<Option<R>> {
+    match t.get(key)? {
+        Some(v) => Ok(Some(serde_json::from_slice(v.value())?)),
+        None => Ok(None),
+    }
+}
+
+fn put<R: Serialize>(t: &mut T<'_>, key: &str, rec: &R) -> Result<()> {
+    t.insert(key, serde_json::to_vec(rec)?.as_slice())?;
+    Ok(())
+}
+
+fn all<R: DeserializeOwned>(
+    t: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Vec<(String, R)>> {
+    let mut out = Vec::new();
+    for row in t.iter()? {
+        let (k, v) = row?;
+        out.push((k.value().to_string(), serde_json::from_slice(v.value())?));
+    }
+    Ok(out)
+}
+
+/// Removes the rows whose record matches.
+fn remove_where<R: DeserializeOwned>(t: &mut T<'_>, f: impl Fn(&str, &R) -> bool) -> Result<usize> {
+    let doomed: Vec<String> = all::<R>(t)?
+        .into_iter()
+        .filter(|(k, r)| f(k, r))
+        .map(|(k, _)| k)
+        .collect();
+    for k in &doomed {
+        t.remove(k.as_str())?;
+    }
+    Ok(doomed.len())
 }
 
 /// A device's session, as the server checks it.
@@ -130,104 +191,136 @@ impl Db {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        // The admin commands write while the server runs.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(SCHEMA)?;
-        // Devices used to wait for approval; now signing in is enough.
-        conn.execute(
-            "UPDATE devices SET status = 'approved' WHERE status = 'pending'",
-            [],
-        )?;
+        set_aside_sqlite(path)?;
+        let db = match Database::create(path) {
+            Ok(db) => db,
+            Err(redb::DatabaseError::DatabaseAlreadyOpen) => bail!(
+                "{} is in use by the running server (stop it, or use its admin screen)",
+                path.display()
+            ),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+        };
         restrict(path);
-        Ok(Db(Mutex::new(conn)))
+        Db::init(db)
     }
 
     pub fn memory() -> Result<Db> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(SCHEMA)?;
-        Ok(Db(Mutex::new(conn)))
+        Db::init(Database::builder().create_with_backend(redb::backends::InMemoryBackend::new())?)
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        Ok(f(&self.0.lock().unwrap())?)
+    fn init(db: Database) -> Result<Db> {
+        // Every table exists from the start, so reads never miss one.
+        let w = db.begin_write()?;
+        for def in ALL {
+            w.open_table(def)?;
+        }
+        w.commit()?;
+        Ok(Db(db))
+    }
+
+    /// Runs `f` in one write transaction and commits it.
+    fn write<R>(&self, f: impl FnOnce(&WriteTransaction) -> Result<R>) -> Result<R> {
+        let w = self.0.begin_write()?;
+        let r = f(&w)?;
+        w.commit()?;
+        Ok(r)
+    }
+
+    fn read<R: DeserializeOwned>(&self, def: Def, key: &str) -> Result<Option<R>> {
+        get(&self.0.begin_read()?.open_table(def)?, key)
+    }
+
+    fn read_all<R: DeserializeOwned>(&self, def: Def) -> Result<Vec<(String, R)>> {
+        all(&self.0.begin_read()?.open_table(def)?)
     }
 
     pub fn upsert_account(&self, a: &Account, gh_token: Option<&str>) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO accounts (id, login, name, gh_token, created_ms, checked_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-                 ON CONFLICT(id) DO UPDATE SET login = ?2, name = ?3,
-                   gh_token = COALESCE(?4, gh_token), checked_ms = ?5",
-                params![a.id as i64, a.login, a.name, gh_token, now_ms()],
-            )
-            .map(|_| ())
+        self.write(|w| {
+            let mut t = w.open_table(ACCOUNTS)?;
+            let key = a.id.to_string();
+            let now = now_ms();
+            let rec = match get::<AccountRec>(&t, &key)? {
+                Some(old) => AccountRec {
+                    login: a.login.clone(),
+                    name: a.name.clone(),
+                    gh_token: gh_token.map(String::from).or(old.gh_token),
+                    created_ms: old.created_ms,
+                    checked_ms: now,
+                },
+                None => AccountRec {
+                    login: a.login.clone(),
+                    name: a.name.clone(),
+                    gh_token: gh_token.map(String::from),
+                    created_ms: now,
+                    checked_ms: now,
+                },
+            };
+            put(&mut t, &key, &rec)
         })
     }
 
     pub fn account(&self, id: u64) -> Result<Option<Account>> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT * FROM accounts WHERE id = ?1",
-                [id as i64],
-                row_account,
-            )
-            .optional()
-        })
+        Ok(self
+            .read::<AccountRec>(ACCOUNTS, &id.to_string())?
+            .map(|a| account_of(id, &a)))
     }
 
     pub fn account_by_login(&self, login: &str) -> Result<Option<Account>> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT * FROM accounts WHERE login = ?1 COLLATE NOCASE",
-                [login],
-                row_account,
-            )
-            .optional()
-        })
+        Ok(self
+            .read_all::<AccountRec>(ACCOUNTS)?
+            .into_iter()
+            .find(|(_, a)| a.login.eq_ignore_ascii_case(login))
+            .and_then(|(k, a)| Some(account_of(k.parse().ok()?, &a))))
     }
 
     pub fn accounts(&self) -> Result<Vec<(Account, usize)>> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT a.*, (SELECT COUNT(*) FROM devices d WHERE d.account = a.id) AS n
-                 FROM accounts a ORDER BY login",
-            )?;
-            st.query_map([], |r| {
-                Ok((row_account(r)?, r.get::<_, i64>("n")? as usize))
-            })?
-            .collect()
-        })
+        let devices = self.read_all::<DeviceRec>(DEVICES)?;
+        let mut out: Vec<(Account, usize)> = self
+            .read_all::<AccountRec>(ACCOUNTS)?
+            .into_iter()
+            .filter_map(|(k, a)| {
+                let id: u64 = k.parse().ok()?;
+                let n = devices.iter().filter(|(_, d)| d.account == id).count();
+                Some((account_of(id, &a), n))
+            })
+            .collect();
+        out.sort_by(|x, y| x.0.login.cmp(&y.0.login));
+        Ok(out)
     }
 
     /// Accounts whose stored GitHub token should be re-checked.
     pub fn accounts_to_check(&self, older_than_ms: i64) -> Result<Vec<(u64, String)>> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT id, gh_token FROM accounts WHERE gh_token IS NOT NULL AND checked_ms < ?1",
-            )?;
-            st.query_map([older_than_ms], |r| {
-                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
-            })?
-            .collect()
-        })
+        Ok(self
+            .read_all::<AccountRec>(ACCOUNTS)?
+            .into_iter()
+            .filter(|(_, a)| a.checked_ms < older_than_ms)
+            .filter_map(|(k, a)| Some((k.parse().ok()?, a.gh_token?)))
+            .collect())
     }
 
     pub fn mark_checked(&self, id: u64) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE accounts SET checked_ms = ?2 WHERE id = ?1",
-                params![id as i64, now_ms()],
-            )
-            .map(|_| ())
+        self.write(|w| {
+            let mut t = w.open_table(ACCOUNTS)?;
+            let key = id.to_string();
+            if let Some(mut a) = get::<AccountRec>(&t, &key)? {
+                a.checked_ms = now_ms();
+                put(&mut t, &key, &a)?;
+            }
+            Ok(())
         })
     }
 
+    /// Deletes an account with its devices, sessions, keys and contacts.
     pub fn delete_account(&self, id: u64) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM accounts WHERE id = ?1", [id as i64])
-                .map(|_| ())
+        self.write(|w| {
+            w.open_table(ACCOUNTS)?.remove(id.to_string().as_str())?;
+            remove_where::<DeviceRec>(&mut w.open_table(DEVICES)?, |_, d| d.account == id)?;
+            remove_where::<SessionRec>(&mut w.open_table(SESSIONS)?, |_, s| s.account == id)?;
+            remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |_, k| k.account == id)?;
+            remove_where::<ContactRec>(&mut w.open_table(CONTACTS)?, |k, _| {
+                involves(k, id).is_some()
+            })?;
+            Ok(())
         })
     }
 
@@ -241,168 +334,130 @@ impl Db {
         platform: &str,
         max_devices: usize,
     ) -> Result<Registered> {
-        let mut conn = self.0.lock().unwrap();
-        let tx = conn.transaction()?;
-        let existing: Option<(i64, DeviceInfo)> = tx
-            .query_row("SELECT * FROM devices WHERE key = ?1", [key], |r| {
-                Ok((r.get("account")?, row_device(r)?))
-            })
-            .optional()?;
-        if let Some((acct, d)) = existing {
-            if acct as u64 != account {
-                return Ok(Registered::OtherAccount);
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            if let Some(d) = get::<DeviceRec>(&t, key)? {
+                if d.account != account {
+                    return Ok(Registered::OtherAccount);
+                }
+                return Ok(Registered::Ok(device_info(key, &d)));
             }
-            return Ok(Registered::Ok(d));
-        }
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM devices WHERE account = ?1",
-            [account as i64],
-            |r| r.get(0),
-        )?;
-        if count as usize >= max_devices {
-            return Ok(Registered::TooManyDevices);
-        }
-        // Signing in is enough: every device of an account belongs to it.
-        let status = DeviceStatus::Approved;
-        tx.execute(
-            "INSERT INTO devices (key, account, cert, name, platform, status, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                key,
-                account as i64,
-                cert,
-                name,
-                platform,
-                status_str(status),
-                now_ms()
-            ],
-        )?;
-        let d = tx.query_row("SELECT * FROM devices WHERE key = ?1", [key], row_device)?;
-        tx.commit()?;
-        Ok(Registered::Ok(d))
-    }
-
-    pub fn device(&self, key: &str) -> Result<Option<(u64, DeviceInfo)>> {
-        self.with(|c| {
-            c.query_row("SELECT * FROM devices WHERE key = ?1", [key], |r| {
-                Ok((r.get::<_, i64>("account")? as u64, row_device(r)?))
-            })
-            .optional()
+            let count = all::<DeviceRec>(&t)?
+                .iter()
+                .filter(|(_, d)| d.account == account)
+                .count();
+            if count >= max_devices {
+                return Ok(Registered::TooManyDevices);
+            }
+            let d = DeviceRec {
+                account,
+                cert: cert.into(),
+                name: name.into(),
+                platform: platform.into(),
+                created_ms: now_ms(),
+                last_seen_ms: 0,
+            };
+            put(&mut t, key, &d)?;
+            Ok(Registered::Ok(device_info(key, &d)))
         })
     }
 
+    pub fn device(&self, key: &str) -> Result<Option<(u64, DeviceInfo)>> {
+        Ok(self
+            .read::<DeviceRec>(DEVICES, key)?
+            .map(|d| (d.account, device_info(key, &d))))
+    }
+
     pub fn devices(&self, account: u64) -> Result<Vec<DeviceInfo>> {
-        self.with(|c| {
-            let mut st =
-                c.prepare("SELECT * FROM devices WHERE account = ?1 ORDER BY created_ms")?;
-            st.query_map([account as i64], row_device)?.collect()
+        let mut list: Vec<(String, DeviceRec)> = self
+            .read_all::<DeviceRec>(DEVICES)?
+            .into_iter()
+            .filter(|(_, d)| d.account == account)
+            .collect();
+        list.sort_by_key(|(_, d)| d.created_ms);
+        Ok(list.iter().map(|(k, d)| device_info(k, d)).collect())
+    }
+
+    fn update_device(&self, key: &str, f: impl FnOnce(&mut DeviceRec)) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            if let Some(mut d) = get::<DeviceRec>(&t, key)? {
+                f(&mut d);
+                put(&mut t, key, &d)?;
+            }
+            Ok(())
         })
     }
 
     pub fn rename(&self, key: &str, name: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE devices SET name = ?2 WHERE key = ?1",
-                params![key, name],
-            )
-            .map(|_| ())
-        })
+        self.update_device(key, |d| d.name = name.into())
     }
 
     pub fn seen(&self, key: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE devices SET last_seen_ms = ?2 WHERE key = ?1",
-                params![key, now_ms()],
-            )
-            .map(|_| ())
-        })
+        self.update_device(key, |d| d.last_seen_ms = now_ms())
     }
 
     /// Removes a device and its sessions.
     pub fn remove_device(&self, key: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM devices WHERE key = ?1", [key])
-                .map(|_| ())
+        self.write(|w| {
+            w.open_table(DEVICES)?.remove(key)?;
+            remove_where::<SessionRec>(&mut w.open_table(SESSIONS)?, |_, s| s.device == key)?;
+            Ok(())
         })
     }
 
     pub fn create_session(&self, token: &str, device: &str, account: u64) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO sessions (hash, device, account, created_ms, last_used_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![hash_token(token), device, account as i64, now_ms()],
+        self.write(|w| {
+            let now = now_ms();
+            put(
+                &mut w.open_table(SESSIONS)?,
+                &hash_token(token),
+                &SessionRec {
+                    device: device.into(),
+                    account,
+                    created_ms: now,
+                    last_used_ms: now,
+                },
             )
-            .map(|_| ())
         })
     }
 
     /// The session for `token`, touching it.
     pub fn session(&self, token: &str) -> Result<Option<Session>> {
         let hash = hash_token(token);
-        self.with(|c| {
-            let s = c
-                .query_row(
-                    "SELECT device, account FROM sessions WHERE hash = ?1",
-                    [&hash],
-                    |r| {
-                        Ok(Session {
-                            device: r.get(0)?,
-                            account: r.get::<_, i64>(1)? as u64,
-                        })
-                    },
-                )
-                .optional()?;
-            if s.is_some() {
-                c.execute(
-                    "UPDATE sessions SET last_used_ms = ?2 WHERE hash = ?1",
-                    params![hash, now_ms()],
-                )?;
-            }
-            Ok(s)
+        self.write(|w| {
+            let mut t = w.open_table(SESSIONS)?;
+            let Some(mut s) = get::<SessionRec>(&t, &hash)? else {
+                return Ok(None);
+            };
+            s.last_used_ms = now_ms();
+            put(&mut t, &hash, &s)?;
+            Ok(Some(Session {
+                device: s.device,
+                account: s.account,
+            }))
         })
     }
 
     /// Whether `device` may use the relay: `token` is a live session of
     /// that same device.
     pub fn relay_allowed(&self, device: &str, token: &str) -> Result<bool> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM sessions WHERE hash = ?1 AND device = ?2",
-                params![hash_token(token), device],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n > 0)
-        })
-    }
-
-    /// Hashes of every live session.
-    pub fn live_sessions(&self) -> Result<std::collections::HashSet<String>> {
-        self.with(|c| {
-            c.prepare("SELECT hash FROM sessions")?
-                .query_map([], |r| r.get(0))?
-                .collect()
-        })
-    }
-
-    /// Changes when another process (the admin commands) commits to the
-    /// database; this connection's own writes leave it alone.
-    pub fn data_version(&self) -> Result<i64> {
-        self.with(|c| c.query_row("PRAGMA data_version", [], |r| r.get(0)))
+        Ok(self
+            .read::<SessionRec>(SESSIONS, &hash_token(token))?
+            .is_some_and(|s| s.device == device))
     }
 
     pub fn delete_session(&self, token: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM sessions WHERE hash = ?1", [hash_token(token)])
-                .map(|_| ())
+        self.write(|w| {
+            w.open_table(SESSIONS)?.remove(hash_token(token).as_str())?;
+            Ok(())
         })
     }
 
     pub fn delete_sessions_of_account(&self, account: u64) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM sessions WHERE account = ?1", [account as i64])
-                .map(|_| ())
+        self.write(|w| {
+            remove_where::<SessionRec>(&mut w.open_table(SESSIONS)?, |_, s| s.account == account)?;
+            Ok(())
         })
     }
 
@@ -417,36 +472,43 @@ impl Db {
         uses: u32,
         expires_ms: i64,
     ) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO enroll_keys (id, account, label, hash, uses_left, expires_ms, created_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, account as i64, label, hash_token(secret), uses, expires_ms, now_ms()],
+        self.write(|w| {
+            put(
+                &mut w.open_table(KEYS)?,
+                id,
+                &KeyRec {
+                    account,
+                    label: label.into(),
+                    hash: hash_token(secret),
+                    uses_left: uses,
+                    expires_ms,
+                    created_ms: now_ms(),
+                },
             )
-            .map(|_| ())
         })
     }
 
+    /// The account's live keys (expired and used-up ones are dropped).
     pub fn keys(&self, account: u64) -> Result<Vec<KeyInfo>> {
-        self.with(|c| {
-            c.execute(
-                "DELETE FROM enroll_keys WHERE expires_ms < ?1 OR uses_left <= 0",
-                [now_ms()],
-            )?;
-            let mut st = c.prepare(
-                "SELECT id, label, uses_left, expires_ms, created_ms FROM enroll_keys
-                 WHERE account = ?1 ORDER BY created_ms",
-            )?;
-            st.query_map([account as i64], |r| {
-                Ok(KeyInfo {
-                    id: r.get(0)?,
-                    label: r.get(1)?,
-                    uses_left: r.get::<_, i64>(2)? as u32,
-                    expires_ms: r.get(3)?,
-                    created_ms: r.get(4)?,
+        let now = now_ms();
+        self.write(|w| {
+            let mut t = w.open_table(KEYS)?;
+            remove_where::<KeyRec>(&mut t, |_, k| k.expires_ms < now || k.uses_left == 0)?;
+            let mut list: Vec<(String, KeyRec)> = all::<KeyRec>(&t)?
+                .into_iter()
+                .filter(|(_, k)| k.account == account)
+                .collect();
+            list.sort_by_key(|(_, k)| k.created_ms);
+            Ok(list
+                .into_iter()
+                .map(|(id, k)| KeyInfo {
+                    id,
+                    label: k.label,
+                    uses_left: k.uses_left,
+                    expires_ms: k.expires_ms,
+                    created_ms: k.created_ms,
                 })
-            })?
-            .collect()
+                .collect())
         })
     }
 
@@ -455,47 +517,32 @@ impl Db {
         let Some((id, secret)) = key.strip_prefix("rsk_").and_then(|k| k.split_once('_')) else {
             return Ok(None);
         };
-        let mut conn = self.0.lock().unwrap();
-        let tx = conn.transaction()?;
-        let row: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT account, hash FROM enroll_keys
-                 WHERE id = ?1 AND uses_left > 0 AND expires_ms >= ?2",
-                params![id, now_ms()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((account, hash)) = row else {
-            return Ok(None);
-        };
-        if hash != hash_token(secret) {
-            return Ok(None);
-        }
-        tx.execute(
-            "UPDATE enroll_keys SET uses_left = uses_left - 1 WHERE id = ?1",
-            [id],
-        )?;
-        tx.commit()?;
-        Ok(Some(account as u64))
+        self.write(|w| {
+            let mut t = w.open_table(KEYS)?;
+            let Some(mut k) = get::<KeyRec>(&t, id)? else {
+                return Ok(None);
+            };
+            if k.uses_left == 0 || k.expires_ms < now_ms() || k.hash != hash_token(secret) {
+                return Ok(None);
+            }
+            k.uses_left -= 1;
+            put(&mut t, id, &k)?;
+            Ok(Some(k.account))
+        })
     }
 
     pub fn revoke_key(&self, account: u64, id: &str) -> Result<bool> {
-        self.with(|c| {
-            c.execute(
-                "DELETE FROM enroll_keys WHERE id = ?1 AND account = ?2",
-                params![id, account as i64],
-            )
-            .map(|n| n > 0)
+        self.write(|w| {
+            Ok(remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |k, r| {
+                k == id && r.account == account
+            })? > 0)
         })
     }
 
     pub fn delete_keys_of_account(&self, account: u64) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "DELETE FROM enroll_keys WHERE account = ?1",
-                [account as i64],
-            )
-            .map(|_| ())
+        self.write(|w| {
+            remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |_, k| k.account == account)?;
+            Ok(())
         })
     }
 
@@ -507,28 +554,23 @@ impl Db {
         if from == to {
             bail!("that's your own account");
         }
-        let (a, b) = pair(from, to);
-        self.with(|c| {
-            let existing: Option<(i64, i64)> = c
-                .query_row(
-                    "SELECT inviter, accepted FROM contacts WHERE a = ?1 AND b = ?2",
-                    params![a, b],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            match existing {
-                None => c
-                    .execute(
-                        "INSERT INTO contacts (a, b, inviter, created_ms) VALUES (?1, ?2, ?3, ?4)",
-                        params![a, b, from as i64, now_ms()],
-                    )
-                    .map(|_| ()),
-                Some((inviter, 0)) if inviter as u64 != from => c
-                    .execute(
-                        "UPDATE contacts SET accepted = 1 WHERE a = ?1 AND b = ?2",
-                        params![a, b],
-                    )
-                    .map(|_| ()),
+        let key = pair(from, to);
+        self.write(|w| {
+            let mut t = w.open_table(CONTACTS)?;
+            match get::<ContactRec>(&t, &key)? {
+                None => put(
+                    &mut t,
+                    &key,
+                    &ContactRec {
+                        inviter: from,
+                        accepted: false,
+                        created_ms: now_ms(),
+                    },
+                ),
+                Some(mut c) if !c.accepted && c.inviter != from => {
+                    c.accepted = true;
+                    put(&mut t, &key, &c)
+                }
                 Some(_) => Ok(()),
             }
         })
@@ -536,76 +578,90 @@ impl Db {
 
     /// `account` answers an invitation from `from`.
     pub fn answer(&self, account: u64, from: u64, accept: bool) -> Result<bool> {
-        let (a, b) = pair(account, from);
-        self.with(|c| {
-            let n = if accept {
-                c.execute(
-                    "UPDATE contacts SET accepted = 1
-                     WHERE a = ?1 AND b = ?2 AND inviter = ?3 AND accepted = 0",
-                    params![a, b, from as i64],
-                )?
-            } else {
-                c.execute(
-                    "DELETE FROM contacts WHERE a = ?1 AND b = ?2 AND inviter = ?3 AND accepted = 0",
-                    params![a, b, from as i64],
-                )?
-            };
-            Ok(n > 0)
+        let key = pair(account, from);
+        self.write(|w| {
+            let mut t = w.open_table(CONTACTS)?;
+            match get::<ContactRec>(&t, &key)? {
+                Some(mut c) if c.inviter == from && !c.accepted => {
+                    if accept {
+                        c.accepted = true;
+                        put(&mut t, &key, &c)?;
+                    } else {
+                        t.remove(key.as_str())?;
+                    }
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
         })
     }
 
     pub fn remove_contact(&self, x: u64, y: u64) -> Result<()> {
-        let (a, b) = pair(x, y);
-        self.with(|c| {
-            c.execute(
-                "DELETE FROM contacts WHERE a = ?1 AND b = ?2",
-                params![a, b],
-            )
-            .map(|_| ())
+        self.write(|w| {
+            w.open_table(CONTACTS)?.remove(pair(x, y).as_str())?;
+            Ok(())
         })
     }
 
     pub fn are_contacts(&self, x: u64, y: u64) -> Result<bool> {
-        let (a, b) = pair(x, y);
-        self.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM contacts WHERE a = ?1 AND b = ?2 AND accepted = 1",
-                params![a, b],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n > 0)
-        })
+        Ok(self
+            .read::<ContactRec>(CONTACTS, &pair(x, y))?
+            .is_some_and(|c| c.accepted))
     }
 
     /// (accepted, invites to `account`, invites from `account`).
     pub fn contacts(&self, account: u64) -> Result<(Vec<Account>, Vec<Account>, Vec<Account>)> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT acc.*, k.accepted, k.inviter FROM contacts k
-                 JOIN accounts acc ON acc.id = (CASE WHEN k.a = ?1 THEN k.b ELSE k.a END)
-                 WHERE k.a = ?1 OR k.b = ?1 ORDER BY acc.login",
-            )?;
-            let rows = st.query_map([account as i64], |r| {
-                Ok((
-                    row_account(r)?,
-                    r.get::<_, i64>("accepted")?,
-                    r.get::<_, i64>("inviter")? as u64,
-                ))
-            })?;
-            let (mut acc, mut inc, mut out) = (vec![], vec![], vec![]);
-            for row in rows {
-                let (a, accepted, inviter) = row?;
-                if accepted == 1 {
-                    acc.push(a);
-                } else if inviter == account {
-                    out.push(a);
-                } else {
-                    inc.push(a);
-                }
+        let r = self.0.begin_read()?;
+        let accounts = r.open_table(ACCOUNTS)?;
+        let mut rows: Vec<(Account, ContactRec)> = Vec::new();
+        for (k, c) in all::<ContactRec>(&r.open_table(CONTACTS)?)? {
+            let Some(other) = involves(&k, account) else {
+                continue;
+            };
+            if let Some(a) = get::<AccountRec>(&accounts, &other.to_string())? {
+                rows.push((account_of(other, &a), c));
             }
-            Ok((acc, inc, out))
-        })
+        }
+        rows.sort_by(|x, y| x.0.login.cmp(&y.0.login));
+        let (mut acc, mut inc, mut out) = (vec![], vec![], vec![]);
+        for (a, c) in rows {
+            if c.accepted {
+                acc.push(a);
+            } else if c.inviter == account {
+                out.push(a);
+            } else {
+                inc.push(a);
+            }
+        }
+        Ok((acc, inc, out))
     }
+}
+
+/// A database from before the switch to redb (SQLite) can't be read: keep
+/// it next to the new one, and start afresh (devices sign in again).
+fn set_aside_sqlite(path: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let is_sqlite = std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == b"SQLite format 3\0";
+    if is_sqlite {
+        let old = path.with_extension("db.sqlite-old");
+        for suffix in ["", "-wal", "-shm"] {
+            let from = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            if from.exists() {
+                std::fs::rename(&from, format!("{}{suffix}", old.display()))?;
+            }
+        }
+        log::warn!(
+            "{} was a SQLite database (before redb); kept as {}. Accounts start afresh: \
+             devices sign in again.",
+            path.display(),
+            old.display()
+        );
+    }
+    Ok(())
 }
 
 /// Keeps the database (session hashes, GitHub tokens) away from other
@@ -682,5 +738,50 @@ mod tests {
         assert!(inc.is_empty() && out.is_empty());
         db.remove_contact(3, 1).unwrap();
         assert!(!db.are_contacts(1, 3).unwrap());
+    }
+
+    #[test]
+    fn accounts_keys_and_deleting_cascades() {
+        let db = Db::memory().unwrap();
+        db.upsert_account(&acct(1, "Ann"), Some("gho_1")).unwrap();
+        db.upsert_account(&acct(2, "bob"), None).unwrap();
+        // Logins match regardless of case; a token isn't lost on update.
+        assert_eq!(db.account_by_login("ann").unwrap().unwrap().id, 1);
+        db.upsert_account(&acct(1, "Ann"), None).unwrap();
+        assert_eq!(
+            db.accounts_to_check(i64::MAX).unwrap(),
+            [(1, "gho_1".into())]
+        );
+        db.register_device(1, "k1", "c", "a", "", 4).unwrap();
+        db.create_session("tok", "k1", 1).unwrap();
+        db.create_key("id1", 1, "nas", "sec", 1, now_ms() + 60_000)
+            .unwrap();
+        assert_eq!(db.use_key("rsk_id1_wrong").unwrap(), None);
+        assert_eq!(db.use_key("rsk_id1_sec").unwrap(), Some(1));
+        assert_eq!(db.use_key("rsk_id1_sec").unwrap(), None, "single use");
+        db.invite(1, 2).unwrap();
+        assert_eq!(db.accounts().unwrap()[0].1, 1, "Ann has one device");
+        db.delete_account(1).unwrap();
+        assert!(db.account(1).unwrap().is_none());
+        assert!(db.device("k1").unwrap().is_none());
+        assert!(db.session("tok").unwrap().is_none());
+        assert!(db.contacts(2).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn one_process_at_a_time_and_old_sqlite_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        std::fs::write(&path, b"SQLite format 3\0rest of an old database").unwrap();
+        let db = Db::open(&path).unwrap();
+        assert!(dir.path().join("server.db.sqlite-old").exists());
+        db.upsert_account(&acct(1, "ann"), None).unwrap();
+        let err = Db::open(&path).err().expect("second open refused");
+        assert!(format!("{err:#}").contains("in use"), "{err:#}");
+        drop(db);
+        assert!(
+            Db::open(&path).unwrap().account(1).unwrap().is_some(),
+            "kept"
+        );
     }
 }
