@@ -1,0 +1,49 @@
+/* Shared by the server's pages (site.rs): the app's palette (ui/src/styles.css),
+   light or dark as the system is. */
+
+  :root {
+    --base: #f4f5f7; --surface: #ffffff; --border: #e1e4e9;
+    --text: #1b1e24; --dim: #5b6270; --faint: #8a909b;
+    --accent: #2f7ce6; --glow: rgba(47, 124, 230, 0.16);
+    --ok: #1f883d; --ok-soft: #e6f4ea;
+    --bad: #cf222e; --bad-soft: #fdecec;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 32px rgba(16, 24, 40, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --base: #15171c; --surface: #1b1e24; --border: #2a2e36;
+      --text: #e6e8ec; --dim: #a0a6b1; --faint: #6e7581;
+      --accent: #4f9dff; --glow: rgba(79, 157, 255, 0.14);
+      --ok: #3fb950; --ok-soft: rgba(63, 185, 80, 0.14);
+      --bad: #f85149; --bad-soft: rgba(248, 81, 73, 0.14);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; place-items: center; grid-template-columns: minmax(0, 1fr); padding: 24px;
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    color: var(--text);
+    background: radial-gradient(60rem 36rem at 50% -10%, var(--glow), transparent 70%), var(--base);
+    -webkit-font-smoothing: antialiased;
+  }
+  main {
+    width: 100%; max-width: 420px; padding: 36px 32px 28px; text-align: center;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: var(--shadow);
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 8px; margin-bottom: 28px;
+    font-weight: 600; font-size: 14px; letter-spacing: 0.01em; color: var(--dim);
+  }
+  .brand svg { width: 18px; height: 18px; fill: var(--accent); }
+  .hint {
+    margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border);
+    font-size: 13px; color: var(--faint);
+  }
+  h1 { margin: 0 0 8px; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
+  p { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
+  b { color: var(--text); font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }

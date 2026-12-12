@@ -12,6 +12,11 @@ database = "/var/lib/remotesync/server.db"
 # For `remotesync-server tui`; owner-only (this is the default).
 admin_socket = "/run/remotesync/admin.sock"
 
+# The landing page (https://<host>/) and the installer (curl or wget
+# https://<host>/install | sh) offer the latest release of this GitHub
+# repository; "" for a page without downloads. This is the default:
+# releases = "sunipkm/remotesync"
+
 # Behind a proxy or tunnel instead: the API listens on loopback with no
 # cert/key (behind_cloudflare = true takes client addresses from
 # CF-Connecting-IP, trusted only from loopback), and the relay gets a

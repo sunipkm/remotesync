@@ -83,6 +83,12 @@ curl -s -o /dev/null -w "%{http_code}\n" https://sync.example.org/ping   # 200 (
 journalctl -u remotesync-server -f
 ```
 
+`https://sync.example.org/` is the server's page for people: what RemoteSync is, who can sign
+in, downloads of the latest release, and the one-line installer (`curl -fsSL
+https://sync.example.org/install | sh`, or with `wget -qO-`). Downloads come from the GitHub
+repository in `releases` (default `sunipkm/remotesync`; a fork sets its own, `""` for none),
+linked through `/download/<macos|windows|deb|rpm>`; the server stores no files.
+
 Then sign in from the app (server `https://sync.example.org`), or with
 `remotesync login https://sync.example.org`. The server log shows `sign-in: @you` and
 `online: <device>`. A device's log shows its path to each peer (`connection to …: direct …`).

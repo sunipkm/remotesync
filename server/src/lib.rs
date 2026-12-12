@@ -10,6 +10,7 @@ pub mod logbuf;
 pub mod relay;
 #[cfg(unix)]
 pub mod setup;
+pub mod site;
 pub mod tls;
 #[cfg(unix)]
 pub mod tui;
@@ -57,7 +58,10 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         .route("/v1/ws", get(ws))
         .route("/v1/login/{state}", get(login))
         .route("/v1/oauth/github", get(callback))
-        .route("/healthz", get(|| async { "ok" }));
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/", get(landing))
+        .route("/install", get(install))
+        .route("/download/{kind}", get(download));
     if embedded.is_some() {
         router = router
             .route("/ping", get(web::ping))
@@ -177,6 +181,54 @@ async fn callback(State(app): State<Arc<App>>, Query(q): Query<Callback>) -> Res
     }
 }
 
+// ───────────────────────────── for people ─────────────────────────────
+
+fn html(body: String) -> Response {
+    secure(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response())
+}
+
+async fn landing(State(app): State<Arc<App>>) -> Response {
+    html(
+        app.site
+            .landing(&app.cfg.public_url, app.info.github_org.as_deref()),
+    )
+}
+
+async fn install(State(app): State<Arc<App>>) -> Response {
+    match app
+        .site
+        .install_script(app.cfg.public_url.trim_end_matches('/'))
+    {
+        Some(script) => secure(
+            (
+                [(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8")],
+                script,
+            )
+                .into_response(),
+        ),
+        None => (StatusCode::NOT_FOUND, "no installer on this server\n").into_response(),
+    }
+}
+
+async fn download(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(kind): Path<String>,
+) -> Response {
+    // A lookup may ask GitHub: limited like sign-in links.
+    if !app.allow_connect(app.client_ip(peer, &headers)) {
+        return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
+    }
+    let Some(kind) = site::Kind::parse(&kind) else {
+        return (StatusCode::NOT_FOUND, "no such download\n").into_response();
+    };
+    match app.site.download_url(kind).await {
+        Some(url) => secure(Redirect::temporary(&url).into_response()),
+        None => (StatusCode::NOT_FOUND, "no downloads on this server\n").into_response(),
+    }
+}
+
 fn secure(mut r: Response) -> Response {
     let h = r.headers_mut();
     h.insert(
@@ -234,14 +286,7 @@ fn page(status: StatusCode, p: Page) -> Response {
             "Go back to RemoteSync to try again.",
         ),
     };
-    let body = include_str!("page.html")
-        .replace("{{tone}}", tone)
-        .replace("{{icon}}", icon)
-        .replace("{{title}}", title)
-        .replace("{{hint}}", hint)
-        // Last: it holds text from elsewhere (escaped), which mustn't be
-        // taken for a placeholder.
-        .replace("{{body}}", &body);
+    let body = site::signin(tone, icon, title, hint, &body);
     secure(
         (
             status,
@@ -252,13 +297,7 @@ fn page(status: StatusCode, p: Page) -> Response {
     )
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
+use site::escape;
 
 #[cfg(test)]
 mod page_tests {

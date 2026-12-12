@@ -43,6 +43,7 @@ async fn api_serves_https_and_slow_clients_dont_block() {
         }),
         limits: Default::default(),
         admin_socket: None,
+        releases: "someone/remotesync".into(),
     };
     cfg.check().unwrap();
     let provider = Arc::new(auth::Fake {
@@ -79,6 +80,30 @@ async fn api_serves_https_and_slow_clients_dont_block() {
         .unwrap();
     assert_eq!(r.status(), 204);
     assert_eq!(r.headers()["x-iroh-response"], "response abc-123");
+    // The pages for people: the landing page and the installer script.
+    let r = http.get(format!("{public}/")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(
+        r.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("default-src 'none'")
+    );
+    let page = r.text().await.unwrap();
+    assert!(
+        page.contains(&format!("curl -fsSL {public}/install | sh")),
+        "{page}"
+    );
+    let r = http.get(format!("{public}/install")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().starts_with("#!/bin/sh"));
+    let r = http
+        .get(format!("{public}/download/nope"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+
     // `/relay` is the relay's (a plain GET isn't a valid upgrade).
     let r = http.get(format!("{public}/relay")).send().await.unwrap();
     assert!(r.status().is_client_error(), "{}", r.status());

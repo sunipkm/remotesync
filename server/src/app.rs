@@ -100,6 +100,8 @@ pub struct App {
     /// admin screen).
     pub(crate) admitted: Mutex<HashMap<String, HashSet<String>>>,
     started_ms: i64,
+    /// The pages for people (`/`, `/install`, `/download/...`).
+    pub site: crate::site::Site,
 }
 
 impl App {
@@ -114,6 +116,7 @@ impl App {
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
         };
+        let site = crate::site::Site::new((!cfg.releases.is_empty()).then(|| cfg.releases.clone()));
         Arc::new(App {
             cfg,
             db,
@@ -126,6 +129,7 @@ impl App {
             relay: OnceLock::new(),
             admitted: Mutex::new(HashMap::new()),
             started_ms: crate::db::now_ms(),
+            site,
         })
     }
 
