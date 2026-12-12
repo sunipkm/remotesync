@@ -214,7 +214,10 @@ async fn sign_in_introduce_relay_and_remove() {
     let mut a = start_device(&public, "alpha");
     let a_relay = sign_in(&mut a, "1:ann").await;
     let a_allow = Arc::new(Mutex::new(HashSet::new()));
-    let ra = remote(&a, &relay_url, &a_relay, a_allow.clone()).await;
+    // Relay only (no direct paths): otherwise iroh upgrades the relayed
+    // connection to a direct one, at once between two endpoints on one
+    // machine, and this test is about the relay.
+    let ra = remote_with(&a, &relay_url, &a_relay, a_allow.clone(), true).await;
     assert!(
         ra.online(Duration::from_secs(10)).await,
         "A attached to the relay"
@@ -236,7 +239,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // ── B on the relay; A asks to be introduced ──
     let b_allow = Arc::new(Mutex::new(HashSet::from([a.id.public_key()])));
     a_allow.lock().unwrap().insert(b.id.public_key());
-    let rb = remote(&b, &relay_url, &b_relay, b_allow).await;
+    let rb = remote_with(&b, &relay_url, &b_relay, b_allow, true).await;
     assert!(
         rb.online(Duration::from_secs(10)).await,
         "B attached to the relay"
@@ -254,7 +257,7 @@ async fn sign_in_introduce_relay_and_remove() {
         .await;
     assert_eq!(intro_a.0.key, b_key);
     assert!(intro_a.1);
-    // Force the relay path: drop B's direct addresses.
+    // The relay path only: B's direct addresses (none anyway) dropped.
     let relay_only = PeerAddr {
         direct: vec![],
         ..intro_a.0.clone()
