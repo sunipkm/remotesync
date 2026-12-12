@@ -349,8 +349,11 @@ In short:
 - **GitHub OAuth app** with the callback `<public_url>/v1/oauth/github`; `[github] org`
   limits sign-in to an organisation's members.
 
+`remotesync-server tui` is a live screen on the running server (accounts, devices,
+connections, log; sign out, delete, remove), over an owner-only Unix socket.
 `remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
-<login>` administer it; a running server disconnects the affected devices within a second. Example config, systemd unit and cloudflared config are in
+<login>` do the same from scripts; a running server disconnects the affected devices within a
+second. Example config, systemd unit and cloudflared config are in
 `packaging/server/`.
 
 ## Building

@@ -28,6 +28,13 @@ async fn server() -> (remotesync_server::Running, String) {
 }
 
 async fn server_with(db: Db) -> (remotesync_server::Running, String) {
+    server_full(db, None).await
+}
+
+async fn server_full(
+    db: Db,
+    admin_socket: Option<std::path::PathBuf>,
+) -> (remotesync_server::Running, String) {
     let api = free_port();
     let relay = free_port();
     let public = format!("http://127.0.0.1:{api}");
@@ -46,6 +53,7 @@ async fn server_with(db: Db) -> (remotesync_server::Running, String) {
             client_rate: None,
         }),
         limits: Default::default(),
+        admin_socket,
     };
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
@@ -473,4 +481,90 @@ async fn admin_revoke_cuts_off_at_once() {
     // D, of another account, is untouched.
     assert!(admin.session(&d_tok).unwrap().is_some());
     drop(running);
+}
+
+/// The admin screen's socket: a live view, and actions that act at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_socket_shows_and_acts() {
+    use remotesync_server::admin::{Request, Response, Snapshot, encode};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::AsyncBufReadExt;
+
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("run/admin.sock");
+    let (_running, public) = server_full(Db::memory().unwrap(), Some(sock.clone())).await;
+    let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "socket is owner-only");
+
+    let mut x = start_device(&public, "x-ray");
+    sign_in(&mut x, "1:ann").await;
+
+    let s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    let (r, mut w) = s.into_split();
+    let mut lines = tokio::io::BufReader::new(r).lines();
+    let mut next = async || -> Response {
+        let l = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&l).unwrap()
+    };
+    w.write_all(&encode(&Request::Subscribe)).await.unwrap();
+    let snap: Snapshot = loop {
+        if let Response::Snapshot(s) = next().await
+            && !s.connections.is_empty()
+        {
+            break s;
+        }
+    };
+    let ann = &snap.accounts[0];
+    assert_eq!(ann.login, "ann");
+    assert_eq!(ann.devices[0].connections, 1);
+    assert_eq!(snap.connections[0].ip, "127.0.0.1");
+
+    // An unknown device: refused, and said so.
+    w.write_all(&encode(&Request::RemoveDevice { key: "00".into() }))
+        .await
+        .unwrap();
+    loop {
+        if let Response::Done { ok, .. } = next().await {
+            assert!(!ok);
+            break;
+        }
+    }
+
+    // Revoke: the device is told at once and its connection is gone.
+    w.write_all(&encode(&Request::RevokeAccount { account: ann.id }))
+        .await
+        .unwrap();
+    loop {
+        if let Response::Done { ok, message } = next().await {
+            assert!(ok, "{message}");
+            break;
+        }
+    }
+    x.wait(|m| matches!(m, ServerMsg::Denied { .. }).then_some(()))
+        .await;
+    loop {
+        if let Response::Snapshot(s) = next().await {
+            assert!(s.connections.is_empty());
+            break;
+        }
+    }
+
+    // Delete: the account is gone from the view.
+    w.write_all(&encode(&Request::DeleteAccount { account: ann.id }))
+        .await
+        .unwrap();
+    loop {
+        if let Response::Snapshot(s) = next().await
+            && s.accounts.is_empty()
+        {
+            break;
+        }
+    }
 }

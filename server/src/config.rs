@@ -10,6 +10,8 @@
 //! # Take the client address from CF-Connecting-IP (only for connections
 //! # from loopback, i.e. from cloudflared).
 //! behind_cloudflare = true
+//! # The admin socket for `remotesync-server tui` (owner-only; default).
+//! admin_socket = "/run/remotesync/admin.sock"
 //!
 //! [github]
 //! client_id = "Iv1.0123456789abcdef"
@@ -49,6 +51,13 @@ pub struct Config {
     pub relay: Option<Relay>,
     #[serde(default)]
     pub limits: Limits,
+    /// The admin socket `remotesync-server tui` attaches to (Unix only).
+    #[serde(default = "default_admin_socket")]
+    pub admin_socket: Option<PathBuf>,
+}
+
+fn default_admin_socket() -> Option<PathBuf> {
+    Some(crate::admin::DEFAULT_SOCKET.into())
 }
 
 #[derive(Debug, Clone, Deserialize)]

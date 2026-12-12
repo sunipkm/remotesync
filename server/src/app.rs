@@ -43,6 +43,8 @@ struct Conn {
     account: u64,
     /// Hash of the session it signed in with.
     session: String,
+    ip: IpAddr,
+    since_ms: i64,
     tx: mpsc::UnboundedSender<ServerMsg>,
     addr: Option<PeerAddr>,
 }
@@ -90,6 +92,7 @@ pub struct App {
     /// Session hashes the relay admitted each device key with, so that
     /// ending a session elsewhere (the admin commands) also cuts the relay.
     pub(crate) admitted: Mutex<HashMap<String, HashSet<String>>>,
+    started_ms: i64,
 }
 
 impl App {
@@ -115,6 +118,7 @@ impl App {
             limiter: RateLimiter::default(),
             relay: OnceLock::new(),
             admitted: Mutex::new(HashMap::new()),
+            started_ms: crate::db::now_ms(),
         })
     }
 
@@ -181,7 +185,7 @@ impl App {
     // ─────────────────────────── the socket ───────────────────────────
 
     pub async fn serve_socket(self: Arc<Self>, mut ws: WebSocket, ip: IpAddr) {
-        match self.clone().socket(&mut ws).await {
+        match self.clone().socket(&mut ws, ip).await {
             Ok(()) => {}
             Err(e) => {
                 log::debug!("{ip}: {e:#}");
@@ -197,7 +201,7 @@ impl App {
         let _ = ws.send(Message::Close(None)).await;
     }
 
-    async fn socket(self: Arc<Self>, ws: &mut WebSocket) -> Result<()> {
+    async fn socket(self: Arc<Self>, ws: &mut WebSocket, ip: IpAddr) -> Result<()> {
         let nonce = random_hex(32);
         send(
             ws,
@@ -290,6 +294,8 @@ impl App {
                 key: key.clone(),
                 account,
                 session: crate::db::hash_token(&token),
+                ip,
+                since_ms: crate::db::now_ms(),
                 tx,
                 addr: None,
             },
@@ -761,6 +767,141 @@ impl App {
             self.push_contacts(a);
         }
         Ok(())
+    }
+
+    // ───────────────────────────── admin ─────────────────────────────
+
+    /// Carries out an admin action; returns what was done.
+    pub fn admin(&self, req: crate::admin::Request) -> Result<String> {
+        use crate::admin::Request;
+        const WHY: &str = "Signed out by the server's administrator.";
+        match req {
+            Request::Subscribe => Ok(String::new()),
+            Request::RevokeAccount { account } => {
+                let a = self
+                    .db
+                    .account(account)?
+                    .ok_or_else(|| anyhow!("no such account"))?;
+                self.revoke_account(account, WHY)?;
+                log::info!("admin: revoked @{}", a.login);
+                Ok(format!("Signed out @{}", a.login))
+            }
+            Request::DeleteAccount { account } => {
+                let a = self
+                    .db
+                    .account(account)?
+                    .ok_or_else(|| anyhow!("no such account"))?;
+                let contacts = self.db.contacts(account)?.0;
+                let devices = self.db.devices(account)?;
+                self.db.delete_account(account)?;
+                for d in &devices {
+                    self.kick(
+                        &d.key,
+                        "This account was deleted by the server's administrator.",
+                    );
+                }
+                for c in contacts {
+                    self.push_contacts(c.id);
+                }
+                log::info!("admin: deleted @{}", a.login);
+                Ok(format!("Deleted @{}", a.login))
+            }
+            Request::RemoveDevice { key } => {
+                let (account, d) = self
+                    .db
+                    .device(&key)?
+                    .ok_or_else(|| anyhow!("no such device"))?;
+                self.remove_device(account, &key, "Removed by the server's administrator.")?;
+                log::info!("admin: removed device {}", d.name);
+                Ok(format!("Removed {}", d.name))
+            }
+        }
+    }
+
+    /// Everything the admin screen shows.
+    pub fn admin_snapshot(&self) -> Result<crate::admin::Snapshot> {
+        use crate::admin::{AccountView, ConnView, DeviceView, Snapshot};
+        let conns: Vec<(u64, String, IpAddr, i64, Vec<String>, u64)> = {
+            let c = self.conns.lock().unwrap();
+            let mut v: Vec<_> = c
+                .iter()
+                .map(|(id, c)| {
+                    let direct = c
+                        .addr
+                        .as_ref()
+                        .map(|a| a.direct.iter().map(|d| d.to_string()).collect())
+                        .unwrap_or_default();
+                    (c.account, c.key.clone(), c.ip, c.since_ms, direct, *id)
+                })
+                .collect();
+            v.sort_by_key(|x| std::cmp::Reverse(x.5));
+            v
+        };
+        let on_relay: HashSet<String> = self.admitted.lock().unwrap().keys().cloned().collect();
+        let mut accounts = Vec::new();
+        let mut names: HashMap<String, (String, String)> = HashMap::new();
+        for (a, _) in self.db.accounts()? {
+            let devices: Vec<DeviceView> = self
+                .db
+                .devices(a.id)?
+                .into_iter()
+                .map(|d| {
+                    names.insert(d.key.clone(), (a.login.clone(), d.name.clone()));
+                    DeviceView {
+                        connections: conns.iter().filter(|c| c.1 == d.key).count(),
+                        on_relay: on_relay.contains(&d.key),
+                        key: d.key,
+                        name: d.name,
+                        platform: d.platform,
+                        status: d.status,
+                        last_seen_ms: d.last_seen_ms,
+                    }
+                })
+                .collect();
+            accounts.push(AccountView {
+                devices,
+                keys: self.db.keys(a.id)?,
+                contacts: self
+                    .db
+                    .contacts(a.id)?
+                    .0
+                    .into_iter()
+                    .map(|c| c.login)
+                    .collect(),
+                id: a.id,
+                login: a.login,
+                name: a.name,
+            });
+        }
+        let connections = conns
+            .into_iter()
+            .map(|(account, key, ip, since_ms, direct, _)| {
+                let (login, name) = names.get(&key).cloned().unwrap_or_default();
+                ConnView {
+                    account,
+                    login,
+                    name,
+                    on_relay: on_relay.contains(&key),
+                    key,
+                    ip: ip.to_string(),
+                    since_ms,
+                    direct,
+                }
+            })
+            .collect();
+        Ok(Snapshot {
+            version: env!("CARGO_PKG_VERSION").into(),
+            public_url: self.cfg.public_url.clone(),
+            relay_url: self.info.relay_url.clone(),
+            org: self.info.github_org.clone(),
+            started_ms: self.started_ms,
+            now_ms: crate::db::now_ms(),
+            pending_logins: self.logins.lock().unwrap().len(),
+            relay_clients: on_relay.len(),
+            accounts,
+            connections,
+            log: crate::logbuf::recent(),
+        })
     }
 
     /// Ends every session of an account (e.g. it left the organisation).

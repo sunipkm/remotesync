@@ -12,6 +12,9 @@ User=remotesync
 Group=remotesync
 StateDirectory=remotesync
 StateDirectoryMode=0700
+# The admin socket (remotesync-server tui): /run/remotesync/admin.sock.
+RuntimeDirectory=remotesync
+RuntimeDirectoryMode=0700
 Environment=RUST_LOG=remotesync_server=info,iroh_relay=warn
 
 # Port 443 without root.
