@@ -37,6 +37,13 @@ enum Cmd {
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
     DeleteAccount { login: String },
+    /// Copy the database, as it is now, into backups/ beside it (the
+    /// server keeps running).
+    Backup {
+        /// Keep only the newest N backups.
+        #[arg(long)]
+        keep: Option<usize>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -92,6 +99,10 @@ fn main() -> Result<()> {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
             println!("Deleted @{} (the server isn't running).", a.login);
+        }
+        Cmd::Backup { keep } => {
+            let b = db.backup_into(&remotesync_server::db::backups_dir(&cfg.database), keep)?;
+            println!("{}", remotesync_server::app::backup_message(&b));
         }
     }
     Ok(())
@@ -153,6 +164,14 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         Cmd::DeleteAccount { login } => Request::DeleteAccount {
             account: find(login)?.id,
         },
+        Cmd::Backup { keep } => {
+            if let Some((_, Some(message))) =
+                rt.block_on(ask(sock, Some(Request::Backup { keep: *keep })))?
+            {
+                println!("{message}");
+            }
+            return Ok(Some(()));
+        }
         Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup => return Ok(None),
     };
     if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {

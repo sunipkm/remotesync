@@ -10,6 +10,8 @@ if [ "$1" = configure ]; then
     install -d -m 0750 -o root -g remotesync /etc/remotesync /etc/remotesync/tls
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
+        # Monthly database backups (idle until setup has written the config).
+        systemctl enable --now remotesync-server-backup.timer >/dev/null 2>&1 || true
         # An upgrade: run the new version.
         if [ -f /etc/remotesync/server.toml ]; then
             systemctl try-restart remotesync-server >/dev/null 2>&1 || true

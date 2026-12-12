@@ -308,7 +308,8 @@ Before `setup`, by hand: the hostname's DNS record, the cloud firewall (TCP 80, 
 connections, log; sign out, delete, remove), over an owner-only Unix socket.
 `remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
 <login>` do the same from scripts; a running server disconnects the affected devices within a
-second. The example config, systemd unit and package scripts are in `packaging/server/`.
+second. `remotesync-server backup` copies the database while it runs (a timer does it
+monthly). The example config, systemd units and package scripts are in `packaging/server/`.
 
 ## Building
 

@@ -666,6 +666,124 @@ fn set_aside_sqlite(path: &Path) -> Result<()> {
 
 /// Keeps the database (session hashes, GitHub tokens) away from other
 /// local users.
+/// Where backups go: `backups/` beside the database.
+pub fn backups_dir(database: &Path) -> std::path::PathBuf {
+    database.parent().unwrap_or(Path::new(".")).join("backups")
+}
+
+/// A finished backup.
+#[derive(Debug)]
+pub struct Backup {
+    pub path: std::path::PathBuf,
+    pub records: usize,
+    /// Older backups deleted to keep the count.
+    pub pruned: usize,
+}
+
+impl Db {
+    /// Copies the database, as it is at this moment, into a new file
+    /// `dir/server-<UTC time>.redb` while the server keeps running: one read
+    /// transaction sees a consistent snapshot. The copy is written beside
+    /// its final name and renamed into place once committed, so a backup
+    /// file is always whole. With `keep`, only the newest `keep` backups
+    /// stay. Restore one by putting it in the database's place (server
+    /// stopped).
+    pub fn backup_into(&self, dir: &Path, keep: Option<usize>) -> Result<Backup> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        restrict_dir(dir);
+        let stamp = utc_stamp(now_ms());
+        let (name, path) = (0..)
+            .map(|i| match i {
+                0 => format!("server-{stamp}.redb"),
+                i => format!("server-{stamp}-{i}.redb"),
+            })
+            .map(|n| (n.clone(), dir.join(n)))
+            .find(|(_, p)| !p.exists())
+            .expect("a free name");
+        let part = dir.join(format!(".{name}.part"));
+        let _ = std::fs::remove_file(&part);
+        let records = (|| -> Result<usize> {
+            let snap = self.0.begin_read()?;
+            let out = Database::create(&part)?;
+            restrict(&part);
+            let w = out.begin_write()?;
+            let mut records = 0;
+            for def in ALL {
+                let src = snap.open_table(def)?;
+                let mut dst = w.open_table(def)?;
+                for row in src.iter()? {
+                    let (k, v) = row?;
+                    dst.insert(k.value(), v.value())?;
+                    records += 1;
+                }
+            }
+            w.commit()?;
+            Ok(records)
+        })();
+        let records = match records {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e.context(format!("writing {}", part.display())));
+            }
+        };
+        std::fs::rename(&part, &path)?;
+        let mut pruned = 0;
+        if let Some(keep) = keep {
+            let mut old: Vec<_> = std::fs::read_dir(dir)?
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("server-") && n.ends_with(".redb"))
+                .collect();
+            // The names sort by time.
+            old.sort();
+            let excess = old.len().saturating_sub(keep.max(1));
+            for n in &old[..excess] {
+                if std::fs::remove_file(dir.join(n)).is_ok() {
+                    pruned += 1;
+                }
+            }
+        }
+        Ok(Backup {
+            path,
+            records,
+            pruned,
+        })
+    }
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC.
+fn utc_stamp(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days since 1970-01-01 to a civil date (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn restrict(path: &Path) {
     #[cfg(unix)]
     {
@@ -783,5 +901,50 @@ mod tests {
             Db::open(&path).unwrap().account(1).unwrap().is_some(),
             "kept"
         );
+    }
+
+    #[test]
+    fn backup_is_a_consistent_openable_copy_and_prunes() {
+        assert_eq!(utc_stamp(0), "19700101-000000");
+        assert_eq!(utc_stamp(1_797_098_400_000), "20261212-180000");
+        assert_eq!(utc_stamp(951_782_400_000), "20000229-000000");
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("server.db")).unwrap();
+        let a = Account {
+            id: 7,
+            login: "ann".into(),
+            name: None,
+        };
+        db.upsert_account(&a, Some("ghtoken")).unwrap();
+        let backups = backups_dir(&dir.path().join("server.db"));
+        let b = db.backup_into(&backups, Some(2)).unwrap();
+        assert_eq!(b.records, 1);
+        assert!(b.path.starts_with(&backups));
+        // A later change isn't in the backup; the backup opens as a database.
+        db.delete_account(7).unwrap();
+        let copy = Db::open(&b.path).unwrap();
+        assert_eq!(copy.account(7).unwrap().unwrap().login, "ann");
+        drop(copy);
+        // Older backups beyond `keep` go; stray files stay.
+        for n in [
+            "server-20000101-000000.redb",
+            "server-20010101-000000.redb",
+            "notes.txt",
+        ] {
+            std::fs::write(backups.join(n), b"x").unwrap();
+        }
+        let b2 = Db::open(&dir.path().join("other.db"))
+            .unwrap()
+            .backup_into(&backups, Some(2))
+            .unwrap();
+        assert_eq!(b2.pruned, 2);
+        let mut left: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left[0], "notes.txt");
     }
 }

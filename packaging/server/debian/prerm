@@ -1,6 +1,6 @@
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now remotesync-server >/dev/null 2>&1 || true
+    systemctl disable --now remotesync-server remotesync-server-backup.timer >/dev/null 2>&1 || true
 fi
 exit 0

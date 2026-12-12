@@ -726,6 +726,13 @@ impl App {
                 log::info!("admin: deleted @{}", a.login);
                 Ok(format!("Deleted @{}", a.login))
             }
+            Request::Backup { keep } => {
+                let b = self
+                    .db
+                    .backup_into(&crate::db::backups_dir(&self.cfg.database), keep)?;
+                log::info!("admin: backed up to {}", b.path.display());
+                Ok(backup_message(&b))
+            }
             Request::RemoveDevice { key } => {
                 let (account, d) = self
                     .db
@@ -983,4 +990,13 @@ async fn recv(ws: &mut WebSocket) -> Result<Option<ClientMsg>> {
             _ => continue,
         }
     }
+}
+
+/// What `remotesync-server backup` prints.
+pub fn backup_message(b: &crate::db::Backup) -> String {
+    let mut m = format!("Saved {} ({} records)", b.path.display(), b.records);
+    if b.pruned > 0 {
+        m += &format!("; deleted {} older backup(s)", b.pruned);
+    }
+    m
 }

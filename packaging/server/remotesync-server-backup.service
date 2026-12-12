@@ -1,0 +1,23 @@
+# Installed by the remotesync-server package; run monthly by its timer.
+# Copies the database into /var/lib/remotesync/backups/ (through the
+# running server, or directly when it's stopped), keeping the last 12.
+[Unit]
+Description=Back up the RemoteSync server's database
+ConditionPathExists=/etc/remotesync/server.toml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/remotesync-server --config /etc/remotesync/server.toml backup --keep 12
+User=remotesync
+Group=remotesync
+StateDirectory=remotesync
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/etc/remotesync
