@@ -46,7 +46,7 @@ export function SignIn({ shell }: { shell: Shell }) {
           </>
         ) : (
           <>
-            <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org:8443"
+            <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org"
               onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
             <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server</div>
             <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={connecting || !/^https?:\/\/./.test(server.trim())} onClick={go}>

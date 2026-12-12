@@ -21,7 +21,6 @@ fn free_port() -> u16 {
 
 async fn server() -> (remotesync_server::Running, String) {
     let api = free_port();
-    let relay = free_port();
     let public = format!("http://127.0.0.1:{api}");
     let cfg = config::Config {
         public_url: public.clone(),
@@ -31,9 +30,10 @@ async fn server() -> (remotesync_server::Running, String) {
         cert: None,
         key: None,
         github: None,
+        // On the API's own listener, as deployed.
         relay: Some(config::Relay {
-            url: format!("http://127.0.0.1:{relay}"),
-            listen: format!("127.0.0.1:{relay}").parse().unwrap(),
+            url: public.clone(),
+            listen: None,
             cert: None,
             key: None,
             quic_listen: None,

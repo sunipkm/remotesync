@@ -112,7 +112,7 @@ function snapshot(): Snapshot {
     integrationInstalled: true,
     autostart: false,
     account: {
-      status: signedOut ? "signedOut" : "online", detail: null, server: "https://sync.example.org:8443",
+      status: signedOut ? "signedOut" : "online", detail: null, server: "https://sync.example.org",
       login: signedOut ? null : "you", id: signedOut ? null : "7", org: "my-lab",
       devices: [
         { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true },

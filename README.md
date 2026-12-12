@@ -30,7 +30,7 @@ mDNS name). The two apps' protocols are separate.
 
 ## Accounts and devices
 
-The app opens to a sign-in screen: enter your server (e.g. `https://sync.example.org:8443`)
+The app opens to a sign-in screen: enter your server (e.g. `https://sync.example.org`)
 and **Sign in with GitHub** (or `remotesync login <server>`). The server may be limited to
 the members of a GitHub organisation.
 
@@ -229,7 +229,7 @@ remotesync integrate install                # "Send with RemoteSync" context men
 Account commands:
 
 ```sh
-remotesync login https://sync.example.org:8443   # prints a link to open in any browser
+remotesync login https://sync.example.org   # prints a link to open in any browser
 remotesync account                          # who you are, devices, collaborators, keys
 remotesync account add octocat              # ask someone to collaborate
 remotesync account answer octocat [--decline]
@@ -299,9 +299,9 @@ sudo apt install ./remotesync-server_0.0.1-1_arm64.deb
 sudo remotesync-server setup    # asks a few questions, gets the certificate, starts it
 ```
 
-Before `setup`, by hand: the hostname's DNS record, the cloud firewall (TCP 80, 443, 8443,
-UDP 7842) and a GitHub OAuth app; `setup` lists them. The API is then
-`https://<hostname>:8443` (what devices sign in with) and the relay `https://<hostname>`.
+Before `setup`, by hand: the hostname's DNS record, the cloud firewall (TCP 80, 443, UDP
+7842) and a GitHub OAuth app; `setup` lists them. Devices then sign in with
+`https://<hostname>`: the API and the relay share it.
 `[github] org` limits sign-in to an organisation's members.
 
 `remotesync-server tui` is a live screen on the running server (accounts, devices,

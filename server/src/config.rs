@@ -48,8 +48,15 @@ pub struct GitHub {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relay {
+    /// What devices connect to. With `listen` unset, the relay is served on
+    /// the API's own listener (at `/relay`), so this is the same origin as
+    /// `public_url` (without its path).
     pub url: String,
-    pub listen: SocketAddr,
+    /// A listener of its own (with its own `cert`/`key`), instead of the
+    /// API's: for an API behind a proxy, since the relay must be reached
+    /// directly.
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
     #[serde(default)]
     pub cert: Option<PathBuf>,
     #[serde(default)]
@@ -109,8 +116,13 @@ impl Config {
             if r.cert.is_some() != r.key.is_some() {
                 bail!("relay: give both cert and key, or neither");
             }
-            if r.quic_listen.is_some() && r.cert.is_none() {
-                bail!("relay: quic_listen (address discovery) needs cert and key");
+            let has_cert = if r.listen.is_some() {
+                r.cert.is_some()
+            } else {
+                self.cert.is_some()
+            };
+            if r.quic_listen.is_some() && !has_cert {
+                bail!("relay: quic_listen (address discovery) needs a certificate");
             }
         }
         Ok(())
@@ -130,7 +142,7 @@ mod tests {
         cfg.check().unwrap();
         assert_eq!(
             cfg.callback_url(),
-            "https://sync.example.org:8443/v1/oauth/github"
+            "https://sync.example.org/v1/oauth/github"
         );
         assert_eq!(cfg.relay.unwrap().quic_listen.unwrap().port(), 7842);
     }

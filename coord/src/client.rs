@@ -163,10 +163,7 @@ async fn session(
             // Something answers there, but not RemoteSync's API (e.g. the
             // relay on 443 when the API is on another port).
             if e.to_string().contains("got status code 404") {
-                anyhow!(
-                    "no RemoteSync server at {} (check the address and port, e.g. :8443)",
-                    cfg.server
-                )
+                anyhow!("no RemoteSync server at {} (check the address)", cfg.server)
             } else {
                 anyhow!(e).context("connecting to the server")
             }
