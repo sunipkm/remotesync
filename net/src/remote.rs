@@ -276,6 +276,7 @@ impl Remote {
 
 fn stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String) -> Stream {
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
+    watch_path(&conn, identity::short_id(&peer_id));
     Stream {
         inner: Inner::Iroh { send, recv, conn },
         peer_id,
@@ -292,6 +293,39 @@ fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
             TransportAddr::Ip(a) => Some(*a),
             _ => None,
         })
+}
+
+/// Logs the connection's path when it changes (relay → direct is hole
+/// punching succeeding), with the time since connecting.
+fn watch_path(conn: &Connection, peer: String) {
+    let weak = conn.weak_handle();
+    let path = |c: &Connection| {
+        if is_relayed(c) {
+            "relay".to_string()
+        } else {
+            match selected_addr(c) {
+                Some(a) => format!("direct ({a})"),
+                None => "direct".to_string(),
+            }
+        }
+    };
+    let mut last = path(conn);
+    log::info!("connection to {peer}: {last}");
+    let start = std::time::Instant::now();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let Some(c) = weak.upgrade() else { return };
+            let now = path(&c);
+            if now != last {
+                log::info!(
+                    "connection to {peer}: {last} → {now} after {:.1} s",
+                    start.elapsed().as_secs_f64()
+                );
+                last = now;
+            }
+        }
+    });
 }
 
 /// Whether the connection currently runs over the relay.
