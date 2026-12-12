@@ -84,6 +84,9 @@ pub struct ServerInfo {
     pub protocol: u32,
     /// The relay devices should attach to.
     pub relay_url: Option<String>,
+    /// UDP port of the relay's QUIC address discovery, if it runs one.
+    #[serde(default)]
+    pub relay_quic_port: Option<u16>,
     /// Sign-in is limited to members of this GitHub organisation.
     #[serde(default)]
     pub github_org: Option<String>,
@@ -142,6 +145,7 @@ pub enum ClientMsg {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     /// Hex 32-byte nonce for the device to sign.
     Challenge {

@@ -30,6 +30,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     /// Connected and waiting for the server (each (re)connect).
     Connecting,
