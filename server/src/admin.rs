@@ -1,0 +1,216 @@
+//! The admin socket: what `remotesync-server tui` attaches to.
+//!
+//! A Unix socket that only the server's user (and root) can open, beside
+//! the server rather than on the network: nothing about it is reachable
+//! through the tunnel or the relay. The protocol is JSON lines. A client
+//! subscribes and then gets a [`Snapshot`] every second (and right after
+//! each action); actions act through the running server, so they take
+//! effect at once.
+//!
+//! The admin can end sessions and remove devices and accounts; it can't
+//! add a device anyone's devices will trust (that takes an endorsement by
+//! one of the account's own devices).
+
+use remotesync_coord::proto::{DeviceStatus, KeyInfo};
+use serde::{Deserialize, Serialize};
+
+/// Where the server listens by default (systemd's `RuntimeDirectory`).
+pub const DEFAULT_SOCKET: &str = "/run/remotesync/admin.sock";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Request {
+    /// Snapshots from now on, every second.
+    Subscribe,
+    /// Ends every session of the account and revokes its enrollment keys;
+    /// its devices are disconnected and must sign in again.
+    RevokeAccount { account: u64 },
+    /// Deletes the account with its devices, keys and contacts, after
+    /// disconnecting them.
+    DeleteAccount { account: u64 },
+    /// Removes one device from its account and disconnects it.
+    RemoveDevice { key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Response {
+    Snapshot(Snapshot),
+    /// The outcome of an action.
+    Done {
+        ok: bool,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub version: String,
+    pub public_url: String,
+    pub relay_url: Option<String>,
+    pub org: Option<String>,
+    pub started_ms: i64,
+    pub now_ms: i64,
+    /// Sign-ins waiting for the browser.
+    pub pending_logins: usize,
+    /// Devices the relay admitted (with a live session).
+    pub relay_clients: usize,
+    pub accounts: Vec<AccountView>,
+    /// Live connections to the API, newest first.
+    pub connections: Vec<ConnView>,
+    /// The latest lines of the server's log, oldest first.
+    pub log: Vec<LogLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountView {
+    pub id: u64,
+    pub login: String,
+    pub name: Option<String>,
+    pub devices: Vec<DeviceView>,
+    /// Live enrollment keys.
+    pub keys: Vec<KeyInfo>,
+    /// Logins of accepted contacts.
+    pub contacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceView {
+    pub key: String,
+    pub name: String,
+    pub platform: String,
+    pub status: DeviceStatus,
+    pub last_seen_ms: i64,
+    /// Live API connections (the app, and a CLI command meanwhile).
+    pub connections: usize,
+    /// Admitted to the relay.
+    pub on_relay: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnView {
+    pub account: u64,
+    pub login: String,
+    pub key: String,
+    pub name: String,
+    /// The client's address (Cloudflare's report of it behind the tunnel).
+    pub ip: String,
+    pub since_ms: i64,
+    /// Addresses it published for direct connections (empty for a CLI
+    /// command, which doesn't accept connections).
+    pub direct: Vec<String>,
+    pub on_relay: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub ms: i64,
+    pub level: String,
+    pub text: String,
+}
+
+pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
+    let mut v = serde_json::to_vec(m).expect("serializable");
+    v.push(b'\n');
+    v
+}
+
+#[cfg(unix)]
+pub use server::listen;
+
+#[cfg(unix)]
+mod server {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use anyhow::{Context, Result, bail};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+
+    use super::{Request, Response, encode};
+    use crate::app::App;
+
+    const SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
+    /// A client that doesn't read what it's sent for this long is dropped.
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+    const MAX_REQUEST: usize = 4096;
+
+    /// Listens on `path` (owner-only) and serves admin clients until the
+    /// server stops.
+    pub async fn listen(app: &Arc<App>, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent()
+            && !dir.exists()
+        {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        if path.exists() {
+            if UnixStream::connect(path).await.is_ok() {
+                bail!("{} is in use: is another server running?", path.display());
+            }
+            // Left by a server that died.
+            std::fs::remove_file(path)?;
+        }
+        let listener =
+            UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        log::info!("admin socket on {}", path.display());
+        let app = Arc::downgrade(app);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                let Some(app) = app.upgrade() else { return };
+                tokio::spawn(async move {
+                    if let Err(e) = serve(app, stream).await {
+                        log::debug!("admin client: {e:#}");
+                    }
+                });
+            }
+        });
+        Ok(())
+    }
+
+    async fn serve(app: Arc<App>, stream: UnixStream) -> Result<()> {
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut subscribed = false;
+        let mut tick = tokio::time::interval(SNAPSHOT_EVERY);
+        loop {
+            let mut out = Vec::new();
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Some(line) = line? else { return Ok(()) };
+                    if line.len() > MAX_REQUEST {
+                        bail!("request too long");
+                    }
+                    let req: Request = serde_json::from_str(&line)?;
+                    if req == Request::Subscribe {
+                        subscribed = true;
+                    } else {
+                        let (ok, message) = match app.admin(req) {
+                            Ok(m) => (true, m),
+                            Err(e) => (false, format!("{e:#}")),
+                        };
+                        out.push(Response::Done { ok, message });
+                    }
+                    if subscribed {
+                        out.push(Response::Snapshot(app.admin_snapshot()?));
+                    }
+                }
+                _ = tick.tick(), if subscribed => {
+                    out.push(Response::Snapshot(app.admin_snapshot()?));
+                }
+            }
+            for r in out {
+                tokio::time::timeout(WRITE_TIMEOUT, write.write_all(&encode(&r)))
+                    .await
+                    .context("client too slow")??;
+            }
+        }
+    }
+}

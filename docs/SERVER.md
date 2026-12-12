@@ -158,6 +158,7 @@ Run the admin commands as the service's user, so the database files keep their o
 
 ```sh
 alias rsadmin='sudo -u remotesync remotesync-server -c /etc/remotesync/server.toml'
+rsadmin tui                     # live screen: accounts, devices, connections, log
 rsadmin accounts
 rsadmin devices <login>
 rsadmin revoke <login>          # end all sessions: its devices must sign in again
@@ -169,6 +170,13 @@ running. A running server notices the change within a second: it tells the accou
 they were signed out, closes their connections and disconnects them from the relay, which then
 refuses them because their session is gone. The server log shows `session ended by admin` for
 each device.
+
+**The screen** (`tui`) attaches to the running server through `/run/remotesync/admin.sock`,
+which only the service's user and root can open; it isn't reachable from the network. Over SSH:
+`ssh vm -t sudo -u remotesync remotesync-server tui`. `Tab` switches between accounts, live
+connections and the log; `Enter` shows an account's devices. `r` signs an account out, `D`
+deletes it, `x` removes a device, each after a `y`. They act at once. `q` quits; the server
+keeps running.
 
 `revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
 the GitHub organisation (or delete the account after that). To cut off a single device,

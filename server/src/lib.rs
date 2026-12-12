@@ -1,11 +1,15 @@
 //! RemoteSync's coordination server and relay. See `docs/DESIGN.md` and
 //! the README's "Running the server" section.
 
+pub mod admin;
 pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod logbuf;
 pub mod relay;
+#[cfg(unix)]
+pub mod tui;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -85,6 +89,10 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
                 app.recheck_members(Duration::from_secs(6 * 3600)).await;
             }
         });
+    }
+    #[cfg(unix)]
+    if let Some(path) = &app.cfg.admin_socket {
+        admin::listen(&app, path).await?;
     }
     log::info!("API on {api_addr} ({})", app.cfg.public_url);
     Ok(Running {

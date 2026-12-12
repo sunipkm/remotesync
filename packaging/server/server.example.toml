@@ -9,6 +9,8 @@ listen = "127.0.0.1:8080"
 database = "/var/lib/remotesync/server.db"
 # Trust CF-Connecting-IP for client addresses (only on loopback connections).
 behind_cloudflare = true
+# For `remotesync-server tui`; owner-only (this is the default).
+admin_socket = "/run/remotesync/admin.sock"
 
 [github]
 client_id = "Ov23liXXXXXXXXXXXXXX"

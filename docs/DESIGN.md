@@ -102,6 +102,11 @@ Each listener is configured separately:
 - **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
   Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The
   server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
+- **Admin socket** (`/run/remotesync/admin.sock`): owner-only Unix socket, never on the network.
+  `remotesync-server tui` attaches to it (JSON lines, a snapshot a second). Its actions (sign out,
+  delete, remove) go through the running server and cut devices off at once. The command-line
+  admin commands edit the database instead; the server notices the change (SQLite
+  `data_version`) within a second and does the same.
 
 Setup: `docs/SERVER.md`.
 

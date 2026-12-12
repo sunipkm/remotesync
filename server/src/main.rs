@@ -21,6 +21,12 @@ struct Cli {
 enum Cmd {
     /// Run the server.
     Serve,
+    /// Screen on the running server: accounts, devices, connections, log.
+    Tui {
+        /// The admin socket (default: the config's `admin_socket`).
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// List accounts and their device counts.
     Accounts,
     /// List an account's devices.
@@ -32,17 +38,26 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("remotesync_server=info,iroh_relay=warn"),
-    )
-    .init();
+    let cli = Cli::parse();
+    if let Cmd::Tui { socket } = &cli.cmd {
+        // The config is only needed for the socket's path.
+        let socket = match socket {
+            Some(s) => s.clone(),
+            None => Config::load(&cli.config)
+                .ok()
+                .and_then(|c| c.admin_socket)
+                .unwrap_or_else(|| remotesync_server::admin::DEFAULT_SOCKET.into()),
+        };
+        return tui(&socket);
+    }
+    remotesync_server::logbuf::init("remotesync_server=info,iroh_relay=warn");
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cli = Cli::parse();
     let cfg = Config::load(&cli.config)?;
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
         Cmd::Serve => serve(cfg, db),
+        Cmd::Tui { .. } => unreachable!(),
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
                 println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);
@@ -106,4 +121,14 @@ fn serve(cfg: Config, db: Db) -> Result<()> {
         log::info!("shutting down");
         Ok(())
     })
+}
+
+#[cfg(unix)]
+fn tui(socket: &std::path::Path) -> Result<()> {
+    tokio::runtime::Runtime::new()?.block_on(remotesync_server::tui::run(socket))
+}
+
+#[cfg(not(unix))]
+fn tui(_: &std::path::Path) -> Result<()> {
+    bail!("the admin screen needs a Unix system")
 }
