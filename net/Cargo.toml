@@ -1,0 +1,28 @@
+[package]
+name = "remotesync-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RemoteSync transport: device identity, tuned QUIC/TCP for LAN and host:port, iroh (hole punching + relay) for everything else"
+
+[lib]
+name = "remotesync_net"
+
+[dependencies]
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+iroh = "1.7"
+log = "0.4.35"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "logging"] }
+serde = { version = "1.0.229", features = ["derive"] }
+socket2 = "0.6"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

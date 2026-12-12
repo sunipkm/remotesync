@@ -1,0 +1,12 @@
+[package]
+name = "remotesync-coord"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RemoteSync coordination protocol: wire types, device endorsements, and the client"
+
+[lib]
+name = "remotesync_coord"
+
+[dependencies]

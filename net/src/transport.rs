@@ -467,3 +467,60 @@ pub async fn accept_quic(incoming: quinn::Incoming) -> Result<Stream> {
         peer_addr,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::Identity;
+    use tokio::io::AsyncReadExt;
+
+    fn transports(dir: &std::path::Path) -> (Identity, Transports) {
+        let id = Identity::load_or_create(dir).unwrap();
+        let t = Transports::new(id.server_config().unwrap(), id.client_config().unwrap()).unwrap();
+        (id, t)
+    }
+
+    /// Both transports complete a mutually authenticated TLS 1.3
+    /// handshake with Ed25519 device keys, and each side sees the other's
+    /// device ID.
+    #[tokio::test]
+    async fn quic_and_tcp_authenticate_both_ways() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, ta) = transports(da.path());
+        let (b, tb) = transports(db.path());
+
+        let ep = tb.bind_server(0).unwrap();
+        let port = ep.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let acceptor = tb.tls_acceptor();
+        let a_id = a.id.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut s = tokio::select! {
+                    Some(inc) = ep.accept() => accept_quic(inc).await.unwrap(),
+                    Ok((tcp, addr)) = listener.accept() => accept_tcp(&acceptor, tcp, addr).await.unwrap(),
+                };
+                assert_eq!(s.peer_id, a_id);
+                let mut buf = [0u8; 4];
+                s.read_exact(&mut buf).await.unwrap();
+                s.write_all(&buf).await.unwrap();
+                s.finish().await;
+            }
+        });
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        for (pref, kind) in [(Preference::Quic, Kind::Quic), (Preference::Tcp, Kind::Tcp)] {
+            let mut s = ta.connect(addr, pref).await.unwrap();
+            assert_eq!(s.kind(), kind);
+            assert_eq!(s.peer_id, b.id);
+            s.write_all(b"ping").await.unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            s.finish().await;
+        }
+        server.await.unwrap();
+    }
+}
