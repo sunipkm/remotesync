@@ -74,9 +74,19 @@ pub enum Request {
         msg: crate::chat::Message,
         media: bool,
     },
-    /// Copies of the messages with collaborators since `since` (ms).
-    /// Answered with `Msg::ChatCopies`. Own devices only.
-    ChatCatchUp { since: i64 },
+    /// Copies of the messages with collaborators since `since` (ms), in
+    /// pages: oldest first, after `after` (the last page's last message's
+    /// time and ID). The first page also carries the deletions made since.
+    /// Answered with `Msg::ChatPage`. Own devices only.
+    ChatCatchUp {
+        since: i64,
+        after: Option<(i64, String)>,
+    },
+    /// Chat deletions made on another of the account's devices, to carry
+    /// out here too. Answered `Accepted`. Own devices only.
+    ChatDeleted {
+        deletions: Vec<crate::chat::Deletion>,
+    },
     /// An attachment another of the account's devices has: `Accepted`, then
     /// `send_blob` (acknowledged with `Accepted`), or `Error`.
     ChatMedia { peer: String, id: String },
@@ -163,8 +173,9 @@ pub enum Msg {
     /// A chat attachment is waiting for the receiver to accept it; it will
     /// fetch it with `ChatFetch` (or send `ChatDecline`).
     Pending,
-    /// Reply to `ChatCatchUp`: (collaborator's device, message) pairs.
-    ChatCopies(Vec<(String, crate::chat::Message)>),
+    /// Reply to `ChatCatchUp`: a [`ChatPage`], deflate-compressed
+    /// ([`pack`]); chat text shrinks to about a quarter.
+    ChatPage(Vec<u8>),
     Listing(Vec<DirEntry>),
     Accepted,
     /// The receiver is asking its user; an `Accepted`/`Rejected` follows.
@@ -267,5 +278,59 @@ pub async fn expect_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
         Msg::Error(e) => bail!("{e}"),
         Msg::Rejected(e) => bail!("rejected: {e}"),
         m => Ok(m),
+    }
+}
+
+/// One page of a chat catch-up between the account's devices.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChatPage {
+    /// (collaborator's device, message), oldest first.
+    pub copies: Vec<(String, crate::chat::Message)>,
+    /// Deletions since the catch-up's `since` (first page only).
+    pub deletions: Vec<crate::chat::Deletion>,
+    /// Another page follows.
+    pub more: bool,
+}
+
+/// postcard, then deflate.
+pub fn pack<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    Ok(miniz_oxide::deflate::compress_to_vec(
+        &postcard::to_stdvec(value)?,
+        6,
+    ))
+}
+
+/// The reverse of [`pack`], refusing anything that would unpack past
+/// [`MAX_FRAME`] (a small frame mustn't become a huge allocation).
+pub fn unpack<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, MAX_FRAME)
+        .map_err(|e| anyhow::anyhow!("bad compressed frame: {e:?}"))?;
+    Ok(postcard::from_bytes(&raw)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_pages_round_trip_and_bombs_are_refused() {
+        let page = ChatPage {
+            copies: vec![],
+            deletions: vec![crate::chat::Deletion::Range {
+                peer: "dev".into(),
+                from: 0,
+                to: 10,
+                at: 5,
+            }],
+            more: true,
+        };
+        let back: ChatPage = unpack(&pack(&page).unwrap()).unwrap();
+        assert!(back.more);
+        assert_eq!(back.deletions, page.deletions);
+        // Something tiny that would unpack past the frame limit.
+        let bomb = miniz_oxide::deflate::compress_to_vec(&vec![0u8; MAX_FRAME + 1], 9);
+        assert!(bomb.len() < 1 << 20);
+        assert!(unpack::<ChatPage>(&bomb).is_err());
+        assert!(unpack::<ChatPage>(b"not deflate").is_err());
     }
 }

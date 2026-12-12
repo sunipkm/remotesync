@@ -10,6 +10,7 @@ import { ContextMenu, Menu, type MenuItem } from "../components/Menu";
 import { bytes, day, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
 import { conversations, summary, type Convo } from "../lib/convos";
+import { DeleteMessagesDialog } from "../components/DeleteMessagesDialog";
 
 export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string | null) => void }) {
   const { snap } = shell;
@@ -106,6 +107,7 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -145,7 +147,7 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
       { label: "Open", onClick: () => api.openFile(m.device, m.id) },
       { label: "Show in Folder", onClick: () => api.revealFile(m.device, m.id) },
     ] : []),
-    { label: "Delete", danger: true, onClick: () => api.deleteMessage(peer, m.id) },
+    { label: "Delete", danger: true, onClick: () => api.deleteMessage(peer, m.id).catch((e) => shell.toast(String(e), false)) },
   ];
 
   let lastDay = "";
@@ -163,8 +165,10 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
               if (d.length) shell.send(d, convo.person ? { person: convo.person.id } : { device: convo.devices[0].id });
             },
           },
+          { label: "Delete Messages…", danger: true, onClick: () => setDeleting(true) },
           { label: "Delete Chat…", danger: true, onClick: onDelete },
         ]} />
+        {deleting && <DeleteMessagesDialog shell={shell} peer={peer} name={convo.name} close={() => setDeleting(false)} />}
       </div>
       <div
         ref={listRef}

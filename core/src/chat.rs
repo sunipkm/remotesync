@@ -145,6 +145,14 @@ pub fn copyable(s: &Status) -> bool {
     settledness(s) > 0
 }
 
+/// Whether `d` deletes `m`.
+fn covers(d: &Deletion, m: &Message) -> bool {
+    match d {
+        Deletion::Message { id, .. } => &m.id == id,
+        Deletion::Range { from, to, .. } => *from <= m.ts && m.ts < *to,
+    }
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -204,6 +212,75 @@ pub fn split_links(text: &str) -> Vec<(bool, &str)> {
 /// Message rows: `<device ID>/<message ID>` -> the message as JSON.
 const MESSAGES: redb::TableDefinition<'static, &'static str, &'static [u8]> =
     redb::TableDefinition::new("messages");
+
+/// Deleted messages: `<device ID>/<message ID>` -> when (ms), so a copy
+/// from another of the account's devices can't bring one back.
+const DELETED: redb::TableDefinition<'static, &'static str, &'static [u8]> =
+    redb::TableDefinition::new("deleted");
+/// Deleted time ranges: `<device ID>/<from>/<to>` -> [`RangeRec`].
+const RANGES: redb::TableDefinition<'static, &'static str, &'static [u8]> =
+    redb::TableDefinition::new("deleted_ranges");
+/// `caught_up/<device ID>` -> ms: how far the catch-up with another of the
+/// account's devices got.
+const META: redb::TableDefinition<'static, &'static str, &'static [u8]> =
+    redb::TableDefinition::new("meta");
+
+/// A deletion: kept, so copies from the account's other devices can't bring
+/// the messages back, and passed on to them so they delete them too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Deletion {
+    /// One message.
+    Message { peer: String, id: String, at: i64 },
+    /// Every message with `from <= ts < to` (the sender's clock): a date
+    /// range, everything older than a date, or a whole chat.
+    Range {
+        peer: String,
+        from: i64,
+        to: i64,
+        at: i64,
+    },
+}
+
+impl Deletion {
+    pub fn peer(&self) -> &str {
+        match self {
+            Deletion::Message { peer, .. } | Deletion::Range { peer, .. } => peer,
+        }
+    }
+
+    fn at(&self) -> i64 {
+        match self {
+            Deletion::Message { at, .. } | Deletion::Range { at, .. } => *at,
+        }
+    }
+
+    /// The same deletion, in the conversation with `peer`.
+    pub fn for_peer(self, peer: &str) -> Deletion {
+        match self {
+            Deletion::Message { id, at, .. } => Deletion::Message {
+                peer: peer.into(),
+                id,
+                at,
+            },
+            Deletion::Range { from, to, at, .. } => Deletion::Range {
+                peer: peer.into(),
+                from,
+                to,
+                at,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct RangeRec {
+    from: i64,
+    to: i64,
+    at: i64,
+    /// Passed on to the account's other devices (not a retention limit,
+    /// which is each device's own).
+    shared: bool,
+}
 
 fn row_key(peer: &str, id: &str) -> String {
     format!("{peer}/{id}")
@@ -345,46 +422,243 @@ impl Store {
         self.update(peer, id, |m| m.status = status)
     }
 
-    pub fn delete(&mut self, peer: &str, id: &str) -> Result<()> {
-        self.messages(peer).retain(|m| m.id != id);
+    /// Removes a received attachment's file (sent ones stay where they
+    /// are).
+    fn remove_media(&self, peer: &str, m: &Message) {
+        if let Some(p) = &m.path
+            && p.starts_with(self.media_dir(peer))
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn record(&mut self, d: &Deletion, shared: bool) -> Result<()> {
         let tx = self.db()?.begin_write()?;
-        tx.open_table(MESSAGES)?
-            .remove(row_key(peer, id).as_str())?;
-        tx.commit()?;
+        match d {
+            Deletion::Message { peer, id, at } => {
+                tx.open_table(DELETED)?.insert(
+                    row_key(peer, id).as_str(),
+                    serde_json::to_vec(at)?.as_slice(),
+                )?;
+            }
+            Deletion::Range { peer, from, to, at } => {
+                let rec = RangeRec {
+                    from: *from,
+                    to: *to,
+                    at: *at,
+                    shared,
+                };
+                tx.open_table(RANGES)?.insert(
+                    format!("{peer}/{from}/{to}").as_str(),
+                    serde_json::to_vec(&rec)?.as_slice(),
+                )?;
+            }
+        }
+        tx.commit().context("saving a deletion")?;
         Ok(())
+    }
+
+    /// Deletes one message, here; the returned deletion is for the
+    /// account's other devices.
+    pub fn delete(&mut self, peer: &str, id: &str) -> Result<Deletion> {
+        let d = Deletion::Message {
+            peer: peer.into(),
+            id: id.into(),
+            at: now_ms(),
+        };
+        self.apply(&d, true)?;
+        Ok(d)
+    }
+
+    /// Deletes the messages with `from <= ts < to`. `shared`: passed on to
+    /// the account's other devices (not for a retention limit).
+    pub fn delete_range(
+        &mut self,
+        peer: &str,
+        from: i64,
+        to: i64,
+        shared: bool,
+    ) -> Result<Deletion> {
+        let d = Deletion::Range {
+            peer: peer.into(),
+            from,
+            to,
+            at: now_ms(),
+        };
+        self.apply(&d, shared)?;
+        Ok(d)
     }
 
     /// Forgets the whole conversation: its history and the attachments
     /// received in it. Files sent from this device are left where they are.
-    pub fn delete_chat(&mut self, peer: &str) -> Result<()> {
-        use redb::ReadableTable;
-        self.convos.remove(peer);
+    pub fn delete_chat(&mut self, peer: &str) -> Result<Deletion> {
+        let newest = self.messages(peer).iter().map(|m| m.ts).max().unwrap_or(0);
+        let d = self.delete_range(peer, i64::MIN, newest.max(now_ms()) + 1, true)?;
         self.unread.remove(peer);
-        let tx = self.db()?.begin_write()?;
-        {
-            let mut table = tx.open_table(MESSAGES)?;
-            let (from, to) = peer_range(peer);
-            let keys: Vec<String> = table
-                .range(from.as_str()..to.as_str())?
-                .filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
-                .collect();
-            for k in keys {
-                table.remove(k.as_str())?;
-            }
-        }
-        tx.commit().context("deleting chat history")?;
         match std::fs::remove_dir_all(self.media_dir(peer)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(e).context("deleting chat attachments")
+                return Err(e).context("deleting chat attachments");
             }
-            _ => Ok(()),
+            _ => {}
         }
+        Ok(d)
+    }
+
+    /// Carries out a deletion (made here, or on another of the account's
+    /// devices) and keeps it. Returns whether any message went.
+    pub fn apply(&mut self, d: &Deletion, shared: bool) -> Result<bool> {
+        let peer = d.peer().to_string();
+        let doomed: Vec<Message> = self
+            .messages(&peer)
+            .iter()
+            .filter(|m| covers(d, m))
+            .cloned()
+            .collect();
+        self.messages(&peer).retain(|m| !covers(d, m));
+        if !doomed.is_empty() {
+            let tx = self.db()?.begin_write()?;
+            {
+                let mut table = tx.open_table(MESSAGES)?;
+                for m in &doomed {
+                    table.remove(row_key(&peer, &m.id).as_str())?;
+                }
+            }
+            tx.commit().context("deleting chat messages")?;
+            for m in &doomed {
+                self.remove_media(&peer, m);
+            }
+        }
+        self.record(d, shared)?;
+        Ok(!doomed.is_empty())
+    }
+
+    /// Whether `msg` (in the conversation with `peer`) was deleted here.
+    fn is_deleted(&mut self, peer: &str, msg: &Message) -> bool {
+        use redb::{ReadableDatabase, ReadableTable};
+        let Ok(db) = self.db() else { return false };
+        let check = || -> Result<bool> {
+            let tx = db.begin_read()?;
+            if tx
+                .open_table(DELETED)?
+                .get(row_key(peer, &msg.id).as_str())?
+                .is_some()
+            {
+                return Ok(true);
+            }
+            let ranges = tx.open_table(RANGES)?;
+            let (from, to) = peer_range(peer);
+            for row in ranges.range(from.as_str()..to.as_str())? {
+                let (_, v) = row?;
+                if let Ok(r) = serde_json::from_slice::<RangeRec>(v.value())
+                    && r.from <= msg.ts
+                    && msg.ts < r.to
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        check().unwrap_or(false)
+    }
+
+    /// Deletions made since `since` (ms) to pass on to the account's other
+    /// devices (not retention limits).
+    pub fn deletions_since(&mut self, since: i64) -> Vec<Deletion> {
+        use redb::{ReadableDatabase, ReadableTable};
+        let Ok(db) = self.db() else { return Vec::new() };
+        let read = || -> Result<Vec<Deletion>> {
+            let tx = db.begin_read()?;
+            let mut out = Vec::new();
+            for row in tx.open_table(DELETED)?.iter()? {
+                let (k, v) = row?;
+                let at: i64 = serde_json::from_slice(v.value()).unwrap_or(0);
+                if at >= since
+                    && let Some((peer, id)) = k.value().split_once('/')
+                {
+                    out.push(Deletion::Message {
+                        peer: peer.into(),
+                        id: id.into(),
+                        at,
+                    });
+                }
+            }
+            for row in tx.open_table(RANGES)?.iter()? {
+                let (k, v) = row?;
+                if let (Ok(r), Some((peer, _))) = (
+                    serde_json::from_slice::<RangeRec>(v.value()),
+                    k.value().split_once('/'),
+                ) && r.shared
+                    && r.at >= since
+                {
+                    out.push(Deletion::Range {
+                        peer: peer.into(),
+                        from: r.from,
+                        to: r.to,
+                        at: r.at,
+                    });
+                }
+            }
+            out.sort_by_key(Deletion::at);
+            Ok(out)
+        };
+        read().unwrap_or_else(|e| {
+            log::warn!("chat deletions: {e:#}");
+            Vec::new()
+        })
+    }
+
+    /// The conversations with any history here.
+    pub fn peers(&mut self) -> Vec<String> {
+        use redb::{ReadableDatabase, ReadableTable};
+        let Ok(db) = self.db() else { return Vec::new() };
+        let read = || -> Result<Vec<String>> {
+            let tx = db.begin_read()?;
+            let mut out: Vec<String> = Vec::new();
+            for row in tx.open_table(MESSAGES)?.iter()? {
+                let (k, _) = row?;
+                if let Some((peer, _)) = k.value().split_once('/')
+                    && out.last().is_none_or(|l| l != peer)
+                {
+                    out.push(peer.to_string());
+                }
+            }
+            Ok(out)
+        };
+        read().unwrap_or_default()
+    }
+
+    /// How far the catch-up with `device` got (ms; 0: never).
+    pub fn caught_up(&mut self, device: &str) -> i64 {
+        use redb::{ReadableDatabase, ReadableTable};
+        let Ok(db) = self.db() else { return 0 };
+        let read = || -> Result<i64> {
+            let tx = db.begin_read()?;
+            let table = tx.open_table(META)?;
+            Ok(match table.get(format!("caught_up/{device}").as_str())? {
+                Some(v) => serde_json::from_slice(v.value()).unwrap_or(0),
+                None => 0,
+            })
+        };
+        read().unwrap_or(0)
+    }
+
+    pub fn set_caught_up(&mut self, device: &str, ms: i64) -> Result<()> {
+        let tx = self.db()?.begin_write()?;
+        tx.open_table(META)?.insert(
+            format!("caught_up/{device}").as_str(),
+            serde_json::to_vec(&ms)?.as_slice(),
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Merges a copy of a message from another of the account's devices:
     /// adds it, or moves an existing one forward (and takes its file, if
     /// this copy has none). Returns whether anything changed.
     pub fn merge(&mut self, peer: &str, msg: Message) -> Result<bool> {
+        if self.is_deleted(peer, &msg) {
+            return Ok(false);
+        }
         let Some(m) = self.messages(peer).iter_mut().find(|m| m.id == msg.id) else {
             self.add(peer, msg)?;
             return Ok(true);
@@ -508,7 +782,9 @@ fn open(dir: &Path) -> Result<redb::Database> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     let tx = db.begin_write()?;
-    tx.open_table(MESSAGES)?;
+    for t in [MESSAGES, DELETED, RANGES, META] {
+        tx.open_table(t)?;
+    }
     tx.commit()?;
     import_jsonl(dir, &db)?;
     Ok(db)
@@ -595,7 +871,11 @@ mod tests {
             receipt: false,
         };
         s.add("peer", m).unwrap();
-        assert_eq!(s.messages("peer").len(), 1, "added once, not read back twice");
+        assert_eq!(
+            s.messages("peer").len(),
+            1,
+            "added once, not read back twice"
+        );
         s.set_status("peer", "a", Status::Delivered).unwrap();
         // One holder at a time: the next store opens it after this one.
         drop(s);
@@ -715,5 +995,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.status, Status::Delivered);
+    }
+
+    #[test]
+    fn deletions_stay_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::new(dir.path());
+        let msg = |id: &str, ts: i64| Message {
+            id: id.into(),
+            ts,
+            outgoing: true,
+            body: Body::Text(format!("hi {id}")),
+            status: Status::Delivered,
+            path: None,
+            receipt: false,
+        };
+        for (id, ts) in [("a", 10), ("b", 20), ("c", 30), ("d", 40)] {
+            s.add("dev", msg(id, ts)).unwrap();
+        }
+        // One message; then a range [15, 35): b and c.
+        let one = s.delete("dev", "a").unwrap();
+        let range = s.delete_range("dev", 15, 35, true).unwrap();
+        let ids: Vec<String> = s.messages("dev").iter().map(|m| m.id.clone()).collect();
+        assert_eq!(ids, ["d"]);
+        // Copies (from another device) don't bring them back...
+        for (id, ts) in [("a", 10), ("b", 20), ("c", 30)] {
+            assert!(!s.merge("dev", msg(id, ts)).unwrap(), "{id} came back");
+        }
+        // ...but a new message outside the range is fine.
+        assert!(s.merge("dev", msg("e", 50)).unwrap());
+        // Both are passed on; a retention limit isn't.
+        s.delete_range("dev", 0, 12, false).unwrap();
+        assert_eq!(s.deletions_since(0), vec![one.clone(), range.clone()]);
+        // Applying another device's deletion, and the catch-up position,
+        // survive a restart.
+        let theirs = Deletion::Message {
+            peer: "dev".into(),
+            id: "d".into(),
+            at: 1,
+        };
+        assert!(s.apply(&theirs, true).unwrap());
+        s.set_caught_up("other", 1234).unwrap();
+        drop(s);
+        let mut s = Store::new(dir.path());
+        assert_eq!(s.caught_up("other"), 1234);
+        assert_eq!(s.caught_up("nobody"), 0);
+        assert!(!s.merge("dev", msg("d", 40)).unwrap());
+        let ids: Vec<String> = s.messages("dev").iter().map(|m| m.id.clone()).collect();
+        assert_eq!(ids, ["e"]);
+        // Deleting the chat: everything up to now, and its received media.
+        s.delete_chat("dev").unwrap();
+        assert!(s.messages("dev").is_empty());
+        assert!(!s.merge("dev", msg("e", 50)).unwrap());
     }
 }

@@ -78,6 +78,8 @@ export const api = {
   retry: (peer: string, id: string) => call<void>("chat_retry", { peer, id }),
   deleteMessage: (peer: string, id: string) => call<void>("chat_delete", { peer, id }),
   deleteChat: (peer: string) => call<void>("chat_delete_chat", { peer }),
+  /** Deletes the messages sent from `from` up to `to` (ms), on all your devices. */
+  deleteRange: (peer: string, from: number, to: number) => call<void>("chat_delete_range", { peer, from, to }),
   markRead: (peer: string) => call<void>("chat_mark_read", { peer }),
   openFile: (peer: string, id: string) => call<void>("chat_open_file", { peer, id }),
   /** Download / turn down a file a contact offered in chat. */

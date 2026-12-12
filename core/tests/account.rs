@@ -326,6 +326,36 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
         );
     }
 
+    // ── Ann deletes the message on A: B (online) drops it at once, E at
+    //    its next catch-up; nothing brings it back ──
+    let has = |n: &Dev| {
+        let mut store = n.node.chat.locked();
+        dan_devices.iter().any(|d| {
+            store
+                .messages(d)
+                .iter()
+                .any(|m| matches!(&m.body, chat::Body::Text(t) if t == "see you at 3"))
+        })
+    };
+    let id = {
+        let mut store = a.node.chat.locked();
+        store
+            .messages(&dan_devices[0])
+            .iter()
+            .find(|m| matches!(&m.body, chat::Body::Text(t) if t == "see you at 3"))
+            .map(|m| m.id.clone())
+            .unwrap()
+    };
+    a.node.chat_delete_message(&dan_devices, &id).unwrap();
+    assert!(!has(&a));
+    until("B dropped it too", || !has(&b)).await;
+    e.node.sync_with(a.node.id()).await.unwrap();
+    assert!(!has(&e), "E got the deletion with its catch-up");
+    // B catches up from scratch from E: the deleted message stays gone.
+    b.node.chat.locked().set_caught_up(e.node.id(), 0).unwrap();
+    b.node.sync_with(e.node.id()).await.unwrap();
+    assert!(!has(&b), "not brought back by a copy");
+
     // ── A removes B from the account: B is cut off, A drops it ──
     a.node.remove_account_device(&key(&b)).unwrap();
     until("B told it was removed", || {

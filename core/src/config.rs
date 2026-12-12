@@ -94,6 +94,10 @@ pub struct Config {
     /// Tell senders when their messages were read here.
     #[serde(default = "yes")]
     pub read_receipts: bool,
+    /// Delete chat messages older than this many days, on this device
+    /// (0: keep everything).
+    #[serde(default)]
+    pub chat_keep_days: u32,
     /// QUIC (UDP) first with TCP fallback, or force one of them.
     #[serde(default)]
     pub transport: crate::transport::Preference,
@@ -149,6 +153,7 @@ impl Default for Config {
             download_dir,
             close_to_tray: true,
             read_receipts: true,
+            chat_keep_days: 0,
             transport: Default::default(),
             respect_gitignore: true,
             shares: vec![Share {

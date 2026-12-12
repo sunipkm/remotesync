@@ -40,6 +40,7 @@ toml = "1.2.3"
 user-notify = "0.4.2"
 walkdir = "2.5.1"
 redb = "5"
+miniz_oxide = "0.8"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }
