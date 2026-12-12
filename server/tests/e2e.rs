@@ -67,10 +67,10 @@ impl Device {
     async fn wait<T>(&mut self, mut f: impl FnMut(&ServerMsg) -> Option<T>) -> T {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if let Event::Server(m) = self.events.recv().await.expect("client stopped") {
-                    if let Some(t) = f(&m) {
-                        return t;
-                    }
+                if let Event::Server(m) = self.events.recv().await.expect("client stopped")
+                    && let Some(t) = f(&m)
+                {
+                    return t;
                 }
             }
         })
