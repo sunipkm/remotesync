@@ -3,13 +3,11 @@ import { FolderSimpleIcon, TrashIcon } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
 import type { Settings, Transport } from "../types";
-import { ExportIdentityDialog, ImportIdentityDialog } from "../components/IdentityDialog";
 import { AccountSection } from "../components/AccountSection";
 
 export function SettingsView({ shell }: { shell: Shell }) {
   const { snap } = shell;
   const [s, setS] = useState<Settings>(snap.settings);
-  const [identity, setIdentity] = useState<null | { mode: "export" } | { mode: "import"; path: string }>(null);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const isWindows = /Win/.test(navigator.platform);
   const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
@@ -55,9 +53,6 @@ export function SettingsView({ shell }: { shell: Shell }) {
             <input value={s.downloadDir} style={{ width: 340 }} onChange={(e) => set("downloadDir", e.target.value)} />
             <button className="btn" onClick={async () => { const d = await api.pickFolder(s.downloadDir); if (d) set("downloadDir", d); }}>Choose…</button>
           </div>
-        </div>
-        <div className="form-row"><span>Unpaired devices</span>
-          <label className="check"><input type="checkbox" checked={s.acceptUnpaired} onChange={(e) => set("acceptUnpaired", e.target.checked)} />Allow offers (asks each time)</label>
         </div>
         <div className="form-row"><span>Ignore rules</span>
           <label className="check" title="Like rsync --filter=':- .gitignore'. Mirror never deletes ignored files either. Send and Browse can override this per transfer.">
@@ -111,20 +106,12 @@ export function SettingsView({ shell }: { shell: Shell }) {
           </div>
         </div>
 
-        <div className="section">Identity</div>
+        <div className="section">This device</div>
         <div className="form-row"><span>Device ID</span><span className="mono dim selectable">{snap.me.id}</span></div>
-        <div className="form-row"><span>Move to another install</span>
-          <div className="hstack">
-            <button className="btn" onClick={() => setIdentity({ mode: "export" })}>Export…</button>
-            <button className="btn" onClick={async () => { const path = await api.pickIdentityFile(); if (path) setIdentity({ mode: "import", path }); }}>Import…</button>
-          </div>
-        </div>
 
         <div className="section">About</div>
         <div className="form-row"><span>Version</span><span className="dim">0.0.1</span></div>
       </div>
-      {identity?.mode === "export" && <ExportIdentityDialog shell={shell} close={() => setIdentity(null)} />}
-      {identity?.mode === "import" && <ImportIdentityDialog shell={shell} path={identity.path} close={() => setIdentity(null)} />}
     </>
   );
 }

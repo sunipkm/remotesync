@@ -123,9 +123,9 @@ the GitHub organisation (or delete the account after that). To cut off a single 
 remove it from one of the account's own devices.
 
 **Backups.** Back up `/var/lib/remotesync/server.db`, for example with
-`sqlite3 server.db ".backup /path/backup.db"`. If it's lost, users sign in again and approve
-their devices again. Their devices keep trusting each other in the meantime: trust lives on
-the devices.
+`sqlite3 server.db ".backup /path/backup.db"`. If it's lost, every device has to sign in
+again and collaborators have to add each other again; meanwhile devices that already know each
+other keep working on the LAN.
 
 ## Hardening checklist
 

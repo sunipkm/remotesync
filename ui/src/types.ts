@@ -6,11 +6,10 @@ export interface Snapshot {
   me: { name: string; id: string; shortId: string; port: number };
   settings: Settings;
   peers: Peer[];
-  nearby: Nearby[];
   transfers: Transfer[];
   prompts: Prompt[];
   chats: ChatSummary[];
-  /** Contacts grouped under one name. */
+  /** This account ("My devices") and each collaborator, with their devices. */
   people: Person[];
   log: string[];
   integrationInstalled: boolean;
@@ -25,10 +24,11 @@ export interface AccountState {
   /** The sign-in URL, or why it's offline / denied. */
   detail: string | null;
   server: string | null;
+  /** Known once signed in (also while the server is unreachable). */
   login: string | null;
+  /** The account's ID: the person in `people` that is "My devices". */
+  id: string | null;
   org: string | null;
-  /** This device waits for approval from another of the account's. */
-  pending: boolean;
   devices: AccountDevice[];
   contacts: AccountContact[];
   invitesIn: AccountRef[];
@@ -43,9 +43,6 @@ export interface AccountDevice {
   shortId: string;
   name: string;
   platform: string;
-  pending: boolean;
-  /** Approved through a chain this device verifies (or this device). */
-  trusted: boolean;
   online: boolean;
   lastSeenMs: number;
   isMe: boolean;
@@ -59,7 +56,6 @@ export interface Settings {
   name: string;
   port: number;
   downloadDir: string;
-  acceptUnpaired: boolean;
   closeToTray: boolean;
   transport: Transport;
   respectGitignore: boolean;
@@ -77,14 +73,14 @@ export interface Peer {
   shortId: string;
   name: string;
   online: boolean;
-  address: string | null;
-  manualAddr: string | null;
-  /** Someone else's device: chat and file offers only, no browsing. */
+  /** On this network: connections go straight over the LAN. */
+  lan: boolean;
+  /** A collaborator's device: chat and file offers only, no browsing. */
   contact: boolean;
-  /** Reachable through the account, anywhere. */
-  viaAccount: boolean;
-  /** A contact the server introduced whose code nobody compared yet. */
-  unverified: boolean;
+  /** The person (account ID) it belongs to. */
+  person: string | null;
+  /** Its key on the account (to rename or remove it). */
+  key: string | null;
 }
 
 /** A folder on this computer, for the built-in picker. */
@@ -95,18 +91,13 @@ export interface LocalListing {
   places: { name: string; path: string }[];
 }
 
-/** Contact devices grouped under one name (one conversation). */
+/** An account and its devices: this one ("My devices"), or a collaborator. */
 export interface Person {
+  /** Account ID. */
   id: string;
+  /** GitHub login. */
   name: string;
   devices: string[];
-}
-
-export interface Nearby {
-  id: string;
-  shortId: string;
-  name: string;
-  address: string;
 }
 
 export interface Transfer {
@@ -143,17 +134,13 @@ export interface Summary {
   deleted: number;
 }
 
-export type Prompt =
-  | { kind: "pairIn"; id: number; peerName: string; shortId: string; code: string; contact: boolean }
-  | { kind: "pairOut"; id: number; peerName: string; shortId: string; code: string; contact: boolean }
-  | {
+/** A collaborator offers files (shown on all of this account's devices;
+ *  the first to accept takes them). */
+export type Prompt = {
       kind: "offer";
       id: number;
       peerName: string;
       shortId: string;
-      /** From a contact (else an unpaired device). */
-      contact: boolean;
-      code: string;
       items: string[];
       totalFiles: number;
       totalBytes: number;
@@ -200,12 +187,15 @@ export interface SearchResult {
   truncated: boolean;
 }
 
-export type Target = { device: string } | { addr: string };
+/** One device, or a person (account ID): all their devices are offered
+ *  it, and the first to accept takes it. */
+export type Target = { device: string } | { person: string };
 
-/** What an identity file holds, shown before importing it. */
-export interface IdentityPreview {
-  name: string;
-  shortId: string;
-  peers: number;
-  current: boolean;
+/** Something to tell the user, with what they can do about it. */
+export interface Notice {
+  kind: "newDevice" | "collaborator";
+  title: string;
+  body: string;
+  /** For a new device: its key, to remove it. */
+  key: string | null;
 }

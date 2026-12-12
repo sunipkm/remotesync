@@ -1,12 +1,12 @@
 //! The whole system in one process: server + relay, and devices that sign
-//! in, get approved, are introduced, and connect through the relay.
+//! in (which makes them the account's devices), are introduced, and
+//! connect through the relay.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
-use remotesync_coord::endorse::{Endorsement, trusted};
 use remotesync_coord::proto::{ClientMsg, DeviceInfo, DeviceStatus, ServerMsg};
 use remotesync_net::identity::Identity;
 use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex};
@@ -194,7 +194,7 @@ fn devices(m: &ServerMsg) -> Option<Vec<DeviceInfo>> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sign_in_approve_introduce_relay_and_remove() {
+async fn sign_in_introduce_relay_and_remove() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
@@ -215,38 +215,17 @@ async fn sign_in_approve_introduce_relay_and_remove() {
     );
     a.client.send(ClientMsg::Presence { addr: ra.addr() });
 
-    // ── B: same account, starts pending ──
+    // ── B: same account, one of its devices as soon as it signs in ──
     let mut b = start_device(&public, "bravo");
     let b_relay = sign_in(&mut b, "1:ann").await;
     let b_key = b.key();
-    let pending = a
-        .wait(|m| {
-            devices(m).filter(|d| {
-                d.iter()
-                    .any(|x| x.key == b_key && x.status == DeviceStatus::Pending)
-            })
+    a.wait(|m| {
+        devices(m).filter(|d| {
+            d.iter()
+                .any(|x| x.key == b_key && x.status == DeviceStatus::Approved)
         })
-        .await;
-    // A trusts only itself so far: B isn't trusted until endorsed.
-    let anchors: HashSet<String> = [a.key()].into();
-    assert!(!trusted(1, &pending, &anchors).contains(&b_key));
-
-    // (In the app, A and B compare a pairing code here.) A endorses B.
-    let e = Endorsement::sign(1, &b.id.public_key(), &a.id.public_key(), 1, |m| {
-        a.id.sign(m)
     })
-    .unwrap();
-    a.client.send(ClientMsg::Approve { endorsement: e });
-    let listed = b
-        .wait(|m| {
-            devices(m).filter(|d| {
-                d.iter()
-                    .any(|x| x.key == b_key && x.status == DeviceStatus::Approved)
-            })
-        })
-        .await;
-    // Any device trusting A now trusts B, by the chain alone.
-    assert!(trusted(1, &listed, &anchors).contains(&b_key));
+    .await;
 
     // ── B on the relay; A asks to be introduced ──
     let b_allow = Arc::new(Mutex::new(HashSet::from([a.id.public_key()])));
@@ -374,7 +353,11 @@ async fn sign_in_approve_introduce_relay_and_remove() {
         })
         .await;
     assert_eq!(me.1, 1, "joined the key's account");
-    assert_eq!(me.0.status, DeviceStatus::Pending, "still needs approval");
+    assert_eq!(
+        me.0.status,
+        DeviceStatus::Approved,
+        "one of the account's devices"
+    );
     // Single use: a second device can't reuse it.
     let mut t2 = start_device_with_key(&public, "nas2", Some(enroll));
     let reason = t2

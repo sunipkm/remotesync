@@ -9,9 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
-use crate::config::Relation;
-use crate::node::{self, Answer, Node, PromptKind, Target};
-use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc, profile};
+use crate::node::{self, Answer, Node, Target};
+use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc};
 
 /// The desktop UI, supplied by the app binary: runs on the main thread
 /// until the app quits.
@@ -47,22 +46,22 @@ pub fn started_in_background() -> bool {
 pub(crate) enum AccountCmd {
     /// Who this device is signed in as, and the account's devices (default).
     Status,
-    /// Approve a new device of your account (compare the code on both).
-    Approve { device: String },
     /// Remove a device from your account (it loses access everywhere).
     Remove { device: String },
     /// Rename one of your account's devices.
     Rename { device: String, name: String },
-    /// Invite a GitHub user (who has signed in to this server) as a contact.
-    Invite { login: String },
-    /// Answer a contact invitation.
+    /// Add a collaborator by GitHub login; they have to accept.
+    #[command(alias = "invite")]
+    Add { login: String },
+    /// Accept (or --decline) someone's request to collaborate.
     Answer {
         login: String,
         #[arg(long)]
         decline: bool,
     },
-    /// Stop being contacts with a GitHub user.
-    Uncontact { login: String },
+    /// Stop collaborating with someone.
+    #[command(alias = "uncontact")]
+    Drop { login: String },
     /// Enrollment keys, for signing in terminal-only devices.
     Key {
         #[command(subcommand)]
@@ -96,14 +95,15 @@ enum Cmd {
     Gui,
     /// Open the send dialog for these files/folders (used by the context menu).
     Send { paths: Vec<PathBuf> },
-    /// Run headless: accept pairings, offers and syncs without a window.
+    /// Run headless: serve your other devices and receive offers without a
+    /// window.
     /// `--port` is saved to the config.
     Daemon {
         #[arg(long)]
         port: Option<u16>,
-        /// Don't announce this device over mDNS: it won't appear in other
-        /// devices' Nearby lists, but can still be reached by address.
-        /// Same as setting REMOTESYNC_NO_ADVERTISE=1 (which works for the app too).
+        /// Don't announce this device over mDNS (your other devices then
+        /// reach it through the account, not directly on the LAN). Same as
+        /// REMOTESYNC_NO_ADVERTISE=1, which works for the app too.
         #[arg(long)]
         no_advertise: bool,
     },
@@ -112,7 +112,7 @@ enum Cmd {
     /// Sign in to a RemoteSync account server. Without --key, prints a
     /// link to open in a browser on any device; with an enrollment key
     /// (from `account key create` on one of your devices), no browser is
-    /// needed. A new device then waits for approval from one of yours.
+    /// needed. Signing in makes this one of the account's devices.
     Login {
         /// The server, e.g. https://sync.example.org
         server: String,
@@ -132,28 +132,18 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         mb: u64,
     },
-    /// Your account: its devices, approvals, contacts and enrollment keys.
+    /// Your account: its devices, collaborators and enrollment keys.
     Account {
         #[command(subcommand)]
         cmd: Option<AccountCmd>,
     },
-    /// List paired and nearby devices.
+    /// List your devices and your collaborators'.
     Devices {
-        /// Seconds to listen for nearby devices.
+        /// Seconds to listen for devices on the LAN first.
         #[arg(long, default_value_t = 2.0)]
         wait: f32,
     },
-    /// Pair with a device (name/ID from `devices`, or host[:port]).
-    Pair {
-        target: String,
-        /// Add the other device as a contact (another person's device:
-        /// chat and file offers they accept) instead of as one of yours.
-        #[arg(long)]
-        contact: bool,
-    },
-    /// Forget a paired device.
-    Unpair { device: String },
-    /// List a directory on a paired device ("" lists its shares).
+    /// List a directory on one of your devices ("" lists its shares).
     Ls {
         device: String,
         #[arg(default_value = "")]
@@ -162,7 +152,7 @@ enum Cmd {
         #[arg(short, long)]
         all: bool,
     },
-    /// Search a paired device's shared folders by name.
+    /// Search one of your devices' shared folders by name.
     Find {
         device: String,
         query: String,
@@ -173,8 +163,9 @@ enum Cmd {
         #[arg(short, long)]
         all: bool,
     },
-    /// Send files/folders to a device. Paired devices take `--to`; unpaired
-    /// ones are asked to accept and pick where the files go.
+    /// Send files/folders to a device (name, or @login for a collaborator:
+    /// all their devices are asked, and the first to accept takes it).
+    /// Your own devices take `--to`.
     Push {
         target: String,
         #[arg(required = true)]
@@ -190,7 +181,7 @@ enum Cmd {
         #[arg(long)]
         include_ignored: bool,
     },
-    /// Fetch files/folders from a paired device, rsync style.
+    /// Fetch files/folders from one of your devices, rsync style.
     Pull {
         device: String,
         #[arg(required = true)]
@@ -205,8 +196,8 @@ enum Cmd {
         #[arg(long)]
         include_ignored: bool,
     },
-    /// Send a chat message and/or attachments to a paired device, or to
-    /// every device of a person (see `person`).
+    /// Send a chat message and/or attachments to a device, or to a person
+    /// (@login, or "me" for all your devices).
     Msg {
         device: String,
         text: Option<String>,
@@ -214,41 +205,31 @@ enum Cmd {
         #[arg(long)]
         file: Vec<PathBuf>,
     },
-    /// Show recent chat history with a paired device.
+    /// Show recent chat history with a device.
     History {
         device: String,
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show pending pair requests and incoming offers (daemon mode).
+    /// Show incoming offers waiting for an answer (daemon mode).
     Prompts,
     /// Accept a pending request.
     Accept {
         id: u64,
-        /// For incoming offers: save here instead of the download folder.
+        /// Save here instead of the download folder.
         #[arg(long)]
         to: Option<PathBuf>,
-        /// For a request to pair as one of your devices: add it as a
-        /// contact instead (no access to your files).
-        #[arg(long)]
-        as_contact: bool,
     },
-    /// Check every paired device now (works where mDNS doesn't), and sync
-    /// contacts with your other devices. The app does this every minute.
+    /// Check which of your devices and collaborators' are reachable now.
+    /// The app does this every minute.
     Sync,
-    /// Group a contact under a person (created if new), so messages to
-    /// the person reach all their devices; without a name, ungroup it.
-    Person {
-        device: String,
-        name: Option<String>,
-    },
-    /// Download a file a contact offered in chat (see `history`).
+    /// Download a file a collaborator offered in chat (see `history`).
     AcceptFile { device: String, message: String },
-    /// Turn down a file a contact offered in chat.
+    /// Turn down a file a collaborator offered in chat.
     DeclineFile { device: String, message: String },
     /// Decline a pending request.
     Reject { id: u64 },
-    /// Manage the folders paired devices can browse and write to.
+    /// Manage the folders your other devices can browse and write to.
     Share {
         #[command(subcommand)]
         cmd: ShareCmd,
@@ -263,12 +244,6 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AutostartCmd,
     },
-    /// Move this device's identity to another install (e.g. the other OS
-    /// of a dual-boot PC) so both are the same device to paired machines.
-    Identity {
-        #[command(subcommand)]
-        cmd: IdentityCmd,
-    },
 }
 
 #[derive(Subcommand)]
@@ -276,22 +251,6 @@ enum AutostartCmd {
     On,
     Off,
     Status,
-}
-
-#[derive(Subcommand)]
-enum IdentityCmd {
-    /// Write the identity and paired devices to a passphrase-encrypted file.
-    /// The passphrase is read from REMOTESYNC_PASSPHRASE, or asked for.
-    Export { file: PathBuf },
-    /// Replace this install's identity with an exported one. The current
-    /// identity is backed up in the app's data folder. RemoteSync must not
-    /// be running.
-    Import {
-        file: PathBuf,
-        /// Don't ask for confirmation.
-        #[arg(short, long)]
-        yes: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -450,9 +409,8 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             println!("{}", resp.message);
             Ok(())
         }
-        Some(Cmd::Accept { id, to, as_contact }) => answer(&home, id, true, to, as_contact),
-        Some(Cmd::Reject { id }) => answer(&home, id, false, None, false),
-        Some(Cmd::Identity { cmd }) => identity_cmd(&home, cmd),
+        Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
+        Some(Cmd::Reject { id }) => answer(&home, id, false, None),
         Some(Cmd::Autostart { cmd }) => {
             match cmd {
                 AutostartCmd::On => println!("{}", autostart::set(true)?),
@@ -478,97 +436,9 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
     }
 }
 
-fn passphrase(confirm: bool) -> Result<String> {
-    if let Ok(p) = std::env::var("REMOTESYNC_PASSPHRASE") {
-        return Ok(p);
-    }
-    let p = rpassword::prompt_password("Passphrase: ")?;
-    if confirm {
-        profile::check_passphrase(&p)?;
-        if rpassword::prompt_password("Repeat passphrase: ")? != p {
-            bail!("The passphrases don't match");
-        }
-    }
-    Ok(p)
-}
-
-fn identity_cmd(home: &std::path::Path, cmd: IdentityCmd) -> Result<()> {
-    match cmd {
-        IdentityCmd::Export { file } => {
-            let cfg = config::Config::load(home)?;
-            let profile = profile::Profile::current(home, &cfg)?;
-            let pass = passphrase(true)?;
-            profile::export_to(&file, &profile, &pass)?;
-            println!(
-                "Exported {} ({}) with {} paired device(s) to {}",
-                profile.name,
-                identity::short_id(&profile.id()?),
-                profile.peers.len(),
-                file.display()
-            );
-            println!("Anyone with this file and its passphrase can act as this device.");
-            Ok(())
-        }
-        IdentityCmd::Import { file, yes } => {
-            // Holding the single-instance socket keeps the app from
-            // starting (with the old identity) halfway through.
-            let _guard = match ipc::claim(home) {
-                ipc::Claim::Secondary => {
-                    bail!("Quit RemoteSync first, or import from its Settings page")
-                }
-                ipc::Claim::Primary(l) => Some(l),
-                ipc::Claim::Unavailable(_) => None,
-            };
-            let pass = passphrase(false)?;
-            let profile = profile::read_from(&file, &pass)?;
-            let id = profile.id()?;
-            if !yes {
-                print!(
-                    "Replace this device's identity with {} ({})? [y/N] ",
-                    profile.name,
-                    identity::short_id(&id)
-                );
-                std::io::Write::flush(&mut std::io::stdout())?;
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                if !line.trim().eq_ignore_ascii_case("y") {
-                    bail!("Cancelled");
-                }
-            }
-            let mut cfg = config::Config::load(home)?;
-            let r = profile::apply(home, &mut cfg, &profile)?;
-            println!(
-                "This device is now {} ({}). {} paired device(s) added.",
-                r.name,
-                identity::short_id(&r.id),
-                r.peers_added
-            );
-            if !r.previous_id.is_empty() {
-                println!(
-                    "The previous identity ({}) was backed up in {}.",
-                    identity::short_id(&r.previous_id),
-                    home.display()
-                );
-            }
-            Ok(())
-        }
-    }
-}
-
-fn answer(
-    home: &std::path::Path,
-    id: u64,
-    accept: bool,
-    dest: Option<PathBuf>,
-    as_contact: bool,
-) -> Result<()> {
+fn answer(home: &std::path::Path, id: u64, accept: bool, dest: Option<PathBuf>) -> Result<()> {
     let dest = dest.map(std::path::absolute).transpose()?;
-    let req = ipc::IpcRequest::Answer {
-        id,
-        accept,
-        dest,
-        as_contact,
-    };
+    let req = ipc::IpcRequest::Answer { id, accept, dest };
     let resp = ipc::request(home, &req)?.context("RemoteSync isn't running")?;
     println!("{}", resp.message);
     if !resp.ok {
@@ -689,28 +559,13 @@ fn stdin_prompts(node: &Arc<Node>) {
     node.set_prompt_hook(move |p| {
         let weak = weak.clone();
         std::thread::spawn(move || {
-            let question = match &p.kind {
-                PromptKind::OutgoingPair {
-                    peer_name, code, ..
-                } => format!(
-                    "Pairing with {peer_name}.\nDoes {peer_name} show the code  {code}  ? [y/N] "
-                ),
-                other @ PromptKind::IncomingPair {
-                    relation: Relation::Device,
-                    ..
-                } => format!(
-                    "{}\nAccept as your device [y], as a contact [c], or decline [N]? ",
-                    ipc::describe_prompt(other)
-                ),
-                other => format!("{} — accept? [y/N] ", ipc::describe_prompt(other)),
-            };
+            let question = format!("{} — accept? [y/N] ", ipc::describe_prompt(&p.kind));
             eprint!("{question}");
             let _ = std::io::stderr().flush();
             let mut line = String::new();
             let _ = std::io::stdin().lock().read_line(&mut line);
             let answer = match line.trim().to_lowercase().as_str() {
                 "y" | "yes" => Answer::Accept(None),
-                "c" | "contact" => Answer::AcceptAsContact,
                 _ => Answer::Reject,
             };
             if let Some(node) = weak.upgrade() {
@@ -720,32 +575,17 @@ fn stdin_prompts(node: &Arc<Node>) {
     });
 }
 
-/// Turns a CLI device argument into a target: a paired device by name or
-/// ID prefix, else a device seen on the LAN (waiting briefly for mDNS),
-/// else a literal `host[:port]`.
-async fn resolve_target(node: &Arc<Node>, query: &str) -> Target {
-    if let Some(id) = node.find_device(query)
-        && node.config.lock().unwrap().is_paired(&id)
+/// Turns a CLI argument into a target: a person ("@login", or "me"), or a
+/// device by name or ID prefix (giving mDNS a moment to find it).
+async fn resolve_target(node: &Arc<Node>, query: &str) -> Result<Target> {
+    if (query.starts_with('@') || query.eq_ignore_ascii_case("me"))
+        && let Some(p) = node.find_person(query)
     {
-        // Give mDNS a moment to supply a fresh address if we have none.
-        let known = node
-            .config
-            .lock()
-            .unwrap()
-            .peer(&id)
-            .is_some_and(|p| p.manual_addr.is_some() || !p.last_addrs.is_empty());
-        if !known {
-            wait_for(node, &id, 3.0).await;
-        }
-        return Target::Device(id);
+        return Ok(Target::Person(p));
     }
-    for _ in 0..30 {
-        if let Some(id) = node.find_device(query) {
-            return Target::Device(id);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Target::Addr(query.to_string())
+    let id = paired_id(node, query)?;
+    wait_for(node, &id, 1.0).await;
+    Ok(Target::Device(id))
 }
 
 async fn wait_for(node: &Arc<Node>, id: &str, secs: f32) {
@@ -776,8 +616,8 @@ fn chat_message(node: &Node, peer: &str, query: &str) -> Result<String> {
 
 fn paired_id(node: &Node, query: &str) -> Result<String> {
     match node.find_device(query) {
-        Some(id) if node.config.lock().unwrap().is_paired(&id) => Ok(id),
-        _ => bail!("no paired device matches {query:?} (see `remotesync devices`)"),
+        Some(id) => Ok(id),
+        None => bail!("no device matches {query:?} (see `remotesync devices`)"),
     }
 }
 
@@ -786,7 +626,6 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     let needs_discovery = matches!(
         cmd,
         Cmd::Devices { .. }
-            | Cmd::Pair { .. }
             | Cmd::Ls { .. }
             | Cmd::Push { .. }
             | Cmd::Pull { .. }
@@ -814,14 +653,10 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::Login { .. }
             | Cmd::Logout
             | Cmd::Account { .. }
-            | Cmd::Pair { .. }
-            | Cmd::Unpair { .. }
             | Cmd::Share { .. }
             | Cmd::Msg { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
-            | Cmd::Person { .. }
-            | Cmd::Sync
     );
     let result = one_shot_inner(&node, cmd).await;
     discovery::shutdown(&node);
@@ -848,7 +683,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 node.sign_out();
                 // Let the sign-out reach the server.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                println!("Signed out. Devices paired so far stay paired.");
+                println!("Signed out.");
             }
         }
         Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
@@ -863,57 +698,39 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::Devices { wait } => {
             tokio::time::sleep(Duration::from_secs_f32(wait)).await;
             let cfg = node.config.lock().unwrap().clone();
-            let disc = node.discovered.lock().unwrap().clone();
-            println!("Paired:");
-            if cfg.peers.is_empty() {
-                println!("  (none)");
+            let me = cfg
+                .account
+                .as_ref()
+                .and_then(|a| a.id)
+                .map(|id| id.to_string());
+            if cfg.account.is_none() {
+                println!("Not signed in (see `remotesync login`).");
             }
-            for p in &cfg.peers {
-                let online = disc.get(&p.id).map(|d| format!("online at {}", d.addrs[0]));
-                let who = match cfg.person_of(&p.id) {
-                    Some(person) => {
-                        format!("{} ({})", node::relation_label(p.relation), person.name)
+            for person in &cfg.people {
+                let own = me.as_deref() == Some(person.id.as_str());
+                println!(
+                    "{}",
+                    if own {
+                        "Your devices:".to_string()
+                    } else {
+                        format!("@{}:", person.name)
                     }
-                    None => node::relation_label(p.relation).to_string(),
-                };
-                println!(
-                    "  {:<24} {}  {:<18}  {}",
-                    p.name,
-                    identity::short_id(&p.id),
-                    who,
-                    online.unwrap_or_else(|| match &p.manual_addr {
-                        Some(a) => format!("manual address {a}"),
-                        None => "not seen".into(),
-                    })
                 );
+                if person.devices.is_empty() {
+                    println!("  (none besides this one)");
+                }
+                for id in &person.devices {
+                    let name = node.device_name(id).unwrap_or_default();
+                    let state = if node.discovered.lock().unwrap().contains_key(id) {
+                        "on this network"
+                    } else if node.online_via_account(id) || node.is_reachable(id) {
+                        "online"
+                    } else {
+                        "offline"
+                    };
+                    println!("  {:<24} {}  {state}", name, identity::short_id(id));
+                }
             }
-            println!("Nearby:");
-            let nearby: Vec<_> = disc.values().filter(|d| !cfg.is_paired(&d.id)).collect();
-            if nearby.is_empty() {
-                println!("  (none)");
-            }
-            for d in nearby {
-                println!(
-                    "  {:<24} {}  {}",
-                    d.name,
-                    identity::short_id(&d.id),
-                    d.addrs[0]
-                );
-            }
-        }
-        Cmd::Pair { target, contact } => {
-            let t = resolve_target(node, &target).await;
-            let relation = if contact {
-                Relation::Contact
-            } else {
-                Relation::Device
-            };
-            let name = node.pair(&t, relation).await?;
-            let agreed = node
-                .find_device(&name)
-                .and_then(|id| node.config.lock().unwrap().relation(&id))
-                .unwrap_or(relation);
-            println!("Paired with {name} ({}).", node::relation_label(agreed));
         }
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
@@ -937,21 +754,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             let after = node.config.lock().unwrap().peers.len();
             if after != before {
-                println!("Contacts: {before} → {after} paired devices after syncing.");
-            }
-        }
-        Cmd::Person { device, name } => {
-            let id = paired_id(node, &device)?;
-            let mut cfg = node.config.lock().unwrap();
-            if name.is_some() && cfg.relation(&id) != Some(Relation::Contact) {
-                bail!("only contacts can be grouped under a person");
-            }
-            cfg.set_person(&id, name.as_deref());
-            cfg.touch(&id);
-            cfg.save(&node.home)?;
-            match cfg.person_of(&id) {
-                Some(p) => println!("{} is now one of {}'s devices.", device, p.name),
-                None => println!("{device} isn't grouped under anyone."),
+                println!("Devices: {before} → {after} after syncing.");
             }
         }
         Cmd::AcceptFile { device, message } => {
@@ -967,10 +770,6 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             wait_for(node, &id, 1.0).await;
             node.chat_decline(&id, &msg).await?;
             println!("Declined.");
-        }
-        Cmd::Unpair { device } => {
-            let id = paired_id(node, &device)?;
-            node.unpair(&id)?;
         }
         Cmd::Find {
             device,
@@ -996,15 +795,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Ls { device, path, all } => {
             let id = paired_id(node, &device)?;
-            if !node
-                .config
-                .lock()
-                .unwrap()
-                .peer(&id)
-                .is_some_and(|p| p.manual_addr.is_some() || !p.last_addrs.is_empty())
-            {
-                wait_for(node, &id, 3.0).await;
-            }
+            wait_for(node, &id, 1.0).await;
             for e in node
                 .list(&id, &path)
                 .await?
@@ -1025,7 +816,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             delete,
             include_ignored,
         } => {
-            let t = resolve_target(node, &target).await;
+            let t = resolve_target(node, &target).await?;
             let paths = paths
                 .into_iter()
                 .map(std::path::absolute)
@@ -1056,14 +847,15 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Msg { device, text, file } => {
             // A person (all their devices) or one device.
-            let person = node
-                .config
-                .lock()
-                .unwrap()
-                .people
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(&device))
-                .map(|p| p.devices.clone());
+            let person = node.find_person(&device).and_then(|id| {
+                node.config
+                    .lock()
+                    .unwrap()
+                    .people
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.devices.clone())
+            });
             let ids = match person {
                 Some(ids) => ids,
                 None => vec![paired_id(node, &device)?],
@@ -1185,7 +977,6 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
         | Cmd::Integrate { .. }
-        | Cmd::Identity { .. }
         | Cmd::Autostart { .. } => unreachable!(),
     }
     Ok(())

@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, IdentityPreview, LocalListing, Message, SearchResult, Settings, Snapshot, Target } from "./types";
+import type { DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -22,41 +22,30 @@ async function on<T>(event: string, cb: (payload: T) => void): Promise<Unlisten>
   return listen<T>(event, (e) => cb(e.payload));
 }
 
-const IDENTITY_FILTER = { name: "RemoteSync identity", extensions: ["remotesync-identity"] };
-
-const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { addr: t.addr });
+const targetArg = (t: Target) => ("device" in t ? { device: t.device } : { person: t.person });
 
 export const api = {
   state: () => call<Snapshot>("get_state"),
   ready: () => call<void>("ui_ready"),
 
-  /** Pair as one of this user's devices, or add as a contact (another person's). */
-  pair: (target: Target, contact: boolean) => call<string>("pair", { target: targetArg(target), contact }),
-  /** Treat a paired device as a contact from now on (no access to files here). */
-  makeContact: (id: string) => call<void>("make_contact", { id }),
-  /** Checks every paired device now (also syncs contacts); [reachable, paired]. */
+  /** Checks every known device now; [reachable, known]. */
   syncNow: () => call<[number, number]>("sync_now"),
-  /** Group a contact under a person (by name; created if new), or ungroup it (null). */
-  setPerson: (device: string, person: string | null) => call<void>("set_person", { device, person }),
-  renamePerson: (id: string, name: string) => call<void>("rename_person", { id, name }),
-  unpair: (id: string) => call<void>("unpair", { id }),
 
   account: {
     signIn: (server: string) => call<void>("account_sign_in", { server }),
     signOut: () => call<void>("account_sign_out"),
     openSignIn: () => call<void>("account_open_sign_in"),
-    /** Pairs with the new device (codes on both screens), then vouches for it. */
-    approve: (key: string) => call<void>("account_approve", { key }),
+    /** Removes a device from the account (it loses access everywhere). */
     remove: (key: string) => call<void>("account_remove", { key }),
     rename: (key: string, name: string) => call<void>("account_rename", { key, name }),
-    invite: (login: string) => call<void>("account_invite", { login }),
+    /** Asks a GitHub user to collaborate; they have to accept. */
+    addCollaborator: (login: string) => call<void>("account_invite", { login }),
     answer: (accountId: number, accept: boolean) => call<void>("account_answer", { accountId, accept }),
-    uncontact: (accountId: number) => call<void>("account_uncontact", { accountId }),
+    removeCollaborator: (accountId: number) => call<void>("account_uncontact", { accountId }),
     createKey: (label: string, uses: number, hours: number) => call<void>("account_create_key", { label, uses, hours }),
     revokeKey: (id: string) => call<void>("account_revoke_key", { id }),
     clearNewKey: () => call<void>("account_clear_new_key"),
   },
-  setAddress: (id: string, address: string) => call<void>("set_address", { id, address }),
 
   sendFiles: (target: Target, paths: string[], dest: string | null, del: boolean, includeIgnored: boolean) =>
     call<number>("send_files", { target: targetArg(target), paths, dest, delete: del, includeIgnored }),
@@ -68,8 +57,8 @@ export const api = {
   showTransfer: (id: number) => call<void>("show_transfer", { id }),
   discard: (id: number) => call<number>("discard_transfer", { id }),
   clearFinished: () => call<void>("clear_finished"),
-  answer: (id: number, accept: boolean, dest: string | null = null, asContact = false) =>
-    call<void>("answer_prompt", { id, accept, dest, asContact }),
+  answer: (id: number, accept: boolean, dest: string | null = null) =>
+    call<void>("answer_prompt", { id, accept, dest }),
 
   listDir: (peer: string, path: string) => call<DirEntry[]>("list_dir", { peer, path }),
   search: (peer: string, path: string, query: string, hidden: boolean) =>
@@ -87,17 +76,14 @@ export const api = {
   acceptFile: (peer: string, id: string) => call<void>("chat_accept_file", { peer, id }),
   declineFile: (peer: string, id: string) => call<void>("chat_decline_file", { peer, id }),
   revealFile: (peer: string, id: string) => call<void>("chat_reveal_file", { peer, id }),
+  /** Gets an attachment copied from another of your devices, from one that has it. */
+  fetchCopy: (peer: string, id: string) => call<void>("chat_fetch_copy", { peer, id }),
 
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
   setAutostart: (enabled: boolean) => call<string>("set_autostart", { enabled }),
-
-  exportIdentity: (path: string, passphrase: string) => call<void>("export_identity", { path, passphrase }),
-  inspectIdentity: (path: string, passphrase: string) => call<IdentityPreview>("inspect_identity", { path, passphrase }),
-  /** Replaces this device's identity; the app restarts shortly after. */
-  importIdentity: (path: string, passphrase: string) => call<void>("import_identity", { path, passphrase }),
 
   /** URL the webview loads a chat attachment from (images, video, audio). */
   mediaUrl(peer: string, id: string): string {
@@ -116,18 +102,6 @@ export const api = {
     if (!inTauri) return window.confirm(message);
     const { ask } = await import("@tauri-apps/plugin-dialog");
     return ask(message, { title, kind: "warning", okLabel, cancelLabel: "Cancel" });
-  },
-
-  async saveIdentityPath(defaultName: string): Promise<string | null> {
-    if (!inTauri) return `/Users/you/Desktop/${defaultName}`;
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    return save({ defaultPath: defaultName, filters: [IDENTITY_FILTER] });
-  },
-  async pickIdentityFile(): Promise<string | null> {
-    if (!inTauri) return "/Users/you/Desktop/studio.remotesync-identity";
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const r = await open({ filters: [IDENTITY_FILTER] });
-    return typeof r === "string" ? r : null;
   },
 
   /** Files and folders together (any number of each) from the OS's own
@@ -166,6 +140,7 @@ export const api = {
   onNavigate: (cb: (n: { view: string; peer: string | null }) => void) => on("navigate", cb),
   onChatMessage: (cb: (m: { peer: string; name: string; preview: string }) => void) =>
     on("chat-message", cb),
+  onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
   async onDragDrop(cb: (e: { type: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten> {

@@ -1,0 +1,56 @@
+// The whole window until this device is signed in: RemoteSync works
+// through an account (every device signed in to it is one of yours).
+
+import { useState } from "react";
+import { PaperPlaneTiltIcon } from "@phosphor-icons/react";
+import { api } from "../api";
+import type { Shell } from "../App";
+
+export function SignIn({ shell }: { shell: Shell }) {
+  const a = shell.snap.account;
+  const [server, setServer] = useState(a.server ?? "https://");
+  const [busy, setBusy] = useState(false);
+  const waiting = a.status === "signIn" || (a.status === "connecting" && busy);
+
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api.account.signIn(server.trim());
+    } catch (e) {
+      shell.toast(String(e), false);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="signin">
+      <div className="signin-card">
+        <div className="brand" style={{ fontSize: 20, marginBottom: 6 }}>
+          <PaperPlaneTiltIcon size={22} weight="bold" /> RemoteSync
+        </div>
+        <div className="dim" style={{ marginBottom: 16 }}>
+          Sign in to use this device with your others, anywhere, and with your collaborators.
+        </div>
+        {a.status === "denied" && a.detail && <div className="error" style={{ marginBottom: 10 }}>{a.detail}</div>}
+        {waiting ? (
+          <>
+            <div style={{ marginBottom: 10 }}>Finish signing in in your browser.</div>
+            <div className="hstack">
+              <button className="btn" onClick={() => api.account.openSignIn().catch((e) => shell.toast(String(e), false))}>Open Again</button>
+              <button className="btn" onClick={() => { setBusy(false); api.account.signOut(); }}>Cancel</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org:8443"
+              onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
+            <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server</div>
+            <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={busy || !/^https?:\/\/./.test(server.trim())} onClick={go}>
+              Sign in with GitHub
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

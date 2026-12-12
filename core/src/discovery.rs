@@ -138,7 +138,7 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
             // Loopback only shows up for instances on this same machine
             // (handy for testing); prefer real interfaces otherwise.
             addrs.sort_by_key(|a| (a.ip().is_loopback(), a.is_ipv6()));
-            if node.config.lock().unwrap().is_paired(&id) {
+            if node.config.lock().unwrap().peer(&id).is_some() {
                 // Deliver chat messages that failed while it was away.
                 node.chat_retry_failed(&id);
             }

@@ -1,18 +1,19 @@
 # RemoteSync connectivity design
 
-RemoteSync keeps FileSync's LAN behaviour (mDNS, `host:port`, the tuned quinn/TCP transport,
-pairing, the device/contact access rules) and adds accounts, a self-hosted coordination
-server, hole punching and a relay, so a user's devices find each other anywhere without
-forwarded ports.
+RemoteSync keeps FileSync's transport (mDNS on the LAN, the tuned quinn/TCP stack), transfers
+and access rules, and replaces pairing with accounts, Parsec-style: every device signed in to
+an account is one of its devices, and accounts that accept each other are collaborators. A
+self-hosted coordination server, hole punching and a relay let devices find each other
+anywhere without forwarded ports.
 
 ## Crates
 
 | Crate | Path | Role |
 |---|---|---|
 | `remotesync-net` | `net/` | Transport. Our own quinn (QUIC) + TCP/TLS for LAN and `host:port`; an iroh endpoint for everything else. One `Stream` type whichever way it was reached, carrying the `PathKind` it used. |
-| `remotesync-coord` | `coord/` | Coordination protocol: wire types shared by server and client, device endorsements (signed statements), and the client that keeps a session with the server. No app logic. |
+| `remotesync-coord` | `coord/` | Coordination protocol: wire types shared by server and client, device-ID checks, and the client that keeps a session with the server. No app logic. |
 | `remotesync-server` | `server/` | Coordination server (accounts via GitHub OAuth, devices, presence, introductions, contacts, enrollment keys) and the embedded relay. One binary, Linux aarch64 (Oracle Ampere A1). |
-| `remotesync-core` | `core/` | The app engine, as in FileSync, plus `account.rs` (sign-in, trust, approvals). |
+| `remotesync-core` | `core/` | The app engine, as in FileSync, plus `account.rs` (sign-in, devices and collaborators from the server). |
 | `remotesync` | `src-tauri/` | Desktop app + CLI. |
 | `remotesync-cli` | `cli/` | Terminal-only client: the engine and CLI without a window. |
 
@@ -30,11 +31,13 @@ ingest service) can reuse them.
   that its public key equals the iroh endpoint that presented it. Over iroh, a peer sends its
   certificate in `Hello`; the receiver checks `cert public key == remote endpoint ID` and
   derives the device ID from it. No server is trusted for this mapping.
-- Pinned peers (`config.toml`) store the device ID and, once known, the endpoint key.
+- Known devices (`config.toml`) are the server's lists, saved: device ID, endpoint key, the
+  account it belongs to, and its last LAN addresses, so they stay reachable on the LAN while
+  the server is down.
 
 ## Paths, in order
 
-1. **LAN**: mDNS-discovered addresses, then remembered/manual `host:port`, over our quinn
+1. **LAN**: mDNS-discovered addresses, then remembered ones, over our quinn
    (QUIC) with TCP fallback (unchanged from FileSync; tuned: BBR, 8 MB UDP buffers, MTU override).
 2. **Direct** (iroh, hole-punched QUIC) to account devices and contacts the server introduced.
 3. **Relay** (iroh relay over HTTPS/WebSocket, TCP 443): when no direct path forms, or UDP is
@@ -62,20 +65,21 @@ less than on a fast LAN, which keeps our own stack.
   a sign-in URL (`/v1/login/<state>`, which redirects to GitHub) and pushes the result down the
   same socket when the browser comes back: a **device session** token (stored hashed), bound
   to that device key. The link can be opened on any device, which is how terminal-only devices
-  without a browser sign in. They can also use an **enrollment key** instead: created by an
-  approved device (`rsk_<id>_<secret>`, stored hashed, single use and 24 h by default, failed
-  attempts slowed). Either way the device joins pending. Sessions are revocable per device.
+  without a browser sign in. They can also use an **enrollment key** instead: created by one of
+  the account's devices (`rsk_<id>_<secret>`, stored hashed, single use and 24 h by default,
+  failed attempts slowed). Either way the device joins the account. Sessions are revocable
+  per device.
 - **Connection**: each signed-in device keeps one WebSocket to the server (`/v1/ws`), carrying
   presence (online, iroh endpoint ID, relay URL, direct addresses), the account's device list,
-  contact list, introductions and approval requests. Reconnects with backoff and jitter. A
+  collaborator list and introductions. Reconnects with backoff and jitter. A
   device may hold several connections at once (the app, and a CLI command run meanwhile); the
   newest one that published an address is the one introduced, as on the relay. One-shot CLI
   commands connect *passively*: they don't publish presence or accept connections.
 - **Introductions**: when device A wants B (same account, or an accepted contact's device), the
   server sends each the other's endpoint address at the same moment, so both start punching
   together. It never introduces devices of accounts that aren't contacts.
-- **Contacts**: account A invites B by GitHub login; the link exists once B accepts. Either
-  side can remove it. Contact devices get FileSync's *contact* access.
+- **Collaborators**: account A asks B by GitHub login; the link exists once B accepts. Either
+  side can remove it. Collaborators' devices get FileSync's *contact* access (chat, offers).
 
 ## Relay
 
@@ -112,31 +116,49 @@ with one Let's Encrypt certificate:
 
 Setup: `docs/SERVER.md`.
 
-## Trust model: the server can't add devices
+## Trust model
 
-The server sees accounts, device public keys, presence and addresses, and relays ciphertext.
-It can block or delay traffic. It cannot read files or chat, and it cannot make your devices
-trust a device you didn't approve:
+Like Parsec, the server says which devices belong to which account. It sees accounts, device
+public keys, presence and addresses, and relays ciphertext; it can block or delay traffic; it
+cannot read files or chat.
 
-1. **First device**: the account's first device is trusted on first use.
-2. **New devices need approval from an existing one**: a new device registers as *pending*.
-   An existing device shows the request, connects to it (direct or relayed), and both screens
-   show a 6-digit code from both certificates (FileSync's pairing code). When both users
-   confirm, the approving device signs an **endorsement** (`account, new device cert, name,
-   approver, time`, Ed25519) and uploads it.
-3. **Other devices verify the chain**, not the server: a device accepts a new account device
-   only if its endorsement chain leads to a key it already trusts. A device the server lists
-   without a valid chain is shown as unverified and gets no access.
-4. **Pinning**: after approval every connection is checked against the pinned certificate, as
-   in FileSync. A known device presenting a different key gets an SSH-style warning and no
-   access until it's approved again.
-5. **Removal**: removing a device revokes its sessions and relay access, and the other devices
-   drop it. (A removal only ever lowers access, so devices follow the server's word on it.)
-6. **Contacts**: devices introduced by a contact account get contact access only, marked
-   *unverified* until you compare a code with one of that person's devices; their other devices
-   inherit it through their endorsement chain.
+1. **Devices join by signing in.** Each device trusts the account's device list: every listed
+   device whose certificate matches its key (`ids::device_id`) is one of the user's own (full
+   access). So whoever controls the GitHub account or the server can add a device. A device
+   that appears after the first list is announced on the others (`UiEvent::NewDevice`), with
+   a one-click removal.
+2. **Collaborators** come from the server's contact list: their devices get contact access
+   (chat, file offers accepted each time). The list can never lower one of the user's own
+   devices to a contact, nor raise a collaborator's device.
+3. **Pinning**: every connection, LAN included, must present exactly the certificate the list
+   gives for that device ID; anything else is refused with a warning.
+4. **Removal**: removing a device revokes its sessions and relay access, and the other devices
+   drop it. A removed device (told `Denied`) forgets the account's devices and collaborators.
+5. **Offline**: the lists are kept in `config.toml`, so known devices keep working on the LAN
+   while the server is unreachable. Signing out forgets them.
 
-What a malicious server operator *can* do: refuse service; see who talks to whom and when;
-add a rogue device to an account with no devices yet; introduce a rogue *contact* device that
-claims to be someone, which gets at most contact access (chat, file offers you accept) and is
-shown unverified.
+## Messages and offers to a person
+
+- **Chat** goes to every device of the person (a collaborator, or "My devices"), each copy
+  delivered and retried on its own; the UI shows one message.
+- **File offers** (`Target::Person`): the sender connects to all the person's devices at once
+  and offers to each; the first `Accepted` wins and the other connections are dropped, which
+  takes the prompt off those screens. All offline: fails at once ("@maya is offline"); all
+  declined: "Declined".
+- **Chat attachments offered** (large ones from a collaborator) go to every device too; the
+  first device to fetch one gets it, the sender marks the other copies delivered and refuses a
+  second fetch ("accepted on another of their devices").
+
+## Chat across the user's own devices
+
+- **Copies**: a message of a conversation with a collaborator is copied to the user's other
+  devices (`Request::ChatCopy`) once it settles (sent, received, offered, accepted,
+  declined), with its attachment if it's at most 2 MB (`chat::COPY_MEDIA_MAX`). A copy only
+  moves a message forward (`Store::merge`: an offer becomes received, never the reverse).
+- **Catch-up**: after each sync exchange with one of the user's devices, the app asks it for
+  everything since the last time (`Request::ChatCatchUp`), so a device that was off gets the
+  history (without attachments).
+- **Large attachments** are fetched from whichever of the user's devices has the file when
+  first opened (`Request::ChatMedia`).
+- Conversations between the user's own devices ("My devices") aren't copied: each device has
+  the messages it took part in.

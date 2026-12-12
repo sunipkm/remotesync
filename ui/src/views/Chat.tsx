@@ -29,7 +29,7 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
     return (
       <>
         <div className="view-header"><h1>Chat</h1></div>
-        <div className="empty">Pair with a device or add a contact to chat</div>
+        <div className="empty">Add a collaborator, or sign in on another of your devices, to chat</div>
       </>
     );
   }
@@ -40,7 +40,7 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
   );
 
   const remove = async (key: string) => {
-    const name = all.find((c) => c.key === key)?.name ?? "this device";
+    const name = all.find((c) => c.key === key)?.name ?? "them";
     const ok = await api.confirm(
       `Messages and attachments received from ${name} will be deleted from this device.`,
       `Delete chat with ${name}?`,
@@ -102,8 +102,6 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
   const status = convo.person
     ? `${onlineDevices.length ? `online on ${onlineDevices.map((d) => d.name).join(", ")}` : "offline"} · ${convo.devices.length} devices`
     : convo.online ? "online" : "offline";
-  // Folders go to one device: the online one if there is one.
-  const folderTarget = onlineDevices[0] ?? convo.devices[0];
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
@@ -159,8 +157,11 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
         <span className="faint grow truncate">{status}</span>
         <Menu button={<DotsThreeIcon size={18} />} items={[
           {
-            label: convo.person ? `Send Folder to ${folderTarget.name}…` : "Send Folder…",
-            onClick: async () => { const d = await api.pickFolders(); if (d.length) shell.send(d, { device: folderTarget.id }); },
+            label: "Send Folder…",
+            onClick: async () => {
+              const d = await api.pickFolders();
+              if (d.length) shell.send(d, convo.person ? { person: convo.person.id } : { device: convo.devices[0].id });
+            },
           },
           { label: "Delete Chat…", danger: true, onClick: onDelete },
         ]} />
@@ -275,7 +276,10 @@ function BodyInner({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (u
           </span>
         ) : m.status === "receiving" ? <span className="faint">Downloading…</span>
           : m.status === "declined" ? null
-          : <span className="faint">File not available</span>}
+          : (m.status === "sent" || m.status === "received")
+            // Copied from another of this account's devices, which has the file.
+            ? <a onClick={() => api.fetchCopy(peer, m.id).catch(fail)}>Get from your other device</a>
+            : <span className="faint">File not available</span>}
         {m.status === "awaiting" && <span className="faint">Waiting for them to accept</span>}
         {m.status === "declined" && <span className="faint">Declined</span>}
       </div>

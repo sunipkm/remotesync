@@ -7,9 +7,7 @@
 //! each action); actions act through the running server, so they take
 //! effect at once.
 //!
-//! The admin can end sessions and remove devices and accounts; it can't
-//! add a device anyone's devices will trust (that takes an endorsement by
-//! one of the account's own devices).
+//! The admin can end sessions and remove devices and accounts.
 
 use remotesync_coord::proto::{DeviceStatus, KeyInfo};
 use serde::{Deserialize, Serialize};

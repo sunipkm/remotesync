@@ -20,7 +20,7 @@ const shots = {
   settings: "?view=settings",
   "send-dialog": "?view=devices&dialog=send",
   "offer-prompt": "?view=devices&prompt=offer",
-  "pair-prompt": "?view=devices&prompt=pair",
+  "sign-in": "?account=signedOut",
 };
 for (const [name, query] of Object.entries(shots)) {
   await page.goto(`http://localhost:1421/${query}`);

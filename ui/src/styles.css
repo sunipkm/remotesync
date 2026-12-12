@@ -196,3 +196,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .table { border-collapse: collapse; width: 100%; }
 .table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .error { color: #d0453d; }
+
+/* Sign-in: the whole window until this device is signed in. */
+.signin { flex: 1; display: flex; align-items: center; justify-content: center; }
+.signin-card { width: 380px; padding: 28px; background: var(--raised); border: 1px solid var(--border); border-radius: 10px; }

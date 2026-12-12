@@ -21,11 +21,11 @@ pub struct Snapshot {
     pub me: Me,
     pub settings: Settings,
     pub peers: Vec<PeerDto>,
-    pub nearby: Vec<NearbyDto>,
     pub transfers: Vec<TransferDto>,
     pub prompts: Vec<PromptDto>,
     pub chats: Vec<ChatSummary>,
-    /// Contacts grouped under one name (one conversation each).
+    /// This account ("My devices") and each collaborator, with their
+    /// devices (one conversation each).
     pub people: Vec<PersonDto>,
     pub log: Vec<String>,
     pub integration_installed: bool,
@@ -43,9 +43,9 @@ pub struct AccountDto {
     pub detail: Option<String>,
     pub server: Option<String>,
     pub login: Option<String>,
+    /// The account's ID: the person in `people` that is "My devices".
+    pub id: Option<String>,
     pub org: Option<String>,
-    /// This device waits for approval from another of the account's.
-    pub pending: bool,
     pub devices: Vec<AccountDeviceDto>,
     pub contacts: Vec<AccountContactDto>,
     pub invites_in: Vec<AccountRefDto>,
@@ -62,9 +62,6 @@ pub struct AccountDeviceDto {
     pub short_id: String,
     pub name: String,
     pub platform: String,
-    pub pending: bool,
-    /// Approved through a chain this device verifies (or this device).
-    pub trusted: bool,
     pub online: bool,
     pub last_seen_ms: i64,
     pub is_me: bool,
@@ -96,9 +93,10 @@ pub struct KeyDto {
 }
 
 pub fn account(node: &Node) -> AccountDto {
-    use remotesync_coord::endorse;
-    use remotesync_coord::proto::DeviceStatus;
+    use remotesync_coord::ids;
     use remotesync_core::account::Status;
+    // Signed in earlier: known even while the server is unreachable.
+    let saved = node.config.lock().unwrap().account.clone();
     let st = node.account.lock().unwrap();
     let (status, detail) = match &st.status {
         Status::SignedOut => ("signedOut", None),
@@ -116,23 +114,30 @@ pub fn account(node: &Node) -> AccountDto {
     AccountDto {
         status,
         detail,
-        server: st.server.clone(),
-        login: st.account.as_ref().map(|a| a.login.clone()),
-        org: st.info.as_ref().and_then(|i| i.github_org.clone()),
-        pending: st
-            .me
+        server: st
+            .server
+            .clone()
+            .or(saved.as_ref().map(|a| a.server.clone())),
+        login: st
+            .account
             .as_ref()
-            .is_some_and(|m| m.status == DeviceStatus::Pending),
+            .map(|a| a.login.clone())
+            .or(saved.as_ref().and_then(|a| a.login.clone())),
+        id: st
+            .account
+            .as_ref()
+            .map(|a| a.id)
+            .or(saved.as_ref().and_then(|a| a.id))
+            .map(|id| id.to_string()),
+        org: st.info.as_ref().and_then(|i| i.github_org.clone()),
         devices: st
             .devices
             .iter()
             .map(|d| AccountDeviceDto {
                 key: d.key.clone(),
-                short_id: short_id(&endorse::device_id(d).unwrap_or_default()),
+                short_id: short_id(&ids::device_id(d).unwrap_or_default()),
                 name: d.name.clone(),
                 platform: d.platform.clone(),
-                pending: d.status == DeviceStatus::Pending,
-                trusted: d.key == me || st.trusted.contains(&d.key),
                 online: d.online,
                 last_seen_ms: d.last_seen_ms,
                 is_me: d.key == me,
@@ -180,7 +185,6 @@ pub struct Settings {
     pub name: String,
     pub port: u16,
     pub download_dir: String,
-    pub accept_unpaired: bool,
     pub close_to_tray: bool,
     /// "auto" | "quic" | "tcp"
     pub transport: Preference,
@@ -203,25 +207,16 @@ pub struct PeerDto {
     pub short_id: String,
     pub name: String,
     pub online: bool,
-    /// Where it's reachable: the mDNS address, the manual address, or the
-    /// last known one.
-    pub address: Option<String>,
-    pub manual_addr: Option<String>,
-    /// Someone else's device (chat and offers only), not one of the user's.
+    /// On this network (found over mDNS): connections go straight over
+    /// the LAN.
+    pub lan: bool,
+    /// A collaborator's device (chat and offers only), not one of the
+    /// user's own.
     pub contact: bool,
-    /// Reachable through the account (anywhere), not only on the LAN.
-    pub via_account: bool,
-    /// A contact the server introduced whose code nobody compared yet.
-    pub unverified: bool,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct NearbyDto {
-    pub id: String,
-    pub short_id: String,
-    pub name: String,
-    pub address: String,
+    /// The person (account ID) it belongs to.
+    pub person: Option<String>,
+    /// Its key on the account (to rename or remove it there).
+    pub key: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -270,30 +265,10 @@ pub struct SummaryDto {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum PromptDto {
     #[serde(rename_all = "camelCase")]
-    PairIn {
-        id: u64,
-        peer_name: String,
-        short_id: String,
-        code: String,
-        /// They ask to be added as a contact, not as one of our devices.
-        contact: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    PairOut {
-        id: u64,
-        peer_name: String,
-        short_id: String,
-        code: String,
-        contact: bool,
-    },
-    #[serde(rename_all = "camelCase")]
     Offer {
         id: u64,
         peer_name: String,
         short_id: String,
-        /// From a contact (else an unpaired device).
-        contact: bool,
-        code: String,
         items: Vec<String>,
         total_files: u64,
         total_bytes: u64,
@@ -392,21 +367,13 @@ pub struct SearchDto {
     pub truncated: bool,
 }
 
-/// A device to talk to: a known one by ID, or a raw `host[:port]`.
+/// Where to send: one known device by ID, or a person (account ID): all
+/// their devices are offered it, and the first to accept takes it.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum TargetDto {
     Device(String),
-    Addr(String),
-}
-
-impl From<TargetDto> for remotesync_core::node::Target {
-    fn from(t: TargetDto) -> Self {
-        match t {
-            TargetDto::Device(id) => remotesync_core::node::Target::Device(id),
-            TargetDto::Addr(a) => remotesync_core::node::Target::Addr(a),
-        }
-    }
+    Person(String),
 }
 
 pub fn settings(node: &Node) -> Settings {
@@ -415,7 +382,6 @@ pub fn settings(node: &Node) -> Settings {
         name: c.name.clone(),
         port: c.port,
         download_dir: c.download_dir.display().to_string(),
-        accept_unpaired: c.accept_unpaired,
         close_to_tray: c.close_to_tray,
         transport: c.transport,
         respect_gitignore: c.respect_gitignore,
@@ -440,35 +406,19 @@ pub fn snapshot(node: &Node) -> Snapshot {
         .peers
         .iter()
         .map(|p| {
-            let found = disc.get(&p.id);
+            let lan = disc.contains_key(&p.id);
             PeerDto {
                 id: p.id.clone(),
                 short_id: short_id(&p.id),
                 name: p.name.clone(),
-                // Seen over mDNS, answered a sync (see Node::sync_all), or
+                // On the LAN, answered a sync (see Node::sync_all), or
                 // online on the account.
-                online: found.is_some()
-                    || node.is_reachable(&p.id)
-                    || node.online_via_account(&p.id),
-                address: found
-                    .map(|d| d.addrs[0].to_string())
-                    .or(p.manual_addr.clone())
-                    .or(p.last_addrs.first().map(|a| a.to_string())),
-                manual_addr: p.manual_addr.clone(),
+                online: lan || node.is_reachable(&p.id) || node.online_via_account(&p.id),
+                lan,
                 contact: p.relation == remotesync_core::config::Relation::Contact,
-                via_account: p.key.is_some(),
-                unverified: !p.verified,
+                person: cfg.person_of(&p.id).map(|x| x.id.clone()),
+                key: p.key.clone(),
             }
-        })
-        .collect();
-    let nearby = disc
-        .values()
-        .filter(|d| !cfg.is_paired(&d.id))
-        .map(|d| NearbyDto {
-            id: d.id.clone(),
-            short_id: short_id(&d.id),
-            name: d.name.clone(),
-            address: d.addrs[0].to_string(),
         })
         .collect();
 
@@ -540,35 +490,9 @@ pub fn snapshot(node: &Node) -> Snapshot {
         .unwrap()
         .iter()
         .map(|p| match &p.kind {
-            PromptKind::IncomingPair {
-                peer_name,
-                peer_id,
-                code,
-                relation,
-            } => PromptDto::PairIn {
-                id: p.id,
-                peer_name: peer_name.clone(),
-                short_id: short_id(peer_id),
-                code: code.clone(),
-                contact: *relation == remotesync_core::config::Relation::Contact,
-            },
-            PromptKind::OutgoingPair {
-                peer_name,
-                peer_id,
-                code,
-                relation,
-            } => PromptDto::PairOut {
-                id: p.id,
-                peer_name: peer_name.clone(),
-                short_id: short_id(peer_id),
-                code: code.clone(),
-                contact: *relation == remotesync_core::config::Relation::Contact,
-            },
             PromptKind::IncomingOffer {
                 peer_name,
                 peer_id,
-                contact,
-                code,
                 items,
                 total_files,
                 total_bytes,
@@ -577,8 +501,6 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 id: p.id,
                 peer_name: peer_name.clone(),
                 short_id: short_id(peer_id),
-                contact: *contact,
-                code: code.clone(),
                 items: items.clone(),
                 total_files: *total_files,
                 total_bytes: *total_bytes,
@@ -612,7 +534,6 @@ pub fn snapshot(node: &Node) -> Snapshot {
         },
         settings: settings(node),
         peers,
-        nearby,
         transfers,
         prompts,
         chats,

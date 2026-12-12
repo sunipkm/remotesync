@@ -16,7 +16,7 @@ use remotesync_net::remote::hex;
 use tokio::sync::{mpsc, watch};
 use tokio_websockets::{ClientBuilder, Limits, Message};
 
-use crate::endorse::parse_hex;
+use crate::ids::parse_hex;
 use crate::proto::{ClientMsg, HELLO_CONTEXT, MAX_FRAME, PROTOCOL, ServerMsg};
 
 #[derive(Debug, Clone)]

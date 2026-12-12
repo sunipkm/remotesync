@@ -2,32 +2,29 @@
 //!
 //! - an iroh endpoint (see `remotesync_net::remote`) so this device can be
 //!   reached, and reach others, anywhere: hole-punched or through the relay;
-//! - the account's devices appear as paired devices, but only those whose
-//!   endorsement chain leads to a device this one already trusts
-//!   (`remotesync_coord::endorse`): the server can't add devices by itself;
-//! - new devices are approved by pairing with them (both screens show the
-//!   same code), then signing an endorsement;
-//! - contacts' devices appear as contacts, marked unverified until a code
-//!   is compared.
+//! - every device signed in to the same account is one of this user's
+//!   devices (full access), and a device that joins later is announced
+//!   (`UiEvent::NewDevice`) so the user can remove it if it isn't theirs;
+//! - collaborators (accounts that accepted each other) appear as people
+//!   whose devices can chat and offer files.
 //!
-//! LAN discovery and `host:port` keep working without any of this.
+//! The lists are kept in the config, so known devices stay reachable on the
+//! LAN while the server is down. Signing out forgets them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use remotesync_coord::client::{Client, Config as ClientConfig, Event};
-use remotesync_coord::endorse::{self, Endorsement};
-use remotesync_coord::proto::{
-    Account, ClientMsg, Contacts, DeviceInfo, DeviceStatus, ServerInfo, ServerMsg,
-};
+use remotesync_coord::ids;
+use remotesync_coord::proto::{Account, ClientMsg, Contacts, DeviceInfo, ServerInfo, ServerMsg};
 use remotesync_net::identity::{self, Identity};
 use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex, parse_key};
 
-use crate::config::{AccountConfig, Peer, Relation};
-use crate::node::{Node, Target, UiEvent};
+use crate::config::{AccountConfig, Config, Peer, Person, Relation};
+use crate::node::{Node, UiEvent};
 use crate::transport::Stream;
 
 const SESSION_FILE: &str = "session.token";
@@ -53,18 +50,14 @@ pub struct State {
     pub server: Option<String>,
     pub account: Option<Account>,
     pub info: Option<ServerInfo>,
-    /// This device as the server lists it (pending until approved).
+    /// This device as the server lists it.
     pub me: Option<DeviceInfo>,
     pub devices: Vec<DeviceInfo>,
     pub contacts: Contacts,
-    /// Keys of the account's devices this device trusts (see module docs).
-    pub trusted: HashSet<String>,
     client: Option<Client>,
     remote: Option<Remote>,
     /// Keys allowed to connect over iroh (account devices, contacts).
     allow: Arc<Mutex<HashSet<[u8; 32]>>>,
-    /// Untrusted listed devices already reported, so the log isn't flooded.
-    warned: HashSet<String>,
     /// Enrollment key to sign in with (terminal clients), used once.
     enroll_key: Option<String>,
     pub keys: Vec<remotesync_coord::proto::KeyInfo>,
@@ -78,15 +71,6 @@ pub struct State {
 impl State {
     pub fn remote(&self) -> Option<Remote> {
         self.remote.clone()
-    }
-
-    pub fn pending(&self) -> Vec<DeviceInfo> {
-        let me = self.me.as_ref().map(|d| d.key.clone());
-        self.devices
-            .iter()
-            .filter(|d| d.status == DeviceStatus::Pending && Some(&d.key) != me.as_ref())
-            .cloned()
-            .collect()
     }
 
     /// Where a device (by key) can be reached now, as the server last said.
@@ -118,10 +102,6 @@ fn write_session(home: &Path, token: Option<&str>) {
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
 }
 
 fn platform() -> String {
@@ -233,8 +213,8 @@ impl Node {
     }
 
     /// Signs in with an enrollment key (from `remotesync account key
-    /// create` on an approved device) or, without one, through the
-    /// browser. Either way a new device waits for approval.
+    /// create` on another of the account's devices) or, without one,
+    /// through the browser.
     pub fn sign_in_with(self: &Arc<Self>, server: &str, enroll_key: Option<String>) -> Result<()> {
         let server = server.trim().trim_end_matches('/').to_string();
         remotesync_coord::client::ws_url(&server)?;
@@ -246,6 +226,7 @@ impl Node {
                 server,
                 login: None,
                 id: None,
+                listed: false,
             });
         }
         self.save_config()?;
@@ -253,8 +234,8 @@ impl Node {
         Ok(())
     }
 
-    /// Ends this device's session and forgets the account. Paired devices
-    /// stay paired (and reachable on the LAN).
+    /// Ends this device's session and forgets the account, its devices and
+    /// collaborators.
     pub fn sign_out(&self) {
         let (client, remote) = {
             let mut st = self.account.lock().unwrap();
@@ -272,7 +253,11 @@ impl Node {
             self.rt.spawn(async move { r.close().await });
         }
         write_session(&self.home, None);
-        let had = self.config.lock().unwrap().account.take().is_some();
+        let had = {
+            let mut cfg = self.config.lock().unwrap();
+            forget_people(&mut cfg);
+            cfg.account.take().is_some()
+        };
         if had {
             let _ = self.save_config();
         }
@@ -325,43 +310,6 @@ impl Node {
         self.send_server(ClientMsg::RemoveContact { account })
     }
 
-    /// Approves a pending device of this account: pairs with it (both
-    /// users confirm the same code), then signs its endorsement.
-    pub async fn approve_device(self: &Arc<Self>, key: &str) -> Result<()> {
-        let (account, device) = {
-            let st = self.account.lock().unwrap();
-            let account = st.account.clone().ok_or_else(|| anyhow!("not signed in"))?;
-            if st.me.as_ref().map(|m| m.status) != Some(DeviceStatus::Approved) {
-                bail!("this device isn't approved itself yet");
-            }
-            let d = st
-                .devices
-                .iter()
-                .find(|d| d.key == key)
-                .cloned()
-                .ok_or_else(|| anyhow!("no such device on the account"))?;
-            (account, d)
-        };
-        let id = endorse::device_id(&device)?;
-        self.pair(&Target::Device(id.clone()), Relation::Device)
-            .await?;
-        if self.config.lock().unwrap().relation(&id) != Some(Relation::Device) {
-            bail!("{} accepted only as a contact; not approved", device.name);
-        }
-        let k = parse_key(key)?;
-        let e = Endorsement::sign(account.id, &k, &self.identity.public_key(), now_ms(), |m| {
-            self.identity.sign(m)
-        })?;
-        self.send_server(ClientMsg::Approve { endorsement: e })?;
-        if let Some(p) = self.config.lock().unwrap().peer_mut(&id) {
-            p.key = Some(key.to_string());
-            p.via_account = true;
-        }
-        let _ = self.save_config();
-        self.log(format!("Approved {} for your account", device.name));
-        Ok(())
-    }
-
     async fn account_events(
         self: Arc<Self>,
         mut events: tokio::sync::mpsc::UnboundedReceiver<Event>,
@@ -411,7 +359,6 @@ impl Node {
                     }
                 }
                 let _ = self.save_config();
-                let pending = me.status == DeviceStatus::Pending;
                 {
                     let mut st = self.account.lock().unwrap();
                     st.status = Status::Online;
@@ -420,13 +367,6 @@ impl Node {
                     st.info = Some(info.clone());
                 }
                 self.log(format!("Signed in as @{}", account.login));
-                if pending {
-                    self.log(
-                        "This device needs approval: on one of your other devices, open \
-                         Settings → Account and approve it (both screens show the same code)."
-                            .to_string(),
-                    );
-                }
                 self.ensure_remote(&info).await?;
             }
             ServerMsg::Devices { devices } => self.account_devices(devices),
@@ -439,6 +379,10 @@ impl Node {
             ServerMsg::Denied { reason } => {
                 self.log(format!("Account: {reason}"));
                 write_session(&self.home, None);
+                // Removed from the account (or refused): this device no
+                // longer belongs with the others.
+                forget_people(&mut self.config.lock().unwrap());
+                let _ = self.save_config();
                 let remote = {
                     let mut st = self.account.lock().unwrap();
                     st.status = Status::Denied(reason);
@@ -552,205 +496,146 @@ impl Node {
         }
     }
 
-    /// The account's devices changed: trust those with a valid chain, add
-    /// them as paired devices, drop the ones the account no longer lists.
+    /// The account's devices changed: they're this device's own devices
+    /// (full access). One that joins after the first list is announced.
     fn account_devices(self: &Arc<Self>, devices: Vec<DeviceInfo>) {
         let my_key = hex(&self.identity.public_key());
-        let account_id = match &self.account.lock().unwrap().account {
-            Some(a) => a.id,
-            None => return,
+        let Some(account) = self.account.lock().unwrap().account.clone() else {
+            return;
         };
-        // Anchors: this device, and every device paired by code as one of
-        // ours (LAN pairing, or an earlier approval).
-        let mut anchors: HashSet<String> = [my_key.clone()].into();
-        {
-            let cfg = self.config.lock().unwrap();
-            for d in &devices {
-                if let Ok(id) = endorse::device_id(d)
-                    && cfg.relation(&id) == Some(Relation::Device)
-                    && cfg
-                        .peer(&id)
-                        .is_some_and(|p| !p.via_account || p.key.as_deref() == Some(&d.key))
-                {
-                    anchors.insert(d.key.clone());
-                }
-            }
-        }
-        let trusted = endorse::trusted(account_id, &devices, &anchors);
-
+        let mut joined = Vec::new();
         let mut logs = Vec::new();
-        let mut changed = false;
         {
             let mut st = self.account.lock().unwrap();
             let mut cfg = self.config.lock().unwrap();
-            let listed: HashMap<String, &DeviceInfo> =
-                devices.iter().map(|d| (d.key.clone(), d)).collect();
+            let listed_before = cfg.account.as_ref().is_some_and(|a| a.listed);
             st.me = devices
                 .iter()
                 .find(|d| d.key == my_key)
                 .cloned()
                 .or(st.me.take());
+            let mut mine = Vec::new();
             for d in &devices {
                 if d.key == my_key {
                     continue;
                 }
-                let Ok(id) = endorse::device_id(d) else {
+                let Ok(id) = ids::device_id(d) else {
                     continue;
                 };
-                if trusted.contains(&d.key) {
-                    match cfg.peer_mut(&id) {
-                        // Already paired: fill in what the account knows, but
-                        // never raise its access (the user may have made it
-                        // a contact on purpose).
-                        Some(p) => {
-                            if p.key.as_deref() != Some(&d.key) || p.name != d.name {
-                                p.key = Some(d.key.clone());
-                                p.name = d.name.clone();
-                                changed = true;
-                            }
-                        }
-                        None => {
-                            cfg.set_person(&id, None);
-                            cfg.peers.push(Peer {
-                                id: id.clone(),
-                                name: d.name.clone(),
-                                relation: Relation::Device,
-                                key: Some(d.key.clone()),
-                                via_account: true,
-                                ..Default::default()
-                            });
-                            cfg.touch(&id);
-                            logs.push(format!(
-                                "{} (from your account) is now one of your devices",
-                                d.name
-                            ));
-                            changed = true;
-                        }
+                mine.push(id.clone());
+                match cfg.peer_mut(&id) {
+                    Some(p) => {
+                        p.name = d.name.clone();
+                        p.key = Some(d.key.clone());
+                        p.relation = Relation::Device;
+                        p.account = account.id;
                     }
-                } else if st.warned.insert(d.key.clone()) {
-                    if d.status == DeviceStatus::Pending {
-                        logs.push(format!(
-                            "New device \"{}\" wants to join your account. Approve it in Settings → Account.",
-                            d.name
-                        ));
-                    } else {
-                        // Listed as approved, but not by anyone this device
-                        // trusts: possibly added by the server itself.
-                        logs.push(format!(
-                            "Warning: \"{}\" ({}) is listed on your account but wasn't approved by a \
-                             device this one trusts. It has no access.",
-                            d.name,
-                            identity::short_id(&id)
-                        ));
+                    None => {
+                        cfg.peers.push(Peer {
+                            id: id.clone(),
+                            name: d.name.clone(),
+                            relation: Relation::Device,
+                            key: Some(d.key.clone()),
+                            account: account.id,
+                            ..Default::default()
+                        });
+                        if listed_before {
+                            joined.push((d.key.clone(), d.name.clone()));
+                        }
                     }
                 }
             }
-            // Account devices the server no longer lists were removed.
             let gone: Vec<(String, String)> = cfg
                 .peers
                 .iter()
-                .filter(|p| {
-                    p.via_account
-                        && p.relation == Relation::Device
-                        && p.key.as_ref().is_some_and(|k| !listed.contains_key(k))
-                })
+                .filter(|p| p.relation == Relation::Device && !mine.contains(&p.id))
                 .map(|p| (p.id.clone(), p.name.clone()))
                 .collect();
             for (id, name) in gone {
                 cfg.peers.retain(|p| p.id != id);
                 logs.push(format!("{name} was removed from your account"));
-                changed = true;
             }
-            st.trusted = trusted;
+            set_person(&mut cfg, &account, mine);
+            if let Some(a) = cfg.account.as_mut() {
+                a.listed = true;
+            }
             st.devices = devices;
         }
-        if changed {
-            let _ = self.save_config();
-        }
+        let _ = self.save_config();
         for l in logs {
             self.log(l);
+        }
+        for (key, name) in joined {
+            self.log(format!(
+                "New device \"{name}\" signed in to your account. If it isn't yours, remove it."
+            ));
+            self.push_ui_event(UiEvent::NewDevice { key, name });
         }
         self.update_allow();
     }
 
-    /// Contacts changed: their devices become contacts here (grouped
-    /// under the person's GitHub login), unverified until a code is
-    /// compared; devices of removed contacts go away.
+    /// Collaborators changed: each accepted one is a person whose devices
+    /// can chat and offer files here; removed ones go away.
     fn account_contacts(self: &Arc<Self>, contacts: Contacts) {
         let mut logs = Vec::new();
-        let mut changed = false;
+        let mut requests = Vec::new();
         {
             let mut st = self.account.lock().unwrap();
             let mut cfg = self.config.lock().unwrap();
-            let mut listed: HashSet<String> = HashSet::new();
+            let mut keep: HashSet<String> = st.account.iter().map(|a| a.id.to_string()).collect();
+            let mut theirs: HashSet<String> = HashSet::new();
             for c in &contacts.accepted {
+                let mut devices = Vec::new();
                 for d in &c.devices {
-                    let Ok(id) = endorse::device_id(d) else {
+                    let Ok(id) = ids::device_id(d) else {
                         continue;
                     };
-                    listed.insert(d.key.clone());
-                    if cfg.removed_at(&id).is_some() && cfg.peer(&id).is_none() {
+                    // Never a way to lower one of this account's devices.
+                    if cfg.relation(&id) == Some(Relation::Device) {
                         continue;
                     }
+                    devices.push(id.clone());
+                    theirs.insert(id.clone());
                     match cfg.peer_mut(&id) {
                         Some(p) => {
-                            if p.key.is_none() {
-                                p.key = Some(d.key.clone());
-                                changed = true;
-                            }
+                            p.name = d.name.clone();
+                            p.key = Some(d.key.clone());
+                            p.account = c.account.id;
                         }
-                        None => {
-                            cfg.peers.push(Peer {
-                                id: id.clone(),
-                                name: d.name.clone(),
-                                relation: Relation::Contact,
-                                key: Some(d.key.clone()),
-                                via_account: true,
-                                verified: false,
-                                ..Default::default()
-                            });
-                            cfg.set_person(&id, Some(&c.account.login));
-                            cfg.touch(&id);
-                            logs.push(format!(
-                                "Added {} (@{}) as a contact",
-                                d.name, c.account.login
-                            ));
-                            changed = true;
-                        }
+                        None => cfg.peers.push(Peer {
+                            id,
+                            name: d.name.clone(),
+                            relation: Relation::Contact,
+                            key: Some(d.key.clone()),
+                            account: c.account.id,
+                            ..Default::default()
+                        }),
                     }
                 }
+                let pid = c.account.id.to_string();
+                if !cfg.people.iter().any(|p| p.id == pid) {
+                    logs.push(format!("@{} is now a collaborator", c.account.login));
+                }
+                keep.insert(pid);
+                set_person(&mut cfg, &c.account, devices);
             }
+            cfg.peers
+                .retain(|p| p.relation != Relation::Contact || theirs.contains(&p.id));
+            cfg.people.retain(|p| keep.contains(&p.id));
             for a in &contacts.invites_in {
                 if !st.contacts.invites_in.contains(a) {
-                    logs.push(format!(
-                        "@{} wants to be your contact. Answer in Settings → Account.",
-                        a.login
-                    ));
+                    requests.push(a.login.clone());
                 }
-            }
-            let gone: Vec<String> = cfg
-                .peers
-                .iter()
-                .filter(|p| {
-                    p.via_account
-                        && p.relation == Relation::Contact
-                        && p.key.as_ref().is_some_and(|k| !listed.contains(k))
-                })
-                .map(|p| p.id.clone())
-                .collect();
-            for id in gone {
-                cfg.peers.retain(|p| p.id != id);
-                cfg.set_person(&id, None);
-                changed = true;
             }
             st.contacts = contacts;
         }
-        if changed {
-            let _ = self.save_config();
-            self.contacts_changed();
-        }
+        let _ = self.save_config();
         for l in logs {
             self.log(l);
+        }
+        for login in requests {
+            self.log(format!("@{login} wants to collaborate with you"));
+            self.push_ui_event(UiEvent::CollaboratorRequest(login));
         }
         self.update_allow();
     }
@@ -770,7 +655,7 @@ impl Node {
         st.devices
             .iter()
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
-            .find(|d| endorse::device_id(d).is_ok_and(|x| x == id))
+            .find(|d| ids::device_id(d).is_ok_and(|x| x == id))
             .map(|d| d.key.clone())
     }
 
@@ -811,4 +696,22 @@ impl Node {
         }
         remote.connect(&parse_key(key)?).await
     }
+}
+
+/// Records an account and its devices as a person (replacing what was
+/// there): this account ("My devices"), or a collaborator.
+fn set_person(cfg: &mut Config, account: &Account, devices: Vec<String>) {
+    let id = account.id.to_string();
+    cfg.people.retain(|p| p.id != id);
+    cfg.people.push(Person {
+        id,
+        name: account.login.clone(),
+        devices,
+    });
+}
+
+/// Signed out: no account, so no devices or collaborators either.
+fn forget_people(cfg: &mut Config) {
+    cfg.peers.clear();
+    cfg.people.clear();
 }

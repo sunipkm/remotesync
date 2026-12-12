@@ -8,7 +8,7 @@ import { defaultView, type ViewOpts } from "../lib/arrange";
 import { RemoteBrowser } from "./RemoteBrowser";
 
 const sameTarget = (a?: Target, b?: Target) =>
-  !!a && !!b && ("device" in a ? "device" in b && a.device === b.device : "addr" in b && a.addr === b.addr);
+  !!a && !!b && ("device" in a ? "device" in b && a.device === b.device : "person" in b && a.person === b.person);
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 export function SendDialog(props: {
@@ -23,7 +23,6 @@ export function SendDialog(props: {
 }) {
   const { snap } = props.shell;
   const [target, setTarget] = useState<Target | undefined>(props.target);
-  const [addr, setAddr] = useState("");
   const [dest, setDest] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [localPick, setLocalPick] = useState(!!props.pickFirst);
@@ -44,21 +43,27 @@ export function SendDialog(props: {
 
   const anyFolder = Object.values(dirs).some(Boolean);
   const choose = (t: Target) => { setTarget(t); setDest(null); setPicking(false); setMirror(false); };
-  // Only the user's own devices get a destination folder; contacts (and
-  // unpaired devices) choose where things go when they accept.
+  // Only the user's own devices get a destination folder; collaborators
+  // choose where things go when they accept.
   const paired = target && "device" in target
     ? snap.peers.find((p) => p.id === target.device && !p.contact)
     : undefined;
 
+  // Your own devices one by one; collaborators as people (all their
+  // devices are offered it, the first to accept takes it).
   const options: { target: Target; name: string; sub: string; online: boolean }[] = [
-    ...snap.peers.map((p) => ({
+    ...snap.peers.filter((p) => !p.contact).map((p) => ({
       target: { device: p.id }, name: p.name, online: p.online,
-      sub: [p.contact ? "contact" : "", p.online ? p.address ?? "" : "offline"].filter(Boolean).join(" · "),
+      sub: p.lan ? "on this network" : p.online ? "online" : "offline",
     })),
-    ...snap.nearby.map((n) => ({ target: { device: n.id }, name: n.name, sub: `${n.address} · not paired`, online: false })),
+    ...snap.people.filter((p) => p.id !== snap.account.id).map((p) => {
+      const online = snap.peers.filter((d) => p.devices.includes(d.id) && d.online);
+      return {
+        target: { person: p.id }, name: `@${p.name}`, online: online.length > 0,
+        sub: online.length ? `online on ${online.map((d) => d.name).join(", ")}` : "offline",
+      };
+    }),
   ];
-  if (target && "addr" in target && !options.some((o) => sameTarget(o.target, target)))
-    options.push({ target, name: target.addr, sub: "address", online: false });
 
   const go = async () => {
     if (!target) return;
@@ -87,7 +92,7 @@ export function SendDialog(props: {
 
           <div className="section">To</div>
           <div style={{ maxHeight: 170, overflowY: "auto" }}>
-            {options.length === 0 && <div className="empty">No devices found. Enter an address below.</div>}
+            {options.length === 0 && <div className="empty">No devices or collaborators yet</div>}
             {options.map((o) => {
               const sel = sameTarget(o.target, target);
               return (
@@ -100,15 +105,11 @@ export function SendDialog(props: {
               );
             })}
           </div>
-          <div className="hstack" style={{ marginTop: 6 }}>
-            <input value={addr} placeholder="host or host:port" style={{ width: 220 }} onChange={(e) => setAddr(e.target.value)} />
-            <button className="btn" disabled={!addr.trim()} onClick={() => choose({ addr: addr.trim() })}>Use</button>
-          </div>
 
           {target && !paired && (
             <>
               <div className="section">Destination</div>
-              <div className="dim">Chosen by the recipient when they accept</div>
+              <div className="dim">Chosen by whoever accepts it</div>
             </>
           )}
           {paired && (

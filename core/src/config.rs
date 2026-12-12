@@ -1,6 +1,8 @@
 //! Persistent per-device settings: this device's name and listening port,
-//! the folders it exposes to paired devices ("shares"), and the list of
-//! devices it has paired with.
+//! the folders it exposes to the account's other devices ("shares"), and
+//! the devices it knows from the account server: the account's own, and
+//! collaborators'. The list is kept here so they stay reachable on the LAN
+//! while the server is down.
 //!
 //! Everything lives in one TOML file inside the app's home directory
 //! (see [`home_dir`]) next to the TLS identity (see `identity.rs`).
@@ -29,74 +31,50 @@ pub struct Share {
     pub writable: bool,
 }
 
-/// How much a paired device may do here. Ordered: `Contact < Device`; a
-/// pairing gets the lower of what the two sides chose.
+/// How much a known device may do here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Relation {
-    /// Someone else's device: chat, and file offers this device's user
+    /// A collaborator's device: chat, and file offers this device's user
     /// accepts (and places) each time. No browsing, pulling or deleting.
     Contact,
-    /// One of the user's own devices: browse, pull, push into folders,
-    /// mirror. (Pairings from before contacts existed load as this.)
+    /// Another device of this account: browse, pull, push into folders,
+    /// mirror.
     #[default]
     Device,
 }
 
-/// A device this one has paired with. `id` is the hex BLAKE3 fingerprint
-/// of the peer's TLS certificate: the connection is authenticated against
-/// it on every connect, so a device on the network that merely claims the
-/// same name is rejected.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// A device this one knows through the account server. `id` is the hex
+/// BLAKE3 fingerprint of its TLS certificate: every connection is
+/// authenticated against it, so another device can't pass for it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Peer {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub relation: Relation,
-    /// `host[:port]` entered by hand, for peers mDNS can't see (other
-    /// subnets, VPNs, the public internet).
-    #[serde(default)]
-    pub manual_addr: Option<String>,
-    /// Addresses this peer was last reached at, tried when it's not
-    /// currently visible over mDNS.
+    /// Addresses it was last reached at on the LAN, tried when it's not
+    /// visible over mDNS.
     #[serde(default)]
     pub last_addrs: Vec<SocketAddr>,
-    /// When this entry last changed (ms since the epoch), so the user's own
-    /// devices can merge their contact books: the newest change wins.
-    #[serde(default)]
-    pub updated_ms: i64,
-    /// The device's Ed25519 key (hex): its iroh endpoint ID, for reaching it
-    /// outside the LAN. Known once it was seen through the account server
-    /// or over iroh.
+    /// Its Ed25519 key (hex): the iroh endpoint ID, for reaching it outside
+    /// the LAN.
     #[serde(default)]
     pub key: Option<String>,
-    /// Added through the account server (one of the account's devices, or
-    /// a contact's), so the server's list decides whether it stays.
+    /// The account it belongs to.
     #[serde(default)]
-    pub via_account: bool,
-    /// For contacts the server introduced: whether a pairing code was
-    /// compared with this device (or another of that person's devices).
-    /// Devices paired by code are verified.
-    #[serde(default = "yes")]
-    pub verified: bool,
+    pub account: u64,
 }
 
-/// A contact that was removed, remembered so syncing with the user's
-/// other devices (or a contact re-introducing it) doesn't bring it back.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Removed {
-    pub id: String,
-    pub ms: i64,
-}
-
-/// A person: contact devices grouped under one name, purely on this
-/// device. Their devices share one conversation, and messages to the
+/// A person: an account (this device's own, or a collaborator's) and its
+/// devices. Their devices share one conversation, and messages to the
 /// person go to all of them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Person {
+    /// The account ID, as a string.
     pub id: String,
+    /// GitHub login.
     pub name: String,
-    /// Device IDs (contacts); each device belongs to at most one person.
     #[serde(default)]
     pub devices: Vec<String>,
 }
@@ -107,13 +85,9 @@ pub struct Config {
     #[serde(default = "default_port")]
     pub port: u16,
     /// Where incoming files land when the sender doesn't pick a
-    /// destination (always the case for unpaired senders, whose transfers
-    /// the user approves and may redirect in the accept prompt).
+    /// destination (always the case for collaborators, whose offers the
+    /// user approves and may redirect in the accept prompt).
     pub download_dir: PathBuf,
-    /// Let devices that aren't paired offer files. Each offer still needs
-    /// to be accepted by hand; turning this off rejects them outright.
-    #[serde(default = "yes")]
-    pub accept_unpaired: bool,
     /// Hide to the tray instead of quitting when the window is closed.
     #[serde(default = "yes")]
     pub close_to_tray: bool,
@@ -129,30 +103,13 @@ pub struct Config {
     pub shares: Vec<Share>,
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// This account and each collaborator, with their devices.
     #[serde(default)]
     pub people: Vec<Person>,
-    #[serde(default)]
-    pub removed_contacts: Vec<Removed>,
     /// The account this device is signed in to, if any. The session token
     /// lives apart, in `session.token`.
     #[serde(default)]
     pub account: Option<AccountConfig>,
-}
-
-impl Default for Peer {
-    fn default() -> Self {
-        Peer {
-            id: String::new(),
-            name: String::new(),
-            relation: Relation::default(),
-            manual_addr: None,
-            last_addrs: Vec::new(),
-            updated_ms: 0,
-            key: None,
-            via_account: false,
-            verified: true,
-        }
-    }
 }
 
 /// Where this device's account lives.
@@ -165,6 +122,10 @@ pub struct AccountConfig {
     pub login: Option<String>,
     #[serde(default)]
     pub id: Option<u64>,
+    /// The account's device list arrived here at least once, so devices
+    /// that appear from now on are new (and announced).
+    #[serde(default)]
+    pub listed: bool,
 }
 
 fn yes() -> bool {
@@ -183,7 +144,6 @@ impl Default for Config {
             name: default_device_name(),
             port: DEFAULT_PORT,
             download_dir,
-            accept_unpaired: true,
             close_to_tray: true,
             transport: Default::default(),
             respect_gitignore: true,
@@ -194,7 +154,6 @@ impl Default for Config {
             }],
             peers: Vec::new(),
             people: Vec::new(),
-            removed_contacts: Vec::new(),
             account: None,
         }
     }
@@ -261,72 +220,16 @@ impl Config {
         self.peer(id).map(|p| p.relation)
     }
 
-    /// Paired as one of the user's own devices (full access).
+    /// One of this account's other devices (full access).
     pub fn is_own_device(&self, id: &str) -> bool {
         self.relation(id) == Some(Relation::Device)
     }
 
-    /// Marks a contact entry as just changed (for syncing between the
-    /// user's devices).
-    pub fn touch(&mut self, id: &str) {
-        let now = crate::chat::now_ms();
-        if let Some(p) = self.peer_mut(id) {
-            p.updated_ms = now;
-        }
-        self.removed_contacts.retain(|r| r.id != id);
-    }
-
-    /// Records a removed contact (see `Removed`).
-    pub fn remember_removed(&mut self, id: &str, ms: i64) {
-        match self.removed_contacts.iter_mut().find(|r| r.id == id) {
-            Some(r) => r.ms = r.ms.max(ms),
-            None => self.removed_contacts.push(Removed {
-                id: id.to_string(),
-                ms,
-            }),
-        }
-    }
-
-    pub fn removed_at(&self, id: &str) -> Option<i64> {
-        self.removed_contacts
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| r.ms)
-    }
-
-    /// The person a device is grouped under, if any.
+    /// The person a device belongs to.
     pub fn person_of(&self, device: &str) -> Option<&Person> {
         self.people
             .iter()
             .find(|p| p.devices.iter().any(|d| d == device))
-    }
-
-    /// Groups `device` under the person called `name` (created if new;
-    /// names match case-insensitively), or ungroups it (`None`). People
-    /// left without devices are removed.
-    pub fn set_person(&mut self, device: &str, name: Option<&str>) {
-        for p in &mut self.people {
-            p.devices.retain(|d| d != device);
-        }
-        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            match self
-                .people
-                .iter_mut()
-                .find(|p| p.name.eq_ignore_ascii_case(name))
-            {
-                Some(p) => p.devices.push(device.to_string()),
-                None => self.people.push(Person {
-                    id: crate::chat::new_id(),
-                    name: name.to_string(),
-                    devices: vec![device.to_string()],
-                }),
-            }
-        }
-        self.people.retain(|p| !p.devices.is_empty());
-    }
-
-    pub fn is_paired(&self, id: &str) -> bool {
-        self.peer(id).is_some()
     }
 
     pub fn share(&self, name: &str) -> Option<&Share> {
@@ -338,44 +241,26 @@ impl Config {
 mod relation_tests {
     use super::*;
 
-    /// Pairings saved before contacts existed are the user's own devices;
-    /// a pairing's relation is the lower of the two sides' choices.
     #[test]
-    fn old_pairings_load_as_devices() {
-        let old = r#"
+    fn peers_load_and_relations_order() {
+        let text = r#"
             name = "studio"
             port = 47831
             download_dir = "/tmp"
             [[peers]]
             id = "ab"
             name = "bravo"
+            account = 7
+            [[people]]
+            id = "7"
+            name = "ann"
+            devices = ["ab"]
         "#;
-        let cfg: Config = toml::from_str(old).unwrap();
+        let cfg: Config = toml::from_str(text).unwrap();
         assert_eq!(cfg.relation("ab"), Some(Relation::Device));
         assert!(cfg.is_own_device("ab"));
         assert_eq!(cfg.relation("zz"), None);
-        assert_eq!(Relation::Device.min(Relation::Contact), Relation::Contact);
-        let saved = toml::to_string(&cfg).unwrap();
-        assert!(saved.contains("relation = \"device\""));
-    }
-
-    #[test]
-    fn people_group_devices() {
-        let mut cfg = Config::default();
-        cfg.set_person("laptop", Some("Maya"));
-        cfg.set_person("phone", Some("maya")); // same person, any case
-        cfg.set_person("tablet", Some("Sam"));
-        assert_eq!(cfg.people.len(), 2);
-        assert_eq!(cfg.person_of("phone").unwrap().devices, ["laptop", "phone"]);
-        // Moving a device takes it out of its old person.
-        cfg.set_person("tablet", Some("Maya"));
-        assert_eq!(cfg.person_of("tablet").unwrap().name, "Maya");
-        assert!(
-            cfg.people.iter().all(|p| p.name != "Sam"),
-            "empty person removed"
-        );
-        cfg.set_person("laptop", None);
-        assert!(cfg.person_of("laptop").is_none());
-        assert_eq!(cfg.person_of("phone").unwrap().devices, ["phone", "tablet"]);
+        assert_eq!(cfg.person_of("ab").unwrap().name, "ann");
+        assert!(Relation::Contact < Relation::Device);
     }
 }
