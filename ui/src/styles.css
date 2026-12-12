@@ -200,3 +200,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 /* Sign-in: the whole window until this device is signed in. */
 .signin { flex: 1; display: flex; align-items: center; justify-content: center; }
 .signin-card { width: 380px; padding: 28px; background: var(--raised); border: 1px solid var(--border); border-radius: 10px; }
+
+/* Tabs inside a view (Settings). */
+.tabs { display: flex; gap: 2px; padding: 0 0 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.tab { background: none; border: none; color: var(--dim); padding: 6px 12px; border-radius: var(--radius); font-weight: 500; cursor: pointer; }
+.tab:hover { background: var(--hover); color: var(--text); }
+.tab.active { background: var(--accent-soft); color: var(--text); }
