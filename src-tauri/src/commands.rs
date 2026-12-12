@@ -682,3 +682,21 @@ pub async fn chat_fetch_copy(state: State<'_, AppState>, peer: String, id: Strin
 pub fn account_clear_new_key(state: State<AppState>) {
     state.node.account.lock().unwrap().new_key = None;
 }
+
+// ────────────────────────────── updates ──────────────────────────────
+
+#[tauri::command]
+pub fn update_state(updates: State<crate::update::Updates>) -> crate::update::UpdateDto {
+    updates.get()
+}
+
+#[tauri::command]
+pub async fn update_check(app: tauri::AppHandle) -> crate::update::UpdateDto {
+    crate::update::check(&app).await
+}
+
+#[tauri::command]
+pub async fn update_install(app: tauri::AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let node = state.node.clone();
+    crate::update::install(&app, &node).await
+}

@@ -13,6 +13,7 @@
   Output in dist\:
     RemoteSync_<version>_x64-setup.zip   the installer, zipped (a bare .exe
                                          trips browser and mail filters)
+    RemoteSync_<version>_x64-setup.exe   the same, bare: the update file
     remotesync-cli-windows-x86_64.exe
   The installer installs per-user and registers "Send with RemoteSync" in
   Explorer.
@@ -61,9 +62,12 @@ $setup = Get-ChildItem "target\release\bundle\nsis\*-setup.exe" | Sort-Object La
 if (-not $setup) { throw "no NSIS installer was built" }
 $zip = Join-Path $dist ([IO.Path]::ChangeExtension($setup.Name, ".zip"))
 Compress-Archive -Path $setup.FullName -DestinationPath $zip -Force
+# The bare installer too: it's the update file (the updater runs it).
+$exe = Join-Path $dist $setup.Name
+Copy-Item $setup.FullName $exe -Force
 
 Step "Checksums"
-foreach ($f in @($cli, $zip)) {
+foreach ($f in @($cli, $zip, $exe)) {
   $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
   $line = "$h  $(Split-Path -Leaf $f)"
   # sha256sum's format, without a BOM, so `sha256sum -c` reads it anywhere.

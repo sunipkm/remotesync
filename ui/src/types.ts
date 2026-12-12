@@ -199,3 +199,16 @@ export interface Notice {
   /** For a new device: its key, to remove it. */
   key: string | null;
 }
+
+/** Self-update (Settings → Updates). */
+export interface UpdateInfo {
+  current: string;
+  /** A newer release on offer. */
+  available: string | null;
+  notes: string | null;
+  busy: "checking" | "downloading" | "installing" | null;
+  /** 0–1 while downloading, when the size is known. */
+  progress: number | null;
+  error: string | null;
+  checkedMs: number | null;
+}

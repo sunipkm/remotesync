@@ -56,5 +56,17 @@
         "installerHooks": "../packaging/windows/hooks.nsh"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI1Mzg4RTI3QzNEQzJDQUMKUldTc0xOekRKNDQ0dFFwWTJYcG51SkUzb2ZVdjVIZjBnVi9tYXhqZ1dnU093MFhBZEJFdHd3NHAK",
+      "endpoints": [
+        "https://github.com/sunipkm/remotesync/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
+    }
   }
 }

@@ -6,11 +6,12 @@ name: ci
 #
 # Each OS runs fmt and clippy, then its build script, which runs the tests
 # and puts its outputs in dist/:
-#   Linux x86-64   the app as a .deb, and remotesync-cli
-#   macOS          an Apple-silicon DMG, and remotesync-cli
-#   Windows        the NSIS installer (zipped), and remotesync-cli
+#   Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
+#   macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
+#   Windows        the NSIS installer (zipped, and bare), and remotesync-cli
 #   Linux aarch64  remotesync-server as a .deb and a binary (Oracle Ampere A1)
-# A tag run then publishes everything as a GitHub release.
+# A tag run then signs the update files and publishes everything as a
+# GitHub release, with the latest.json the app's updater reads.
 
 on:
   push:
@@ -144,21 +145,62 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Publishes a tag's builds as a GitHub release, with the signed update
+  # files the app installs itself (see README, "Releases and updates").
+  # Only after checking that the tag is signed by the release GPG key and
+  # names the version being released. The updater's signing key is a secret
+  # of the "release" environment, which admits only v* tags: a branch or
+  # pull request can't reach it.
   release:
     needs: [build, server]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Verify the tag's signature
+        env:
+          RELEASE_GPG_KEY: ${{ vars.RELEASE_GPG_KEY }}
+          RELEASE_GPG_FINGERPRINT: ${{ vars.RELEASE_GPG_FINGERPRINT }}
+        run: |
+          # checkout leaves the tag as a plain ref; fetch the signed tag object.
+          git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          scripts/verify-tag.sh "$GITHUB_REF_NAME"
+      - name: Check the version
+        run: |
+          want=${GITHUB_REF_NAME#v}
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          tauri=$(jq -r .version src-tauri/tauri.conf.json)
+          echo "tag $want, Cargo.toml $cargo, tauri.conf.json $tauri"
+          [ "$cargo" = "$want" ] && [ "$tauri" = "$want" ] ||
+            { echo "::error::the tag must match the version in Cargo.toml and tauri.conf.json"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # The pinned Tauri CLI signs the update files.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Sign the updates and write latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # The release notes: the tag's message (without its signature).
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          scripts/release-updates.sh artifacts "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/notes.md"
       - name: Determine prerelease
         id: prerelease
         run: |
-          if [[ "${{ github.ref_name }}" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+      # A pre-release (v1.2.0-rc1) is never GitHub's "latest", so its
+      # latest.json reaches no one's updater.
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/**/*
+          body_path: ${{ runner.temp }}/notes.md
           prerelease: ${{ steps.prerelease.outputs.value }}

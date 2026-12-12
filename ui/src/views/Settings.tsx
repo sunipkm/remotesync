@@ -4,6 +4,7 @@ import { api, isMac } from "../api";
 import type { Shell } from "../App";
 import type { Settings, Transport } from "../types";
 import { AccountSection } from "../components/AccountSection";
+import { UpdatesSection } from "../components/UpdatesSection";
 
 export function SettingsView({ shell }: { shell: Shell }) {
   const { snap } = shell;
@@ -45,6 +46,7 @@ export function SettingsView({ shell }: { shell: Shell }) {
       </div>
       <div className="scroll">
         <AccountSection shell={shell} />
+        <UpdatesSection shell={shell} />
         <div className="section">General</div>
         <div className="form-row"><span>Device name</span><input value={s.name} style={{ width: 260 }} onChange={(e) => set("name", e.target.value)} /></div>
         <div className="form-row">
