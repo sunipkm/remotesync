@@ -52,6 +52,8 @@ pub struct Client {
 }
 
 impl Client {
+    /// Starts the connection task. Must be called within a Tokio runtime
+    /// (inside one, or after `Handle::enter`).
     pub fn spawn(cfg: Config, identity: Arc<Identity>) -> (Client, mpsc::UnboundedReceiver<Event>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();

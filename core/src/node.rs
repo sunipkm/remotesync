@@ -2876,6 +2876,15 @@ mod sync_tests {
         (dir, rt, node)
     }
 
+    /// The desktop app signs in from its main thread, which isn't in a
+    /// runtime (this used to panic: "there is no reactor running").
+    #[test]
+    fn sign_in_from_a_thread_outside_the_runtime() {
+        let (_dir, _rt, node) = node();
+        node.sign_in("https://127.0.0.1:9").unwrap();
+        node.sign_out();
+    }
+
     fn peer(id: &str, relation: Relation, ms: i64) -> Peer {
         Peer {
             id: id.into(),
