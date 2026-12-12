@@ -1,7 +1,17 @@
 # RemoteSync
 
-AirDrop-style file sending and rsync-style folder sync between your own machines,
-on Windows, macOS and Linux.
+AirDrop-style file sending, rsync-style folder sync and chat between your own machines,
+on Windows, macOS and Linux, wherever they are. Sign in once on each machine and they find
+each other through home routers, carrier-grade NAT and university or lab networks, with no
+ports to forward and no addresses to type. They connect directly where the networks allow,
+through your own relay otherwise.
+
+RemoteSync is a fork of [FileSync](https://github.com/sunipkm/filesync) by the same author:
+it keeps FileSync's transfers, sync, chat and security model and adds accounts, a
+self-hosted coordination server, hole punching and a relay. It installs and runs next to
+FileSync without sharing anything with it (its own port, data folder, identifiers and
+mDNS name). The two apps' protocols are separate: RemoteSync devices don't talk to FileSync
+devices.
 
 - **Chat** with paired devices: text, links, photos, videos and documents.
 - **Send**: drop files or folders on the window, use the tray menu, or right-click
@@ -11,8 +21,68 @@ on Windows, macOS and Linux.
   a verification code, and a folder picker for where to save it.
 - **Browse and grab**: browse a paired device's shared folders and pull files or
   folders. Re-pulling only transfers what changed.
-- **Discovery**: devices on the LAN find each other over mDNS. Devices elsewhere
-  (VPN, remote servers) can be added by `host[:port]`.
+- **Devices anywhere**: signed in to your RemoteSync account, your devices appear on each
+  other automatically and connect from any network (see [Accounts](#accounts-and-devices-anywhere)).
+- **No server needed on a LAN**: devices on the same network find each other over mDNS, and
+  any device can be added by `host[:port]`, signed in or not.
+- **Terminal client**: `remotesync-cli`, the same engine without a window, for servers, NAS
+  boxes and SSH sessions.
+
+## Accounts and devices anywhere
+
+*Settings → Account → Sign in with GitHub* (or `remotesync login https://sync.example.org`)
+signs the device in to your RemoteSync server. The server may be limited to the members of
+a GitHub organisation.
+
+- **Your devices appear by themselves.** The account's devices show up as paired devices,
+  online wherever they are. The first device you sign in is approved at once.
+- **New devices need approval from one you already have.** A newly signed-in device waits.
+  On one of your devices, *Settings → Account → Approve* (or `remotesync account approve
+  <name>`) pairs with it: both screens show the same 6-digit code, and both users confirm it,
+  as with FileSync's pairing. The approving device then signs an endorsement for it, and
+  your other devices accept the new one because of that signature, not because the server
+  lists it (see [Trust model](#trust-model-what-the-server-can-and-cant-do)).
+- **Contacts across accounts.** Invite someone by GitHub username (*Settings → Account →
+  Contacts*, or `remotesync account invite <login>`). Once they accept, their devices appear
+  as contacts (chat, and files you accept), grouped under their name and marked
+  *unverified* until you compare a code with one of them (*Add Contact* on that device).
+- **Removing a device** (*Remove* on any of your devices, or `remotesync account remove`)
+  ends its sessions, cuts it off the relay at once, and your other devices drop it.
+- **Signing out** keeps devices paired so far: they still reach each other on the LAN.
+
+### How connections are made
+
+For each operation RemoteSync tries, in order:
+
+1. **LAN**: a device seen over mDNS, or at a typed-in address, over RemoteSync's own QUIC
+   (TCP fallback). This needs no server at all.
+2. **Direct**: hole-punched QUIC between the two devices, through [iroh](https://iroh.computer).
+   Each device learns its public address from the server's address discovery, the server
+   introduces both sides at the same moment, and iroh punches through the NATs.
+3. **Relay**: when no direct path forms (e.g. both sides behind carrier-grade NAT, or UDP
+   blocked), traffic goes through your relay over HTTPS. A relayed connection moves to a
+   direct path by itself if one forms later.
+
+Every transfer shows its path (*QUIC*, *TCP*, *direct* or *relay*) in Transfers, live; the log
+records each change (`connection to 3FA9-1C07: relay → direct (203.0.113.7:41641) after 1.8 s`).
+`remotesync probe <device>` measures a connection: time to connect, path, time until it went
+direct, and throughput second by second.
+
+### Terminal-only devices
+
+`remotesync-cli` has every command except the window. It can't sign in through a browser on
+the device itself, so either:
+
+- open the link it prints on any other device's browser: `remotesync-cli login <server>`; or
+- use an **enrollment key**. On one of your approved devices, *Settings → Account →
+  Create enrollment key* (or `remotesync account key create --label lab-nas`), then on the
+  terminal device: `remotesync-cli login <server> --key rsk_…` (or set
+  `REMOTESYNC_ENROLL_KEY`). Keys are single use by default and expire (24 h by default);
+  `account key list` / `revoke` manage them.
+
+Either way the new device still needs approval with the code, like any other. Keep it
+reachable with `remotesync-cli daemon`; approve it from another device, and answer the
+pairing prompt on it with `remotesync-cli prompts` / `accept <id>`.
 
 ## Chat
 
@@ -81,10 +151,50 @@ QUIC recovers from packet loss without TCP's head-of-line stalls and survives ne
 a 1 GB transfer measured about 260 MB/s over QUIC and about 1.1 GB/s over TCP. That is still
 above gigabit Ethernet and Wi-Fi speeds, but on 10 GbE links choose TCP.
 
+Connections through the account (direct or relayed, see above) run on iroh's QUIC stack (noq,
+a fork of quinn) with the same window sizes, BBR (noq's experimental Bbr3) and
+`REMOTESYNC_CC`/`REMOTESYNC_MTU` overrides. iroh doesn't let applications size its UDP socket
+buffers, which is one reason the LAN keeps RemoteSync's own stack. `REMOTESYNC_RELAY_ONLY=1`
+disables direct paths, for measuring the relay.
+
 Cancelling a transfer tells the other side ("Cancelled by …"). A peer that disappears
 (crash, sleep, cable pulled) is reported as "Connection lost": within about 12 s over QUIC,
 which has no FIN/RST and relies on keep-alives and an idle timeout, and within about 30 s
 over TCP, through keepalive probes.
+
+## Trust model: what the server can and can't do
+
+The coordination server and relay are yours (self-hosted; no third-party services, not even
+iroh's public relays). Still, RemoteSync is built so that whoever runs the server can't take
+over your devices:
+
+- **Encryption is end to end.** Devices talk TLS 1.3 with mutual authentication by their own
+  keys, over every path: LAN, direct and relay. The relay carries ciphertext only; the server
+  never sees files, chat or keys. At worst they can block or delay traffic.
+- **The server can't add a device to your account.** A device trusts another of the
+  account's devices only if it paired with it by code, or if a device it trusts signed an
+  endorsement for it (and so on, a chain of signatures). The server stores and forwards
+  endorsements but can't forge them. A device the server lists without a valid chain gets no
+  access and is shown as *not trusted*, with a warning in the log.
+- **Pinning.** Every device's certificate is pinned after pairing or approval, like SSH's
+  `known_hosts`. A device that answers with a different key is refused with a warning.
+- **Sessions are per device and revocable.** Removing a device ends its sessions and its
+  relay access immediately. With an organisation configured, membership is checked at every
+  sign-in and re-checked every few hours; leaving the organisation ends all sessions.
+- **Identity mapping.** Each device has one Ed25519 key. Its self-signed certificate (whose
+  BLAKE3 hash is the device ID, as in FileSync) carries that key, and the same key is the
+  device's iroh endpoint ID; over iroh both sides exchange certificates and check them against
+  the key iroh authenticated. The server relates device keys to accounts; nothing else
+  depends on it.
+
+What a malicious server operator *can* do: refuse service; see which devices talk to which,
+when, and from which addresses; sign in a rogue device to an account that has no devices yet
+(the first device is trusted on first use); and introduce a rogue device claiming to be one
+of a *contact's* devices, which gets at most contact access (chat, and files you accept) and
+is shown *unverified* until you compare a code. The relay admits only signed-in devices, but
+it authorises devices, not pairs: two signed-in devices of accounts that aren't contacts could
+send each other packets through it, which each refuses at the handshake.
+See [docs/DESIGN.md](docs/DESIGN.md) for the details.
 
 ## Security model
 
@@ -163,7 +273,22 @@ remotesync share add Projects ~/Projects [--read-only]
 remotesync integrate install                # "Send with RemoteSync" context menu
 ```
 
-For a headless server, run `remotesync daemon [--port N]`. Pair requests and offers are
+Account commands:
+
+```sh
+remotesync login https://sync.example.org   # prints a link to open in any browser
+remotesync account                          # who you are, devices, contacts, keys
+remotesync account approve lab-nas          # approve a new device (compare the code)
+remotesync account invite octocat           # invite a contact by GitHub username
+remotesync account key create --label nas   # enrollment key for a terminal device
+remotesync probe laptop --mb 200            # path and throughput through the account
+remotesync logout
+```
+
+One-shot commands reach your account's devices too. While a command runs, the device's
+relay connection is the command's; the running app takes it back when the command ends.
+
+For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Pair requests and offers are
 printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.
 
@@ -206,13 +331,39 @@ and in-app pop-ups.
   `~/.config/remotesync`), rotated at 4 MB. Failed transfers are logged with
   their full cause. `RUST_LOG=debug` adds more detail.
 
+## Running the server
+
+`remotesync-server` is the coordination server and relay in one binary (CI builds it for
+Linux aarch64). It needs a small Linux VM with a public IP; see
+**[docs/SERVER.md](docs/SERVER.md)** for a complete setup on an Oracle Cloud Ampere A1
+instance, with the API behind a Cloudflare Tunnel and the relay on the VM's own address.
+
+In short:
+
+- **API** (`listen`, e.g. `127.0.0.1:8080`): sign-in and the devices' WebSocket. Publish it
+  with a Cloudflare Tunnel (or any HTTPS reverse proxy).
+- **Relay** (`[relay] listen`, HTTPS on 443): must be reachable directly, with its own
+  certificate, under a hostname that points at the VM (not proxied).
+- **QUIC address discovery** (`[relay] quic_listen`, UDP 7842): needed for hole punching;
+  tunnels and proxies can't carry it.
+- **GitHub OAuth app** with the callback `<public_url>/v1/oauth/github`; `[github] org`
+  limits sign-in to an organisation's members.
+
+`remotesync-server accounts`, `devices <login>`, `revoke <login>` and `delete-account
+<login>` administer it. Example config, systemd unit and cloudflared config are in
+`packaging/server/`.
+
 ## Building
 
 RemoteSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + TypeScript frontend.
 
 | Path | What |
 |---|---|
-| `core/` | The engine (library): discovery, pairing, transport, sync, chat, notifications, CLI |
+| `core/` | The engine (library): discovery, pairing, sync, chat, accounts, notifications, CLI |
+| `net/` | Transport, usable on its own: device identity, tuned QUIC/TCP for the LAN, iroh for anywhere |
+| `coord/` | Coordination protocol, usable on its own: messages, endorsements, the client |
+| `server/` | `remotesync-server`: coordination server and relay |
+| `cli/` | `remotesync-cli`: the terminal-only client |
 | `src-tauri/` | The desktop app: Tauri commands/events over `core`, tray, window, `fsmedia://` media |
 | `ui/` | The frontend (React, Vite). `ui/src/mock.ts` stands in for the backend in a plain browser |
 
@@ -229,9 +380,15 @@ node scripts/ui-screenshots.mjs    # screenshots of every screen (mock backend)
 `scripts/build-macos.sh [--install] [--dmg]` and `scripts/build-windows.ps1 [-Install]` wrap the
 platform builds. The same binary is the CLI: `remotesync --help`.
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes. A
-`vX.Y.Z` tag also builds an Apple-silicon macOS DMG, the Windows NSIS installer (zipped) and a Linux
-`.deb`, and publishes them as a GitHub release.
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests (Rust and frontend) on all three OSes,
+and builds `remotesync-server` for Linux aarch64 and `remotesync-cli` for Linux x86-64. A `vX.Y.Z`
+tag also builds an Apple-silicon macOS DMG, the Windows NSIS installer (zipped) and a Linux `.deb`,
+and publishes them with the two binaries as a GitHub release.
+
+The tests include the whole system in one process: a server and relay, and devices that sign
+in, approve each other by pairing over iroh, trust a third device through its endorsement chain,
+send a file through the account, and drop a removed device (`core/tests/account.rs`,
+`server/tests/e2e.rs`).
 
 **macOS signing.** Without Apple credentials the app is ad-hoc signed: on first open macOS refuses
 it as from an unidentified developer; allow it once under *System Settings → Privacy & Security →
@@ -250,6 +407,10 @@ Signing uses the first three; notarization needs all six. Either way the release
 app's signature seals the whole bundle.
 
 ## Credits
+
+RemoteSync started as a fork of [FileSync](https://github.com/sunipkm/filesync). Connections
+anywhere use [iroh](https://github.com/n0-computer/iroh) (MIT/Apache-2.0) for hole punching and
+the relay.
 
 The UI font is [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1), bundled in
 `ui/src/assets/fonts/` with its license. Icons are [Phosphor](https://phosphoricons.com) (MIT).
