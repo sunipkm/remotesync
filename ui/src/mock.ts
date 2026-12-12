@@ -92,10 +92,10 @@ function snapshot(): Snapshot {
       ],
     },
     peers: [
-      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.40.52:47831", manualAddr: null, contact: false },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47831", manualAddr: "vpn.example.net", contact: false },
-      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, address: "192.168.40.77:47831", manualAddr: null, contact: true },
-      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, address: null, manualAddr: null, contact: true },
+      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.40.52:47831", manualAddr: null, contact: false, viaAccount: true, unverified: false },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47831", manualAddr: "vpn.example.net", contact: false, viaAccount: false, unverified: false },
+      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, address: "192.168.40.77:47831", manualAddr: null, contact: true, viaAccount: true, unverified: false },
+      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, address: null, manualAddr: null, contact: true, viaAccount: true, unverified: true },
     ],
     nearby: [{ id: "f609".padEnd(64, "b"), shortId: "F609-DD20", name: "ignify", address: "192.168.40.164:47831" }],
     transfers,
@@ -111,6 +111,19 @@ function snapshot(): Snapshot {
     log: ["studio (3484-3BF9) listening on port 47831", "Received Vacation 2026 (214 of 214 files updated)"],
     integrationInstalled: true,
     autostart: false,
+    account: {
+      status: "online", detail: null, server: "https://sync.example.org", login: "you", org: "my-lab", pending: false,
+      devices: [
+        { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", pending: false, trusted: true, online: true, lastSeenMs: Date.now(), isMe: true },
+        { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", pending: false, trusted: true, online: true, lastSeenMs: Date.now(), isMe: false },
+        { key: "cc".repeat(32), shortId: "9A10-44E2", name: "lab-nas", platform: "linux aarch64", pending: true, trusted: false, online: true, lastSeenMs: Date.now(), isMe: false },
+      ],
+      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
+      invitesIn: [{ accountId: 77, login: "sam" }],
+      invitesOut: [],
+      keys: [{ id: "1f2e3d4c", label: "lab-nas", usesLeft: 0, expiresMs: Date.now() + 20 * 3600e3 }],
+      newKey: null,
+    },
   };
 }
 
@@ -154,6 +167,10 @@ export const mock = {
         return undefined as T;
       }
       case "pair": return "bravo" as T;
+      case "account_sign_in": case "account_sign_out": case "account_open_sign_in": case "account_approve":
+      case "account_remove": case "account_rename": case "account_invite": case "account_answer":
+      case "account_uncontact": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
+        return undefined as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;
       case "sync_now": return [2, 3] as T;
