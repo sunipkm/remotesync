@@ -29,6 +29,15 @@ use crate::db::{Db, Registered};
 
 /// How long a sign-in may wait for the browser.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Why the browser's sign-in didn't complete.
+#[derive(Debug)]
+pub enum LoginError {
+    /// Unknown, used or older than [`LOGIN_TIMEOUT`].
+    Expired,
+    /// GitHub or this server's rules said no (the reason, for people).
+    Refused(String),
+}
 /// A connection silent this long is dropped (clients ping every 25 s).
 const IDLE: Duration = Duration::from_secs(90);
 
@@ -151,26 +160,26 @@ impl App {
         })
     }
 
-    /// GitHub sent the browser back. Returns the text to show.
+    /// GitHub sent the browser back. Returns the login signed in as.
     pub async fn login_callback(
         &self,
         state: &str,
         code: &str,
-    ) -> std::result::Result<String, String> {
-        let pending = self.logins.lock().unwrap().remove(state).ok_or(
-            "This sign-in link has expired or was already used. Start again from the app.",
-        )?;
+    ) -> std::result::Result<String, LoginError> {
+        let pending = self
+            .logins
+            .lock()
+            .unwrap()
+            .remove(state)
+            .ok_or(LoginError::Expired)?;
         let res = self
             .provider
             .complete(code, &pending.verifier)
             .await
             .map_err(|e| format!("{e:#}"));
         let msg = match &res {
-            Ok(id) => Ok(format!(
-                "Signed in as @{}. You can close this tab and return to RemoteSync.",
-                id.account.login
-            )),
-            Err(e) => Err(format!("Sign-in failed: {e}")),
+            Ok(id) => Ok(id.account.login.clone()),
+            Err(e) => Err(LoginError::Refused(e.clone())),
         };
         if let Ok(id) = &res {
             log::info!("sign-in: @{} ({})", id.account.login, id.account.id);

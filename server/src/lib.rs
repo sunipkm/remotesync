@@ -152,10 +152,7 @@ async fn login(
     }
     match app.login_redirect(&state) {
         Some(url) => secure(Redirect::to(&url).into_response()),
-        None => page(
-            StatusCode::NOT_FOUND,
-            "This sign-in link has expired or was already used. Start again from the app.",
-        ),
+        None => page(StatusCode::NOT_FOUND, Page::Expired),
     }
 }
 
@@ -171,11 +168,12 @@ async fn callback(State(app): State<Arc<App>>, Query(q): Query<Callback>) -> Res
         let why = q
             .error_description
             .unwrap_or_else(|| "missing parameters".into());
-        return page(StatusCode::BAD_REQUEST, &format!("Sign-in failed: {why}"));
+        return page(StatusCode::BAD_REQUEST, Page::Failed { why });
     };
     match app.login_callback(&state, &code).await {
-        Ok(msg) => page(StatusCode::OK, &msg),
-        Err(msg) => page(StatusCode::FORBIDDEN, &msg),
+        Ok(login) => page(StatusCode::OK, Page::SignedIn { login }),
+        Err(app::LoginError::Expired) => page(StatusCode::NOT_FOUND, Page::Expired),
+        Err(app::LoginError::Refused(why)) => page(StatusCode::FORBIDDEN, Page::Failed { why }),
     }
 }
 
@@ -198,13 +196,52 @@ fn secure(mut r: Response) -> Response {
     r
 }
 
-fn page(status: StatusCode, text: &str) -> Response {
-    let body = format!(
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>\
-         <title>RemoteSync</title><body style='font:16px system-ui;max-width:32em;margin:4em auto;padding:0 1em'>\
-         <h1 style='font-size:1.3em'>RemoteSync</h1><p>{}</p></body>",
-        escape(text)
-    );
+/// The pages a browser sees during sign-in (`page.html`): no scripts and
+/// nothing loaded from elsewhere, light or dark as the system is.
+enum Page {
+    SignedIn { login: String },
+    Expired,
+    Failed { why: String },
+}
+
+fn page(status: StatusCode, p: Page) -> Response {
+    const CHECK: &str = r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#;
+    const CROSS: &str = r#"<path d="M7 7l10 10M17 7L7 17"/>"#;
+    const CLOCK: &str = r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#;
+    let (tone, icon, title, body, hint) = match p {
+        Page::SignedIn { login } => (
+            "ok",
+            CHECK,
+            "You're signed in",
+            format!(
+                "Signed in as <b>@{}</b>. This device is now on your account.",
+                escape(&login)
+            ),
+            "You can close this tab and go back to RemoteSync.",
+        ),
+        Page::Expired => (
+            "bad",
+            CLOCK,
+            "This link has expired",
+            "Sign-in links work once, for 15 minutes.".to_string(),
+            "Start again from RemoteSync.",
+        ),
+        Page::Failed { why } => (
+            "bad",
+            CROSS,
+            "Sign-in didn't work",
+            escape(&why),
+            "Go back to RemoteSync to try again.",
+        ),
+    };
+    let body = include_str!("page.html")
+        .replace("{{tone}}", tone)
+        .replace("{{icon}}", icon)
+        .replace("{{title}}", title)
+        .replace("{{hint}}", hint)
+        // Last: it holds text from elsewhere (escaped), which mustn't be
+        // taken for a placeholder.
+        .replace("{{body}}", &body);
     secure(
         (
             status,
@@ -221,4 +258,36 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    async fn html(p: Page) -> (StatusCode, String) {
+        let r = page(StatusCode::OK, p);
+        let status = r.status();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8(b.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn sign_in_pages_fill_in_and_escape() {
+        let (_, ok) = html(Page::SignedIn {
+            login: "ann".into(),
+        })
+        .await;
+        assert!(ok.contains("<b>@ann</b>") && ok.contains(r#"<main class="ok">"#));
+        assert!(!ok.contains("{{"), "a placeholder was left");
+
+        // Text from GitHub is shown, never run; and can't fill placeholders.
+        let why = "<script>x</script> {{title}}".to_string();
+        let (_, bad) = html(Page::Failed { why }).await;
+        assert!(bad.contains("&lt;script&gt;x&lt;/script&gt; {{title}}"));
+        assert!(!bad.contains("<script>"));
+        assert!(bad.contains(r#"<main class="bad">"#));
+
+        let (_, gone) = html(Page::Expired).await;
+        assert!(gone.contains("This link has expired"));
+    }
 }
