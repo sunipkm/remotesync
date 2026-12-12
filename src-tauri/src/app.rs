@@ -42,7 +42,6 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::account_sign_in,
             commands::account_sign_out,
             commands::account_open_sign_in,
-            commands::account_approve,
             commands::account_remove,
             commands::account_rename,
             commands::account_invite,
@@ -51,11 +50,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::account_create_key,
             commands::account_revoke_key,
             commands::account_clear_new_key,
+            commands::chat_fetch_copy,
             commands::ui_ready,
             commands::paths_info,
-            commands::pair,
-            commands::unpair,
-            commands::set_address,
             commands::send_files,
             commands::pull,
             commands::cancel_transfer,
@@ -73,17 +70,11 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::chat_delete_chat,
             commands::chat_accept_file,
             commands::chat_decline_file,
-            commands::make_contact,
-            commands::set_person,
             commands::pick_items,
             commands::list_local,
             commands::sync_now,
             commands::show_transfer,
-            commands::rename_person,
             commands::set_autostart,
-            commands::export_identity,
-            commands::inspect_identity,
-            commands::import_identity,
             commands::chat_mark_read,
             commands::chat_open_file,
             commands::chat_reveal_file,
@@ -149,29 +140,6 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         let _ = (app, event);
     });
     Ok(())
-}
-
-/// Starts a fresh instance of the app and exits this one (after an
-/// identity import: the identity is loaded once, at start-up).
-pub fn restart(app: &AppHandle, node: &Node) {
-    remotesync_core::discovery::shutdown(node);
-    // An AppImage runs from a mount that disappears when it exits: start
-    // the AppImage itself, not the binary inside it.
-    let exe = std::env::var_os("APPIMAGE")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_exe().ok());
-    match exe {
-        Some(exe) => {
-            if let Err(e) = std::process::Command::new(&exe)
-                .env(remotesync_core::cli::RESTART_ENV, "1")
-                .spawn()
-            {
-                log::error!("restarting {}: {e}", exe.display());
-            }
-        }
-        None => log::error!("can't restart: executable path unknown"),
-    }
-    app.exit(0);
 }
 
 pub fn show_window(app: &AppHandle) {
@@ -265,6 +233,17 @@ fn drive_on_main_thread(
             std::thread::sleep(Duration::from_millis(200));
         }
     });
+}
+
+/// Something to tell the user in the window (a pop-up with actions).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Notice {
+    /// "newDevice" (with the device's `key`, to remove it) | "collaborator"
+    kind: &'static str,
+    title: String,
+    body: String,
+    key: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -400,6 +379,38 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
                 },
             );
         }
+        UiEvent::NewDevice { key, name } => {
+            let title = "New device on your account".to_string();
+            let body = format!("\"{name}\" signed in. If it isn't yours, remove it.");
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "newDevice",
+                    title: title.clone(),
+                    body: body.clone(),
+                    key: Some(key),
+                },
+            );
+            if !in_front(app) {
+                alert(app, node, &title, &body, Action::Show, None);
+            }
+        }
+        UiEvent::CollaboratorRequest(login) => {
+            let title = format!("@{login} wants to collaborate");
+            let body = "Accept or decline under Collaborators.".to_string();
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "collaborator",
+                    title: title.clone(),
+                    body: body.clone(),
+                    key: None,
+                },
+            );
+            if !in_front(app) {
+                alert(app, node, &title, &body, Action::Show, None);
+            }
+        }
         UiEvent::TransferFinished { title, body } => {
             // In front, the Transfers view and its badge say it all.
             if !in_front(app) {
@@ -409,7 +420,7 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
     }
 }
 
-/// A pair request or an incoming offer needs an answer within two minutes:
+/// An incoming offer needs an answer within two minutes:
 /// notify when the window isn't in front (or pop it if the OS can't).
 fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
     let prompts: Vec<(u64, PromptKind)> = node
@@ -425,29 +436,20 @@ fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
             continue;
         }
         let (title, body) = match &kind {
-            PromptKind::IncomingPair {
-                peer_name, code, ..
-            } => (
-                format!("{peer_name} wants to pair"),
-                format!("Verification code {code}"),
-            ),
             PromptKind::IncomingOffer {
                 peer_name,
                 items,
                 total_bytes,
-                code,
                 ..
             } => (
                 format!("{peer_name} wants to send you files"),
                 format!(
-                    "{} item{} · {} · code {code}",
+                    "{} item{} · {}",
                     items.len(),
                     if items.len() == 1 { "" } else { "s" },
                     remotesync_core::fsutil::human_bytes(*total_bytes)
                 ),
             ),
-            // Raised by this device's own action: the window is up.
-            PromptKind::OutgoingPair { .. } => continue,
         };
         if in_front(app) {
             continue; // the dialog itself is showing

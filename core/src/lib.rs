@@ -19,7 +19,6 @@ pub mod ipc;
 pub mod node;
 pub mod notify;
 pub mod power;
-pub mod profile;
 pub mod protocol;
 pub mod sync;
 pub use remotesync_net::transport;

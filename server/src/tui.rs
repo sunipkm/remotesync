@@ -12,7 +12,6 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
-use remotesync_coord::proto::DeviceStatus;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -279,21 +278,11 @@ fn draw(f: &mut Frame, ui: &Ui) {
         (Tab::Accounts, None) => {
             let rows = s.accounts.iter().map(|a| {
                 let online = a.devices.iter().filter(|d| d.connections > 0).count();
-                let pending = a
-                    .devices
-                    .iter()
-                    .filter(|d| d.status == DeviceStatus::Pending)
-                    .count();
                 Row::new(vec![
                     format!("@{}", a.login),
                     a.name.clone().unwrap_or_default(),
                     a.devices.len().to_string(),
                     online.to_string(),
-                    if pending > 0 {
-                        pending.to_string()
-                    } else {
-                        String::new()
-                    },
                 ])
             });
             let t = Table::new(
@@ -303,10 +292,9 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     Constraint::Min(16),
                     Constraint::Length(8),
                     Constraint::Length(7),
-                    Constraint::Length(8),
                 ],
             )
-            .header(head(&["login", "name", "devices", "online", "pending"]))
+            .header(head(&["login", "name", "devices", "online"]))
             .block(block(" accounts ".into()))
             .row_highlight_style(hl);
             f.render_stateful_widget(t, main, &mut state);
@@ -549,6 +537,7 @@ mod tests {
     use crate::admin::{ConnView, DeviceView};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use remotesync_coord::proto::DeviceStatus;
 
     fn snap() -> Snapshot {
         Snapshot {

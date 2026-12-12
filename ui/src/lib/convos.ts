@@ -1,7 +1,6 @@
-// Conversations: one per person (contacts grouped on this device, see
-// config::Person) and one per ungrouped device. A person's conversation
-// key is `person:<id>`; a device's is its ID. The backend resolves keys
-// to devices, merges their messages and sends to all of them.
+// Conversations: one per person, keyed `person:<account id>`: "My devices"
+// (this account's other devices) and each collaborator. The backend
+// resolves keys to devices, merges their messages and sends to all of them.
 
 import type { Peer, Person, Snapshot } from "../types";
 
@@ -13,11 +12,17 @@ export interface Convo {
   online: boolean;
 }
 
+/** "My devices", or "@login". */
+export function personName(snap: Snapshot, p: Person): string {
+  return p.id === snap.account.id ? "My devices" : `@${p.name}`;
+}
+
 export function conversations(snap: Snapshot): Convo[] {
   const grouped = new Set(snap.people.flatMap((p) => p.devices));
   const people = snap.people
-    .map((p) => ({ key: `person:${p.id}`, name: p.name, person: p, devices: snap.peers.filter((d) => p.devices.includes(d.id)) }))
+    .map((p) => ({ key: `person:${p.id}`, name: personName(snap, p), person: p, devices: snap.peers.filter((d) => p.devices.includes(d.id)) }))
     .filter((c) => c.devices.length > 0);
+  // Shouldn't happen (every device belongs to someone), but never hide one.
   const singles = snap.peers
     .filter((d) => !grouped.has(d.id))
     .map((d) => ({ key: d.id, name: d.name, person: null, devices: [d] }));

@@ -9,29 +9,19 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
-    /// Who are you? Allowed for anyone, so a device added by address can be
-    /// shown by name before pairing.
+    /// Who are you? (Name and protocol version.)
     Hello { name: String },
-    /// `port` is the initiator's listening port, so the accepting side can
-    /// reach it later even without mDNS.
-    /// `relation`: what the initiator asks for (its own device, or a
-    /// contact); the answer carries what was agreed.
-    Pair {
-        name: String,
-        port: u16,
-        relation: crate::config::Relation,
-    },
     /// List a directory. `""` lists the share roots.
     List { path: String },
-    /// The client sends files. `dest` is a remote directory path (paired
-    /// senders only); `None` lets the receiver decide where they go.
+    /// The client sends files. `dest` is a remote directory path (the
+    /// account's own devices only); `None` lets the receiver decide.
     Push(PushOffer),
     /// The client fetches `paths` (remote paths) from the server.
     /// `include_ignored`: send what the server's `.gitignore` rules would
@@ -41,7 +31,7 @@ pub enum Request {
         delete: bool,
         include_ignored: bool,
     },
-    /// A chat message (paired devices only).
+    /// A chat message.
     ChatText { id: String, ts: i64, text: String },
     /// A chat attachment. The server answers `Accepted` (send the data:
     /// `Data` chunks then `FileEnd`, acknowledged by another `Accepted`)
@@ -53,15 +43,15 @@ pub enum Request {
         size: u64,
     },
     /// Find entries whose name contains `query` (case-insensitive) below
-    /// the remote path `path` (`""`: all shares). Paired devices only.
+    /// the remote path `path` (`""`: all shares). Own devices only.
     Search {
         path: String,
         query: String,
         include_hidden: bool,
     },
-    /// Exchanged with every paired device about once a minute (and on
-    /// changes): proves it's reachable without mDNS, and carries what the
-    /// other side should know (see `SyncState`). Answered with `Msg::Sync`.
+    /// Exchanged with every known device about once a minute: proves it's
+    /// reachable (also while the account server is down). Answered with
+    /// `Msg::Sync`.
     Sync(SyncState),
     /// The receiver of a chat attachment that waited for acceptance
     /// (`Pending`) accepted it: send it now (`Accepted` + `send_blob`).
@@ -71,6 +61,22 @@ pub enum Request {
     /// Measures the connection: `bytes` raw bytes follow, which the server
     /// discards, then answers `Accepted`. The user's own devices only.
     Probe { bytes: u64 },
+    /// A message of a conversation with a collaborator, copied to another
+    /// of the account's devices. `peer`: the collaborator's device it's
+    /// with. With `media`, the receiver answers `Accepted` and the
+    /// attachment follows (`send_blob`, acknowledged with `Accepted`), or
+    /// `Done` if it has it; without, just `Accepted`. Own devices only.
+    ChatCopy {
+        peer: String,
+        msg: crate::chat::Message,
+        media: bool,
+    },
+    /// Copies of the messages with collaborators since `since` (ms).
+    /// Answered with `Msg::ChatCopies`. Own devices only.
+    ChatCatchUp { since: i64 },
+    /// An attachment another of the account's devices has: `Accepted`, then
+    /// `send_blob` (acknowledged with `Accepted`), or `Error`.
+    ChatMedia { peer: String, id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,37 +93,9 @@ pub struct PushOffer {
     pub include_ignored: bool,
 }
 
-/// What a device tells a paired device in a sync exchange.
+/// The payload of a sync exchange (nothing yet; reachability is the point).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct SyncState {
-    /// To a contact: the sender's owner's other devices, so the contact
-    /// can reach (and accept messages from) all of them. Empty otherwise.
-    pub devices: Vec<DeviceCard>,
-    /// To one of the sender's own devices: its contact book, so contacts
-    /// added on one device appear on all of them. Empty otherwise.
-    pub contacts: Vec<ContactCard>,
-    /// With `contacts`: removed contacts (ID, when), so removals spread
-    /// too instead of being undone by the next sync.
-    pub removed: Vec<(String, i64)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DeviceCard {
-    pub id: String,
-    pub name: String,
-    pub addrs: Vec<std::net::SocketAddr>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ContactCard {
-    pub id: String,
-    pub name: String,
-    pub addrs: Vec<std::net::SocketAddr>,
-    pub manual_addr: Option<String>,
-    /// The person it's grouped under (by name), if any.
-    pub person: Option<String>,
-    pub updated_ms: i64,
-}
+pub struct SyncState {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DirEntry {
@@ -177,19 +155,13 @@ pub enum Msg {
         name: String,
         version: u32,
     },
-    PairAnswer {
-        accepted: bool,
-        name: String,
-        /// The relation agreed: at most what was asked for.
-        relation: crate::config::Relation,
-    },
-    /// Pairing initiator's final confirmation: its user also checked the code.
-    PairConfirm,
     /// Reply to `Request::Sync`: the server's state for the client.
     Sync(SyncState),
     /// A chat attachment is waiting for the receiver to accept it; it will
     /// fetch it with `ChatFetch` (or send `ChatDecline`).
     Pending,
+    /// Reply to `ChatCatchUp`: (collaborator's device, message) pairs.
+    ChatCopies(Vec<(String, crate::chat::Message)>),
     Listing(Vec<DirEntry>),
     Accepted,
     /// The receiver is asking its user; an `Accepted`/`Rejected` follows.

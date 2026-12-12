@@ -1,5 +1,7 @@
-//! Chat with paired devices: text (with clickable URLs) and attachments
-//! (images, videos, documents: any file).
+//! Chat: text (with clickable URLs) and attachments (images, videos,
+//! documents: any file). Conversations with collaborators are copied
+//! between the account's own devices (see `Node::copy_chat`), so each of
+//! them shows the whole history.
 //!
 //! History is stored per device as JSON lines in `<home>/chat/<id>.jsonl`.
 //! Received attachments are saved under `<home>/chat/media/<id>/`; sent
@@ -101,6 +103,26 @@ impl Message {
 /// Attachments from a contact up to this size arrive on their own (so
 /// photos show inline); larger ones wait until the user accepts them.
 pub const CONTACT_AUTO_ACCEPT: u64 = 10 * 1024 * 1024;
+
+/// Attachments up to this size travel with a message copied to the
+/// account's other devices; larger ones are fetched when first opened.
+pub const COPY_MEDIA_MAX: u64 = 2 * 1024 * 1024;
+
+/// How settled a status is: a copy from another device only moves a
+/// message forward (an offer becomes received, never the reverse).
+fn settledness(s: &Status) -> u8 {
+    match s {
+        Status::Sending | Status::Failed(_) => 0,
+        Status::Awaiting | Status::Offered | Status::Receiving => 1,
+        Status::Sent | Status::Received | Status::Declined => 2,
+    }
+}
+
+/// Whether a message is settled enough to copy to another device (not on
+/// its way, nor failed: those are this device's own business).
+pub fn copyable(s: &Status) -> bool {
+    settledness(s) > 0
+}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -283,6 +305,42 @@ impl Store {
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
+    }
+
+    /// Merges a copy of a message from another of the account's devices:
+    /// adds it, or moves an existing one forward (and takes its file, if
+    /// this copy has none). Returns whether anything changed.
+    pub fn merge(&mut self, peer: &str, msg: Message) -> Result<bool> {
+        let Some(m) = self.messages(peer).iter_mut().find(|m| m.id == msg.id) else {
+            self.add(peer, msg)?;
+            return Ok(true);
+        };
+        let mut changed = false;
+        if settledness(&msg.status) > settledness(&m.status) {
+            m.status = msg.status;
+            changed = true;
+        }
+        if m.path.as_ref().is_none_or(|p| !p.exists()) && msg.path.is_some() {
+            m.path = msg.path;
+            changed = true;
+        }
+        if changed {
+            self.rewrite(peer)?;
+        }
+        Ok(changed)
+    }
+
+    /// Settled messages with `peer` since `since` (ms), without their
+    /// local paths: what another of the account's devices may be missing.
+    pub fn since(&mut self, peer: &str, since: i64) -> Vec<Message> {
+        self.messages(peer)
+            .iter()
+            .filter(|m| m.ts >= since && copyable(&m.status))
+            .map(|m| Message {
+                path: None,
+                ..m.clone()
+            })
+            .collect()
     }
 
     pub fn failed(&mut self, peer: &str) -> Vec<Message> {

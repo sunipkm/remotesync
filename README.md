@@ -1,61 +1,59 @@
 # RemoteSync
 
-AirDrop-style file sending, rsync-style folder sync and chat between your own machines,
-on Windows, macOS and Linux, wherever they are. Sign in once on each machine and they find
-each other through home routers, carrier-grade NAT and university or lab networks, with no
-ports to forward and no addresses to type. They connect directly where the networks allow,
-through your own relay otherwise.
+AirDrop-style file sending, rsync-style folder sync and chat between your own machines and
+with the people you work with, on Windows, macOS and Linux, wherever they are. It works like
+Parsec: sign in on a machine and it's one of your devices; your devices find each other
+through home routers, carrier-grade NAT and university or lab networks, with no ports to
+forward and no addresses to type. They connect directly where the networks allow, through
+your own relay otherwise.
 
 RemoteSync is a fork of [FileSync](https://github.com/sunipkm/filesync) by the same author:
-it keeps FileSync's transfers, sync, chat and security model and adds accounts, a
+it keeps FileSync's transfers, sync and chat, and replaces pairing with accounts, a
 self-hosted coordination server, hole punching and a relay. It installs and runs next to
 FileSync without sharing anything with it (its own port, data folder, identifiers and
-mDNS name). The two apps' protocols are separate: RemoteSync devices don't talk to FileSync
-devices.
+mDNS name). The two apps' protocols are separate.
 
-- **Chat** with paired devices: text, links, photos, videos and documents.
+- **Your devices**: every machine signed in to your account. Browse and pull from their
+  shared folders, push into them, mirror folders, and chat with yourself across them.
+- **Collaborators**: add people by GitHub username; once they accept, you can chat and send
+  each other files. A message or file goes to the person: every device of theirs that's
+  online is asked, and the first to accept takes it.
 - **Send**: drop files or folders on the window, use the tray menu, or right-click
   **Send with RemoteSync** in Explorer / Finder / Nautilus / Dolphin / Nemo / Caja.
-  Pick a device and, for paired devices, the destination folder on that device.
-- **Send to unpaired devices**: the receiver gets a prompt showing what's coming,
-  a verification code, and a folder picker for where to save it.
-- **Browse and grab**: browse a paired device's shared folders and pull files or
-  folders. Re-pulling only transfers what changed.
-- **Devices anywhere**: signed in to your RemoteSync account, your devices appear on each
-  other automatically and connect from any network (see [Accounts](#accounts-and-devices-anywhere)).
-- **No server needed on a LAN**: devices on the same network find each other over mDNS, and
-  any device can be added by `host[:port]`, signed in or not.
+- **Chat history on all your devices**: conversations with collaborators, with photos and
+  attachments up to 2 MB, are copied to your other devices; larger attachments are fetched
+  from another of your devices when you open them there.
+- **Works on the LAN without the server**: once signed in, your devices keep finding each
+  other over mDNS while the server is unreachable.
 - **Terminal client**: `remotesync-cli`, the same engine without a window, for servers, NAS
   boxes and SSH sessions.
 
-## Accounts and devices anywhere
+## Accounts and devices
 
-*Settings → Account → Sign in with GitHub* (or `remotesync login https://sync.example.org:8443`)
-signs the device in to your RemoteSync server. The server may be limited to the members of
-a GitHub organisation.
+The app opens to a sign-in screen: enter your server (e.g. `https://sync.example.org:8443`)
+and **Sign in with GitHub** (or `remotesync login <server>`). The server may be limited to
+the members of a GitHub organisation.
 
-- **Your devices appear by themselves.** The account's devices show up as paired devices,
-  online wherever they are. The first device you sign in is approved at once.
-- **New devices need approval from one you already have.** A newly signed-in device waits.
-  On one of your devices, *Settings → Account → Approve* (or `remotesync account approve
-  <name>`) pairs with it: both screens show the same 6-digit code, and both users confirm it,
-  as with FileSync's pairing. The approving device then signs an endorsement for it, and
-  your other devices accept the new one because of that signature, not because the server
-  lists it (see [Trust model](#trust-model-what-the-server-can-and-cant-do)).
-- **Contacts across accounts.** Invite someone by GitHub username (*Settings → Account →
-  Contacts*, or `remotesync account invite <login>`). Once they accept, their devices appear
-  as contacts (chat, and files you accept), grouped under their name and marked
-  *unverified* until you compare a code with one of them (*Add Contact* on that device).
-- **Removing a device** (*Remove* on any of your devices, or `remotesync account remove`)
-  ends its sessions, cuts it off the relay at once, and your other devices drop it.
-- **Signing out** keeps devices paired so far: they still reach each other on the LAN.
+- **Signing in makes it one of your devices.** There's nothing to approve. Your other
+  devices show a notice (*New device "…" signed in to your account*) with a **Remove**
+  button, in case it isn't yours.
+- **Collaborators.** *Devices → Add Collaborator* (or `remotesync account add <login>`)
+  asks someone to collaborate; it shows on their devices until they accept or decline
+  (`remotesync account answer <login> [--decline]`). Collaborators can chat with you and
+  offer you files; they can't see your files. *Remove Collaborator* (or `account drop`)
+  ends it for both.
+- **Removing a device** (*⋯ → Remove from Account* on any of your devices, or
+  `remotesync account remove <name>`) ends its session, cuts it off the relay at once, and
+  your other devices drop it.
+- **Signing out** removes this device from the account here and forgets your devices and
+  collaborators.
 
 ### How connections are made
 
 For each operation RemoteSync tries, in order:
 
-1. **LAN**: a device seen over mDNS, or at a typed-in address, over RemoteSync's own QUIC
-   (TCP fallback). This needs no server at all.
+1. **LAN**: a device seen over mDNS, over RemoteSync's own QUIC (TCP fallback). This works
+   without the server, for devices this one already knows.
 2. **Direct**: hole-punched QUIC between the two devices, through [iroh](https://iroh.computer).
    Each device learns its public address from the server's address discovery, the server
    introduces both sides at the same moment, and iroh punches through the NATs.
@@ -74,35 +72,37 @@ direct, and throughput second by second.
 the device itself, so either:
 
 - open the link it prints on any other device's browser: `remotesync-cli login <server>`; or
-- use an **enrollment key**. On one of your approved devices, *Settings → Account →
-  Create enrollment key* (or `remotesync account key create --label lab-nas`), then on the
-  terminal device: `remotesync-cli login <server> --key rsk_…` (or set
-  `REMOTESYNC_ENROLL_KEY`). Keys are single use by default and expire (24 h by default);
-  `account key list` / `revoke` manage them.
+- use an **enrollment key**. On one of your devices, *Settings → Account → Create Enrollment
+  Key* (or `remotesync account key create --label lab-nas`), then on the terminal device:
+  `remotesync-cli login <server> --key rsk_…` (or set `REMOTESYNC_ENROLL_KEY`). Keys are
+  single use by default and expire (24 h by default); `account key list` / `revoke` manage
+  them.
 
-Either way the new device still needs approval with the code, like any other. Keep it
-reachable with `remotesync-cli daemon`; approve it from another device, and answer the
-pairing prompt on it with `remotesync-cli prompts` / `accept <id>`.
+Keep it reachable with `remotesync-cli daemon`.
 
 ## Chat
 
-Paired devices can chat: text (URLs become clickable links) and attachments of any kind. Images
-show inline (click to enlarge), videos and audio play inline, and documents appear as cards with
-**Open** and **Show in Folder**.
-Drop files on the Chat tab, or use the paperclip, to attach them to the open conversation.
-Enter sends a message; Shift+Enter starts a new line.
+One conversation per person: **My devices** (notes and files between your own machines) and
+each collaborator. Text (URLs become clickable links) and attachments of any kind: images
+show inline (click to enlarge), videos and audio play inline, and documents appear as cards
+with **Open** and **Show in Folder**. Drop files on the Chat tab, or use the paperclip, to
+attach them. Enter sends; Shift+Enter starts a new line.
 
-- History is stored per device in the app's config folder (`chat/<device-id>.jsonl`). Received
-  attachments are saved in `chat/media/<device-id>/`. Sent attachments stay where they are.
-- Each message shows when it's delivered (✓). A message that can't be delivered is marked, can
-  be retried by hand, and is retried automatically when the device is reachable again (checked
-  on mDNS announcements and every 30 s). Receivers ignore duplicates, so a retry never posts twice.
-- Attachments go over the same encrypted QUIC/TCP connection as file transfers. They show
-  progress and speed in the bubble and in Transfers, and can be cancelled there.
-- From the command line: `remotesync msg laptop "text" [--file photo.jpg]` and
-  `remotesync history laptop`.
-
-Audio/video calls are planned.
+- A message to a person goes to each of their devices that's reachable, and is retried on the
+  others when they're back; it shows as delivered once any device has it.
+- A collaborator's attachments up to 10 MB arrive directly so photos show inline; larger ones
+  wait as offers. Any of your devices can accept one: the first to do so downloads it, and
+  the offer ends on the others.
+- **Your devices share the history** of conversations with collaborators: each message is
+  copied to your other devices once it's sent, received, accepted or declined, with its
+  attachment if it's 2 MB or less. A device that was off catches up the next time it reaches
+  another of yours (about once a minute). A larger attachment shows **Get from your other
+  device**, which fetches it from one that has it.
+- History is stored in the app's config folder (`chat/<device-id>.jsonl`, by the
+  collaborator's device it's with); attachments in `chat/media/`. Sent attachments stay
+  where they are.
+- From the command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync msg me
+  "note to my devices"`, and `remotesync history <device>`.
 
 ## How syncing works
 
@@ -165,95 +165,48 @@ over TCP, through keepalive probes.
 ## Trust model: what the server can and can't do
 
 The coordination server and relay are yours (self-hosted; no third-party services, not even
-iroh's public relays). Still, RemoteSync is built so that whoever runs the server can't take
-over your devices:
+iroh's public relays). Like Parsec, RemoteSync trusts its server and your GitHub account to
+say which devices are yours:
 
 - **Encryption is end to end.** Devices talk TLS 1.3 with mutual authentication by their own
   keys, over every path: LAN, direct and relay. The relay carries ciphertext only; the server
-  never sees files, chat or keys. At worst they can block or delay traffic.
-- **The server can't add a device to your account.** A device trusts another of the
-  account's devices only if it paired with it by code, or if a device it trusts signed an
-  endorsement for it (and so on, a chain of signatures). The server stores and forwards
-  endorsements but can't forge them. A device the server lists without a valid chain gets no
-  access and is shown as *not trusted*, with a warning in the log.
-- **Pinning.** Every device's certificate is pinned after pairing or approval, like SSH's
-  `known_hosts`. A device that answers with a different key is refused with a warning.
-- **Sessions are per device and revocable.** Removing a device ends its sessions and its
+  never sees files, chat or keys.
+- **Who is who comes from the server.** Every device signed in to your account is one of
+  yours, with full access to your shared folders; collaborators' devices get chat and file
+  offers only. So **anyone who controls your GitHub account, or the server, can add a device
+  to your account** and reach your shared folders. That's the price of signing in being
+  enough. Your devices announce every new device, and you can remove it at once; limiting
+  sign-in to a GitHub organisation and using 2FA on GitHub keep the door narrow.
+- **Pinning.** Each device's certificate is checked against the one the account lists for it
+  on every connection (LAN included), so another device can't pass for it.
+- **Sessions are per device and revocable.** Removing a device ends its session and its
   relay access immediately. With an organisation configured, membership is checked at every
   sign-in and re-checked every few hours; leaving the organisation ends all sessions.
 - **Identity mapping.** Each device has one Ed25519 key. Its self-signed certificate (whose
-  BLAKE3 hash is the device ID, as in FileSync) carries that key, and the same key is the
-  device's iroh endpoint ID; over iroh both sides exchange certificates and check them against
-  the key iroh authenticated. The server relates device keys to accounts; nothing else
-  depends on it.
+  BLAKE3 hash is the device ID) carries that key, and the same key is the device's iroh
+  endpoint ID; over iroh both sides exchange certificates and check them against the key
+  iroh authenticated.
 
 What a malicious server operator *can* do: refuse service; see which devices talk to which,
-when, and from which addresses; sign in a rogue device to an account that has no devices yet
-(the first device is trusted on first use); and introduce a rogue device claiming to be one
-of a *contact's* devices, which gets at most contact access (chat, and files you accept) and
-is shown *unverified* until you compare a code. The relay admits only signed-in devices, but
-it authorises devices, not pairs: two signed-in devices of accounts that aren't contacts could
-send each other packets through it, which each refuses at the handshake.
-See [docs/DESIGN.md](docs/DESIGN.md) for the details.
+when, and from which addresses; and add devices to any account (see above). The relay admits
+only signed-in devices, but it authorises devices, not pairs: two signed-in devices of
+accounts that don't collaborate could send each other packets through it, which each
+refuses at the handshake. See [docs/DESIGN.md](docs/DESIGN.md) for the details.
 
 ## Security model
 
-- Each device has a self-signed certificate created on first run. Its BLAKE3
-  fingerprint is the device ID. All traffic is TLS 1.3 with mutual authentication.
-- **Pairing**: both screens show a 6-digit code derived from both fingerprints, and
-  *both* users must confirm. A man-in-the-middle would cause the two screens to
-  show different codes. After pairing, every connection is pinned to the stored
-  fingerprint, like SSH's `known_hosts`.
-- Pairing is either as **your device** or as a **contact** (someone else's device). The
-  request says which; the other side can accept a device request as a contact only, and
-  both store the lower of the two. Each device enforces what the other may do with its
-  own files, so a modified client can't get more.
-  - **Your devices** can browse, search and pull from your **shared folders**, push into
-    writable ones and mirror (`--delete`). By default your home folder is shared and
-    writable; change this under *Settings → Shared folders*.
-  - **Contacts** can chat with you and send you files, but can't see your files. Every
-    transfer from them is an offer you accept, and you choose where it goes; they never
-    delete anything. Chat attachments up to 10 MB arrive directly so photos show inline;
-    larger ones wait in the chat until you accept (the file is then fetched from them) or
-    decline. *Make Contact* on a device takes its access away; regaining it takes pairing
-    again, confirmed on both sides.
-  - **People**: contacts can be grouped under a person (*Devices → ⋯ → Group Under Person*,
-    or `remotesync person <device> <name>`). This is only on your device: the person's
-    devices share one conversation, and a message to them goes to every device, each
-    delivered (and retried while offline) on its own; it shows as delivered once any device
-    has it. `remotesync msg <person> …` works too.
-  - **Syncing**: every app checks each paired device about once a minute (and *Devices →
-    Check Devices*, or `remotesync sync`, does it now). This finds devices where mDNS is
-    blocked or doesn't reach (they show online once they answer), retries undelivered chat
-    messages, and keeps contacts in step: your own devices share their contact books and
-    person groupings (the newest change wins; a removed contact is removed everywhere and
-    stays removed), and contacts tell each other about their owners' devices, which are
-    added as contacts under the same person, so all of one person's devices can talk to all
-    of yours. Syncing never adds or changes one of your own devices, and what a contact
-    introduces only ever gets contact access.
-- **Unpaired devices** can only *offer* files. Nothing is written until you accept,
-  and they can never delete anything or chat. You can turn their offers off entirely.
-- Remote paths are validated: no `..`, absolute paths or drive prefixes, and no
-  traversal through symlinks.
-
-### Sharing one identity between installs (dual boot)
-
-To make two installs (e.g. Windows and Linux on one PC) the same device to
-everything they're paired with, export the identity on one and import it on
-the other: *Settings → Identity*, or
-
-```sh
-remotesync identity export pc.remotesync-identity   # asks for a passphrase
-remotesync identity import pc.remotesync-identity   # RemoteSync must not be running
-```
-
-The file holds the private key and the list of paired devices, encrypted with
-the passphrase (Argon2id + XChaCha20-Poly1305; at least 8 characters). Anyone
-with the file and passphrase can act as the device. Shares and folders are not
-included. Importing backs up the replaced identity as
-`identity-backup-<time>.{crt,key}` in the app's data folder, and the app
-restarts to use the new one. Don't run the same identity on two machines that
-are online at the same time.
+- Each device has a self-signed certificate created on first run. Its BLAKE3 fingerprint is
+  the device ID. All traffic is TLS 1.3 with mutual authentication.
+- **Your devices** can browse, search and pull from your **shared folders**, push into
+  writable ones and mirror (`--delete`). By default your home folder is shared and writable;
+  change this under *Settings → Shared folders*.
+- **Collaborators** can chat with you and send you files, but can't see your files. Every
+  transfer from them is an offer you accept, and you choose where it goes; they never delete
+  anything.
+- Anyone else is refused, by each device, whatever the other side claims: what another
+  device may do is decided by this device's own record of it.
+- Remote paths are validated: no `..`, absolute paths or drive prefixes, and no traversal
+  through symlinks.
 
 ## Using it
 
@@ -263,10 +216,10 @@ device keeps receiving files.
 Everything is also available from the CLI:
 
 ```sh
-remotesync devices                          # paired + nearby devices
-remotesync pair laptop                      # or: remotesync pair 10.0.0.5[:47831]
-remotesync push laptop ./photos             # receiver's download folder
+remotesync devices                          # your devices and collaborators'
+remotesync push laptop ./photos             # to one of your devices (its download folder)
 remotesync push laptop ./site --to Home/www --delete   # mirror into a folder
+remotesync push @maya ./draft.pdf           # to a collaborator: first device to accept
 remotesync ls laptop Home/Documents
 remotesync pull laptop Home/Documents/thesis --to ~/work
 remotesync share add Projects ~/Projects [--read-only]
@@ -277,28 +230,31 @@ Account commands:
 
 ```sh
 remotesync login https://sync.example.org:8443   # prints a link to open in any browser
-remotesync account                          # who you are, devices, contacts, keys
-remotesync account approve lab-nas          # approve a new device (compare the code)
-remotesync account invite octocat           # invite a contact by GitHub username
+remotesync account                          # who you are, devices, collaborators, keys
+remotesync account add octocat              # ask someone to collaborate
+remotesync account answer octocat [--decline]
+remotesync account remove old-laptop        # take a device off your account
 remotesync account key create --label nas   # enrollment key for a terminal device
 remotesync probe laptop --mb 200            # path and throughput through the account
 remotesync logout
 ```
 
-One-shot commands reach your account's devices too. While a command runs, the device's
-relay connection is the command's; the running app takes it back when the command ends.
+While a one-shot command runs, the device's relay connection is the command's; the running
+app takes it back when the command ends.
 
-For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Pair requests and offers are
-printed to its stderr; answer them with `remotesync prompts`, then
+For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
+from collaborators are printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.
 
-The default port is **47831, TCP and UDP**: allow both through the firewall on machines
-that should receive. Config and identity live in the OS config directory (`remotesync id` shows
-where). Set `REMOTESYNC_HOME` to run several independent instances on one machine.
+The default port is **47831, TCP and UDP**, for the LAN path: allow both through the firewall
+on machines that should be reached directly on the LAN. Config and identity live in the OS
+config directory (`remotesync id` shows where). Set `REMOTESYNC_HOME` to run several
+independent instances on one machine.
 
 ## Notifications
 
-When the window isn't in front, chat messages, pair requests, incoming file offers, and finished or
+When the window isn't in front, chat messages, new devices on your account, collaboration
+requests, incoming file offers, and finished or
 stopped transfers appear as native notifications: Notification Center on macOS, toasts on Windows,
 and the desktop's notification daemon on Linux. Clicking one opens the matching chat, the Transfers
 tab, or the pending request. While the window is in front, in-app pop-ups are used instead. macOS
@@ -360,9 +316,9 @@ RemoteSync is a [Tauri](https://tauri.app) app: a Rust backend and a React + Typ
 
 | Path | What |
 |---|---|
-| `core/` | The engine (library): discovery, pairing, sync, chat, accounts, notifications, CLI |
+| `core/` | The engine (library): discovery, sync, chat, accounts, notifications, CLI |
 | `net/` | Transport, usable on its own: device identity, tuned QUIC/TCP for the LAN, iroh for anywhere |
-| `coord/` | Coordination protocol, usable on its own: messages, endorsements, the client |
+| `coord/` | Coordination protocol, usable on its own: messages, device IDs, the client |
 | `server/` | `remotesync-server`: coordination server and relay |
 | `cli/` | `remotesync-cli`: the terminal-only client |
 | `src-tauri/` | The desktop app: Tauri commands/events over `core`, tray, window, `fsmedia://` media |
@@ -400,9 +356,10 @@ on Linux x86-64, macOS, Windows and Linux aarch64 (the server); a tag run publis
 as a GitHub release.
 
 The tests include the whole system in one process: a server and relay, and devices that sign
-in, approve each other by pairing over iroh, trust a third device through its endorsement chain,
-send a file through the account, and drop a removed device (`core/tests/account.rs`,
-`server/tests/e2e.rs`).
+in and become each other's devices, add a collaborator, offer a file to all of a person's
+devices (the first to accept takes it), copy chat (with a small attachment) to the sender's
+other devices, catch up a device signed in later, and drop a removed device
+(`core/tests/account.rs`, `server/tests/e2e.rs`).
 
 **macOS signing.** Without Apple credentials the app is ad-hoc signed: on first open macOS refuses
 it as from an unidentified developer; allow it once under *System Settings → Privacy & Security →

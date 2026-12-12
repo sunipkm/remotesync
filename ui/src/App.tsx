@@ -13,6 +13,7 @@ import { SettingsView } from "./views/Settings";
 import { SendDialog } from "./components/SendDialog";
 import { PromptDialog } from "./components/PromptDialog";
 import { Toasts, type Toast } from "./components/Toasts";
+import { SignIn } from "./components/SignIn";
 
 export type View = "devices" | "chat" | "browse" | "transfers" | "settings";
 
@@ -85,6 +86,15 @@ export default function App() {
         if (view === "chat" && peer) openChat(peer);
         else setView(view as View);
       }),
+      api.onNotice((n) => {
+        const id = Math.random();
+        const close = () => setToasts((t) => t.filter((x) => x.id !== id));
+        const actions = n.kind === "newDevice" && n.key
+          ? [{ label: "Remove", run: () => { close(); api.account.remove(n.key!).catch((e) => toast(String(e), false)); } }]
+          : [{ label: "Show", run: () => { close(); setView("devices"); } }];
+        setToasts((t) => [...t, { id, text: `${n.title}. ${n.body}`, ok: true, actions }]);
+        setTimeout(close, 30000);
+      }),
       api.onChatMessage(({ peer, name, preview }) => {
         const convo = convoOf(snapRef.current, peer);
         if (!(viewRef.current === "chat" && chatRef.current === convo)) toast(`${name}: ${preview}`, true, convo);
@@ -117,8 +127,21 @@ export default function App() {
   };
   const unread = snap.chats.reduce((n, c) => n + c.unread, 0);
   const active = snap.transfers.filter((t) => t.state === "waiting" || t.state === "running").length;
+  // Signed in once (also while the server can't be reached): the app;
+  // otherwise only the sign-in screen.
+  const a = snap.account;
+  if (!a.login || a.status === "signedOut" || a.status === "denied") {
+    return (
+      <div className={`app ${isMac && inTauri ? "mac" : ""}`}>
+        {isMac && inTauri && <div className="drag-strip" data-tauri-drag-region />}
+        <SignIn shell={shell} />
+        <Toasts toasts={toasts} open={() => {}} />
+      </div>
+    );
+  }
+  const requests = a.invitesIn.length;
   const nav: [View, string, typeof DevicesIcon, number][] = [
-    ["devices", "Devices", DevicesIcon, snap.prompts.filter((p) => p.kind !== "pairOut").length],
+    ["devices", "Devices", DevicesIcon, snap.prompts.length + requests],
     ["chat", "Chat", ChatCircleIcon, unread],
     ["browse", "Browse", FolderOpenIcon, 0],
     ["transfers", "Transfers", ArrowsDownUpIcon, active],
@@ -138,9 +161,8 @@ export default function App() {
           </button>
         ))}
         <div className="me">
-          <div className="name"><span className="dot ok" />{snap.me.name}</div>
-          <div className="faint mono">{snap.me.shortId}</div>
-          <div className="faint">:{snap.me.port} · {{ auto: "QUIC, TCP", quic: "QUIC", tcp: "TCP" }[snap.settings.transport]}</div>
+          <div className="name"><span className={`dot ${a.status === "online" ? "ok" : ""}`} />{snap.me.name}</div>
+          <div className="faint">@{a.login}{a.status === "online" ? "" : " · offline"}</div>
         </div>
       </aside>
       <main className="content">
@@ -169,9 +191,7 @@ export default function App() {
       }} />
       {dragging && (
         <div className="dropzone"><div>
-          {view === "chat" && chatPeer
-            ? `Drop to send to ${snap.peers.find((p) => p.id === chatPeer)?.name ?? ""}`
-            : "Drop to send"}
+          {view === "chat" && chatPeer ? "Drop to send in this chat" : "Drop to send"}
         </div></div>
       )}
     </div>

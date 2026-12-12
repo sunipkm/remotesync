@@ -5,9 +5,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use remotesync_core::config::Relation;
 use remotesync_core::node::{Answer, Node, SyncOpts, Target, progress_key};
-use remotesync_core::{config, discovery, identity, integration, profile};
+use remotesync_core::{config, discovery, integration};
 use tauri::State;
 
 use crate::dto::{
@@ -20,10 +19,6 @@ pub struct AppState {
 }
 
 type Res<T> = Result<T, String>;
-
-fn label(node: &Node, t: &Target) -> String {
-    node.target_label(t)
-}
 
 /// Runs `fut` on the node's runtime and turns failures into a sentence.
 async fn on_node<T: Send + 'static>(
@@ -45,48 +40,8 @@ pub fn get_state(state: State<AppState>) -> Snapshot {
 
 // ───────────────────────────── devices ─────────────────────────────
 
-#[tauri::command]
-pub async fn pair(state: State<'_, AppState>, target: TargetDto, contact: bool) -> Res<String> {
-    let node = state.node.clone();
-    let target: Target = target.into();
-    let who = label(&node, &target);
-    let n = node.clone();
-    let relation = if contact {
-        Relation::Contact
-    } else {
-        Relation::Device
-    };
-    on_node(&node, who, async move { n.pair(&target, relation).await }).await
-}
-
-/// Treats a paired device as a contact from now on: no more access to
-/// this device's files. (Becoming one of the user's devices again takes
-/// pairing anew, which the other side has to confirm too.)
-#[tauri::command]
-pub fn make_contact(state: State<AppState>, id: String) -> Res<()> {
-    let node = &state.node;
-    {
-        let mut cfg = node.config.lock().unwrap();
-        if let Some(p) = cfg.peer_mut(&id) {
-            p.relation = Relation::Contact;
-        }
-        cfg.touch(&id);
-    }
-    node.save_config().map_err(|e| format!("{e:#}"))?;
-    node.notify();
-    node.contacts_changed();
-    Ok(())
-}
-
-#[tauri::command]
-pub fn unpair(state: State<AppState>, id: String) -> Res<()> {
-    state.node.unpair(&id).map_err(|e| format!("{e:#}"))?;
-    state.node.contacts_changed();
-    Ok(())
-}
-
-/// Syncs with every paired device now (the same exchange that runs every
-/// minute); returns (reachable, paired).
+/// Checks every known device now (the same exchange that runs every
+/// minute); returns (reachable, known).
 #[tauri::command]
 pub async fn sync_now(state: State<'_, AppState>) -> Res<(usize, usize)> {
     let node = state.node.clone();
@@ -95,18 +50,6 @@ pub async fn sync_now(state: State<'_, AppState>) -> Res<(usize, usize)> {
         .spawn(async move { n.sync_all().await })
         .await
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn set_address(state: State<AppState>, id: String, address: String) -> Res<()> {
-    let node = &state.node;
-    if let Some(p) = node.config.lock().unwrap().peer_mut(&id) {
-        let a = address.trim();
-        p.manual_addr = (!a.is_empty()).then(|| a.to_string());
-    }
-    node.save_config().map_err(|e| format!("{e:#}"))?;
-    node.notify();
-    Ok(())
 }
 
 // ──────────────────────────── transfers ────────────────────────────
@@ -125,7 +68,11 @@ pub fn send_files(
         delete,
         include_ignored,
     };
-    state.node.start_push(target.into(), paths, dest, opts).id
+    let target = match target {
+        TargetDto::Device(id) => Target::Device(id),
+        TargetDto::Person(id) => Target::Person(id),
+    };
+    state.node.start_push(target, paths, dest, opts).id
 }
 
 #[tauri::command]
@@ -205,17 +152,11 @@ pub fn clear_finished(state: State<AppState>) {
 }
 
 #[tauri::command]
-pub fn answer_prompt(
-    state: State<AppState>,
-    id: u64,
-    accept: bool,
-    dest: Option<String>,
-    as_contact: bool,
-) {
-    let answer = match (accept, as_contact) {
-        (false, _) => Answer::Reject,
-        (true, true) => Answer::AcceptAsContact,
-        (true, false) => Answer::Accept(dest.map(PathBuf::from)),
+pub fn answer_prompt(state: State<AppState>, id: u64, accept: bool, dest: Option<String>) {
+    let answer = if accept {
+        Answer::Accept(dest.map(PathBuf::from))
+    } else {
+        Answer::Reject
     };
     state.node.answer(id, answer);
 }
@@ -395,59 +336,6 @@ pub fn chat_mark_read(state: State<AppState>, peer: String) {
     }
 }
 
-/// Groups a contact under a person (by name; created if new), or ungroups
-/// it (`person: null`).
-#[tauri::command]
-pub fn set_person(state: State<AppState>, device: String, person: Option<String>) -> Res<()> {
-    let node = &state.node;
-    {
-        let mut cfg = node.config.lock().unwrap();
-        if person.is_some() && cfg.relation(&device) != Some(Relation::Contact) {
-            return Err("Only contacts can be grouped under a person".into());
-        }
-        cfg.set_person(&device, person.as_deref());
-        cfg.touch(&device);
-    }
-    node.save_config().map_err(|e| format!("{e:#}"))?;
-    node.notify();
-    node.contacts_changed();
-    Ok(())
-}
-
-#[tauri::command]
-pub fn rename_person(state: State<AppState>, id: String, name: String) -> Res<()> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("The name can't be empty".into());
-    }
-    let node = &state.node;
-    {
-        let mut cfg = node.config.lock().unwrap();
-        if cfg
-            .people
-            .iter()
-            .any(|p| p.id != id && p.name.eq_ignore_ascii_case(name))
-        {
-            return Err(format!("There's already someone called {name}"));
-        }
-        let devices = match cfg.people.iter_mut().find(|p| p.id == id) {
-            Some(p) => {
-                p.name = name.to_string();
-                p.devices.clone()
-            }
-            None => Vec::new(),
-        };
-        // The person's name travels with each device's entry.
-        for d in &devices {
-            cfg.touch(d);
-        }
-    }
-    node.save_config().map_err(|e| format!("{e:#}"))?;
-    node.notify();
-    node.contacts_changed();
-    Ok(())
-}
-
 /// The local file of a chat attachment: looked up by message, never taken
 /// from the frontend, so the webview can only reach files chat references.
 pub fn message_file(node: &Node, peer: &str, id: &str) -> Option<PathBuf> {
@@ -493,7 +381,6 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
         c.name = settings.name.trim().to_string();
         c.port = settings.port;
         c.download_dir = PathBuf::from(settings.download_dir.trim());
-        c.accept_unpaired = settings.accept_unpaired;
         c.close_to_tray = settings.close_to_tray;
         c.transport = settings.transport;
         c.respect_gitignore = settings.respect_gitignore;
@@ -545,96 +432,6 @@ pub fn ui_ready(state: State<AppState>) {
         .ready
         .store(true, std::sync::atomic::Ordering::Relaxed);
     state.node.notify();
-}
-
-// ───────────────────────────── identity ─────────────────────────────
-
-/// Runs CPU-heavy work (the passphrase KDF) off the async runtime.
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
-) -> Res<T> {
-    match tauri::async_runtime::spawn_blocking(f).await {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-#[tauri::command]
-pub async fn export_identity(
-    state: State<'_, AppState>,
-    path: String,
-    passphrase: String,
-) -> Res<()> {
-    let node = state.node.clone();
-    blocking(move || {
-        let cfg = node.config.lock().unwrap().clone();
-        let p = profile::Profile::current(&node.home, &cfg)?;
-        profile::export_to(std::path::Path::new(&path), &p, &passphrase)
-    })
-    .await
-}
-
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct IdentityPreview {
-    pub name: String,
-    pub short_id: String,
-    pub peers: usize,
-    /// Already this device's identity.
-    pub current: bool,
-}
-
-#[tauri::command]
-pub async fn inspect_identity(
-    state: State<'_, AppState>,
-    path: String,
-    passphrase: String,
-) -> Res<IdentityPreview> {
-    let own = state.node.id().to_string();
-    blocking(move || {
-        let p = profile::read_from(std::path::Path::new(&path), &passphrase)?;
-        let id = p.id()?;
-        Ok(IdentityPreview {
-            name: p.name,
-            short_id: identity::short_id(&id),
-            peers: p.peers.len(),
-            current: id == own,
-        })
-    })
-    .await
-}
-
-/// Installs the identity, then restarts the app to use it.
-#[tauri::command]
-pub async fn import_identity(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    path: String,
-    passphrase: String,
-) -> Res<()> {
-    let node = state.node.clone();
-    let imported = blocking(move || {
-        let p = profile::read_from(std::path::Path::new(&path), &passphrase)?;
-        let r = {
-            let mut cfg = node.config.lock().unwrap();
-            profile::apply(&node.home, &mut cfg, &p)?
-        };
-        Ok((node, r))
-    })
-    .await?;
-    let (node, r) = imported;
-    log::info!(
-        "identity imported: {} -> {}; restarting",
-        identity::short_id(&r.previous_id),
-        identity::short_id(&r.id)
-    );
-    // Reply first so the UI can say it's restarting.
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        crate::app::restart(&app, &node);
-    });
-    Ok(())
 }
 
 #[tauri::command]
@@ -813,18 +610,6 @@ pub fn account_open_sign_in(state: State<AppState>) -> Res<()> {
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
 }
 
-/// Approves a new device of the account: pairs with it (both screens show
-/// a code to confirm), then vouches for it.
-#[tauri::command]
-pub async fn account_approve(state: State<'_, AppState>, key: String) -> Res<()> {
-    let node = state.node.clone();
-    let n = node.clone();
-    on_node(&node, "that device".into(), async move {
-        n.approve_device(&key).await
-    })
-    .await
-}
-
 #[tauri::command]
 pub fn account_remove(state: State<AppState>, key: String) -> Res<()> {
     state
@@ -879,6 +664,18 @@ pub fn account_revoke_key(state: State<AppState>, id: String) -> Res<()> {
         .node
         .revoke_enroll_key(&id)
         .map_err(|e| format!("{e:#}"))
+}
+
+/// Gets an attachment of a message copied from another of the account's
+/// devices, from whichever of them has it.
+#[tauri::command]
+pub async fn chat_fetch_copy(state: State<'_, AppState>, peer: String, id: String) -> Res<()> {
+    let node = state.node.clone();
+    let n = node.clone();
+    on_node(&node, "your other devices".into(), async move {
+        n.chat_fetch_copy(&peer, &id).await
+    })
+    .await
 }
 
 #[tauri::command]

@@ -66,7 +66,11 @@ const raw: Record<string, Omit<Message, "device">[]> = {
 let messages: Record<string, Message[]> = Object.fromEntries(
   Object.entries(raw).map(([device, list]) => [device, list.map((m) => ({ ...m, device }))]),
 );
-const people = [{ id: "maya", name: "Maya", devices: [MAYA, MAYA_PHONE] }];
+// This account ("My devices") and one collaborator.
+const people = [
+  { id: "7", name: "you", devices: [BRAVO, ATLAS] },
+  { id: "42", name: "maya", devices: [MAYA, MAYA_PHONE] },
+];
 
 /** The devices of a conversation key (a device ID, or person:<id>). */
 function devicesOf(key: string): string[] {
@@ -76,15 +80,12 @@ function devicesOf(key: string): string[] {
 function snapshot(): Snapshot {
   const prompts: Snapshot["prompts"] = [];
   if (params.get("prompt") === "offer")
-    prompts.push({ kind: "offer", id: 9, peerName: "ignify", shortId: "F609-DD20", contact: false, code: "251 585", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
-  if (params.get("prompt") === "pair")
-    prompts.push({ kind: "pairIn", id: 8, peerName: "ignify", shortId: "F609-DD20", code: "617 035", contact: false });
-  if (params.get("prompt") === "contact")
-    prompts.push({ kind: "pairIn", id: 7, peerName: "maya-laptop", shortId: "C0A1-7E22", code: "402 918", contact: true });
+    prompts.push({ kind: "offer", id: 9, peerName: "maya-laptop (@maya)", shortId: "C0A1-7E22", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
+  const signedOut = params.get("account") === "signedOut";
   return {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831 },
     settings: {
-      name: "studio", port: 47831, downloadDir: "/Users/you/Downloads", acceptUnpaired: true,
+      name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
       closeToTray: true, transport: "auto", respectGitignore: true,
       shares: [
         { name: "Home", path: "/Users/you", writable: true },
@@ -92,12 +93,11 @@ function snapshot(): Snapshot {
       ],
     },
     peers: [
-      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, address: "192.168.40.52:47831", manualAddr: null, contact: false, viaAccount: true, unverified: false },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, address: "vpn.example.net:47831", manualAddr: "vpn.example.net", contact: false, viaAccount: false, unverified: false },
-      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, address: "192.168.40.77:47831", manualAddr: null, contact: true, viaAccount: true, unverified: false },
-      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, address: null, manualAddr: null, contact: true, viaAccount: true, unverified: true },
+      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32) },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, lan: false, contact: false, person: "7", key: "dd".repeat(32) },
+      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, lan: false, contact: true, person: "42", key: "ee".repeat(32) },
+      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32) },
     ],
-    nearby: [{ id: "f609".padEnd(64, "b"), shortId: "F609-DD20", name: "ignify", address: "192.168.40.164:47831" }],
     transfers,
     prompts,
     chats: [
@@ -112,11 +112,12 @@ function snapshot(): Snapshot {
     integrationInstalled: true,
     autostart: false,
     account: {
-      status: "online", detail: null, server: "https://sync.example.org", login: "you", org: "my-lab", pending: false,
+      status: signedOut ? "signedOut" : "online", detail: null, server: "https://sync.example.org:8443",
+      login: signedOut ? null : "you", id: signedOut ? null : "7", org: "my-lab",
       devices: [
-        { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", pending: false, trusted: true, online: true, lastSeenMs: Date.now(), isMe: true },
-        { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", pending: false, trusted: true, online: true, lastSeenMs: Date.now(), isMe: false },
-        { key: "cc".repeat(32), shortId: "9A10-44E2", name: "lab-nas", platform: "linux aarch64", pending: true, trusted: false, online: true, lastSeenMs: Date.now(), isMe: false },
+        { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true },
+        { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false },
+        { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false },
       ],
       contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
       invitesIn: [{ accountId: 77, login: "sam" }],
@@ -166,8 +167,7 @@ export const mock = {
         listeners["state"]?.forEach((cb) => cb(snapshot()));
         return undefined as T;
       }
-      case "pair": return "bravo" as T;
-      case "account_sign_in": case "account_sign_out": case "account_open_sign_in": case "account_approve":
+      case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
       case "account_remove": case "account_rename": case "account_invite": case "account_answer":
       case "account_uncontact": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
         return undefined as T;
@@ -181,10 +181,6 @@ export const mock = {
           .map(([name, p]) => ({ name, path: p }));
         return { path, parent, entries: listing("Home"), places } as T;
       }
-      case "inspect_identity":
-      case "import_identity":
-        if (args.passphrase === "wrong passphrase") throw "Wrong passphrase, or the file is damaged";
-        return (cmd === "inspect_identity" ? { name: "studio-linux", shortId: "3484-3BF9", peers: 3, current: false } : undefined) as T;
       case "chat_delete_chat": {
         messages = { ...messages, [args.peer as string]: [] };
         listeners["state"]?.forEach((cb) => cb(snapshot()));

@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
-use remotesync_coord::endorse::Endorsement;
 use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -86,7 +85,6 @@ fn status_str(s: DeviceStatus) -> &'static str {
 
 fn row_device(r: &rusqlite::Row) -> rusqlite::Result<DeviceInfo> {
     let status: String = r.get("status")?;
-    let endorsement: Option<String> = r.get("endorsement")?;
     Ok(DeviceInfo {
         key: r.get("key")?,
         cert: r.get("cert")?,
@@ -97,7 +95,6 @@ fn row_device(r: &rusqlite::Row) -> rusqlite::Result<DeviceInfo> {
         } else {
             DeviceStatus::Pending
         },
-        endorsement: endorsement.and_then(|e| serde_json::from_str(&e).ok()),
         online: false,
         addr: None,
         last_seen_ms: r.get("last_seen_ms")?,
@@ -137,6 +134,11 @@ impl Db {
         // The admin commands write while the server runs.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        // Devices used to wait for approval; now signing in is enough.
+        conn.execute(
+            "UPDATE devices SET status = 'approved' WHERE status = 'pending'",
+            [],
+        )?;
         restrict(path);
         Ok(Db(Mutex::new(conn)))
     }
@@ -229,8 +231,7 @@ impl Db {
         })
     }
 
-    /// Registers a device with an account. The account's first device is
-    /// approved at once (trust on first use); later ones start pending.
+    /// Registers a device with an account: signing in is enough to join it.
     pub fn register_device(
         &self,
         account: u64,
@@ -253,19 +254,16 @@ impl Db {
             }
             return Ok(Registered::Ok(d));
         }
-        let (count, approved): (i64, i64) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(status = 'approved'), 0) FROM devices WHERE account = ?1",
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM devices WHERE account = ?1",
             [account as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?;
         if count as usize >= max_devices {
             return Ok(Registered::TooManyDevices);
         }
-        let status = if approved == 0 {
-            DeviceStatus::Approved
-        } else {
-            DeviceStatus::Pending
-        };
+        // Signing in is enough: every device of an account belongs to it.
+        let status = DeviceStatus::Approved;
         tx.execute(
             "INSERT INTO devices (key, account, cert, name, platform, status, created_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -298,17 +296,6 @@ impl Db {
             let mut st =
                 c.prepare("SELECT * FROM devices WHERE account = ?1 ORDER BY created_ms")?;
             st.query_map([account as i64], row_device)?.collect()
-        })
-    }
-
-    pub fn approve(&self, key: &str, e: &Endorsement) -> Result<()> {
-        let json = serde_json::to_string(e)?;
-        self.with(|c| {
-            c.execute(
-                "UPDATE devices SET status = 'approved', endorsement = ?2 WHERE key = ?1",
-                params![key, json],
-            )
-            .map(|_| ())
         })
     }
 
@@ -646,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn first_device_approved_later_pending_and_keys_bound_to_one_account() {
+    fn devices_join_on_sign_in_and_keys_bound_to_one_account() {
         let db = Db::memory().unwrap();
         db.upsert_account(&acct(1, "ann"), None).unwrap();
         db.upsert_account(&acct(2, "bob"), None).unwrap();
@@ -657,7 +644,7 @@ mod tests {
         let Registered::Ok(d) = db.register_device(1, "k2", "c", "b", "", 4).unwrap() else {
             panic!()
         };
-        assert_eq!(d.status, DeviceStatus::Pending);
+        assert_eq!(d.status, DeviceStatus::Approved);
         assert!(matches!(
             db.register_device(2, "k1", "c", "x", "", 4).unwrap(),
             Registered::OtherAccount

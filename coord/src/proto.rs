@@ -10,7 +10,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PeerAddr;
-use crate::endorse::Endorsement;
 
 pub const PROTOCOL: u32 = 1;
 /// Largest frame either side accepts.
@@ -32,14 +31,14 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceStatus {
-    /// Signed in, waiting for one of the account's devices to approve it.
+    /// Only from older servers (devices used to wait for approval);
+    /// current ones list every signed-in device as approved.
     Pending,
-    /// Approved (or the account's first device).
     Approved,
 }
 
-/// A device as the server lists it. Whether to *trust* it is the
-/// receiving device's decision (see [`crate::endorse`]).
+/// A device as the server lists it. Every device signed in to an account
+/// belongs to it; [`crate::ids::device_id`] checks its ID against its key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     /// Ed25519 public key (hex): the iroh endpoint ID.
@@ -50,9 +49,6 @@ pub struct DeviceInfo {
     #[serde(default)]
     pub platform: String,
     pub status: DeviceStatus,
-    /// Who approved it. `None` for the account's first device.
-    #[serde(default)]
-    pub endorsement: Option<Endorsement>,
     #[serde(default)]
     pub online: bool,
     /// Where it can be reached, while online.
@@ -118,10 +114,6 @@ pub enum ClientMsg {
     /// Ask the server to introduce this device and `key` to each other.
     Connect {
         key: String,
-    },
-    /// Approve a pending device of this account.
-    Approve {
-        endorsement: Endorsement,
     },
     Rename {
         key: String,

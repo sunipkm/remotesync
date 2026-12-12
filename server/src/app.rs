@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use axum::extract::ws::{Message, WebSocket};
 use remotesync_coord::PeerAddr;
-use remotesync_coord::endorse::{Endorsement, parse_hex};
+use remotesync_coord::ids::parse_hex;
 use remotesync_coord::proto::{
     Account, ClientMsg, Contact, Contacts, DeviceInfo, DeviceStatus, HELLO_CONTEXT, MAX_FRAME,
     PROTOCOL, ServerInfo, ServerMsg,
@@ -320,8 +320,7 @@ impl App {
         res
     }
 
-    /// Signs a device in with an enrollment key (no browser). The device
-    /// joins the account pending, like any other new device.
+    /// Signs a device in with an enrollment key (no browser).
     async fn enroll(
         &self,
         ws: &mut WebSocket,
@@ -537,7 +536,6 @@ impl App {
                 self.push_to_contacts(account);
             }
             ClientMsg::Connect { key: target } => self.introduce(key, account, conn_id, &target)?,
-            ClientMsg::Approve { endorsement } => self.approve(key, account, endorsement)?,
             ClientMsg::Rename { key: target, name } => {
                 self.own_device(account, &target)?;
                 self.db.rename(&target, &clean_name(&name))?;
@@ -546,10 +544,6 @@ impl App {
             }
             ClientMsg::Remove { key: target } => {
                 self.own_device(account, &target)?;
-                // A pending device may only remove itself.
-                if target != key && !self.is_approved(key)? {
-                    bail!("only an approved device can remove other devices");
-                }
                 self.remove_device(
                     account,
                     &target,
@@ -665,25 +659,6 @@ impl App {
             addr: their_addr,
             own,
         });
-        Ok(())
-    }
-
-    fn approve(&self, me: &str, account: u64, e: Endorsement) -> Result<()> {
-        if e.account != account || e.by != me {
-            bail!("endorsement must be by this device, for this account");
-        }
-        if !self.is_approved(me)? {
-            bail!("only an approved device can approve others");
-        }
-        let target = self.own_device(account, &e.key)?;
-        if target.status == DeviceStatus::Approved {
-            return Ok(());
-        }
-        e.verify()?;
-        self.db.approve(&e.key, &e)?;
-        log::info!("approved: {} by {}", &e.key[..8], &me[..8]);
-        self.push_devices(account);
-        self.push_to_contacts(account);
         Ok(())
     }
 
