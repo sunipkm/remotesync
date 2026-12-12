@@ -154,6 +154,7 @@ async fn remote(
             relay_quic_port: None,
             port: 0,
             loopback: true,
+            relay_only: false,
         },
         Arc::new(move |k| allow.lock().unwrap().contains(k)),
     )

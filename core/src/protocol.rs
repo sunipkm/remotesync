@@ -68,6 +68,9 @@ pub enum Request {
     ChatFetch { id: String },
     /// ... or declined it.
     ChatDecline { id: String },
+    /// Measures the connection: `bytes` raw bytes follow, which the server
+    /// discards, then answers `Accepted`. The user's own devices only.
+    Probe { bytes: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -467,6 +467,8 @@ impl Node {
             relay_quic_port: info.relay_quic_port,
             port: 0,
             loopback: false,
+            // Testing: no direct paths at all (measures the relay alone).
+            relay_only: std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some(),
         };
         let remote = Remote::bind(
             &self.identity,
