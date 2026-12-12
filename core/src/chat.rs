@@ -62,8 +62,19 @@ pub enum Body {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Status {
+    /// Going out now.
     Sending,
-    Sent,
+    /// The recipient's device is offline: goes automatically when it's
+    /// back (shown as "Sent").
+    Waiting,
+    /// On the recipient's device (it confirmed). Stored as "Sent" before
+    /// there was a waiting state; read back as this.
+    #[serde(alias = "Sent")]
+    Delivered,
+    /// Outgoing: the recipient has seen it (a read receipt). Incoming: seen
+    /// here.
+    Read,
+    /// Reached the device but refused or broken; retried by hand.
     Failed(String),
     Received,
     /// Outgoing attachment the receiver (a contact) hasn't accepted yet.
@@ -88,6 +99,11 @@ pub struct Message {
     /// saved it.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// Incoming, seen here: the sender has been told (read receipt).
+    /// Always written: messages also travel as postcard, which has no
+    /// field names to skip by.
+    #[serde(default)]
+    pub receipt: bool,
 }
 
 impl Message {
@@ -116,9 +132,10 @@ pub const COPY_MEDIA_MAX: u64 = 2 * 1024 * 1024;
 /// message forward (an offer becomes received, never the reverse).
 fn settledness(s: &Status) -> u8 {
     match s {
-        Status::Sending | Status::Failed(_) => 0,
+        Status::Sending | Status::Waiting | Status::Failed(_) => 0,
         Status::Awaiting | Status::Offered | Status::Receiving => 1,
-        Status::Sent | Status::Received | Status::Declined => 2,
+        Status::Delivered | Status::Received | Status::Declined => 2,
+        Status::Read => 3,
     }
 }
 
@@ -258,10 +275,10 @@ impl Store {
                 Vec::new()
             });
             // A message still "Sending" when the app last exited never
-            // finished.
+            // finished: it goes again when the device is next seen.
             for m in &mut msgs {
                 match m.status {
-                    Status::Sending => m.status = Status::Failed("Interrupted".into()),
+                    Status::Sending => m.status = Status::Waiting,
                     // A download that was cut off can simply be accepted again.
                     Status::Receiving => m.status = Status::Offered,
                     _ => {}
@@ -312,9 +329,14 @@ impl Store {
     }
 
     pub fn add(&mut self, peer: &str, msg: Message) -> Result<()> {
+        // Loaded before the new row exists, so it isn't read back twice.
+        let _ = self.messages(peer);
         self.put(peer, &msg)?;
         let msgs = self.messages(peer);
-        msgs.push(msg);
+        match msgs.iter_mut().find(|m| m.id == msg.id) {
+            Some(m) => *m = msg,
+            None => msgs.push(msg),
+        }
         msgs.sort_by_key(|m| m.ts);
         Ok(())
     }
@@ -395,12 +417,76 @@ impl Store {
             .collect()
     }
 
-    pub fn failed(&mut self, peer: &str) -> Vec<Message> {
+    /// Outgoing messages waiting for `peer` to come back.
+    pub fn waiting(&mut self, peer: &str) -> Vec<Message> {
         self.messages(peer)
             .iter()
-            .filter(|m| m.outgoing && matches!(m.status, Status::Failed(_)))
+            .filter(|m| m.outgoing && m.status == Status::Waiting)
             .cloned()
             .collect()
+    }
+
+    /// The user saw the conversation with `peer`: its received messages
+    /// become read. Returns the IDs whose sender hasn't been told yet.
+    pub fn mark_seen(&mut self, peer: &str) -> Result<Vec<String>> {
+        let seen: Vec<String> = self
+            .messages(peer)
+            .iter_mut()
+            .filter(|m| !m.outgoing && m.status == Status::Received)
+            .map(|m| {
+                m.status = Status::Read;
+                m.id.clone()
+            })
+            .collect();
+        for id in &seen {
+            self.put_by_id(peer, id)?;
+        }
+        Ok(self.receipts_due(peer))
+    }
+
+    /// Read messages from `peer` whose sender hasn't been told.
+    pub fn receipts_due(&mut self, peer: &str) -> Vec<String> {
+        self.messages(peer)
+            .iter()
+            .filter(|m| !m.outgoing && m.status == Status::Read && !m.receipt)
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// The sender confirmed it got the read receipt for `ids`.
+    pub fn receipts_sent(&mut self, peer: &str, ids: &[String]) -> Result<()> {
+        for id in ids {
+            if let Some(m) = self.messages(peer).iter_mut().find(|m| &m.id == id) {
+                m.receipt = true;
+            }
+            self.put_by_id(peer, id)?;
+        }
+        Ok(())
+    }
+
+    /// `peer` has read `ids` (messages this device sent it). Returns the
+    /// ones that changed.
+    pub fn read_by_peer(&mut self, peer: &str, ids: &[String]) -> Result<Vec<String>> {
+        let changed: Vec<String> = self
+            .messages(peer)
+            .iter_mut()
+            .filter(|m| {
+                m.outgoing
+                    && ids.contains(&m.id)
+                    && matches!(
+                        m.status,
+                        Status::Delivered | Status::Waiting | Status::Sending
+                    )
+            })
+            .map(|m| {
+                m.status = Status::Read;
+                m.id.clone()
+            })
+            .collect();
+        for id in &changed {
+            self.put_by_id(peer, id)?;
+        }
+        Ok(changed)
     }
 }
 
@@ -506,14 +592,16 @@ mod tests {
             body: Body::Text("hi".into()),
             status: Status::Sending,
             path: None,
+            receipt: false,
         };
         s.add("peer", m).unwrap();
-        s.set_status("peer", "a", Status::Sent).unwrap();
+        assert_eq!(s.messages("peer").len(), 1, "added once, not read back twice");
+        s.set_status("peer", "a", Status::Delivered).unwrap();
         // One holder at a time: the next store opens it after this one.
         drop(s);
         let mut s2 = Store::new(dir.path());
         assert_eq!(s2.messages("peer").len(), 1);
-        assert_eq!(s2.messages("peer")[0].status, Status::Sent);
+        assert_eq!(s2.messages("peer")[0].status, Status::Delivered);
         assert!(s2.contains("peer", "a"));
     }
 
@@ -528,6 +616,7 @@ mod tests {
             body: Body::Text("hi".into()),
             status: Status::Received,
             path: None,
+            receipt: false,
         };
         s.add("peer", m).unwrap();
         s.unread.insert("peer".into(), 1);
@@ -569,7 +658,7 @@ mod tests {
             msgs.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
-        assert_eq!(msgs[0].status, Status::Sent);
+        assert_eq!(msgs[0].status, Status::Delivered);
         assert!(!chat.join("abcd.jsonl").exists());
         assert!(chat.join("imported/abcd.jsonl").exists());
         // Changes are saved per message, and survive a restart.
@@ -582,5 +671,49 @@ mod tests {
         assert_eq!(msgs[0].status, Status::Awaiting);
         // Another conversation isn't mixed in (keys are per device).
         assert!(s.messages("abc").is_empty());
+    }
+
+    #[test]
+    fn statuses_and_read_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::new(dir.path());
+        let msg = |id: &str, outgoing: bool, status: Status| Message {
+            id: id.into(),
+            ts: 1,
+            outgoing,
+            body: Body::Text("hi".into()),
+            status,
+            path: None,
+            receipt: false,
+        };
+        // Outgoing: waiting for an offline device, then read by it.
+        s.add("dev", msg("out", true, Status::Waiting)).unwrap();
+        assert_eq!(s.waiting("dev").len(), 1);
+        assert_eq!(
+            s.read_by_peer("dev", &["out".into(), "nope".into()])
+                .unwrap(),
+            ["out"]
+        );
+        assert_eq!(s.get("dev", "out").unwrap().status, Status::Read);
+        assert!(s.waiting("dev").is_empty());
+        // Incoming: seen here, receipt due until the sender confirms it.
+        s.add("dev", msg("in", false, Status::Received)).unwrap();
+        assert_eq!(s.mark_seen("dev").unwrap(), ["in"]);
+        assert_eq!(s.get("dev", "in").unwrap().status, Status::Read);
+        assert_eq!(s.receipts_due("dev"), ["in"]);
+        s.receipts_sent("dev", &["in".into()]).unwrap();
+        assert!(s.receipts_due("dev").is_empty());
+        // A copy can move a message forward to read, never back.
+        assert!(!s.merge("dev", msg("out", true, Status::Delivered)).unwrap());
+        drop(s);
+        // All of it survives a restart; "Sent" from before reads as
+        // delivered.
+        let mut s = Store::new(dir.path());
+        assert!(!s.get("dev", "in").unwrap().receipt.eq(&false));
+        let old: Message = serde_json::from_str(
+            r#"{"id":"x","ts":1,"outgoing":true,"body":{"Text":"t"},"status":"Sent"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.status, Status::Delivered);
     }
 }

@@ -219,14 +219,16 @@ fn devices_of(node: &Node, conv: &str) -> Vec<String> {
 }
 
 /// How far along an outgoing message is, for merging the copies sent to
-/// each of a person's devices: shown as delivered once any device has it,
+/// each of a person's devices: read or delivered once any device has it,
 /// failed only if every copy failed.
 fn rank(status: &str) -> u8 {
     match status {
-        "sending" => 5,
-        "sent" => 4,
-        "awaiting" => 3,
-        "declined" => 2,
+        "read" => 7,
+        "delivered" => 6,
+        "awaiting" => 5,
+        "declined" => 4,
+        "sending" => 3,
+        "waiting" => 2,
         _ => 1,
     }
 }
@@ -314,13 +316,8 @@ pub fn chat_delete_chat(state: State<AppState>, peer: String) -> Res<()> {
 
 #[tauri::command]
 pub fn chat_mark_read(state: State<AppState>, peer: String) {
-    let mut changed = false;
-    for device in devices_of(&state.node, &peer) {
-        changed |= state.node.chat.locked().unread.remove(&device).is_some();
-    }
-    if changed {
-        state.node.notify();
-    }
+    // Seen: read here, and the senders are told (read receipts).
+    state.node.chat_seen(&devices_of(&state.node, &peer));
 }
 
 /// The local file of a chat attachment: looked up by message, never taken
@@ -368,6 +365,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
         c.port = settings.port;
         c.download_dir = PathBuf::from(settings.download_dir.trim());
         c.close_to_tray = settings.close_to_tray;
+        c.read_receipts = settings.read_receipts;
         c.transport = settings.transport;
         c.respect_gitignore = settings.respect_gitignore;
         c.shares = settings

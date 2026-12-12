@@ -59,6 +59,8 @@ export interface Settings {
   port: number;
   downloadDir: string;
   closeToTray: boolean;
+  /** Tell senders when their messages were read here. */
+  readReceipts: boolean;
   transport: Transport;
   respectGitignore: boolean;
   shares: Share[];
@@ -163,7 +165,9 @@ export interface Message {
   outgoing: boolean;
   text: string | null;
   file: FileInfo | null;
-  status: "sending" | "sent" | "failed" | "received" | "awaiting" | "offered" | "receiving" | "declined";
+  /** Outgoing: sending → waiting (recipient offline, "Sent") → delivered →
+   *  read; or failed. Incoming: received → read (seen here). */
+  status: "sending" | "waiting" | "delivered" | "read" | "failed" | "received" | "awaiting" | "offered" | "receiving" | "declined";
   error: string | null;
   progress: number | null;
   rate: number | null;

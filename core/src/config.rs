@@ -91,6 +91,9 @@ pub struct Config {
     /// Hide to the tray instead of quitting when the window is closed.
     #[serde(default = "yes")]
     pub close_to_tray: bool,
+    /// Tell senders when their messages were read here.
+    #[serde(default = "yes")]
+    pub read_receipts: bool,
     /// QUIC (UDP) first with TCP fallback, or force one of them.
     #[serde(default)]
     pub transport: crate::transport::Preference,
@@ -145,6 +148,7 @@ impl Default for Config {
             port: DEFAULT_PORT,
             download_dir,
             close_to_tray: true,
+            read_receipts: true,
             transport: Default::default(),
             respect_gitignore: true,
             shares: vec![Share {

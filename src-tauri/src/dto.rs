@@ -204,6 +204,7 @@ pub struct Settings {
     pub port: u16,
     pub download_dir: String,
     pub close_to_tray: bool,
+    pub read_receipts: bool,
     /// "auto" | "quic" | "tcp"
     pub transport: Preference,
     pub respect_gitignore: bool,
@@ -329,8 +330,8 @@ pub struct MessageDto {
     pub outgoing: bool,
     pub text: Option<String>,
     pub file: Option<FileDto>,
-    /// "sending" | "sent" | "failed" | "received" | "awaiting" |
-    /// "offered" | "receiving" | "declined"
+    /// "sending" | "waiting" | "delivered" | "read" | "failed" |
+    /// "received" | "awaiting" | "offered" | "receiving" | "declined"
     pub status: &'static str,
     pub error: Option<String>,
     /// Upload progress of an attachment being sent.
@@ -401,6 +402,7 @@ pub fn settings(node: &Node) -> Settings {
         port: c.port,
         download_dir: c.download_dir.display().to_string(),
         close_to_tray: c.close_to_tray,
+        read_receipts: c.read_receipts,
         transport: c.transport,
         respect_gitignore: c.respect_gitignore,
         shares: c
@@ -575,7 +577,9 @@ pub fn message(
 ) -> MessageDto {
     let (status, error) = match &m.status {
         chat::Status::Sending => ("sending", None),
-        chat::Status::Sent => ("sent", None),
+        chat::Status::Waiting => ("waiting", None),
+        chat::Status::Delivered => ("delivered", None),
+        chat::Status::Read => ("read", None),
         chat::Status::Failed(e) => ("failed", Some(e.clone())),
         chat::Status::Received => ("received", None),
         chat::Status::Awaiting => ("awaiting", None),

@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
@@ -33,6 +33,9 @@ pub enum Request {
     },
     /// A chat message.
     ChatText { id: String, ts: i64, text: String },
+    /// Read receipts: the user saw these messages this device sent the
+    /// server. Answered `Accepted`.
+    ChatRead { ids: Vec<String> },
     /// A chat attachment. The server answers `Accepted` (send the data:
     /// `Data` chunks then `FileEnd`, acknowledged by another `Accepted`)
     /// or `Done` (already received, e.g. a retry after a lost ack).

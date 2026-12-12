@@ -679,6 +679,15 @@ impl Node {
                 }
                 stream
             }
+            Request::ChatRead { ids } => {
+                if !known {
+                    reject(&mut stream, UNKNOWN).await?;
+                } else {
+                    self.chat_read_by_peer(&peer_id, &ids);
+                    write_msg(&mut stream, &Msg::Accepted).await?;
+                }
+                stream
+            }
             Request::ChatFile { id, ts, name, size } => {
                 if !known {
                     reject(&mut stream, UNKNOWN).await?;
@@ -1850,6 +1859,7 @@ impl Node {
                 body,
                 status,
                 path,
+                receipt: false,
             };
             log::info!(
                 "message from {}: {}",
@@ -1971,10 +1981,12 @@ impl Node {
         // Offered to all of a person's devices: the first to fetch it takes
         // it, and the offer ends on the others.
         let taken = self.sibling_devices(&peer_id).iter().any(|d| {
-            self.chat
-                .locked()
-                .get(d, &id)
-                .is_some_and(|m| matches!(m.status, chat::Status::Sending | chat::Status::Sent))
+            self.chat.locked().get(d, &id).is_some_and(|m| {
+                matches!(
+                    m.status,
+                    chat::Status::Sending | chat::Status::Delivered | chat::Status::Read
+                )
+            })
         });
         let offer = offer.filter(|_| !taken);
         let Some((name, path)) = offer else {
@@ -2023,7 +2035,7 @@ impl Node {
             .remove(&progress_key(&peer_id, &id));
         // Not delivered: still on offer, they can accept again.
         let status = if res.is_ok() {
-            chat::Status::Sent
+            chat::Status::Delivered
         } else {
             chat::Status::Awaiting
         };
@@ -2037,7 +2049,7 @@ impl Node {
                     .get(&d, &id)
                     .is_some_and(|m| m.status == chat::Status::Awaiting);
                 if awaiting {
-                    self.set_chat_status(&d, &id, chat::Status::Sent);
+                    self.set_chat_status(&d, &id, chat::Status::Delivered);
                 }
             }
         }
@@ -2188,6 +2200,7 @@ impl Node {
             body: chat::Body::Text(text),
             status: chat::Status::Sending,
             path: None,
+            receipt: false,
         };
         for peer in peers {
             self.chat_queue(peer, msg.clone());
@@ -2222,6 +2235,7 @@ impl Node {
                 },
                 status: chat::Status::Sending,
                 path: Some(path),
+                receipt: false,
             };
             for peer in peers {
                 self.chat_queue(peer, msg.clone());
@@ -2253,11 +2267,14 @@ impl Node {
         }
     }
 
-    /// Retries undelivered messages to `peer`, at most every 30 seconds
-    /// (called when the device shows up on the network).
+    /// `peer` showed up: delivers what was waiting for it, and read
+    /// receipts it hasn't had; at most every 25 seconds.
     pub fn chat_retry_failed(self: &Arc<Self>, peer: &str) {
-        let failed = self.chat.locked().failed(peer);
-        if failed.is_empty() {
+        let (waiting, receipts) = {
+            let mut store = self.chat.locked();
+            (store.waiting(peer), store.receipts_due(peer))
+        };
+        if waiting.is_empty() && receipts.is_empty() {
             return;
         }
         {
@@ -2270,8 +2287,93 @@ impl Node {
             }
             last.insert(peer.to_string(), std::time::Instant::now());
         }
-        for m in failed {
+        for m in waiting {
             self.chat_retry(peer, &m.id);
+        }
+        if !receipts.is_empty() {
+            self.spawn_receipts(peer.to_string());
+        }
+    }
+
+    /// The user saw the conversation with `devices` (one, or a person's):
+    /// received messages become read, and each sender is told (if read
+    /// receipts are on).
+    pub fn chat_seen(self: &Arc<Self>, devices: &[String]) {
+        let mut changed = false;
+        for d in devices {
+            let due = {
+                let mut store = self.chat.locked();
+                changed |= store.unread.remove(d).is_some();
+                store.mark_seen(d).unwrap_or_else(|e| {
+                    log::warn!("chat: {e:#}");
+                    Vec::new()
+                })
+            };
+            if !due.is_empty() {
+                changed = true;
+                self.spawn_receipts(d.clone());
+            }
+        }
+        if changed {
+            self.notify();
+        }
+    }
+
+    /// Tells `peer` which of its messages were read here (if read receipts
+    /// are on); what can't be sent now goes when it's next seen.
+    fn spawn_receipts(self: &Arc<Self>, peer: String) {
+        if !self.config.locked().read_receipts {
+            return;
+        }
+        let node = self.clone();
+        self.rt.spawn(async move {
+            let ids = node.chat.locked().receipts_due(&peer);
+            // In batches, so a long unread history doesn't make one huge
+            // request.
+            for batch in ids.chunks(500) {
+                match node.send_receipts(&peer, batch).await {
+                    Ok(()) => {
+                        if let Err(e) = node.chat.locked().receipts_sent(&peer, batch) {
+                            log::warn!("chat: {e:#}");
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("read receipts to {}: {e:#}", identity::short_id(&peer));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn send_receipts(&self, peer: &str, ids: &[String]) -> Result<()> {
+        let mut s = self.connect(&Target::Device(peer.to_string())).await?;
+        write_msg(
+            &mut s,
+            &Msg::Request(Request::ChatRead { ids: ids.to_vec() }),
+        )
+        .await?;
+        let reply = expect_msg(&mut s).await;
+        s.finish().await;
+        match reply? {
+            Msg::Accepted => Ok(()),
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
+
+    /// `peer` read these messages this device sent it.
+    fn chat_read_by_peer(&self, peer: &str, ids: &[String]) {
+        let changed = self.chat.locked().read_by_peer(peer, ids);
+        match changed {
+            Ok(changed) => {
+                if !changed.is_empty() {
+                    self.notify();
+                    for id in &changed {
+                        self.copy_chat(peer, id);
+                    }
+                }
+            }
+            Err(e) => log::warn!("chat: {e:#}"),
         }
     }
 
@@ -2296,10 +2398,17 @@ impl Node {
         });
     }
 
-    /// Delivers one message; returns its new status (`Sent`, or `Awaiting`
-    /// for an attachment the receiver has to accept first).
+    /// Delivers one message; returns its new status (`Delivered`,
+    /// `Awaiting` for an attachment the receiver has to accept first, or
+    /// `Waiting` if the device can't be reached now).
     async fn deliver(self: &Arc<Self>, peer: &str, msg: &chat::Message) -> Result<chat::Status> {
-        let mut s = self.connect(&Target::Device(peer.to_string())).await?;
+        let mut s = match self.connect(&Target::Device(peer.to_string())).await {
+            Ok(s) => s,
+            Err(e) => {
+                log::debug!("chat to {} waits: {e:#}", identity::short_id(peer));
+                return Ok(chat::Status::Waiting);
+            }
+        };
         let res = match &msg.body {
             chat::Body::Text(text) => {
                 async {
@@ -2310,7 +2419,7 @@ impl Node {
                     };
                     write_msg(&mut s, &Msg::Request(req)).await?;
                     match expect_msg(&mut s).await? {
-                        Msg::Accepted => Ok(chat::Status::Sent),
+                        Msg::Accepted => Ok(chat::Status::Delivered),
                         other => bail!("unexpected reply {other:?}"),
                     }
                 }
@@ -2344,7 +2453,7 @@ impl Node {
         };
         write_msg(s, &Msg::Request(req)).await?;
         match expect_msg(s).await? {
-            Msg::Done => return Ok(chat::Status::Sent), // they already have it
+            Msg::Done => return Ok(chat::Status::Delivered), // they already have it
             // A contact: their user accepts it first, then fetches it.
             Msg::Pending => return Ok(chat::Status::Awaiting),
             Msg::Accepted => {}
@@ -2375,7 +2484,7 @@ impl Node {
             &t,
             summary.map_err(|e| anyhow!("{}", describe_failure(e, &peer_name))),
         );
-        res.map(|_| chat::Status::Sent)
+        res.map(|_| chat::Status::Delivered)
     }
 }
 

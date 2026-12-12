@@ -257,12 +257,32 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
         dan_devices.iter().any(|d| {
             store.messages(d).iter().any(|m| {
                 m.outgoing
-                    && m.status == chat::Status::Sent
+                    && m.status == chat::Status::Delivered
                     && matches!(&m.body, chat::Body::Text(t) if t == "see you at 3")
             })
         })
     })
     .await;
+
+    // ── Dan reads it on his laptop: A sees "read" (a read receipt), and
+    //    so does B, through the copy ──
+    d1.node.chat_seen(&[a.node.id().to_string()]);
+    let read = |n: &Dev| {
+        let mut store = n.node.chat.locked();
+        dan_devices.iter().any(|d| {
+            store.messages(d).iter().any(|m| {
+                m.outgoing
+                    && m.status == chat::Status::Read
+                    && matches!(&m.body, chat::Body::Text(t) if t == "see you at 3")
+            })
+        })
+    };
+    until("A sees it read", || read(&a)).await;
+    until("B sees it read too", || read(&b)).await;
+    assert!(
+        d1.node.chat.locked().receipts_due(a.node.id()).is_empty(),
+        "the receipt was confirmed"
+    );
 
     // ── A small attachment travels with the copy ──
     let pic = a.dir.path().join("map.png");
