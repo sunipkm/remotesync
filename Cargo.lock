@@ -5365,6 +5365,18 @@ dependencies = [
 [[package]]
 name = "remotesync-coord"
 version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "http",
+ "log",
+ "remotesync-net",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-websockets",
+]
 
 [[package]]
 name = "remotesync-core"
@@ -7005,6 +7017,7 @@ checksum = "d52efb639344a7c6adb8e62c6f3d2c19c001ff1b79a5041ba1c6ed42e19c6aa5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "fastrand",
  "futures-core",
  "futures-sink",
  "getrandom 0.4.3",
@@ -7018,6 +7031,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "webpki-roots",
 ]
 
 [[package]]
