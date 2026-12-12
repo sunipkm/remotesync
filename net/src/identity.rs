@@ -11,6 +11,11 @@
 //!
 //! After pairing, every connection is checked against the stored
 //! fingerprint, the same model as SSH's known_hosts.
+//!
+//! The key is Ed25519, and the same key is the device's iroh secret key:
+//! its iroh endpoint ID is the public key inside the certificate, so a
+//! device reached over iroh proves the same identity (see
+//! [`cert_public_key`]). It also signs device endorsements.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,8 +28,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 
-pub(crate) const CERT_FILE: &str = "identity.crt";
-pub(crate) const KEY_FILE: &str = "identity.key";
+pub const CERT_FILE: &str = "identity.crt";
+pub const KEY_FILE: &str = "identity.key";
 /// SNI name used on every connection. Server certificates are matched by
 /// fingerprint, never by name, so this is just a fixed placeholder.
 pub const SERVER_NAME: &str = "remotesync";
@@ -42,10 +47,9 @@ impl Identity {
         let cert_path = home.join(CERT_FILE);
         let key_path = home.join(KEY_FILE);
         if !cert_path.exists() || !key_path.exists() {
-            let generated = rcgen::generate_simple_self_signed(vec![SERVER_NAME.to_string()])
-                .context("generating device certificate")?;
-            write_private(&key_path, generated.signing_key.serialize_pem().as_bytes())?;
-            std::fs::write(&cert_path, generated.cert.pem())?;
+            let (cert_pem, key_pem) = generate()?;
+            write_private(&key_path, key_pem.as_bytes())?;
+            std::fs::write(&cert_path, cert_pem)?;
         }
         let cert = CertificateDer::from_pem_file(&cert_path)
             .with_context(|| format!("reading {}", cert_path.display()))?;
@@ -55,6 +59,21 @@ impl Identity {
         let id = validate(&cert_pem, &key_pem)
             .with_context(|| format!("device identity in {} is damaged", home.display()))?;
         Ok(Identity { cert, key_pem, id })
+    }
+
+    /// The Ed25519 signing key (also the iroh secret key).
+    pub fn signing_key(&self) -> Result<ed25519_dalek::SigningKey> {
+        signing_key(&self.key_pem)
+    }
+
+    /// The Ed25519 public key: the device's iroh endpoint ID.
+    pub fn public_key(&self) -> [u8; 32] {
+        cert_public_key(self.cert.as_ref()).expect("validated at load")
+    }
+
+    pub fn sign(&self, msg: &[u8]) -> Result<[u8; 64]> {
+        use ed25519_dalek::Signer;
+        Ok(self.signing_key()?.sign(msg).to_bytes())
     }
 
     fn key(&self) -> Result<PrivateKeyDer<'static>> {
@@ -102,7 +121,53 @@ pub fn validate(cert_pem: &str, key_pem: &str) -> Result<String> {
         Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
         Err(_) => bail!("the private key doesn't belong to the certificate"),
     }
+    if cert_public_key(cert.as_ref()).is_none() {
+        bail!("not an Ed25519 identity (RemoteSync needs one; FileSync identities can't be used)");
+    }
+    signing_key(key_pem)?;
     Ok(fingerprint(&cert))
+}
+
+/// A new self-signed Ed25519 certificate and its key, as PEM.
+pub fn generate() -> Result<(String, String)> {
+    let key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).context("generating device key")?;
+    let cert = rcgen::CertificateParams::new(vec![SERVER_NAME.to_string()])?
+        .self_signed(&key)
+        .context("generating device certificate")?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+fn signing_key(key_pem: &str) -> Result<ed25519_dalek::SigningKey> {
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+    ed25519_dalek::SigningKey::from_pkcs8_pem(key_pem)
+        .map_err(|e| anyhow!("not an Ed25519 private key: {e}"))
+}
+
+/// DER prefix of an Ed25519 SubjectPublicKeyInfo (OID 1.3.101.112); the
+/// 32-byte key follows it.
+const ED25519_SPKI: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// The Ed25519 public key in a device certificate: the device's iroh
+/// endpoint ID. `None` for any other kind of certificate.
+pub fn cert_public_key(cert: &[u8]) -> Option<[u8; 32]> {
+    let at = cert
+        .windows(ED25519_SPKI.len())
+        .position(|w| w == ED25519_SPKI)?;
+    cert.get(at + ED25519_SPKI.len()..at + ED25519_SPKI.len() + 32)?
+        .try_into()
+        .ok()
+}
+
+/// Checks an Ed25519 signature by `public_key`.
+pub fn verify(public_key: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    use ed25519_dalek::Verifier;
+    ed25519_dalek::VerifyingKey::from_bytes(public_key).is_ok_and(|k| {
+        k.verify(msg, &ed25519_dalek::Signature::from_bytes(sig))
+            .is_ok()
+    })
 }
 
 /// The PEM certificate and private key stored in `home`.
@@ -139,7 +204,7 @@ pub fn install(home: &Path, cert_pem: &str, key_pem: &str) -> Result<String> {
 
 /// The private key is the device's whole identity: keep it out of other
 /// local users' reach where the OS lets us.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -297,5 +362,22 @@ mod tests {
         assert_eq!(pairing_code(&a, &b), pairing_code(&b, &a));
         assert_eq!(pairing_code(&a, &b).replace(' ', "").len(), 6);
         assert_ne!(pairing_code(&a, &b), pairing_code(&a, &"cc".repeat(32)));
+    }
+
+    #[test]
+    fn one_ed25519_key_for_tls_iroh_and_signatures() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Identity::load_or_create(dir.path()).unwrap();
+        let sk = id.signing_key().unwrap();
+        // The certificate's key is the signing key, i.e. the iroh endpoint ID.
+        assert_eq!(id.public_key(), sk.verifying_key().to_bytes());
+        let sig = id.sign(b"hello").unwrap();
+        assert!(verify(&id.public_key(), b"hello", &sig));
+        assert!(!verify(&id.public_key(), b"hellO", &sig));
+        // Reloading gives the same identity.
+        let again = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(again.id, id.id);
+        id.server_config().unwrap();
+        id.client_config().unwrap();
     }
 }

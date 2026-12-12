@@ -1,0 +1,9 @@
+[package]
+name = "remotesync-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RemoteSync coordination server and relay"
+
+[dependencies]

@@ -11,7 +11,7 @@ pub mod cli;
 pub mod config;
 pub mod discovery;
 pub mod fsutil;
-pub mod identity;
+pub use remotesync_net::identity;
 pub mod integration;
 pub mod ipc;
 pub mod node;
@@ -20,7 +20,7 @@ pub mod power;
 pub mod profile;
 pub mod protocol;
 pub mod sync;
-pub mod transport;
+pub use remotesync_net::transport;
 
 /// The app icon (generated into `src-tauri/icons` by `cargo tauri icon`),
 /// for places the OS needs a file: Linux launcher icons, notification icons.
