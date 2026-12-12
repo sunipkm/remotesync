@@ -71,6 +71,11 @@ export function SettingsView({ shell }: { shell: Shell }) {
         <div className="form-row"><span>Window</span>
           <label className="check"><input type="checkbox" checked={s.closeToTray} onChange={(e) => set("closeToTray", e.target.checked)} />Keep running in the tray when closed</label>
         </div>
+        <div className="form-row"><span>Chat</span>
+          <label className="check" title="When off, the people you chat with don't see when you've read their messages.">
+            <input type="checkbox" checked={s.readReceipts} onChange={(e) => set("readReceipts", e.target.checked)} />Send read receipts
+          </label>
+        </div>
 
         <div className="section">Network</div>
         <div className="form-row"><span>Port</span>

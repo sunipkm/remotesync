@@ -44,12 +44,12 @@ const transfers: Transfer[] = [
 const raw: Record<string, Omit<Message, "device">[]> = {
   [BRAVO]: [
     { id: "m1", ts: now - 26 * 3600e3, outgoing: false, text: "Did the backup finish last night?", file: null, status: "received", error: null, progress: null, rate: null },
-    { id: "m2", ts: now - 25.9 * 3600e3, outgoing: true, text: "Yes, all 214 files. Details: https://example.com/backups/2026-12-04", file: null, status: "sent", error: null, progress: null, rate: null },
+    { id: "m2", ts: now - 25.9 * 3600e3, outgoing: true, text: "Yes, all 214 files. Details: https://example.com/backups/2026-12-04", file: null, status: "read", error: null, progress: null, rate: null },
     { id: "m3", ts: now - 3600e3, outgoing: false, text: null, file: { name: "harbor.png", size: 2.4 * MB, kind: "image", available: true }, status: "received", error: null, progress: null, rate: null },
     { id: "m4", ts: now - 3500e3, outgoing: false, text: "From the walk this morning 🌅", file: null, status: "received", error: null, progress: null, rate: null },
-    { id: "m5", ts: now - 600e3, outgoing: true, text: null, file: { name: "demo-recording.mp4", size: 48 * MB, kind: "video", available: true }, status: "sent", error: null, progress: null, rate: null },
+    { id: "m5", ts: now - 600e3, outgoing: true, text: null, file: { name: "demo-recording.mp4", size: 48 * MB, kind: "video", available: true }, status: "delivered", error: null, progress: null, rate: null },
     { id: "m6", ts: now - 120e3, outgoing: true, text: null, file: { name: "Q3-report.pdf", size: 1.2 * MB, kind: "document", available: true }, status: "sending", error: null, progress: 0.45, rate: 12.5 * MB },
-    { id: "m7", ts: now - 60e3, outgoing: true, text: "Sending the report now — let me know if the numbers on page 4 look off.", file: null, status: "failed", error: "bravo is offline", progress: null, rate: null },
+    { id: "m7", ts: now - 60e3, outgoing: true, text: "Sending the report now — let me know if the numbers on page 4 look off.", file: null, status: "waiting", error: null, progress: null, rate: null },
   ],
   [ATLAS]: [],
   [MAYA_PHONE]: [
@@ -86,7 +86,7 @@ function snapshot(): Snapshot {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831 },
     settings: {
       name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
-      closeToTray: true, transport: "auto", respectGitignore: true,
+      closeToTray: true, readReceipts: true, transport: "auto", respectGitignore: true,
       shares: [
         { name: "Home", path: "/Users/you", writable: true },
         { name: "Projects", path: "/Users/you/Projects", writable: false },
@@ -162,7 +162,7 @@ export const mock = {
         const first = devicesOf(args.peer as string)[0];
         messages = { ...messages, [first]: [...(messages[first] ?? []), {
           id, device: first, ts: Date.now(), outgoing: true, text: args.text as string, file: null,
-          status: "sent", error: null, progress: null, rate: null,
+          status: "delivered", error: null, progress: null, rate: null,
         }] };
         listeners["state"]?.forEach((cb) => cb(snapshot()));
         return undefined as T;

@@ -95,7 +95,11 @@ with **Open** and **Show in Folder**. Drop files on the Chat tab, or use the pap
 attach them. Enter sends; Shift+Enter starts a new line.
 
 - A message to a person goes to each of their devices that's reachable, and is retried on the
-  others when they're back; it shows as delivered once any device has it.
+  others when they're back. Its status: **Sending** (clock), **Sent** (one check: no device of
+  theirs is online; it goes automatically when one is), **Delivered** (two checks: on one of
+  their devices), **Read** (two blue checks: they opened the conversation), or **Failed** (the
+  device refused it; Retry). Read receipts can be turned off in *Settings → General → Chat*;
+  then the people you chat with don't see when you've read their messages.
 - A collaborator's attachments up to 10 MB arrive directly so photos show inline; larger ones
   wait as offers. Any of your devices can accept one: the first to do so downloads it, and
   the offer ends on the others.

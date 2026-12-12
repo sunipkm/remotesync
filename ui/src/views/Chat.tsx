@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  CheckIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, ImageIcon, MusicNotesIcon,
+  CheckIcon, ChecksIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, ImageIcon, MusicNotesIcon,
   NotePencilIcon, PaperPlaneRightIcon, PaperclipIcon,
 } from "@phosphor-icons/react";
 import { api } from "../api";
@@ -193,8 +193,16 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
                 )}
                 <div className="meta-line">
                   {time(m.ts)}
-                  {m.outgoing && m.status === "sending" && <ClockIcon size={12} />}
-                  {m.outgoing && m.status === "sent" && <CheckIcon size={12} aria-label="Delivered" />}
+                  {m.outgoing && m.status === "sending" && <ClockIcon size={12} aria-label="Sending" />}
+                  {m.outgoing && m.status === "waiting" && (
+                    <span title="Sent: delivered when their device is online"><CheckIcon size={12} aria-label="Sent" /></span>
+                  )}
+                  {m.outgoing && m.status === "delivered" && (
+                    <span title="Delivered"><ChecksIcon size={13} aria-label="Delivered" /></span>
+                  )}
+                  {m.outgoing && m.status === "read" && (
+                    <span title="Read" style={{ color: "var(--accent)" }}><ChecksIcon size={13} weight="bold" aria-label="Read" /></span>
+                  )}
                   {m.status === "failed" && <>
                     <span className="danger">{m.error}</span>
                     <a onClick={() => api.retry(peer, m.id)}>Retry</a>
@@ -276,7 +284,7 @@ function BodyInner({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (u
           </span>
         ) : m.status === "receiving" ? <span className="faint">Downloading…</span>
           : m.status === "declined" ? null
-          : (m.status === "sent" || m.status === "received")
+          : (m.status === "delivered" || m.status === "read" || m.status === "received")
             // Copied from another of this account's devices, which has the file.
             ? <a onClick={() => api.fetchCopy(peer, m.id).catch(fail)}>Get from your other device</a>
             : <span className="faint">File not available</span>}
