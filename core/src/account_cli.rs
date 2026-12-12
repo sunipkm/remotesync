@@ -179,8 +179,9 @@ fn print_status(node: &Node) {
                 format!("expires in {left} h")
             };
             println!(
-                "  {}  {:<24} {} use(s) left, {expiry}",
-                k.id, k.label, k.uses_left
+                "  {}  {:<24} {expiry}",
+                remotesync_coord::keys::fingerprint(&k.id),
+                k.label
             );
         }
     }
@@ -219,10 +220,10 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
             );
         }
         AccountCmd::Key { cmd } => match cmd {
-            KeyCmd::Create { label, uses, hours } => {
-                node.create_enroll_key(&label, uses, hours)?;
+            KeyCmd::Create { name, hours } => {
+                node.create_enroll_key(&name, hours)?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                let key = loop {
+                let new = loop {
                     if let Some(k) = node.account.lock().unwrap().new_key.take() {
                         break k;
                     }
@@ -238,16 +239,23 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     .server
                     .clone()
                     .unwrap_or_default();
+                let expiry = match hours {
+                    0 => "never expires".to_string(),
+                    h => format!("expires in {h} h"),
+                };
                 println!(
-                    "Enrollment key ({uses} use(s), expires in {hours} h; shown only now):\n\n  {key}\n\n\
-                     On the terminal device:\n  remotesync-cli login {server} --key {key}\n\
-                     Then approve it here with `remotesync account approve <name>`."
+                    "Enrollment key “{}” ({}, one device, {expiry}). Shown only now:\n\n  {}\n\n\
+                     On the device:\n  remotesync-cli login {server} --key {}",
+                    new.name,
+                    remotesync_coord::keys::fingerprint(&new.id),
+                    new.key,
+                    new.key
                 );
             }
             KeyCmd::List => print_status(node),
-            KeyCmd::Revoke { id } => {
-                node.revoke_enroll_key(&id)?;
-                println!("Revoked {id}.");
+            KeyCmd::Revoke { fingerprint } => {
+                node.revoke_enroll_key(&remotesync_coord::keys::id_from(&fingerprint))?;
+                println!("Revoked {fingerprint}.");
             }
         },
     }

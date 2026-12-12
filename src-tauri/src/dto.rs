@@ -51,8 +51,8 @@ pub struct AccountDto {
     pub invites_in: Vec<AccountRefDto>,
     pub invites_out: Vec<AccountRefDto>,
     pub keys: Vec<KeyDto>,
-    /// An enrollment key just created (shown once).
-    pub new_key: Option<String>,
+    /// An enrollment key just created here: shown once, for ten minutes.
+    pub new_key: Option<NewKeyDto>,
 }
 
 #[derive(Serialize, Clone)]
@@ -87,9 +87,20 @@ pub struct AccountRefDto {
 #[serde(rename_all = "camelCase")]
 pub struct KeyDto {
     pub id: String,
+    /// The ID as people see it (`1F2E-3D4C`).
+    pub fingerprint: String,
     pub label: String,
-    pub uses_left: u32,
+    /// 0: never.
     pub expires_ms: i64,
+    pub created_ms: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct NewKeyDto {
+    pub key: String,
+    pub fingerprint: String,
+    pub name: String,
 }
 
 pub fn account(node: &Node) -> AccountDto {
@@ -97,7 +108,12 @@ pub fn account(node: &Node) -> AccountDto {
     use remotesync_core::account::Status;
     // Signed in earlier: known even while the server is unreachable.
     let saved = node.config.lock().unwrap().account.clone();
-    let st = node.account.lock().unwrap();
+    let mut st = node.account.lock().unwrap();
+    let new_key = st.shown_key().map(|k| NewKeyDto {
+        key: k.key.clone(),
+        fingerprint: remotesync_coord::keys::fingerprint(&k.id),
+        name: k.name.clone(),
+    });
     let (status, detail) = match &st.status {
         Status::SignedOut => ("signedOut", None),
         Status::Connecting => ("connecting", None),
@@ -161,12 +177,13 @@ pub fn account(node: &Node) -> AccountDto {
             .iter()
             .map(|k| KeyDto {
                 id: k.id.clone(),
+                fingerprint: remotesync_coord::keys::fingerprint(&k.id),
                 label: k.label.clone(),
-                uses_left: k.uses_left,
                 expires_ms: k.expires_ms,
+                created_ms: k.created_ms,
             })
             .collect(),
-        new_key: st.new_key.clone(),
+        new_key,
     }
 }
 

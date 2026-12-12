@@ -65,9 +65,10 @@ less than on a fast LAN, which keeps our own stack.
   a sign-in URL (`/v1/login/<state>`, which redirects to GitHub) and pushes the result down the
   same socket when the browser comes back: a **device session** token (stored hashed), bound
   to that device key. The link can be opened on any device, which is how terminal-only devices
-  without a browser sign in. They can also use an **enrollment key** instead: created by one of
-  the account's devices (`rsk_<id>_<secret>`, stored hashed, single use and 24 h by default,
-  failed attempts slowed). Either way the device joins the account. Sessions are revocable
+  without a browser sign in. They can also use an **enrollment key** instead: made by one of
+  the account's devices (`rsk_<id>_<secret>`; the server receives and keeps only the secret's
+  hash), named (6+ characters, unique among the account's keys), spent by the first device that
+  signs in with it, expiring after 1 hour to 30 days or never; failed attempts slowed. Either way the device joins the account. Sessions are revocable
   per device.
 - **Connection**: each signed-in device keeps one WebSocket to the server (`/v1/ws`), carrying
   presence (online, iroh endpoint ID, relay URL, direct addresses), the account's device list,

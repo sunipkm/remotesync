@@ -651,10 +651,10 @@ pub fn account_uncontact(state: State<AppState>, account_id: u64) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn account_create_key(state: State<AppState>, label: String, uses: u32, hours: u32) -> Res<()> {
+pub fn account_create_key(state: State<AppState>, name: String, hours: u32) -> Res<()> {
     state
         .node
-        .create_enroll_key(&label, uses, hours)
+        .create_enroll_key(&name, hours)
         .map_err(|e| format!("{e:#}"))
 }
 

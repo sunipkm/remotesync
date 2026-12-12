@@ -73,10 +73,16 @@ the device itself, so either:
 
 - open the link it prints on any other device's browser: `remotesync-cli login <server>`; or
 - use an **enrollment key**. On one of your devices, *Settings → Account → Create Enrollment
-  Key* (or `remotesync account key create --label lab-nas`), then on the terminal device:
-  `remotesync-cli login <server> --key rsk_…` (or set `REMOTESYNC_ENROLL_KEY`). Keys are
-  single use by default and expire (24 h by default); `account key list` / `revoke` manage
-  them.
+  Key* (or `remotesync account key create lab-nas01 [--hours N]`), then on the terminal device:
+  `remotesync-cli login <server> --key rsk_…` (or set `REMOTESYNC_ENROLL_KEY`).
+
+  Each key signs in one device: the first to use it spends it, and any other is refused. Your
+  device makes the key and sends the server only a hash of it, so it exists only where it's
+  shown: once, for ten minutes, never written to disk. A key needs a name of at least 6
+  characters, unique among your keys; it expires after 1 hour to 30 days, or never (until used
+  or revoked). Keys are listed by name and **fingerprint** (`1F2E-3D4C`, the part after `rsk_`)
+  so you can tell which one to revoke: in Settings, or `remotesync account key list` /
+  `revoke <fingerprint>`.
 
 Keep it reachable with `remotesync-cli daemon`.
 

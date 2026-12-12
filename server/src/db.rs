@@ -74,9 +74,11 @@ struct SessionRec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct KeyRec {
     account: u64,
+    /// Its name, unique among the account's keys.
     label: String,
+    /// `keys::hash` of the secret (the secret itself never reaches us).
     hash: String,
-    uses_left: u32,
+    /// 0: never.
     expires_ms: i64,
     created_ms: i64,
 }
@@ -468,39 +470,52 @@ impl Db {
 
     // ── enrollment keys ──
 
+    /// Stores a key the account's device made (its secret's hash). Refused
+    /// if the ID is in use or the account has a live key of that name.
     pub fn create_key(
         &self,
         id: &str,
         account: u64,
         label: &str,
-        secret: &str,
-        uses: u32,
+        hash: &str,
         expires_ms: i64,
     ) -> Result<()> {
+        let now = now_ms();
         self.write(|w| {
+            let mut t = w.open_table(KEYS)?;
+            remove_where::<KeyRec>(&mut t, |_, k| expired(k.expires_ms, now))?;
+            if get::<KeyRec>(&t, id)?.is_some() {
+                bail!("that key ID is in use; try again");
+            }
+            let mine = all::<KeyRec>(&t)?
+                .into_iter()
+                .filter(|(_, k)| k.account == account)
+                .map(|(_, k)| k.label)
+                .collect::<Vec<_>>();
+            if remotesync_coord::keys::name_taken(label, mine.iter().map(String::as_str)) {
+                bail!("you already have a key named “{label}”");
+            }
             put(
-                &mut w.open_table(KEYS)?,
+                &mut t,
                 id,
                 &KeyRec {
                     account,
                     label: label.into(),
-                    hash: hash_token(secret),
-                    uses_left: uses,
+                    hash: hash.into(),
                     expires_ms,
-                    created_ms: now_ms(),
+                    created_ms: now,
                 },
             )
         })
     }
 
-    /// The account's live keys (expired and used-up ones are dropped).
+    /// The account's live keys (expired ones are dropped; used ones are
+    /// gone already).
     pub fn keys(&self, account: u64) -> Result<Vec<KeyInfo>> {
         let now = now_ms();
         self.write(|w| {
             let mut t = w.open_table(KEYS)?;
-            remove_where::<KeyRec>(&mut t, |_, k| {
-                expired(k.expires_ms, now) || k.uses_left == 0
-            })?;
+            remove_where::<KeyRec>(&mut t, |_, k| expired(k.expires_ms, now))?;
             let mut list: Vec<(String, KeyRec)> = all::<KeyRec>(&t)?
                 .into_iter()
                 .filter(|(_, k)| k.account == account)
@@ -511,7 +526,6 @@ impl Db {
                 .map(|(id, k)| KeyInfo {
                     id,
                     label: k.label,
-                    uses_left: k.uses_left,
                     expires_ms: k.expires_ms,
                     created_ms: k.created_ms,
                 })
@@ -519,21 +533,21 @@ impl Db {
         })
     }
 
-    /// Spends one use of the key `rsk_<id>_<secret>`; returns its account.
+    /// Spends the key `rsk_<id>_<secret>`: it signs in this one device,
+    /// and is gone. Returns its account.
     pub fn use_key(&self, key: &str) -> Result<Option<u64>> {
-        let Some((id, secret)) = key.strip_prefix("rsk_").and_then(|k| k.split_once('_')) else {
+        let Some((id, secret)) = remotesync_coord::keys::parse(key) else {
             return Ok(None);
         };
         self.write(|w| {
             let mut t = w.open_table(KEYS)?;
-            let Some(mut k) = get::<KeyRec>(&t, id)? else {
+            let Some(k) = get::<KeyRec>(&t, id)? else {
                 return Ok(None);
             };
-            if k.uses_left == 0 || expired(k.expires_ms, now_ms()) || k.hash != hash_token(secret) {
+            if expired(k.expires_ms, now_ms()) || k.hash != remotesync_coord::keys::hash(secret) {
                 return Ok(None);
             }
-            k.uses_left -= 1;
-            put(&mut t, id, &k)?;
+            t.remove(id)?;
             Ok(Some(k.account))
         })
     }
@@ -879,27 +893,42 @@ mod tests {
         );
         db.register_device(1, "k1", "c", "a", "", 4).unwrap();
         db.create_session("tok", "k1", 1).unwrap();
-        db.create_key("id1", 1, "nas", "sec", 1, now_ms() + 60_000)
+        let h = remotesync_coord::keys::hash;
+        db.create_key("1d1d1d1d", 1, "lab-nas01", &h("sec"), now_ms() + 60_000)
             .unwrap();
-        assert_eq!(db.use_key("rsk_id1_wrong").unwrap(), None);
-        assert_eq!(db.use_key("rsk_id1_sec").unwrap(), Some(1));
-        assert_eq!(db.use_key("rsk_id1_sec").unwrap(), None, "single use");
-        // No expiry (0): listed, and good until used up.
-        db.create_key("id2", 1, "lab", "s2", 2, 0).unwrap();
+        assert_eq!(db.use_key("rsk_1d1d1d1d_wrong").unwrap(), None);
+        assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), Some(1));
+        // One device: the key is spent.
+        assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), None, "single use");
+        assert!(db.keys(1).unwrap().is_empty());
+        // Names are unique per account, ignoring case; IDs are unique.
+        db.create_key("2d2d2d2d", 1, "Lab-Box", &h("s2"), 0)
+            .unwrap();
+        assert!(
+            db.create_key("3d3d3d3d", 1, "lab-box", &h("s3"), 0)
+                .is_err()
+        );
+        assert!(
+            db.create_key("2d2d2d2d", 1, "other-box", &h("s3"), 0)
+                .is_err()
+        );
+        db.create_key("4d4d4d4d", 2, "lab-box", &h("s4"), 0)
+            .expect("another account may use the name");
+        // No expiry (0): listed, good once.
         assert!(
             db.keys(1)
                 .unwrap()
                 .iter()
-                .any(|k| k.id == "id2" && k.expires_ms == 0)
+                .any(|k| k.id == "2d2d2d2d" && k.expires_ms == 0)
         );
-        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), Some(1));
-        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), Some(1));
-        assert_eq!(db.use_key("rsk_id2_s2").unwrap(), None, "used up");
-        // An expired key is refused and dropped from the list.
-        db.create_key("id3", 1, "old", "s3", 1, now_ms() - 1)
+        assert_eq!(db.use_key("rsk_2d2d2d2d_s2").unwrap(), Some(1));
+        // An expired key is refused and dropped; its name is free again.
+        db.create_key("5d5d5d5d", 1, "old-box", &h("s5"), now_ms() - 1)
             .unwrap();
-        assert_eq!(db.use_key("rsk_id3_s3").unwrap(), None);
-        assert!(!db.keys(1).unwrap().iter().any(|k| k.id == "id3"));
+        assert_eq!(db.use_key("rsk_5d5d5d5d_s5").unwrap(), None);
+        assert!(!db.keys(1).unwrap().iter().any(|k| k.id == "5d5d5d5d"));
+        db.create_key("6d6d6d6d", 1, "old-box", &h("s6"), 0)
+            .unwrap();
         db.invite(1, 2).unwrap();
         assert_eq!(db.accounts().unwrap()[0].1, 1, "Ann has one device");
         db.delete_account(1).unwrap();

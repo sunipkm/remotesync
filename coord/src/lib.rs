@@ -8,6 +8,7 @@
 
 pub mod client;
 pub mod ids;
+pub mod keys;
 pub mod proto;
 
 pub use remotesync_net::remote::PeerAddr;

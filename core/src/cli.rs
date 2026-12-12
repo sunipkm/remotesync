@@ -71,21 +71,19 @@ pub(crate) enum AccountCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum KeyCmd {
-    /// Create a key. It's shown once.
+    /// Create a key for one device. It's shown once, here only.
     Create {
-        /// What it's for, e.g. the device's name.
-        #[arg(long, default_value = "terminal device")]
-        label: String,
-        /// How many devices may use it.
-        #[arg(long, default_value_t = 1)]
-        uses: u32,
-        /// Hours until it expires.
+        /// Its name, e.g. the device's (at least 6 characters, unique among
+        /// your keys).
+        name: String,
+        /// Hours until it expires (at most 720); 0: until used or revoked.
         #[arg(long, default_value_t = 24)]
         hours: u32,
     },
     List,
     Revoke {
-        id: String,
+        /// Its fingerprint (as listed, e.g. 1F2E-3D4C).
+        fingerprint: String,
     },
 }
 

@@ -342,17 +342,32 @@ async fn sign_in_introduce_relay_and_remove() {
         .await;
 
     // ── Terminal client: enrollment key instead of a browser ──
-    a.client.send(ClientMsg::CreateKey {
-        label: "nas".into(),
-        uses: 1,
+    // A's device makes the key; the server gets its secret's hash only.
+    let create = |id: &str, label: &str, secret: &str| ClientMsg::CreateKey {
+        id: id.into(),
+        label: label.into(),
         hours: 1,
-    });
-    let enroll = a
+        hash: remotesync_coord::keys::hash(secret),
+    };
+    let refused = |m: &ServerMsg| match m {
+        ServerMsg::Error { message } => Some(message.clone()),
+        _ => None,
+    };
+    a.client.send(create("0a0b0c0d", "nas", "s1"));
+    let why = a.wait(refused).await;
+    assert!(why.contains("at least 6"), "{why}");
+    a.client.send(create("0a0b0c0d", "lab-nas", "s3cret"));
+    let id = a
         .wait(|m| match m {
-            ServerMsg::KeyCreated { key, .. } => Some(key.clone()),
+            ServerMsg::KeyCreated { id } => Some(id.clone()),
             _ => None,
         })
         .await;
+    assert_eq!(id, "0a0b0c0d");
+    a.client.send(create("1a1b1c1d", "LAB-NAS", "other"));
+    let why = a.wait(refused).await;
+    assert!(why.contains("already have a key named"), "{why}");
+    let enroll = format!("rsk_{id}_s3cret");
     let mut t = start_device_with_key(&public, "nas", Some(enroll.clone()));
     t.wait(|m| matches!(m, ServerMsg::LoggedIn { .. }).then_some(()))
         .await;
