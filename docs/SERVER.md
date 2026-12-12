@@ -78,7 +78,7 @@ and enrollment keys. With an organisation configured, it also holds each account
 
 ```sh
 curl https://sync.example.org:8443/healthz                 # ok
-curl -sI https://sync.example.org/ping | head -1           # HTTP/1.1 200 OK
+curl -s -o /dev/null -w "%{http_code}\n" https://sync.example.org/ping   # 200 (relay)
 journalctl -u remotesync-server -f
 ```
 
