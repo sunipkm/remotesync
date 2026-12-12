@@ -104,9 +104,10 @@ attach them. Enter sends; Shift+Enter starts a new line.
   attachment if it's 2 MB or less. A device that was off catches up the next time it reaches
   another of yours (about once a minute). A larger attachment shows **Get from your other
   device**, which fetches it from one that has it.
-- History is stored in the app's config folder (`chat/<device-id>.jsonl`, by the
-  collaborator's device it's with); attachments in `chat/media/`. Sent attachments stay
-  where they are.
+- History is stored in the app's config folder, in `chat/chat.redb` (redb: pure Rust,
+  crash-safe; each message saved as it changes); attachments in `chat/media/`. Sent
+  attachments stay where they are. Histories from earlier versions (`chat/*.jsonl`) are
+  imported on first start and kept in `chat/imported/`.
 - From the command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync msg me
   "note to my devices"`, and `remotesync history <device>`.
 
