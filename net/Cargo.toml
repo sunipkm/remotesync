@@ -15,6 +15,8 @@ blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 iroh = "1.7"
+n0-watcher = "1.0.1"
+noq = "1.7"
 log = "0.4.35"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }

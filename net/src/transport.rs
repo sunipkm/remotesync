@@ -45,10 +45,17 @@ pub enum Preference {
     Tcp,
 }
 
+/// The path a stream runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Our own QUIC, to an address found by mDNS or typed in.
     Quic,
+    /// TCP+TLS, where UDP doesn't get through (or by choice).
     Tcp,
+    /// iroh, on a direct (hole-punched) path.
+    Direct,
+    /// iroh, through the relay.
+    Relay,
 }
 
 impl std::fmt::Display for Kind {
@@ -56,31 +63,42 @@ impl std::fmt::Display for Kind {
         f.write_str(match self {
             Kind::Quic => "QUIC",
             Kind::Tcp => "TCP",
+            Kind::Direct => "direct",
+            Kind::Relay => "relay",
         })
     }
 }
 
-enum Inner {
+pub(crate) enum Inner {
     Tcp(Box<tokio_rustls::TlsStream<TcpStream>>),
     Quic {
         send: quinn::SendStream,
         recv: quinn::RecvStream,
         conn: quinn::Connection,
     },
+    Iroh {
+        send: iroh::endpoint::SendStream,
+        recv: iroh::endpoint::RecvStream,
+        conn: iroh::endpoint::Connection,
+    },
 }
 
 /// One authenticated, bidirectional byte stream to a peer.
 pub struct Stream {
-    inner: Inner,
+    pub(crate) inner: Inner,
     pub peer_id: String,
     pub peer_addr: SocketAddr,
 }
 
 impl Stream {
+    /// The path in use now. An iroh connection can move from the relay
+    /// to a direct path while it runs.
     pub fn kind(&self) -> Kind {
-        match self.inner {
+        match &self.inner {
             Inner::Tcp(_) => Kind::Tcp,
             Inner::Quic { .. } => Kind::Quic,
+            Inner::Iroh { conn, .. } if crate::remote::is_relayed(conn) => Kind::Relay,
+            Inner::Iroh { .. } => Kind::Direct,
         }
     }
 
@@ -103,6 +121,16 @@ impl Stream {
                 drop(recv);
                 conn.close(0u32.into(), b"done");
             }
+            Inner::Iroh {
+                mut send,
+                recv,
+                conn,
+            } => {
+                let _ = send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
+                drop(recv);
+                conn.close(0u32.into(), b"done");
+            }
         }
     }
 }
@@ -116,6 +144,7 @@ impl AsyncRead for Stream {
         match &mut self.get_mut().inner {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             Inner::Quic { recv, .. } => Pin::new(recv).poll_read(cx, buf),
+            Inner::Iroh { recv, .. } => Pin::new(recv).poll_read(cx, buf),
         }
     }
 }
@@ -131,6 +160,9 @@ impl AsyncWrite for Stream {
             Inner::Quic { send, .. } => {
                 Pin::new(send).poll_write(cx, buf).map_err(io::Error::other)
             }
+            Inner::Iroh { send, .. } => {
+                Pin::new(send).poll_write(cx, buf).map_err(io::Error::other)
+            }
         }
     }
 
@@ -138,6 +170,7 @@ impl AsyncWrite for Stream {
         match &mut self.get_mut().inner {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_flush(cx),
             Inner::Quic { send, .. } => Pin::new(send).poll_flush(cx),
+            Inner::Iroh { send, .. } => Pin::new(send).poll_flush(cx),
         }
     }
 
@@ -145,6 +178,7 @@ impl AsyncWrite for Stream {
         match &mut self.get_mut().inner {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             Inner::Quic { send, .. } => Pin::new(send).poll_shutdown(cx),
+            Inner::Iroh { send, .. } => Pin::new(send).poll_shutdown(cx),
         }
     }
 }
