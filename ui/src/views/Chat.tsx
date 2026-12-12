@@ -168,7 +168,8 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
           { label: "Delete Messages…", danger: true, onClick: () => setDeleting(true) },
           { label: "Delete Chat…", danger: true, onClick: onDelete },
         ]} />
-        {deleting && <DeleteMessagesDialog shell={shell} peer={peer} name={convo.name} close={() => setDeleting(false)} />}
+        {deleting && <DeleteMessagesDialog shell={shell} peer={peer} name={convo.name}
+          own={convo.person?.id === shell.snap.account.id} close={() => setDeleting(false)} />}
       </div>
       <div
         ref={listRef}

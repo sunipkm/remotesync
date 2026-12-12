@@ -13,10 +13,12 @@ const OLDER: [string, number][] = [["1 week", 7], ["1 month", 30], ["3 months", 
 const midnight = (d: string) => new Date(`${d}T00:00`).getTime();
 const today = () => new Date().toISOString().slice(0, 10);
 
-export function DeleteMessagesDialog({ shell, peer, name, close }: {
+export function DeleteMessagesDialog({ shell, peer, name, own, close }: {
   shell: Shell;
   peer: string;
   name: string;
+  /** "My devices": no one else has a copy. */
+  own: boolean;
   close: () => void;
 }) {
   const [mode, setMode] = useState<"older" | "between">("older");
@@ -40,7 +42,7 @@ export function DeleteMessagesDialog({ shell, peer, name, close }: {
     if (!range) return;
     try {
       await api.deleteRange(peer, range[0], range[1]);
-      shell.toast(`Deleted ${what} with ${name}, here and on your other devices`);
+      shell.toast(own ? `Deleted ${what} on all your devices` : `Deleted ${what} with ${name}, here and on your other devices`);
       close();
     } catch (e) {
       shell.toast(String(e), false);
@@ -70,8 +72,9 @@ export function DeleteMessagesDialog({ shell, peer, name, close }: {
           </label>
         </div>
         <div className="faint" style={{ marginTop: 8 }}>
-          Deleted here and on your other devices, with any attachments received in them. {name}'s
-          copy stays on their devices.
+          {own
+            ? "Deleted on all your devices, with any attachments received in them."
+            : `Deleted here and on your other devices, with any attachments received in them. ${name}'s copy stays on their devices.`}
         </div>
         <div className="actions">
           <button className="btn" onClick={close}>Cancel</button>
