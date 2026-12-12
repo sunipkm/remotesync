@@ -144,16 +144,18 @@ export function AccountSection({ shell }: { shell: Shell }) {
               <span className="head" title="The key's fingerprint: its start, after rsk_">Fingerprint</span>
               <span className="head">Name</span>
               <span className="head">Expires</span>
-              <span />
+              <span className="head" />
               {a.keys.map((k) => (
                 <Fragment key={k.id}>
                   <span className="mono faint">{k.fingerprint}</span>
                   <span className="truncate">{k.label}</span>
                   <span className="faint">{expiry(k.expiresMs)}</span>
-                  <button className="btn" onClick={async () => {
-                    if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
-                      run(() => api.account.revokeKey(k.id));
-                  }}>Revoke</button>
+                  <span className="end">
+                    <button className="btn" onClick={async () => {
+                      if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
+                        run(() => api.account.revokeKey(k.id));
+                    }}>Revoke</button>
+                  </span>
                 </Fragment>
               ))}
             </div>
