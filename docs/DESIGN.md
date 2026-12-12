@@ -11,9 +11,10 @@ forwarded ports.
 |---|---|---|
 | `remotesync-net` | `net/` | Transport. Our own quinn (QUIC) + TCP/TLS for LAN and `host:port`; an iroh endpoint for everything else. One `Stream` type whichever way it was reached, carrying the `PathKind` it used. |
 | `remotesync-coord` | `coord/` | Coordination protocol: wire types shared by server and client, device endorsements (signed statements), and the client that keeps a session with the server. No app logic. |
-| `remotesync-server` | `server/` | Coordination server (accounts via GitHub OAuth, devices, presence, introductions, contacts) and the embedded relay. One binary, Linux aarch64 (Oracle Ampere A1). |
-| `remotesync-core` | `core/` | The app engine, as in FileSync, now using the crates above. |
+| `remotesync-server` | `server/` | Coordination server (accounts via GitHub OAuth, devices, presence, introductions, contacts, enrollment keys) and the embedded relay. One binary, Linux aarch64 (Oracle Ampere A1). |
+| `remotesync-core` | `core/` | The app engine, as in FileSync, plus `account.rs` (sign-in, trust, approvals). |
 | `remotesync` | `src-tauri/` | Desktop app + CLI. |
+| `remotesync-cli` | `cli/` | Terminal-only client: the engine and CLI without a window. |
 
 `net` and `coord` have no dependency on `core`, so another Rust service (the planned NAS
 ingest service) can reuse them.
@@ -56,13 +57,20 @@ less than on a fast LAN, which keeps our own stack.
   server). Optional restriction to members of one GitHub organisation (`read:org`, checked at
   every sign-in and periodically). The account key is the numeric GitHub user ID (logins can be
   renamed).
-- **Sign-in from a device**: the app or `remotesync login <server>` asks the server to start a
-  login, opens (or prints) the GitHub URL, and polls. The device proves it holds its key by
-  signing a server challenge; the server issues a **device session** token (stored hashed),
-  bound to that device key. Sessions are revocable per device.
+- **Sign-in from a device**: everything runs over the device's WebSocket. The server sends a
+  nonce; the device signs it with its key (`Hello`). Without a valid session, the server sends
+  a sign-in URL (`/v1/login/<state>`, which redirects to GitHub) and pushes the result down the
+  same socket when the browser comes back: a **device session** token (stored hashed), bound
+  to that device key. The link can be opened on any device, which is how terminal-only devices
+  without a browser sign in. They can also use an **enrollment key** instead: created by an
+  approved device (`rsk_<id>_<secret>`, stored hashed, single use and 24 h by default, failed
+  attempts slowed). Either way the device joins pending. Sessions are revocable per device.
 - **Connection**: each signed-in device keeps one WebSocket to the server (`/v1/ws`), carrying
   presence (online, iroh endpoint ID, relay URL, direct addresses), the account's device list,
-  contact list, introductions and approval requests. Reconnects with backoff.
+  contact list, introductions and approval requests. Reconnects with backoff and jitter. A
+  device may hold several connections at once (the app, and a CLI command run meanwhile); the
+  newest one that published an address is the one introduced, as on the relay. One-shot CLI
+  commands connect *passively*: they don't publish presence or accept connections.
 - **Introductions**: when device A wants B (same account, or an accepted contact's device), the
   server sends each the other's endpoint address at the same moment, so both start punching
   together. It never introduces devices of accounts that aren't contacts.
@@ -71,9 +79,11 @@ less than on a fast LAN, which keeps our own stack.
 
 ## Relay
 
-- iroh-relay embedded in the server binary, with an `AccessControl` hook backed by the server's
-  database: only devices with a live, unrevoked session of a permitted account are admitted.
-  Removing a device disconnects it from the relay at once.
+- iroh-relay embedded in the server binary (its full server, which also answers the clients'
+  latency probes), with an `AccessControl` hook backed by the server's database. A device is
+  admitted when the relay handshake proves its key *and* it presents a live session token of
+  that same device (`Authorization: Bearer`). Removing a device or revoking an account
+  disconnects it from the relay at once (`RelayService::clients().disconnect`).
 - **Limit**: iroh's relay authorises *clients*, not *pairs*. Two admitted devices of accounts
   that aren't contacts could exchange packets through it; they can't connect, because every
   RemoteSync endpoint refuses peers it doesn't trust, and the traffic is end-to-end encrypted.
@@ -86,10 +96,14 @@ less than on a fast LAN, which keeps our own stack.
 Each listener is configured separately:
 - **API** (`/v1/*`, login callback): plain HTTP on localhost, published through the Cloudflare
   Tunnel. Client IPs come from `CF-Connecting-IP` only when the request arrives from the tunnel.
-- **Relay**: HTTPS on its own public port with its own certificate (recommended: keeps bulk data
-  out of Cloudflare and avoids an extra hop), or behind the tunnel.
-- **QUIC address discovery** (UDP): must be directly reachable; tunnels don't carry UDP.
-  Without it, devices can't learn their public UDP address and most NAT pairs stay relayed.
+- **Relay**: HTTPS on the VM's own public address, with its own certificate. iroh clients run
+  QUIC address discovery against the *relay's hostname*, so that hostname must resolve to the
+  VM (Cloudflare "DNS only"); this also keeps bulk data out of Cloudflare and saves a hop.
+- **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
+  Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The
+  server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
+
+Setup: `docs/SERVER.md`.
 
 ## Trust model: the server can't add devices
 
