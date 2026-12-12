@@ -27,8 +27,7 @@ use crate::config::{Config, Relation};
 use crate::fsutil;
 use crate::identity::{self, Identity};
 use crate::protocol::{
-    DirEntry, Msg, PROTOCOL_VERSION, PushOffer, Request, Summary, SyncState, expect_msg, read_msg,
-    write_msg,
+    DirEntry, Msg, PROTOCOL, PushOffer, Request, Summary, SyncState, expect_msg, write_msg,
 };
 use crate::sync::{self, Progress, ReceiveOptions};
 use crate::transport::{self, Stream, Transports};
@@ -262,7 +261,11 @@ impl Node {
     pub fn new(home: PathBuf, rt: tokio::runtime::Handle) -> Result<Arc<Node>> {
         let identity = Identity::load_or_create(&home)?;
         let config = Config::load(&home)?;
-        let transports = Transports::new(identity.server_config()?, identity.client_config()?)?;
+        let alpns = crate::protocol::alpns();
+        let transports = Transports::new(
+            identity.server_config(&alpns)?,
+            identity.client_config(&alpns)?,
+        )?;
         Ok(Arc::new_cyclic(|me| Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
@@ -555,11 +558,27 @@ impl Node {
     pub(crate) async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
         let peer_id = stream.peer_id.clone();
         // Only a LAN connection's address is worth remembering for later.
-        let req =
-            match tokio::time::timeout(Duration::from_secs(30), read_msg(&mut stream)).await?? {
-                Msg::Request(r) => r,
-                other => bail!("expected a request, got {other:?}"),
-            };
+        let first = tokio::time::timeout(
+            Duration::from_secs(30),
+            crate::protocol::read_request(&mut stream),
+        )
+        .await??;
+        let req = match first {
+            Some(Msg::Request(r)) => r,
+            Some(other) => bail!("expected a request, got {other:?}"),
+            // A newer device's request: say what this one speaks.
+            None => {
+                write_msg(
+                    &mut stream,
+                    &Msg::Unsupported {
+                        version: PROTOCOL.current,
+                    },
+                )
+                .await?;
+                stream.finish().await;
+                return Ok(());
+            }
+        };
         // What the other device may do here is decided by this device's own
         // record of it (from the account server), never by anything the
         // other side claims.
@@ -596,7 +615,7 @@ impl Node {
                     &mut stream,
                     &Msg::Hello {
                         name,
-                        version: PROTOCOL_VERSION,
+                        version: PROTOCOL.current,
                     },
                 )
                 .await?;
@@ -1115,6 +1134,12 @@ impl Node {
             ConnectFailure::Refused => anyhow!("{label} is offline"),
             ConnectFailure::Timeout => anyhow!("{label} is unreachable"),
             ConnectFailure::Other => anyhow!("Couldn't connect to {label}"),
+            ConnectFailure::Version => anyhow!(
+                "{label} runs a RemoteSync that can't talk to this one (this one speaks \
+                 protocol {}, majors from {}): update the older of the two",
+                PROTOCOL.current,
+                PROTOCOL.min_major
+            ),
         })
     }
 
@@ -1781,11 +1806,16 @@ enum ConnectFailure {
     Other,
     Timeout,
     Refused,
+    /// No protocol version both speak.
+    Version,
 }
 
 impl ConnectFailure {
     fn of(e: &anyhow::Error) -> ConnectFailure {
         use std::io::ErrorKind::*;
+        if transport::is_version_mismatch(e) {
+            return ConnectFailure::Version;
+        }
         let mut timeout = false;
         for cause in e.chain() {
             if let Some(io) = cause.downcast_ref::<std::io::Error>() {

@@ -34,7 +34,23 @@ use crate::identity;
 pub const QUIC_ATTEMPT: Duration = Duration::from_millis(2500);
 /// How long an address that failed over QUIC is tried with TCP only.
 const UDP_BLOCKED_FOR: Duration = Duration::from_secs(600);
-pub const ALPN: &[u8] = b"remotesync/1";
+
+/// Whether a connection failed because the two sides share no protocol
+/// version (TLS ALPN): neither offered one the other speaks.
+pub fn is_version_mismatch(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}").to_ascii_lowercase();
+    // TLS alert 120 (no_application_protocol), as rustls, quinn and iroh
+    // word it.
+    [
+        "noapplicationprotocol",
+        "no_application_protocol",
+        "no application protocol",
+        "doesn't support any known protocol",
+        "error 120",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,6 +140,9 @@ pub struct Stream {
     pub(crate) inner: Inner,
     pub peer_id: String,
     pub peer_addr: SocketAddr,
+    /// The protocol (TLS ALPN) both sides agreed on: the highest version
+    /// both speak.
+    pub alpn: Vec<u8>,
 }
 
 impl Stream {
@@ -456,6 +475,7 @@ impl Transports {
         let peer_id = quic_peer_id(&conn)?;
         let (send, recv) = conn.open_bi().await?;
         Ok(Stream {
+            alpn: quic_alpn(&conn),
             inner: Inner::Quic { send, recv, conn },
             peer_id,
             peer_addr: addr,
@@ -476,6 +496,7 @@ impl Transports {
         .map_err(|_| anyhow!("TLS handshake timed out"))??;
         let peer_id = tls_peer_id(tls.get_ref().1.peer_certificates())?;
         Ok(Stream {
+            alpn: tls.get_ref().1.alpn_protocol().unwrap_or_default().to_vec(),
             inner: Inner::Tcp(Box::new(tls.into())),
             peer_id,
             peer_addr: addr,
@@ -488,6 +509,13 @@ fn tls_peer_id(certs: Option<&[CertificateDer<'_>]>) -> Result<String> {
         .and_then(|c| c.first())
         .ok_or_else(|| anyhow!("peer presented no certificate"))?;
     Ok(identity::fingerprint(cert))
+}
+
+fn quic_alpn(conn: &quinn::Connection) -> Vec<u8> {
+    conn.handshake_data()
+        .and_then(|h| h.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|h| h.protocol)
+        .unwrap_or_default()
 }
 
 fn quic_peer_id(conn: &quinn::Connection) -> Result<String> {
@@ -524,6 +552,7 @@ pub async fn accept_tcp(
     let tls = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await??;
     let peer_id = tls_peer_id(tls.get_ref().1.peer_certificates())?;
     Ok(Stream {
+        alpn: tls.get_ref().1.alpn_protocol().unwrap_or_default().to_vec(),
         inner: Inner::Tcp(Box::new(tls.into())),
         peer_id,
         peer_addr: addr,
@@ -538,6 +567,7 @@ pub async fn accept_quic(incoming: quinn::Incoming) -> Result<Stream> {
     let peer_addr = conn.remote_address();
     let (send, recv) = tokio::time::timeout(Duration::from_secs(30), conn.accept_bi()).await??;
     Ok(Stream {
+        alpn: quic_alpn(&conn),
         inner: Inner::Quic { send, recv, conn },
         peer_id,
         peer_addr,
@@ -551,9 +581,62 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     fn transports(dir: &std::path::Path) -> (Identity, Transports) {
+        transports_with(dir, &[b"test/1".to_vec()])
+    }
+
+    fn transports_with(dir: &std::path::Path, alpns: &[Vec<u8>]) -> (Identity, Transports) {
         let id = Identity::load_or_create(dir).unwrap();
-        let t = Transports::new(id.server_config().unwrap(), id.client_config().unwrap()).unwrap();
+        let t = Transports::new(
+            id.server_config(alpns).unwrap(),
+            id.client_config(alpns).unwrap(),
+        )
+        .unwrap();
         (id, t)
+    }
+
+    /// Each side lists the versions it speaks, newest first; a connection
+    /// uses the newest both speak, or fails plainly when there's none.
+    #[tokio::test]
+    async fn versions_are_agreed_in_the_handshake() {
+        let v = |n: u32| format!("test/{n}").into_bytes();
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, server) = transports_with(dirs[0].path(), &[v(3), v(2)]);
+        let (_, newer) = transports_with(dirs[1].path(), &[v(4), v(3), v(2)]);
+        let (_, older) = transports_with(dirs[2].path(), &[v(1)]);
+        let ep = server.bind_server(0).unwrap();
+        let port = ep.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let acceptor = server.tls_acceptor();
+        tokio::spawn(async move {
+            loop {
+                let s = tokio::select! {
+                    Some(inc) = ep.accept() => accept_quic(inc).await,
+                    Ok((tcp, addr)) = listener.accept() => accept_tcp(&acceptor, tcp, addr).await,
+                };
+                if let Ok(mut s) = s {
+                    let mut hi = [0u8; 2];
+                    if s.read_exact(&mut hi).await.is_ok() {
+                        let _ = s.write_all(&s.alpn.clone()).await;
+                    }
+                    s.finish().await;
+                }
+            }
+        });
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        for pref in [Preference::Quic, Preference::Tcp] {
+            let mut s = newer.connect(addr, pref).await.unwrap();
+            assert_eq!(s.alpn, v(3), "the newest both speak");
+            s.write_all(b"hi").await.unwrap();
+            let mut back = vec![0u8; 6];
+            s.read_exact(&mut back).await.unwrap();
+            assert_eq!(back, v(3), "the server agrees");
+            let Err(e) = older.connect(addr, pref).await else {
+                panic!("{pref:?}: connected without a common version");
+            };
+            assert!(is_version_mismatch(&e), "{pref:?}: {e:#}");
+        }
     }
 
     /// Both transports complete a mutually authenticated TLS 1.3

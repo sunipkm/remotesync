@@ -9,7 +9,40 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub use remotesync_coord::version::{Version, Window};
+
+/// The device-to-device protocol this build speaks, `MAJOR.MINOR`,
+/// independent of the app's version (see docs/PROTOCOL.md). Devices agree
+/// on the newest major both speak in the TLS handshake (ALPN
+/// `remotesync/<major>`) and tell each other their full version in
+/// `Hello`. A minor version only appends: new `Request`/`Msg` kinds at the
+/// end of their enums, which an older device answers with
+/// [`Msg::Unsupported`]. Anything else is a new major. The test
+/// `wire_format_is_pinned` fails when existing messages change.
+pub const PROTOCOL: Window = Window {
+    current: Version::new(1, 0),
+    min_major: 1,
+};
+
+/// The ALPN for protocol major `major`.
+pub fn alpn(major: u32) -> Vec<u8> {
+    format!("remotesync/{major}").into_bytes()
+}
+
+/// Every major this build speaks, as ALPNs, newest first (the order the TLS
+/// handshake prefers them in).
+pub fn alpns() -> Vec<Vec<u8>> {
+    PROTOCOL.majors().map(alpn).collect()
+}
+
+/// The major an agreed ALPN stands for.
+pub fn major_of(alpn: &[u8]) -> Option<u32> {
+    std::str::from_utf8(alpn)
+        .ok()?
+        .strip_prefix("remotesync/")?
+        .parse()
+        .ok()
+}
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Payload size of streamed file data.
 pub const CHUNK: usize = 256 * 1024;
@@ -166,7 +199,8 @@ pub enum Msg {
     // ---- responses
     Hello {
         name: String,
-        version: u32,
+        /// The newest protocol version this device speaks.
+        version: Version,
     },
     /// Reply to `Request::Sync`: the server's state for the client.
     Sync(SyncState),
@@ -234,6 +268,11 @@ pub enum Msg {
         /// More matched than were returned (result cap or time limit).
         truncated: bool,
     },
+    /// The request is of a kind this device doesn't know (the other one is
+    /// newer); `version` is the protocol it speaks. New kinds go below.
+    Unsupported {
+        version: Version,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -271,12 +310,30 @@ pub async fn read_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
     Ok(postcard::from_bytes(&buf)?)
 }
 
+/// Reads a stream's first message (its request). `None`: a whole frame
+/// arrived but isn't a message this build knows, i.e. a newer device's
+/// request; answer it with [`Msg::Unsupported`].
+pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Msg>> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        bail!("peer sent an oversized frame ({len} bytes)");
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf).await?;
+    Ok(postcard::from_bytes(&buf).ok())
+}
+
 /// Reads a message and turns protocol-level `Error`/`Rejected` replies
 /// into Rust errors, so callers can `?` through the happy path.
 pub async fn expect_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
     match read_msg(r).await? {
         Msg::Error(e) => bail!("{e}"),
         Msg::Rejected(e) => bail!("rejected: {e}"),
+        Msg::Unsupported { version } => {
+            bail!("the other device's RemoteSync (protocol {version}) can't do this yet; update it")
+        }
         m => Ok(m),
     }
 }
@@ -311,6 +368,297 @@ pub fn unpack<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One sample of every message kind, by name.
+    fn samples() -> Vec<(&'static str, Msg)> {
+        use crate::chat::{Body, Deletion, FileKind, Message, Status};
+        let s = |x: &str| x.to_string();
+        let msg = Message {
+            id: s("m1"),
+            ts: 1_700_000_000_000,
+            outgoing: true,
+            body: Body::File {
+                name: s("a.jpg"),
+                size: 9,
+                kind: FileKind::Image,
+            },
+            status: Status::Failed(s("x")),
+            path: Some("/p".into()),
+            receipt: true,
+        };
+        let entry = DirEntry {
+            name: s("d"),
+            is_dir: true,
+            size: 1,
+            mtime: 2,
+            hidden: false,
+        };
+        let r = |name, req| (name, Msg::Request(req));
+        vec![
+            r("req.hello", Request::Hello { name: s("n") }),
+            r("req.list", Request::List { path: s("p") }),
+            r(
+                "req.push",
+                Request::Push(PushOffer {
+                    sender_name: s("n"),
+                    dest: Some(s("d")),
+                    items: vec![s("i")],
+                    total_files: 1,
+                    total_bytes: 2,
+                    delete: true,
+                    include_ignored: false,
+                }),
+            ),
+            r(
+                "req.pull",
+                Request::Pull {
+                    paths: vec![s("p")],
+                    delete: false,
+                    include_ignored: true,
+                },
+            ),
+            r(
+                "req.chat_text",
+                Request::ChatText {
+                    id: s("i"),
+                    ts: -1,
+                    text: s("hi"),
+                },
+            ),
+            r("req.chat_read", Request::ChatRead { ids: vec![s("i")] }),
+            r(
+                "req.chat_file",
+                Request::ChatFile {
+                    id: s("i"),
+                    ts: 3,
+                    name: s("f"),
+                    size: 4,
+                },
+            ),
+            r(
+                "req.search",
+                Request::Search {
+                    path: s("p"),
+                    query: s("q"),
+                    include_hidden: true,
+                },
+            ),
+            r("req.sync", Request::Sync(SyncState::default())),
+            r("req.chat_fetch", Request::ChatFetch { id: s("i") }),
+            r("req.chat_decline", Request::ChatDecline { id: s("i") }),
+            r("req.probe", Request::Probe { bytes: 5 }),
+            r(
+                "req.chat_copy",
+                Request::ChatCopy {
+                    peer: s("p"),
+                    msg: msg.clone(),
+                    media: true,
+                },
+            ),
+            r(
+                "req.chat_catch_up",
+                Request::ChatCatchUp {
+                    since: 6,
+                    after: Some((7, s("i"))),
+                },
+            ),
+            r(
+                "req.chat_deleted",
+                Request::ChatDeleted {
+                    deletions: vec![
+                        Deletion::Message {
+                            peer: s("p"),
+                            id: s("i"),
+                            at: 8,
+                        },
+                        Deletion::Range {
+                            peer: s("p"),
+                            from: 1,
+                            to: 2,
+                            at: 3,
+                        },
+                    ],
+                },
+            ),
+            r(
+                "req.chat_media",
+                Request::ChatMedia {
+                    peer: s("p"),
+                    id: s("i"),
+                },
+            ),
+            (
+                "hello",
+                Msg::Hello {
+                    name: s("n"),
+                    version: Version::new(1, 0),
+                },
+            ),
+            ("sync", Msg::Sync(SyncState::default())),
+            ("pending", Msg::Pending),
+            ("chat_page", Msg::ChatPage(vec![1, 2])),
+            ("listing", Msg::Listing(vec![entry.clone()])),
+            ("accepted", Msg::Accepted),
+            ("awaiting_approval", Msg::AwaitingApproval),
+            ("rejected", Msg::Rejected(s("r"))),
+            ("error", Msg::Error(s("e"))),
+            (
+                "entries",
+                Msg::Entries(vec![FileEntry {
+                    path: s("p"),
+                    kind: EntryKind::File,
+                    size: 1,
+                    mtime_s: 2,
+                    mtime_ns: 3,
+                    mode: 0o644,
+                }]),
+            ),
+            ("entries_end", Msg::EntriesEnd),
+            (
+                "file_begin",
+                Msg::FileBegin {
+                    idx: 1,
+                    mode: XferMode::Full,
+                },
+            ),
+            ("data", Msg::Data(vec![9, 8])),
+            (
+                "block",
+                Msg::Block {
+                    offset: 1,
+                    data: vec![2],
+                },
+            ),
+            ("file_end", Msg::FileEnd { hash: [7; 32] }),
+            (
+                "file_failed",
+                Msg::FileFailed {
+                    idx: 1,
+                    reason: s("r"),
+                },
+            ),
+            ("done", Msg::Done),
+            ("plan", Msg::Plan { files: 1, bytes: 2 }),
+            ("need_full", Msg::NeedFull { idx: 1 }),
+            (
+                "need_delta",
+                Msg::NeedDelta {
+                    idx: 1,
+                    signature: vec![3],
+                },
+            ),
+            (
+                "need_blocks",
+                Msg::NeedBlocks {
+                    idx: 1,
+                    block_size: 2,
+                    hashes: vec![[4; 32]],
+                },
+            ),
+            ("needs_end", Msg::NeedsEnd),
+            (
+                "summary",
+                Msg::Summary(Summary {
+                    files_total: 1,
+                    files_transferred: 2,
+                    files_failed: 3,
+                    bytes_sent: 4,
+                    bytes_logical: 5,
+                    deleted: 6,
+                }),
+            ),
+            ("cancelled", Msg::Cancelled),
+            (
+                "search_results",
+                Msg::SearchResults {
+                    hits: vec![SearchHit {
+                        path: s("p"),
+                        entry,
+                    }],
+                    truncated: true,
+                },
+            ),
+            (
+                "unsupported",
+                Msg::Unsupported {
+                    version: Version::new(1, 0),
+                },
+            ),
+        ]
+    }
+
+    /// The protocol's major-version contract: what a 1.x device sends must
+    /// mean the same to every other 1.x device. Each pinned line (in
+    /// `wire-v<major>.txt`) must still encode exactly so; new message kinds
+    /// (a minor version) are appended to the file. A pinned line that no
+    /// longer matches is a breaking change: that takes a new major version
+    /// (and a new file).
+    #[test]
+    fn wire_format_is_pinned() {
+        assert_eq!(
+            PROTOCOL.current.major, 1,
+            "a new major needs a new wire-vN.txt"
+        );
+        let pinned = include_str!("wire-v1.txt");
+        let now: Vec<(String, String)> = samples()
+            .into_iter()
+            .map(|(name, m)| {
+                let hex: String = postcard::to_stdvec(&m)
+                    .unwrap()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                (name.to_string(), hex)
+            })
+            .collect();
+        let mut broken = Vec::new();
+        for line in pinned
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        {
+            let (name, hex) = line.split_once(' ').unwrap();
+            match now.iter().find(|(n, _)| n == name) {
+                Some((_, h)) if h == hex => {}
+                Some((_, h)) => broken.push(format!("{name}: pinned {hex}, now {h}")),
+                None => broken.push(format!("{name}: no longer sampled")),
+            }
+        }
+        assert!(
+            broken.is_empty(),
+            "BREAKING wire change (needs a new major protocol version):\n{}",
+            broken.join("\n")
+        );
+        let new: Vec<String> = now
+            .iter()
+            .filter(|(n, _)| !pinned.lines().any(|l| l.split(' ').next() == Some(n)))
+            .map(|(n, h)| format!("{n} {h}"))
+            .collect();
+        assert!(
+            new.is_empty(),
+            "new message kinds: append these lines to core/src/wire-v1.txt and raise \
+             PROTOCOL's minor version:\n{}",
+            new.join("\n")
+        );
+    }
+
+    /// A newer device's request (a kind appended in a later minor) reads
+    /// as unknown, not as an error, so it can be answered `Unsupported`.
+    #[tokio::test]
+    async fn unknown_requests_are_told_apart() {
+        // Msg::Request (0), then a Request variant index far past the end.
+        let frame = [0u8, 0x7f, 1, 2, 3];
+        let mut wire = (frame.len() as u32).to_be_bytes().to_vec();
+        wire.extend_from_slice(&frame);
+        assert!(read_request(&mut &wire[..]).await.unwrap().is_none());
+        let mut ok = Vec::new();
+        write_msg(&mut ok, &Msg::Request(Request::Probe { bytes: 1 }))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_request(&mut &ok[..]).await.unwrap(),
+            Some(Msg::Request(Request::Probe { bytes: 1 }))
+        ));
+    }
 
     #[test]
     fn packed_pages_round_trip_and_bombs_are_refused() {

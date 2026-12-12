@@ -65,7 +65,7 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
     let props = [
         ("id", node.id().to_string()),
         ("name", node.name()),
-        ("v", crate::protocol::PROTOCOL_VERSION.to_string()),
+        ("v", crate::protocol::PROTOCOL.current.to_string()),
     ];
     let mut info = ServiceInfo::new(
         SERVICE_TYPE,

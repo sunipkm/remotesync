@@ -10,8 +10,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PeerAddr;
+pub use crate::version::{Mismatch, Version, Window};
 
-pub const PROTOCOL: u32 = 1;
+/// The device-to-server protocol this build speaks, independent of the
+/// app's and the server's release versions (see [`crate::version`] and
+/// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
+pub const PROTOCOL: Window = Window {
+    current: Version::new(1, 0),
+    min_major: 1,
+};
 /// Largest frame either side accepts.
 pub const MAX_FRAME: usize = 256 << 10;
 
@@ -141,7 +148,10 @@ pub struct Contacts {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
-    pub protocol: u32,
+    /// The newest protocol version the server speaks.
+    pub protocol: Version,
+    /// The oldest major it still speaks.
+    pub protocol_min_major: u32,
     /// The relay devices should attach to.
     pub relay_url: Option<String>,
     /// UDP port of the relay's QUIC address discovery, if it runs one.
@@ -156,7 +166,10 @@ pub struct ServerInfo {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
     Hello {
-        protocol: u32,
+        /// The newest protocol version the device speaks.
+        protocol: Version,
+        /// The oldest major it still speaks.
+        protocol_min_major: u32,
         /// Hex DER device certificate.
         cert: String,
         name: String,
@@ -216,6 +229,10 @@ pub enum ClientMsg {
     RevokeKey {
         id: String,
     },
+    /// A message this side doesn't know (from a newer version): ignored.
+    /// Keep it last; new messages go above it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// An enrollment key as listed (never the secret).
@@ -284,4 +301,43 @@ pub enum ServerMsg {
     Error {
         message: String,
     },
+    /// A message this side doesn't know (from a newer version): ignored.
+    /// Keep it last; new messages go above it.
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minor version adds message kinds and optional fields: an older
+    /// side must still read what it knows, and skip the rest.
+    #[test]
+    fn newer_messages_and_fields_are_tolerated() {
+        let m: ServerMsg = serde_json::from_str(r#"{"t":"something_new","x":1}"#).unwrap();
+        assert_eq!(m, ServerMsg::Unknown);
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"something_new"}"#).unwrap();
+        assert_eq!(m, ClientMsg::Unknown);
+        let m: ServerMsg =
+            serde_json::from_str(r#"{"t":"key_created","id":"0a0b0c0d","added_later":true}"#)
+                .unwrap();
+        assert_eq!(
+            m,
+            ServerMsg::KeyCreated {
+                id: "0a0b0c0d".into()
+            }
+        );
+        let info: ServerInfo =
+            serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1,"relay_url":null}"#)
+                .unwrap();
+        assert_eq!(info.protocol, Version::new(1, 3));
+        assert_eq!(
+            PROTOCOL.agree(Window {
+                current: info.protocol,
+                min_major: 1
+            }),
+            Ok(PROTOCOL.current)
+        );
+    }
 }

@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_websockets::{ClientBuilder, Limits, Message};
 
 use crate::ids::parse_hex;
-use crate::proto::{ClientMsg, HELLO_CONTEXT, MAX_FRAME, PROTOCOL, ServerMsg};
+use crate::proto::{ClientMsg, HELLO_CONTEXT, MAX_FRAME, Mismatch, PROTOCOL, ServerMsg, Window};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -172,11 +172,20 @@ async fn session(
         // The server speaks first: a nonce to sign.
         let nonce = match recv(&mut ws).await? {
             Some(ServerMsg::Challenge { nonce, info }) => {
-                if info.protocol != PROTOCOL {
-                    bail!(
-                        "the server speaks protocol {}, this app {PROTOCOL}",
-                        info.protocol
-                    );
+                let server = Window {
+                    current: info.protocol,
+                    min_major: info.protocol_min_major,
+                };
+                match PROTOCOL.agree(server) {
+                    Ok(v) => log::debug!("server protocol {}, using {v}", info.protocol),
+                    // Kept retrying: the server or this app may be updated.
+                    Err(Mismatch::TheyAreOlder) => bail!(
+                        "the server is too old for this version of RemoteSync; ask its \
+                         administrator to update it"
+                    ),
+                    Err(Mismatch::TheyAreNewer) => {
+                        bail!("the server needs a newer version of RemoteSync; update this app")
+                    }
                 }
                 parse_hex(&nonce)?
             }
@@ -188,7 +197,8 @@ async fn session(
         send(
             &mut ws,
             &ClientMsg::Hello {
-                protocol: PROTOCOL,
+                protocol: PROTOCOL.current,
+                protocol_min_major: PROTOCOL.min_major,
                 cert: hex(identity.cert.as_ref()),
                 name: cfg.name.clone(),
                 platform: cfg.platform.clone(),

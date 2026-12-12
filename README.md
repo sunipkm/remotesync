@@ -390,6 +390,11 @@ holding one. Strings are cut with `get()`, not byte slicing, where they may not 
 `#[non_exhaustive]`: it forces catch-all arms that hide new variants. CI enforces all of this
 (clippy with `-D warnings`, and a check for `#[non_exhaustive]`).
 
+**Protocols** have their own versions, `MAJOR.MINOR`, apart from the app's: device-to-device
+and device-to-server are each at 1.0. A minor version only adds; a breaking change is a new
+major, and devices agree on the newest major both speak (in the TLS handshake). Tests pin the
+wire format, so a breaking change can't slip in. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ### Release builds
 
 Builds are done locally with one script per platform; each runs the tests and leaves its

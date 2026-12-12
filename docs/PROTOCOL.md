@@ -1,0 +1,81 @@
+# Protocol versions
+
+RemoteSync speaks two protocols. Each has its own version, `MAJOR.MINOR`, independent of the
+app's and the server's release versions:
+
+| Protocol | Between | Encoding | Defined in | Now |
+|---|---|---|---|---|
+| Device-to-device | two devices (LAN QUIC/TCP, or iroh direct/relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.0 |
+| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.0 |
+
+The version type and the agreement rule are in `coord/src/version.rs`.
+
+## The rules
+
+- A **minor** version only adds. Sides with the same major always talk.
+- A **major** version breaks. Sides talk only if they share a major. Each side speaks a window
+  of majors, `min_major..=current.major`. They use the newest major both speak, and the
+  smaller minor when both are at that major.
+- When two sides share no major, the user is told which one to update. Nothing fails silently,
+  and the error isn't an obscure decoding failure.
+
+### What a minor version may do
+
+**Device-to-device (postcard).** postcard encodes by position, with no field names, so:
+
+- a new message kind is appended at the end of `Request` (or `Msg`). An older device reads it
+  as unknown and answers `Msg::Unsupported { version }`. The newer device then knows to fall
+  back, or tells the user to update the other device (`expect_msg` turns it into that error).
+- existing messages, and the structs inside them (`PushOffer`, `chat::Message`, …), never
+  change. A new field means a new message kind.
+- replies a 1.0 device doesn't know may only answer requests it doesn't know either.
+
+**Device-to-server (JSON).**
+
+- New messages are fine: an older side reads an unknown `t` as `Unknown` and ignores it.
+- New fields must be optional (`#[serde(default)]`): an older side ignores them.
+- Renaming or removing a field or message, or changing what one means, is a new major.
+
+### How versions are agreed
+
+**Device-to-device.** In the TLS handshake (ALPN): each side offers `remotesync/<major>` for
+every major it speaks, newest first, and the handshake picks the newest both offer. Every
+stream records it (`Stream::alpn`, `protocol::major_of`). With no common major, the handshake
+fails with TLS alert 120. `transport::is_version_mismatch` recognises that, and the app says:
+"… runs a RemoteSync that can't talk to this one: update the older of the two". The full
+version travels in `Hello` and in the mDNS record (`v`).
+
+**Device-to-server.** The server's `Challenge` carries its window (`info.protocol`,
+`info.protocol_min_major`). The device checks it before signing in, and if there's no common
+major it keeps retrying with a clear message: "the server is too old …, ask its administrator
+to update it", or "… update this app". Either side may be updated meanwhile, so it keeps
+trying. The device's `Hello` carries its window too, and the server refuses a device outside
+its own.
+
+### What guards the rules
+
+- `core/src/wire-v1.txt` pins the encoding of one sample of every device-to-device message
+  kind. The test `wire_format_is_pinned` fails:
+  - when a pinned line no longer matches: a breaking change, which needs a new major (and a new
+    `wire-v2.txt`);
+  - when a message kind isn't pinned yet: append the printed lines and raise the minor version.
+- `coord`'s `newer_messages_and_fields_are_tolerated` checks that unknown JSON messages and
+  fields are skipped.
+- `net`'s `versions_are_agreed_in_the_handshake` checks the ALPN agreement, and the plain
+  failure, over QUIC and TCP.
+
+### Raising a major
+
+Bump `PROTOCOL.current` to `N.0`. Keep `min_major` at the old major for as long as the old
+messages are still understood (both sides then meet at the older major), and only raise it
+when support for the old major ends. Start `wire-vN.txt` for the new major.
+
+## Changes
+
+### Device-to-device
+
+- **1.0**: the first versioned protocol (development builds counted up to 6, unnegotiated).
+
+### Device-to-server
+
+- **1.0**: the first versioned protocol.
