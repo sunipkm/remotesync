@@ -607,10 +607,13 @@ impl App {
             bail!("too many enrollment keys; revoke some first");
         }
         let uses = uses.clamp(1, 20);
-        let hours = hours.clamp(1, 24 * 30);
         let id = random_hex(4);
         let secret = random_hex(24);
-        let expires = crate::db::now_ms() + i64::from(hours) * 3_600_000;
+        // 0 hours: no expiry (until used up or revoked).
+        let expires = match hours {
+            0 => 0,
+            h => crate::db::now_ms() + i64::from(h.min(24 * 30)) * 3_600_000,
+        };
         self.db
             .create_key(&id, account, &clean_name(label), &secret, uses, expires)?;
         log::info!("enrollment key {id} created by {}", &me[..8]);

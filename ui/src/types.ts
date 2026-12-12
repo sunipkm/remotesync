@@ -50,6 +50,7 @@ export interface AccountDevice {
 
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
+/** `expiresMs` 0: never expires. */
 export interface EnrollKey { id: string; label: string; usesLeft: number; expiresMs: number }
 
 export interface Settings {
