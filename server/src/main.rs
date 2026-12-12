@@ -37,6 +37,12 @@ enum Cmd {
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
     DeleteAccount { login: String },
+    /// Traffic, connections and load: hourly totals (no names).
+    Stats {
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Copy the database, as it is now, into backups/ beside it (the
     /// server keeps running).
     Backup {
@@ -99,6 +105,15 @@ fn main() -> Result<()> {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
             println!("Deleted @{} (the server isn't running).", a.login);
+        }
+        Cmd::Stats { json } => {
+            let stats = remotesync_server::stats::Stats::new(db.stats_hours()?);
+            let view = stats.view(0, remotesync_server::stats::system(&cfg.database));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                print!("{}", remotesync_server::stats::report(&view, false));
+            }
         }
         Cmd::Backup { keep } => {
             let b = db.backup_into(&remotesync_server::db::backups_dir(&cfg.database), keep)?;
@@ -164,6 +179,14 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         Cmd::DeleteAccount { login } => Request::DeleteAccount {
             account: find(login)?.id,
         },
+        Cmd::Stats { json } => {
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&snap.stats)?);
+            } else {
+                print!("{}", remotesync_server::stats::report(&snap.stats, true));
+            }
+            return Ok(Some(()));
+        }
         Cmd::Backup { keep } => {
             if let Some((_, Some(message))) =
                 rt.block_on(ask(sock, Some(Request::Backup { keep: *keep })))?

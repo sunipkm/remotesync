@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Paragraph, Row, Sparkline, Table, TableState};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -24,6 +24,7 @@ enum Tab {
     Accounts,
     Online,
     Log,
+    Stats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +78,7 @@ impl Ui {
             (Tab::Accounts, None) => self.snap.accounts.len(),
             (Tab::Online, _) => self.snap.connections.len(),
             (Tab::Log, _) => self.snap.log.len(),
+            (Tab::Stats, _) => 0,
         }
     }
 
@@ -116,16 +118,21 @@ impl Ui {
             }
             KeyCode::Esc => return Some(Act::Quit),
             KeyCode::Tab | KeyCode::BackTab => {
-                let tabs = [Tab::Accounts, Tab::Online, Tab::Log];
+                let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats];
                 let i = tabs.iter().position(|t| *t == self.tab).unwrap();
-                let step = if k.code == KeyCode::Tab { 1 } else { 2 };
-                self.tab = tabs[(i + step) % 3];
+                let step = if k.code == KeyCode::Tab {
+                    1
+                } else {
+                    tabs.len() - 1
+                };
+                self.tab = tabs[(i + step) % tabs.len()];
                 self.sel = 0;
                 self.scroll = 0;
             }
             KeyCode::Char('1') => self.tab = Tab::Accounts,
             KeyCode::Char('2') => self.tab = Tab::Online,
             KeyCode::Char('3') => self.tab = Tab::Log,
+            KeyCode::Char('4') => self.tab = Tab::Stats,
             KeyCode::Up | KeyCode::Char('k') if self.tab == Tab::Log => {
                 self.scroll = (self.scroll + 1).min(n.saturating_sub(1))
             }
@@ -174,7 +181,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.account, c.login.clone())),
-            Tab::Log => None,
+            Tab::Log | Tab::Stats => None,
         }
     }
 
@@ -190,7 +197,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.key.clone(), c.name.clone())),
-            Tab::Log => None,
+            Tab::Log | Tab::Stats => None,
         }
     }
 }
@@ -234,6 +241,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
         (Tab::Accounts, "Accounts"),
         (Tab::Online, "Online"),
         (Tab::Log, "Log"),
+        (Tab::Stats, "Stats"),
     ] {
         let style = if t == ui.tab {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
@@ -411,6 +419,81 @@ fn draw(f: &mut Frame, ui: &Ui) {
             };
             f.render_widget(Paragraph::new(lines).block(block(title)), main);
         }
+        (Tab::Stats, _) => {
+            let v = &s.stats;
+            let n = crate::stats::rows(v).len() as u16 + 2;
+            let [table_area, charts] =
+                Layout::vertical([Constraint::Length(n), Constraint::Min(0)]).areas(main);
+            let rows = crate::stats::rows(v).into_iter().map(Row::new);
+            let widths = [
+                Constraint::Length(17),
+                Constraint::Length(12),
+                Constraint::Length(12),
+                Constraint::Length(12),
+                Constraint::Length(13),
+            ];
+            f.render_widget(
+                Table::new(rows, widths)
+                    .header(head(&crate::stats::COLUMNS))
+                    .block(block(" totals (no names) ".into())),
+                table_area,
+            );
+            // The last 48 hours, one column per hour (gaps as zero).
+            let now = crate::stats::hour_now();
+            let series = |f: &dyn Fn(&crate::stats::Hour) -> u64| {
+                let mut out = vec![0u64; crate::stats::RECENT_HOURS];
+                for h in &v.recent {
+                    let back = now - h.hour;
+                    if (0..crate::stats::RECENT_HOURS as i64).contains(&back) {
+                        out[crate::stats::RECENT_HOURS - 1 - back as usize] = f(h);
+                    }
+                }
+                out
+            };
+            let traffic = series(&|h| h.relay_in + h.relay_out);
+            let conns = series(&|h| h.connections);
+            let [a, b] = Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(charts);
+            // As wide as there's room for: each hour repeated.
+            let per = (charts.width as usize / crate::stats::RECENT_HOURS).max(1);
+            let widen = |v: &[u64]| -> Vec<u64> {
+                v.iter()
+                    .flat_map(|x| std::iter::repeat_n(*x, per))
+                    .collect()
+            };
+            let peak_traffic = traffic.iter().max().copied().unwrap_or(0);
+            let peak_conns = conns.iter().max().copied().unwrap_or(0);
+            f.render_widget(
+                Sparkline::default()
+                    .block(block(format!(
+                        " relayed per hour, last 48 h (peak {}) ",
+                        crate::stats::bytes(peak_traffic)
+                    )))
+                    .data(widen(&traffic))
+                    .style(Style::default().fg(Color::Cyan)),
+                a,
+            );
+            f.render_widget(
+                Sparkline::default()
+                    .block(block(format!(
+                        " connections per hour, last 48 h (peak {peak_conns}) "
+                    )))
+                    .data(widen(&conns))
+                    .style(Style::default().fg(Color::Green)),
+                b,
+            );
+            for l in crate::stats::system_lines(&v.system) {
+                info.push(Line::from(l));
+            }
+            info.push(Line::from(Span::styled(
+                format!(
+                    "now: {} device{} online, {} on the relay",
+                    v.devices_now,
+                    if v.devices_now == 1 { "" } else { "s" },
+                    v.relay_now
+                ),
+                Style::default().fg(DIM),
+            )));
+        }
     }
     f.render_widget(
         Paragraph::new(info).block(
@@ -468,6 +551,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 ]);
             }
             (Tab::Log, _) => v.extend([key("↑↓"), txt(" scroll  ")]),
+            (Tab::Stats, _) => {}
         }
         v.extend([key("q"), txt(" quit")]);
         Line::from(v)
@@ -621,5 +705,73 @@ mod tests {
             ui.on_key(key(KeyCode::Char('y'))),
             Some(Act::Send(Request::RemoveDevice { .. }))
         ));
+    }
+
+    #[test]
+    fn stats_tab_draws() {
+        use crate::stats::{Hour, System, View, hour_now};
+        let mut ui = Ui::new();
+        let now = hour_now();
+        let hour = |back: i64, mb: u64, conns: u64| Hour {
+            hour: now - back,
+            relay_in: mb * 1_000_000,
+            relay_out: mb * 1_000_000,
+            relay_packets: mb * 700,
+            connections: conns,
+            sign_ins: conns / 4,
+            introductions: conns / 2,
+            peak_devices: 3,
+            peak_relay: 1,
+            load_max: 0.4,
+            mem_used_max: 400_000_000,
+            ..Default::default()
+        };
+        let recent: Vec<Hour> = (0..48)
+            .rev()
+            .map(|b| hour(b, (b as u64 * 7) % 40, (b as u64 * 3) % 11))
+            .collect();
+        ui.snap.now_ms = 1;
+        ui.snap.stats = View {
+            system: System {
+                load: [0.12, 0.10, 0.05],
+                cpus: 2,
+                mem_total: 1_000_000_000,
+                mem_available: 550_000_000,
+                rss: 21_000_000,
+                uptime_s: 3 * 86_400,
+                disk_total: 45_000_000_000,
+                disk_free: 38_000_000_000,
+                db_bytes: 73_728,
+            },
+            devices_now: 2,
+            relay_now: 1,
+            day: Hour::sum(recent.iter().rev().take(24)),
+            month: Hour::sum(recent.iter()),
+            since_start: Hour::sum(recent.iter().rev().take(5)),
+            recent,
+        };
+        ui.on_key(key(KeyCode::Char('4')));
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
+        t.draw(|f| draw(f, &ui)).unwrap();
+        let text: String = t
+            .backend()
+            .buffer()
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n")
+            .collect();
+        if std::env::var_os("SHOW_TUI").is_some() {
+            println!("{text}");
+        }
+        for want in [
+            "Stats",
+            "Relayed out",
+            "Key sign-ins",
+            "since start",
+            "relayed per hour",
+            "load 0.12",
+        ] {
+            assert!(text.contains(want), "{want} missing:\n{text}");
+        }
     }
 }

@@ -36,6 +36,8 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
+// Each is serialized and sent at once; a box would buy nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Response {
     Snapshot(Snapshot),
     /// The outcome of an action.
@@ -62,6 +64,9 @@ pub struct Snapshot {
     pub connections: Vec<ConnView>,
     /// The latest lines of the server's log, oldest first.
     pub log: Vec<LogLine>,
+    /// Totals and the machine's state (see `stats.rs`).
+    #[serde(default)]
+    pub stats: crate::stats::View,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

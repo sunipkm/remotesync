@@ -102,6 +102,8 @@ pub struct App {
     started_ms: i64,
     /// The pages for people (`/`, `/install`, `/download/...`).
     pub site: crate::site::Site,
+    /// Totals for the admin (see `stats.rs`).
+    pub stats: crate::stats::Stats,
 }
 
 impl App {
@@ -116,6 +118,10 @@ impl App {
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
         };
+        let stats = crate::stats::Stats::new(db.stats_hours().unwrap_or_else(|e| {
+            log::warn!("reading statistics: {e:#}");
+            vec![]
+        }));
         let site = crate::site::Site::new((!cfg.releases.is_empty()).then(|| cfg.releases.clone()));
         Arc::new(App {
             cfg,
@@ -130,6 +136,7 @@ impl App {
             admitted: Mutex::new(HashMap::new()),
             started_ms: crate::db::now_ms(),
             site,
+            stats,
         })
     }
 
@@ -182,7 +189,10 @@ impl App {
             .await
             .map_err(|e| format!("{e:#}"));
         let msg = match &res {
-            Ok(id) => Ok(id.account.login.clone()),
+            Ok(id) => {
+                crate::stats::Counters::bump(&self.stats.counters.sign_ins);
+                Ok(id.account.login.clone())
+            }
             Err(e) => Err(LoginError::Refused(e.clone())),
         };
         if let Ok(id) = &res {
@@ -196,6 +206,7 @@ impl App {
     // ─────────────────────────── the socket ───────────────────────────
 
     pub async fn serve_socket(self: Arc<Self>, mut ws: WebSocket, ip: IpAddr) {
+        crate::stats::Counters::bump(&self.stats.counters.connections);
         match self.clone().socket(&mut ws, ip).await {
             Ok(()) => {}
             Err(e) => {
@@ -353,6 +364,7 @@ impl App {
             return Ok(None);
         };
         log::info!("enrollment key used for account {account}");
+        crate::stats::Counters::bump(&self.stats.counters.enrollments);
         self.register(ws, account, key, cert, name, platform).await
     }
 
@@ -666,6 +678,7 @@ impl App {
             .ok_or_else(|| anyhow!("publish presence first"))?;
         let theirs = reachable(&conns, target).ok_or_else(|| anyhow!("{} is offline", t.name))?;
         let their_addr = theirs.addr.clone().expect("reachable has an address");
+        crate::stats::Counters::bump(&self.stats.counters.introductions);
         let _ = theirs.tx.send(ServerMsg::Introduce { addr: mine, own });
         let _ = me_conn.tx.send(ServerMsg::Introduce {
             addr: their_addr,
@@ -760,6 +773,12 @@ impl App {
         }
     }
 
+    /// Devices with a live connection now.
+    pub fn devices_online(&self) -> u32 {
+        let c = self.conns.lock().unwrap();
+        c.values().map(|c| &c.key).collect::<HashSet<_>>().len() as u32
+    }
+
     /// Everything the admin screen shows.
     pub fn admin_snapshot(&self) -> Result<crate::admin::Snapshot> {
         use crate::admin::{AccountView, ConnView, DeviceView, Snapshot};
@@ -843,6 +862,10 @@ impl App {
             accounts,
             connections,
             log: crate::logbuf::recent(),
+            stats: self.stats.view(
+                self.devices_online(),
+                crate::stats::system(&self.cfg.database),
+            ),
         })
     }
 

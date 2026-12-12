@@ -64,6 +64,8 @@ url = "2.5"
 # The admin screen (`remotesync-server tui`), over a Unix socket.
 [target.'cfg(unix)'.dependencies]
 crossterm = { version = "0.29", features = ["event-stream"] }
+# Disk space for the statistics (statvfs, safely).
+rustix = { version = "1", features = ["fs"] }
 futures-util = "0.3"
 ratatui = "0.30"
 
