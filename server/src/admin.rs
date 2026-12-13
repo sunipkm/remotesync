@@ -135,6 +135,9 @@ pub struct DeviceView {
     pub connections: usize,
     /// Admitted to the relay.
     pub on_relay: bool,
+    /// What it may do with files (from its enrollment key).
+    #[serde(default)]
+    pub role: remotesync_coord::proto::Role,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
