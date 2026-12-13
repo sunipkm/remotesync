@@ -16,6 +16,7 @@ import { SendDialog } from "./components/SendDialog";
 import { PromptDialog } from "./components/PromptDialog";
 import { Toasts, type Toast } from "./components/Toasts";
 import { SignIn } from "./components/SignIn";
+import { Avatar } from "./components/Avatar";
 
 export type View = "devices" | "chat" | "browse" | "transfers" | "settings";
 
@@ -236,13 +237,18 @@ export default function App() {
             {badge > 0 && <span className="badge">{badge}</span>}
           </button>
         ))}
-        <div className="me" title={collapsed ? `${snap.me.name} · @${a.login}${online ? "" : " · offline"}` : undefined}>
+        <div className="me">
           <button className="btn ghost icon sidebar-toggle" onClick={() => setCollapsed(!collapsed)}
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
             {collapsed ? <CaretDoubleRightIcon size={14} /> : <CaretDoubleLeftIcon size={14} />}
           </button>
-          <div className="name"><span className={`dot ${online ? "ok" : ""}`} /><span className="me-text">{snap.me.name}</span></div>
-          <div className="faint me-text">@{a.login}{online ? "" : " · offline"}</div>
+          <div className="me-card" title={`${snap.me.name} · @${a.login} · ${online ? "online" : "offline"}`}>
+            <Avatar id={a.id} login={a.login} online={online} size={30} />
+            <div className="vstack me-text" style={{ minWidth: 0 }}>
+              <span className="me-name">{snap.me.name}</span>
+              <span className="faint me-login">@{a.login}{online ? "" : " · offline"}</span>
+            </div>
+          </div>
         </div>
       </aside>
       <main className="content">

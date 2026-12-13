@@ -125,8 +125,19 @@ a:hover { text-decoration: underline; }
 }
 .nav .badge { margin-left: auto; color: var(--accent); font-size: 11px; font-weight: 600; }
 .me { margin-top: auto; padding: 10px; display: flex; flex-direction: column; gap: 3px; }
-.me .name { font-weight: 500; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.me .name > span:last-child, .me .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-card { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.me-name { font-weight: 500; }
+.me-name, .me-login { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar {
+  position: relative; flex: none; border-radius: 50%; background: var(--accent-soft); color: var(--text);
+  display: inline-flex; align-items: center; justify-content: center; font-weight: 600;
+}
+.avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.avatar-dot {
+  position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--faint); border: 2px solid var(--surface);
+}
+.avatar-dot.ok { background: var(--ok); }
 
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 18px 24px 18px; overflow: hidden; }
 .mac .content { padding-top: 30px; }

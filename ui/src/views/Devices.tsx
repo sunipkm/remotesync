@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Person, Role } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { Avatar } from "../components/Avatar";
 import { ConnTestButton } from "../components/ConnTest";
 import { Menu } from "../components/Menu";
 import { TextDialog } from "../components/Modal";
@@ -137,7 +138,7 @@ export function Devices({ shell }: { shell: Shell }) {
           const accountId = Number(person.id);
           return (
             <div key={person.id} className="row">
-              <span className={`dot ${online.length ? "ok" : ""}`} />
+              <Avatar id={person.id} login={person.name} online={online.length > 0} size={32} />
               <div className="vstack grow">
                 <span className="title">@{person.name}{isAdmin(a, accountId) && <AdminBadge />}</span>
                 <span className="faint truncate">
