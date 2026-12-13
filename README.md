@@ -485,6 +485,14 @@ The release job (`.github/workflows/ci.yml`) runs only for a `v*` tag and, befor
    and aarch64, for `sudo remotesync-server update`), and writes `latest.json`
    (`scripts/release-updates.sh`, which also works by hand for signing locally).
 
+Once the release is out, the `crates` job publishes the library crates to crates.io:
+`remotesync-net`, `remotesync-coord` and `remotesync-core`, the ones a program embeds (nasd
+does). The binaries have `publish = false`. `scripts/publish-crates.py` goes in dependency
+order, each crate available before the next. It skips versions already on crates.io and waits
+out crates.io's limit on publishing new crates in a burst, so re-running the job finishes a
+release that stopped part-way. Every CI run also packages the three crates, so one that can't
+be published fails there, not on the tag.
+
 **One-time setup** (repository *Settings*):
 
 - *Environments → New environment* `release`: under *Deployment branches and tags* choose
@@ -495,14 +503,18 @@ The release job (`.github/workflows/ci.yml`) runs only for a `v*` tag and, befor
   password, also `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`).
 - In that environment, the variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and
   `RELEASE_GPG_FINGERPRINT` (its primary key's fingerprint).
+- In that environment, the secret `CARGO_REGISTRY_TOKEN`: a crates.io API token
+  (*crates.io → Account Settings → API Tokens*) with the scopes `publish-new` and
+  `publish-update`, limited to crates matching `remotesync-*`.
 - *Rules → Rulesets → New tag ruleset*: target `v*`, restrict creations, updates and deletions,
   with only you allowed to bypass.
 - Keep a copy of the updater private key somewhere safe and offline. If it's lost, installed
   apps can't be updated any more (only reinstalled); if it leaks, make a new one, release with it
   and ask everyone to reinstall.
 
-**To release:** set the version in `Cargo.toml` (`[workspace.package]`) and
-`src-tauri/tauri.conf.json`, commit, then:
+**To release:** set the version in `Cargo.toml` (`[workspace.package]`, and the three
+`remotesync-*` entries in `[workspace.dependencies]`) and `src-tauri/tauri.conf.json`, commit,
+then:
 
 ```sh
 git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "What changed, for the release notes."

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+# Shipped as packages and apps, not on crates.io.
+publish = false
 description = "RemoteSync coordination server and relay"
 
 [package.metadata.deb]
@@ -44,8 +47,8 @@ getrandom = "0.3"
 iroh-base = "1.7"
 iroh-relay = { version = "1.7", features = ["server"] }
 log = "0.4.35"
-remotesync-coord = { path = "../coord" }
-remotesync-net = { path = "../net" }
+remotesync-coord.workspace = true
+remotesync-net.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "http2"] }
 redb = "5"
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "logging"] }

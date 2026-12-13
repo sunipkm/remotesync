@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["file-sync", "file-transfer", "p2p", "rsync", "chat"]
+categories = ["network-programming", "filesystem"]
 description = "RemoteSync engine: discovery, pairing, rsync-style sync, chat, QUIC/TCP transport, CLI"
 
 [lib]
@@ -11,8 +16,8 @@ name = "remotesync_core"
 
 [dependencies]
 anyhow = "1.0.105"
-remotesync-net = { path = "../net" }
-remotesync-coord = { path = "../coord" }
+remotesync-net.workspace = true
+remotesync-coord.workspace = true
 blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
@@ -53,10 +58,10 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 tempfile = "3.27.0"
-remotesync-server = { path = "../server" }
+remotesync-server.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
-remotesync-coord = { path = "../coord" }
+remotesync-coord.workspace = true
 
 [lints]
 workspace = true

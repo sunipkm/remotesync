@@ -25,13 +25,15 @@ pub mod sync;
 pub use remotesync_net::Locked;
 pub use remotesync_net::transport;
 
-/// The app icon (generated into `src-tauri/icons` by `cargo tauri icon`),
-/// for places the OS needs a file: Linux launcher icons, notification icons.
-pub const ICON_256: &[u8] = include_bytes!("../../src-tauri/icons/128x128@2x.png");
+/// The app icon, for places the OS needs a file: Linux launcher icons,
+/// notification icons. Copies of `src-tauri/icons` (made by `cargo tauri
+/// icon`), kept in this crate so it packages on its own; CI checks they
+/// match.
+pub const ICON_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
 pub const ICONS: [(u32, &[u8]); 5] = [
-    (32, include_bytes!("../../src-tauri/icons/32x32.png")),
-    (64, include_bytes!("../../src-tauri/icons/64x64.png")),
-    (128, include_bytes!("../../src-tauri/icons/128x128.png")),
-    (256, include_bytes!("../../src-tauri/icons/128x128@2x.png")),
-    (512, include_bytes!("../../src-tauri/icons/icon.png")),
+    (32, include_bytes!("../icons/32x32.png")),
+    (64, include_bytes!("../icons/64x64.png")),
+    (128, include_bytes!("../icons/128x128.png")),
+    (256, include_bytes!("../icons/128x128@2x.png")),
+    (512, include_bytes!("../icons/icon.png")),
 ];

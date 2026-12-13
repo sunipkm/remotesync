@@ -7,6 +7,18 @@ version = "0.0.1"
 edition = "2024"
 license = "MIT"
 authors = ["Sunip K. Mukherjee"]
+repository = "https://github.com/sunipkm/remotesync"
+homepage = "https://github.com/sunipkm/remotesync"
+readme = "README.md"
+
+# The library crates, published to crates.io from each release tag (see
+# scripts/publish-crates.sh); their versions follow the workspace's.
+[workspace.dependencies]
+remotesync-net = { path = "net", version = "0.0.1" }
+remotesync-coord = { path = "coord", version = "0.0.1" }
+remotesync-core = { path = "core", version = "0.0.1" }
+# Not published: only ever a path (tests, binaries).
+remotesync-server = { path = "server" }
 
 [profile.release]
 lto = "thin"
