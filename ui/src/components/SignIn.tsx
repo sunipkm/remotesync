@@ -43,6 +43,18 @@ export function SignIn({ shell }: { shell: Shell }) {
               <button className="btn" onClick={() => api.account.openSignIn().catch((e) => shell.toast(String(e), false))}>Open Again</button>
               <button className="btn" onClick={() => { setBusy(false); api.account.signOut(); }}>Cancel</button>
             </div>
+            {a.detail && (
+              <div style={{ marginTop: 16 }}>
+                <div className="faint" style={{ marginBottom: 6 }}>
+                  No browser opened? Open this link in any browser, on this device or another (a phone works too).
+                  This device signs in as soon as you finish there.
+                </div>
+                <div className="signin-link mono" title={a.detail}>{a.detail}</div>
+                <button className="btn" style={{ marginTop: 6 }} onClick={() => {
+                  navigator.clipboard?.writeText(a.detail!).then(() => shell.toast("Link copied"), () => shell.toast("Couldn't copy: select the link instead", false));
+                }}>Copy Link</button>
+              </div>
+            )}
           </>
         ) : (
           <>

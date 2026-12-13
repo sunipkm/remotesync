@@ -82,6 +82,8 @@ function snapshot(): Snapshot {
   if (params.get("prompt") === "offer")
     prompts.push({ kind: "offer", id: 9, peerName: "maya-laptop (@maya)", shortId: "C0A1-7E22", items: ["Scans", "invoice-1182.pdf"], totalFiles: 14, totalBytes: 212 * MB, defaultDest: "/Users/you/Downloads" });
   const signedOut = params.get("account") === "signedOut";
+  // ?account=signIn: waiting for the browser (for screenshots).
+  const signingIn = params.get("account") === "signIn";
   return {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831 },
     settings: {
@@ -112,8 +114,10 @@ function snapshot(): Snapshot {
     integrationInstalled: true,
     autostart: false,
     account: {
-      status: signedOut ? "signedOut" : "online", detail: null, server: "https://sync.example.org",
-      login: signedOut ? null : "you", id: signedOut ? null : "7", org: "my-lab",
+      status: signingIn ? "signIn" : signedOut ? "signedOut" : "online",
+      detail: signingIn ? "https://sync.example.org/v1/login?state=4f9c2a7e1b8d3c6f0a5e9b2d7c4f1a8e" : null,
+      server: "https://sync.example.org",
+      login: signedOut || signingIn ? null : "you", id: signedOut || signingIn ? null : "7", org: "my-lab",
       devices: [
         { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true, role: "both" },
         { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, role: "both" },

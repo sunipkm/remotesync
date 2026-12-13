@@ -72,6 +72,10 @@ a:hover { text-decoration: underline; }
 .conn-row.muted { color: var(--faint); }
 .conn-label { width: 140px; flex: none; color: var(--faint); }
 .conn-detail { margin-left: auto; font-size: 11px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signin-link {
+  user-select: all; font-size: 11px; word-break: break-all; padding: 8px 10px; border-radius: 6px;
+  background: var(--raised); border: 1px solid var(--border); max-height: 72px; overflow: auto;
+}
 .admin-badge {
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px;
   font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
