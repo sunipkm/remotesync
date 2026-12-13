@@ -5,6 +5,10 @@
 //! the device only ever sees a session token for itself. With an
 //! organisation configured, membership is checked at every sign-in and
 //! re-checked periodically with the stored token (scope `read:org` only).
+//!
+//! GitHub may issue expiring tokens (8 hours, with a refresh token lasting
+//! months; an app setting). The re-check renews such a token when it has
+//! expired or GitHub rejects it, and hands the new one back to be stored.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -20,13 +24,42 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Who someone is, and a token to re-check their membership later.
 pub struct Identity {
     pub account: Account,
-    pub token: Option<String>,
+    pub token: Option<GhToken>,
 }
 
+/// A GitHub user token, with what renews it when it expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GhToken {
+    pub access: String,
+    /// Renews `access` (expiring tokens only).
+    pub refresh: Option<String>,
+    /// When `access` expires (Unix ms); `None`: it doesn't.
+    pub expires_ms: Option<i64>,
+}
+
+impl GhToken {
+    /// A token that doesn't expire.
+    pub fn lasting(access: &str) -> GhToken {
+        GhToken {
+            access: access.into(),
+            refresh: None,
+            expires_ms: None,
+        }
+    }
+}
+
+/// Renew this long before the expiry, not to race it.
+const RENEW_EARLY_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
     Member,
     /// Not an active member; why, in words for the user.
     NotMember(String),
+    /// GitHub rejected the stored token (expired or revoked) and it couldn't
+    /// be renewed: membership can't be checked until the person signs in
+    /// again. Not a sign that they left.
+    BadToken,
     /// Couldn't tell (GitHub unreachable); keep the current state.
     Unknown,
 }
@@ -41,7 +74,10 @@ pub trait Provider: Send + Sync + 'static {
         code: &'a str,
         pkce_verifier: &'a str,
     ) -> BoxFuture<'a, Result<Identity>>;
-    fn recheck<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Membership>;
+    /// Re-checks membership with a stored token, renewing it first if it
+    /// has expired (or on a rejection). Returns the renewed token, if any,
+    /// to be stored in place of the old one.
+    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)>;
     /// The organisation sign-in is limited to, if any.
     fn org(&self) -> Option<&str>;
 }
@@ -57,6 +93,38 @@ pub struct GitHub {
     org: Option<String>,
     callback: String,
     http: reqwest::Client,
+    /// `https://github.com` and `https://api.github.com` (others in tests).
+    web: String,
+    api: String,
+}
+
+/// GitHub's answer when it hands out a token (sign-in or renewal).
+#[derive(Deserialize)]
+struct TokenReply {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    /// Seconds; only for expiring tokens.
+    expires_in: Option<i64>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+impl TokenReply {
+    fn into_token(self, what: &str) -> Result<GhToken> {
+        let access = self.access_token.ok_or_else(|| {
+            anyhow!(
+                "GitHub refused the {what}: {}",
+                self.error_description.or(self.error).unwrap_or_default()
+            )
+        })?;
+        Ok(GhToken {
+            access,
+            refresh: self.refresh_token,
+            expires_ms: self
+                .expires_in
+                .map(|s| crate::db::now_ms() + s.saturating_mul(1000)),
+        })
+    }
 }
 
 const UA: &str = concat!("remotesync-server/", env!("CARGO_PKG_VERSION"));
@@ -79,7 +147,63 @@ impl GitHub {
                 .user_agent(UA)
                 .timeout(std::time::Duration::from_secs(20))
                 .build()?,
+            web: "https://github.com".into(),
+            api: "https://api.github.com".into(),
         })
+    }
+
+    /// Exchanges a refresh token for a new token (and refresh token).
+    async fn renew(&self, refresh: &str) -> Result<GhToken> {
+        let reply: TokenReply = self
+            .http
+            .post(format!("{}/login/oauth/access_token", self.web))
+            .header("Accept", "application/json")
+            .form(&[
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        reply.into_token("renewal")
+    }
+
+    /// The re-check: renews an expired token first, and a rejected one
+    /// once, then asks about membership.
+    async fn recheck_with(&self, token: &GhToken) -> (Membership, Option<GhToken>) {
+        let mut renewed = None;
+        let expired = token
+            .expires_ms
+            .is_some_and(|t| t - RENEW_EARLY_MS <= crate::db::now_ms());
+        if expired && let Some(refresh) = &token.refresh {
+            match self.renew(refresh).await {
+                Ok(t) => renewed = Some(t),
+                Err(e) => log::warn!("renewing a GitHub token: {e:#}"),
+            }
+        }
+        let current = renewed.as_ref().unwrap_or(token);
+        let m = self.membership(&current.access).await;
+        if m != Membership::BadToken || renewed.is_some() {
+            return (m, renewed);
+        }
+        // Rejected, not yet renewed: once more with a renewed token.
+        let Some(refresh) = &token.refresh else {
+            return (m, None);
+        };
+        match self.renew(refresh).await {
+            Ok(t) => {
+                let m = self.membership(&t.access).await;
+                (m, Some(t))
+            }
+            Err(e) => {
+                log::warn!("renewing a GitHub token: {e:#}");
+                (Membership::BadToken, None)
+            }
+        }
     }
 
     async fn user(&self, token: &str) -> Result<Account> {
@@ -90,7 +214,7 @@ impl GitHub {
             name: Option<String>,
         }
         let u: User = self
-            .api(token, "https://api.github.com/user")
+            .api(token, &format!("{}/user", self.api))
             .await?
             .error_for_status()?
             .json()
@@ -118,7 +242,7 @@ impl GitHub {
         let Some(org) = &self.org else {
             return Membership::Member;
         };
-        let url = format!("https://api.github.com/user/memberships/orgs/{org}");
+        let url = format!("{}/user/memberships/orgs/{org}", self.api);
         let r = match self.api(token, &url).await {
             Ok(r) => r,
             Err(e) => {
@@ -149,7 +273,11 @@ impl GitHub {
                 "{org} restricts third-party apps and hasn't approved this one: an owner approves it \
                  (Organization settings → Third-party access), then sign in again"
             )
-        } else if matches!(status.as_u16(), 401 | 403 | 404) {
+        } else if status.as_u16() == 401 {
+            // Bad credentials: the token expired or was revoked. Says
+            // nothing about membership.
+            return Membership::BadToken;
+        } else if matches!(status.as_u16(), 403 | 404) {
             format!("not a member of {org}")
         } else {
             return Membership::Unknown;
@@ -169,7 +297,7 @@ impl Provider for GitHub {
             .append_pair("code_challenge_method", "S256")
             .append_pair("allow_signup", "false")
             .finish();
-        format!("https://github.com/login/oauth/authorize?{query}")
+        format!("{}/login/oauth/authorize?{query}", self.web)
     }
 
     fn complete<'a>(
@@ -178,14 +306,9 @@ impl Provider for GitHub {
         pkce_verifier: &'a str,
     ) -> BoxFuture<'a, Result<Identity>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Tok {
-                access_token: Option<String>,
-                error_description: Option<String>,
-            }
-            let tok: Tok = self
+            let reply: TokenReply = self
                 .http
-                .post("https://github.com/login/oauth/access_token")
+                .post(format!("{}/login/oauth/access_token", self.web))
                 .header("Accept", "application/json")
                 .form(&[
                     ("client_id", self.client_id.as_str()),
@@ -199,17 +322,14 @@ impl Provider for GitHub {
                 .error_for_status()?
                 .json()
                 .await?;
-            let token = tok.access_token.ok_or_else(|| {
-                anyhow!(
-                    "GitHub refused the sign-in: {}",
-                    tok.error_description.unwrap_or_default()
-                )
-            })?;
-            let account = self.user(&token).await?;
-            match self.membership(&token).await {
+            let token = reply.into_token("sign-in")?;
+            let account = self.user(&token.access).await?;
+            match self.membership(&token.access).await {
                 Membership::Member => {}
                 Membership::NotMember(why) => bail!("@{}: {why}", account.login),
-                Membership::Unknown => bail!("couldn't check organisation membership; try again"),
+                Membership::BadToken | Membership::Unknown => {
+                    bail!("couldn't check organisation membership; try again")
+                }
             }
             Ok(Identity {
                 account,
@@ -218,8 +338,8 @@ impl Provider for GitHub {
         })
     }
 
-    fn recheck<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Membership> {
-        Box::pin(self.membership(token))
+    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)> {
+        Box::pin(self.recheck_with(token))
     }
 
     fn org(&self) -> Option<&str> {
@@ -229,6 +349,9 @@ impl Provider for GitHub {
 
 /// For tests: "signs in" whoever the code names. The authorize URL points
 /// straight back at the server's callback with `code=<id>:<login>`.
+/// Re-checks go by the stored token: `gone` (not a member), `expired`
+/// (rejected, can't be renewed), `renewable` (renewed to `renewed`);
+/// anything else is a member.
 pub struct Fake {
     pub callback: String,
     /// Logins refused at sign-in (as if not in the organisation).
@@ -257,11 +380,131 @@ impl Provider for Fake {
         })
     }
 
-    fn recheck<'a>(&'a self, _token: &'a str) -> BoxFuture<'a, Membership> {
-        Box::pin(async { Membership::Member })
+    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)> {
+        Box::pin(async move {
+            match token.access.as_str() {
+                "gone" => (Membership::NotMember("not a member".into()), None),
+                "expired" => (Membership::BadToken, None),
+                "renewable" => (Membership::Member, Some(GhToken::lasting("renewed"))),
+                _ => (Membership::Member, None),
+            }
+        })
     }
 
     fn org(&self) -> Option<&str> {
         None
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{get, post};
+    use std::collections::HashMap;
+
+    /// A stand-in for GitHub: refresh token `r-good` renews to `fresh`;
+    /// tokens `good` and `fresh` are members, `gone` isn't, the rest are
+    /// rejected (401).
+    async fn fake_github() -> GitHub {
+        async fn token(Form(f): Form<HashMap<String, String>>) -> axum::Json<serde_json::Value> {
+            let ok = f.get("grant_type").map(String::as_str) == Some("refresh_token")
+                && f.get("refresh_token").map(String::as_str) == Some("r-good")
+                && f.get("client_secret").map(String::as_str) == Some("secret");
+            axum::Json(if ok {
+                serde_json::json!({"access_token": "fresh", "refresh_token": "r-next", "expires_in": 28800})
+            } else {
+                serde_json::json!({"error": "bad_refresh_token", "error_description": "The refresh token passed is incorrect or expired."})
+            })
+        }
+        async fn membership(h: HeaderMap) -> (StatusCode, String) {
+            match h.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer good" | "Bearer fresh") => {
+                    (StatusCode::OK, r#"{"state":"active"}"#.into())
+                }
+                Some("Bearer gone") => (StatusCode::NOT_FOUND, r#"{"message":"Not Found"}"#.into()),
+                _ => (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"message":"Bad credentials"}"#.into(),
+                ),
+            }
+        }
+        let router = axum::Router::new()
+            .route("/login/oauth/access_token", post(token))
+            .route("/user/memberships/orgs/lab", get(membership));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        GitHub {
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            org: Some("lab".into()),
+            callback: String::new(),
+            http: reqwest::Client::new(),
+            web: base.clone(),
+            api: base,
+        }
+    }
+
+    fn token(access: &str, refresh: Option<&str>, expires_in_ms: Option<i64>) -> GhToken {
+        GhToken {
+            access: access.into(),
+            refresh: refresh.map(String::from),
+            expires_ms: expires_in_ms.map(|d| crate::db::now_ms() + d),
+        }
+    }
+
+    #[tokio::test]
+    async fn rechecks_renew_expiring_tokens_and_tell_bad_tokens_from_leaving() {
+        let gh = fake_github().await;
+        let hour = 3_600_000;
+
+        // A lasting, valid token: a member, nothing renewed.
+        assert_eq!(
+            gh.recheck_with(&token("good", None, None)).await,
+            (Membership::Member, None)
+        );
+
+        // Expired by the clock: renewed first, then checked with the new one.
+        let (m, renewed) = gh
+            .recheck_with(&token("stale", Some("r-good"), Some(-hour)))
+            .await;
+        assert_eq!(m, Membership::Member);
+        let renewed = renewed.unwrap();
+        assert_eq!(
+            (renewed.access.as_str(), renewed.refresh.as_deref()),
+            ("fresh", Some("r-next"))
+        );
+        assert!(renewed.expires_ms.unwrap() > crate::db::now_ms() + 7 * hour);
+
+        // Not due yet, but GitHub rejects it: renewed once, then a member.
+        let (m, renewed) = gh
+            .recheck_with(&token("revoked", Some("r-good"), Some(5 * hour)))
+            .await;
+        assert_eq!(
+            (m, renewed.map(|t| t.access)),
+            (Membership::Member, Some("fresh".into()))
+        );
+
+        // Rejected and can't be renewed: a bad token, never "not a member".
+        assert_eq!(
+            gh.recheck_with(&token("revoked", None, None)).await,
+            (Membership::BadToken, None)
+        );
+        assert_eq!(
+            gh.recheck_with(&token("stale", Some("r-dead"), Some(-hour)))
+                .await,
+            (Membership::BadToken, None)
+        );
+
+        // Actually gone from the organisation: still ends access.
+        assert!(matches!(
+            gh.recheck_with(&token("gone", None, None)).await,
+            (Membership::NotMember(_), None)
+        ));
     }
 }

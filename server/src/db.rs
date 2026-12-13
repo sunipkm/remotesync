@@ -57,11 +57,30 @@ struct AccountRec {
     /// GitHub token (scope `read:org`), kept only with an organisation
     /// configured, for the membership re-check.
     gh_token: Option<String>,
+    /// Renews `gh_token` when it expires (GitHub's expiring tokens).
+    #[serde(default)]
+    gh_refresh: Option<String>,
+    /// When `gh_token` expires (Unix ms); `None`: it doesn't.
+    #[serde(default)]
+    gh_expires_ms: Option<i64>,
     created_ms: i64,
+    /// When membership was last confirmed (or the person signed in).
     checked_ms: i64,
+    /// When a re-check was last tried, whatever came of it (paces retries
+    /// of a token GitHub rejects).
+    #[serde(default)]
+    tried_ms: i64,
     /// Tagged as one of the server's admins.
     #[serde(default)]
     admin: bool,
+}
+
+/// An account due a membership re-check.
+pub struct ToCheck {
+    pub id: u64,
+    pub token: crate::auth::GhToken,
+    /// When membership was last confirmed.
+    pub checked_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +186,12 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         last_seen_ms: d.last_seen_ms,
         role: d.role,
     }
+}
+
+fn set_gh(a: &mut AccountRec, gh: &crate::auth::GhToken) {
+    a.gh_token = Some(gh.access.clone());
+    a.gh_refresh = gh.refresh.clone();
+    a.gh_expires_ms = gh.expires_ms;
 }
 
 fn account_of(id: u64, a: &AccountRec) -> Account {
@@ -294,30 +319,64 @@ impl Db {
         all(&self.0.begin_read()?.open_table(def)?)
     }
 
-    pub fn upsert_account(&self, a: &Account, gh_token: Option<&str>) -> Result<()> {
+    /// Records a sign-in: the account, and its new GitHub token if any (else
+    /// the stored one stays).
+    pub fn upsert_account(&self, a: &Account, gh: Option<&crate::auth::GhToken>) -> Result<()> {
         self.write(|w| {
             let mut t = w.open_table(ACCOUNTS)?;
             let key = a.id.to_string();
             let now = now_ms();
-            let rec = match get::<AccountRec>(&t, &key)? {
+            let mut rec = match get::<AccountRec>(&t, &key)? {
                 Some(old) => AccountRec {
                     login: a.login.clone(),
                     name: a.name.clone(),
-                    gh_token: gh_token.map(String::from).or(old.gh_token),
-                    created_ms: old.created_ms,
                     checked_ms: now,
-                    admin: old.admin,
+                    ..old
                 },
                 None => AccountRec {
                     login: a.login.clone(),
                     name: a.name.clone(),
-                    gh_token: gh_token.map(String::from),
+                    gh_token: None,
+                    gh_refresh: None,
+                    gh_expires_ms: None,
                     created_ms: now,
                     checked_ms: now,
+                    tried_ms: 0,
                     admin: false,
                 },
             };
+            if let Some(gh) = gh {
+                set_gh(&mut rec, gh);
+            }
             put(&mut t, &key, &rec)
+        })
+    }
+
+    /// Stores a renewed GitHub token for an account.
+    pub fn set_gh_token(&self, id: u64, gh: &crate::auth::GhToken) -> Result<()> {
+        self.update_account(id, |a| set_gh(a, gh))
+    }
+
+    /// Notes that a re-check was tried now.
+    pub fn mark_tried(&self, id: u64) -> Result<()> {
+        self.update_account(id, |a| a.tried_ms = now_ms())
+    }
+
+    /// Sets when membership was last confirmed (for tests: an old check).
+    #[doc(hidden)]
+    pub fn set_checked_ms(&self, id: u64, ms: i64) -> Result<()> {
+        self.update_account(id, |a| a.checked_ms = ms)
+    }
+
+    fn update_account(&self, id: u64, f: impl FnOnce(&mut AccountRec)) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(ACCOUNTS)?;
+            let key = id.to_string();
+            if let Some(mut a) = get::<AccountRec>(&t, &key)? {
+                f(&mut a);
+                put(&mut t, &key, &a)?;
+            }
+            Ok(())
         })
     }
 
@@ -376,8 +435,11 @@ impl Db {
                     login: name.into(),
                     name: None,
                     gh_token: None,
+                    gh_refresh: None,
+                    gh_expires_ms: None,
                     created_ms: now,
                     checked_ms: now,
+                    tried_ms: 0,
                     admin: false,
                 },
             )?;
@@ -405,24 +467,35 @@ impl Db {
     }
 
     /// Accounts whose stored GitHub token should be re-checked.
-    pub fn accounts_to_check(&self, older_than_ms: i64) -> Result<Vec<(u64, String)>> {
+    /// Those last confirmed before `older_than_ms`, and not tried since
+    /// `tried_before_ms`.
+    pub fn accounts_to_check(
+        &self,
+        older_than_ms: i64,
+        tried_before_ms: i64,
+    ) -> Result<Vec<ToCheck>> {
         Ok(self
             .read_all::<AccountRec>(ACCOUNTS)?
             .into_iter()
-            .filter(|(_, a)| a.checked_ms < older_than_ms)
-            .filter_map(|(k, a)| Some((k.parse().ok()?, a.gh_token?)))
+            .filter(|(_, a)| a.checked_ms < older_than_ms && a.tried_ms < tried_before_ms)
+            .filter_map(|(k, a)| {
+                Some(ToCheck {
+                    id: k.parse().ok()?,
+                    token: crate::auth::GhToken {
+                        access: a.gh_token?,
+                        refresh: a.gh_refresh,
+                        expires_ms: a.gh_expires_ms,
+                    },
+                    checked_ms: a.checked_ms,
+                })
+            })
             .collect())
     }
 
     pub fn mark_checked(&self, id: u64) -> Result<()> {
-        self.write(|w| {
-            let mut t = w.open_table(ACCOUNTS)?;
-            let key = id.to_string();
-            if let Some(mut a) = get::<AccountRec>(&t, &key)? {
-                a.checked_ms = now_ms();
-                put(&mut t, &key, &a)?;
-            }
-            Ok(())
+        self.update_account(id, |a| {
+            a.checked_ms = now_ms();
+            a.tried_ms = a.checked_ms;
         })
     }
 
@@ -1143,7 +1216,7 @@ mod tests {
             "nasd"
         );
         // No GitHub token: never re-checked against the organisation.
-        assert!(db.accounts_to_check(i64::MAX).unwrap().is_empty());
+        assert!(db.accounts_to_check(i64::MAX, i64::MAX).unwrap().is_empty());
         // A GitHub user can share the name; then only the ID finds either.
         db.upsert_account(&acct(9, "inst"), None).unwrap();
         assert!(db.account_by_login("inst").is_err());
@@ -1247,15 +1320,36 @@ mod tests {
     #[test]
     fn accounts_keys_and_deleting_cascades() {
         let db = Db::memory().unwrap();
-        db.upsert_account(&acct(1, "Ann"), Some("gho_1")).unwrap();
+        use crate::auth::GhToken;
+        let expiring = GhToken {
+            access: "gho_1".into(),
+            refresh: Some("ghr_1".into()),
+            expires_ms: Some(123),
+        };
+        db.upsert_account(&acct(1, "Ann"), Some(&expiring)).unwrap();
         db.upsert_account(&acct(2, "bob"), None).unwrap();
         // Logins match regardless of case; a token isn't lost on update.
         assert_eq!(db.account_by_login("ann").unwrap().unwrap().id, 1);
         db.upsert_account(&acct(1, "Ann"), None).unwrap();
-        assert_eq!(
-            db.accounts_to_check(i64::MAX).unwrap(),
-            [(1, "gho_1".into())]
+        let due = |db: &Db| {
+            db.accounts_to_check(i64::MAX, i64::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|d| (d.id, d.token))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(due(&db), [(1, expiring.clone())]);
+        // A renewal replaces all of it; a lasting token has no refresh.
+        db.set_gh_token(1, &GhToken::lasting("gho_2")).unwrap();
+        assert_eq!(due(&db), [(1, GhToken::lasting("gho_2"))]);
+        // Tried just now: not due again until the retry time.
+        db.mark_tried(1).unwrap();
+        assert!(
+            db.accounts_to_check(i64::MAX, now_ms() - 1000)
+                .unwrap()
+                .is_empty()
         );
+        assert_eq!(due(&db).len(), 1);
         db.register_device(1, &dev("k1", "a"), 4, None).unwrap();
         db.create_session("tok", "k1", 1).unwrap();
         let h = remotesync_coord::keys::hash;
@@ -1344,7 +1438,8 @@ mod tests {
             login: "ann".into(),
             ..Default::default()
         };
-        db.upsert_account(&a, Some("ghtoken")).unwrap();
+        db.upsert_account(&a, Some(&crate::auth::GhToken::lasting("ghtoken")))
+            .unwrap();
         let backups = backups_dir(&dir.path().join("server.db"));
         let b = db.backup_into(&backups, Some(2)).unwrap();
         assert_eq!(b.records, 1);

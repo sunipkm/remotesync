@@ -69,11 +69,18 @@ ones). Upgrades: `sudo apt install ./remotesync-server_<new>_arm64.deb` restarts
 With an organisation set, only its active members can sign in. Membership is checked at every
 sign-in and again every 6 hours; when someone leaves, all their devices' sessions end.
 
+If the OAuth app issues expiring tokens (8 hours, with a refresh token), the server renews them
+as they expire. We recommend turning expiry off anyway: on the app's page under *Developer
+settings → OAuth Apps*, opt out of user token expiration. A token GitHub rejects (revoked, or
+expired and not renewable) is not taken for leaving: the sessions stay, and the server keeps
+trying every 30 minutes. If membership stays unconfirmed for 7 days, the sessions end, and
+signing in again restores access. The log shows each confirmation, renewal and rejection.
+
 The service runs as the `remotesync` user, sandboxed: a read-only system, no home directories,
 and only the capability to bind port 443. The database `/var/lib/remotesync/server.db`
 (mode 0600) holds accounts, device keys and certificates, contacts, and hashes of session tokens
 and enrollment keys. With an organisation configured, it also holds each account's GitHub token
-(scope `read:org` only), for the membership re-check.
+(scope `read:org` only, with its refresh token if it expires), for the membership re-check.
 
 ## 4. Check it
 

@@ -148,6 +148,14 @@ struct Conn {
     addr: Option<PeerAddr>,
 }
 
+/// How long sessions outlive a GitHub token that can no longer confirm
+/// membership (expired or revoked, not renewable). Signing in again
+/// stores a fresh token.
+pub const UNVERIFIED_GRACE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How often a failing re-check (GitHub unreachable, token rejected) is
+/// tried again.
+const RETRY_EVERY: Duration = Duration::from_secs(1800);
+
 pub struct PendingLogin {
     verifier: String,
     created: Instant,
@@ -624,7 +632,7 @@ impl App {
             }
             _ => bail!("sign-in timed out"),
         };
-        self.db.upsert_account(&id.account, id.token.as_deref())?;
+        self.db.upsert_account(&id.account, id.token.as_ref())?;
         let new = NewDevice {
             key,
             cert,
@@ -1120,40 +1128,78 @@ impl App {
 
     /// Re-checks organisation membership with each account's stored token.
     pub async fn recheck_members(&self, older_than: Duration) {
-        let cutoff = crate::db::now_ms() - older_than.as_millis() as i64;
-        let Ok(list) = self.db.accounts_to_check(cutoff) else {
-            return;
-        };
-        for (id, token) in list {
-            self.recheck_one(id, &token).await;
+        for due in self.due_checks(older_than) {
+            self.recheck_one(due).await;
         }
     }
 
     /// Re-checks one account, if it wasn't checked within `older_than`.
     pub async fn recheck_account(&self, account: u64, older_than: Duration) {
-        let cutoff = crate::db::now_ms() - older_than.as_millis() as i64;
-        let Ok(list) = self.db.accounts_to_check(cutoff) else {
-            return;
-        };
-        if let Some((id, token)) = list.into_iter().find(|(id, _)| *id == account) {
-            self.recheck_one(id, &token).await;
+        if let Some(due) = self
+            .due_checks(older_than)
+            .into_iter()
+            .find(|d| d.id == account)
+        {
+            self.recheck_one(due).await;
         }
     }
 
-    async fn recheck_one(&self, id: u64, token: &str) {
-        match self.provider.recheck(token).await {
+    /// Accounts not confirmed within `older_than`, nor tried within
+    /// [`RETRY_EVERY`] (or `older_than`, if shorter: tests check at once).
+    fn due_checks(&self, older_than: Duration) -> Vec<crate::db::ToCheck> {
+        let now = crate::db::now_ms();
+        let cutoff = now - older_than.as_millis() as i64;
+        let retry = now - RETRY_EVERY.min(older_than).as_millis() as i64;
+        self.db.accounts_to_check(cutoff, retry).unwrap_or_default()
+    }
+
+    async fn recheck_one(&self, due: crate::db::ToCheck) {
+        let id = due.id;
+        let (membership, renewed) = self.provider.recheck(&due.token).await;
+        if let Some(t) = &renewed {
+            match self.db.set_gh_token(id, t) {
+                Ok(()) => log::info!("account {id}: renewed its GitHub token"),
+                Err(e) => log::warn!("account {id}: storing its renewed GitHub token: {e:#}"),
+            }
+        }
+        match membership {
             Membership::Member => {
+                log::info!("account {id}: membership confirmed");
                 let _ = self.db.mark_checked(id);
             }
-            Membership::NotMember(_) => {
-                log::warn!("account {id} is no longer allowed; ending its sessions");
+            Membership::NotMember(why) => {
+                log::warn!("account {id} is no longer allowed ({why}); ending its sessions");
                 let _ = self.revoke_account(
                     id,
                     "Your account is no longer allowed on this server (organisation membership).",
                 );
                 let _ = self.db.mark_checked(id);
             }
-            Membership::Unknown => {}
+            Membership::BadToken => {
+                let unverified = crate::db::now_ms() - due.checked_ms;
+                if unverified > UNVERIFIED_GRACE.as_millis() as i64 {
+                    log::warn!(
+                        "account {id}: GitHub rejects its token and membership is unconfirmed for \
+                         over {} days; ending its sessions (signing in again restores access)",
+                        UNVERIFIED_GRACE.as_secs() / 86400
+                    );
+                    let _ = self.revoke_account(
+                        id,
+                        "Sign in again: this server couldn't confirm your organisation membership.",
+                    );
+                } else {
+                    log::warn!(
+                        "account {id}: GitHub rejects its stored token (expired or revoked); \
+                         sessions kept, last confirmed {}h ago (ended after {} days unconfirmed)",
+                        unverified / 3_600_000,
+                        UNVERIFIED_GRACE.as_secs() / 86400
+                    );
+                }
+                let _ = self.db.mark_tried(id);
+            }
+            Membership::Unknown => {
+                let _ = self.db.mark_tried(id);
+            }
         }
     }
 
