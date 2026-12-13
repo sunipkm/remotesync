@@ -1,27 +1,36 @@
 name: ci
 
-# Runs only when a version tag is pushed (or by hand from the Actions tab),
+# Runs only when a release tag is pushed (or by hand from the Actions tab),
 # never on ordinary pushes: day-to-day builds are done locally with the
 # same scripts this workflow calls (scripts/build-*.sh / .ps1).
 #
-# Each OS runs fmt and clippy, then its build script, which runs the tests
-# and puts its outputs in dist/:
-#   Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
-#   macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
-#   Windows        the NSIS installer (zipped, and bare), and remotesync-cli
-#   Linux aarch64 and x86-64: remotesync-server as a .deb and a binary
-# A tag run then signs the update files and publishes everything as a
-# GitHub release, with the latest.json the app's updater reads.
+# The apps and the server are released separately, each with its own
+# version (see README, "Releases and updates"):
+#   v<version>         the apps, remotesync-cli and the library crates
+#     Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
+#     macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
+#     Windows        the NSIS installer (zipped, and bare), and remotesync-cli
+#     then a GitHub release with the latest.json the app's updater reads,
+#     and the crates on crates.io
+#   server-v<version>  remotesync-server only
+#     Linux aarch64 and x86-64: a .deb and a binary, then a GitHub release
+#     (never "latest": that's the apps') with the server.json that
+#     `remotesync-server update` reads
+# A breaking change (a new protocol major) gets both tags.
+# By hand (workflow_dispatch), everything is built and nothing released.
 
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+      - "server-v[0-9]+.[0-9]+.[0-9]+"
+      - "server-v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
 
 jobs:
   build:
+    if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +159,7 @@ jobs:
   # old-glibc image (Cross.toml) like local builds, as a .deb and a bare
   # binary.
   server:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     strategy:
       fail-fast: false
       matrix:
@@ -158,10 +168,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cross,cargo-deb
+      # The server and what it builds on (not the app, which needs the
+      # frontend and WebKitGTK): fmt and clippy, as the app build does.
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy -p remotesync-server -p remotesync-coord -p remotesync-net --all-targets -- -D warnings
       - name: Build
         run: scripts/build-server.sh --arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
@@ -177,7 +195,7 @@ jobs:
   # of the "release" environment, which admits only v* tags: a branch or
   # pull request can't reach it.
   release:
-    needs: [build, server]
+    needs: [build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -234,6 +252,62 @@ jobs:
           files: artifacts/**/*
           body_path: ${{ runner.temp }}/notes.md
           prerelease: ${{ steps.prerelease.outputs.value }}
+
+  # Publishes a server-v* tag's server builds as a GitHub release, with the
+  # signed server.json that `remotesync-server update` reads. Never marked
+  # "latest" (the apps' updater reads the latest release), so a server
+  # release can't look like an app update. Same checks and keys as the app
+  # release; the "release" environment admits server-v* tags too.
+  server-release:
+    needs: [server]
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the tag's signature
+        env:
+          RELEASE_GPG_KEY: ${{ vars.RELEASE_GPG_KEY }}
+          RELEASE_GPG_FINGERPRINT: ${{ vars.RELEASE_GPG_FINGERPRINT }}
+        run: |
+          git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          scripts/verify-tag.sh "$GITHUB_REF_NAME"
+      - name: Check the version
+        run: |
+          want=${GITHUB_REF_NAME#server-v}
+          have=$(sed -n 's/^version = "\(.*\)"$/\1/p' server/Cargo.toml | head -1)
+          echo "tag $want, server/Cargo.toml $have"
+          [ "$have" = "$want" ] ||
+            { echo "::error::the tag must match the version in server/Cargo.toml"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # The pinned Tauri CLI signs the packages.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Sign the packages and write server.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          scripts/release-server.sh artifacts "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/notes.md"
+      - name: Determine prerelease
+        id: prerelease
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Server ${{ github.ref_name }}
+          files: artifacts/**/*
+          body_path: ${{ runner.temp }}/notes.md
+          prerelease: ${{ steps.prerelease.outputs.value }}
+          make_latest: false
 
   # The library crates (remotesync-net, -coord, -core) to crates.io, once the
   # release is out: nothing is published unless every build passed. In

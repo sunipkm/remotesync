@@ -45,7 +45,7 @@ Download `remotesync-server_<version>_arm64.deb` from a release, or build it wit
 `scripts/build-server.sh` (see the README), copy it to the VM, then:
 
 ```sh
-sudo apt install ./remotesync-server_0.1.0-1_arm64.deb
+sudo apt install ./remotesync-server_0.1.1-1_arm64.deb
 sudo remotesync-server setup
 ```
 
@@ -188,13 +188,15 @@ person's account; they're listed in that person's Settings like their own. A ser
 holds up to `devices_per_service` devices (default 1000; people's accounts: `devices_per_account`,
 32). To remove a service account with its devices: `delete-account <name>`.
 
-**Updates.** The server checks the latest release of its `releases` repository daily; the
-screen's top line and the log say when there's a newer one. `sudo remotesync-server update`
+**Updates.** The server is released on its own (`server-v*` tags, its own version; the apps
+have theirs). It checks the `releases` repository's list of releases daily for the newest
+`server-v*` one; the screen's top line and the log say when there's a newer one. `sudo remotesync-server update`
 downloads that release's package for this machine (x86-64 or aarch64), checks it's signed with
 the project's updater key for the version announced (the key is built into the server, the same
 as the apps'), asks, and installs it; the service restarts with it and devices reconnect.
-`--check` only says whether there's one; `--yes` doesn't ask. Update the server first, or with the
-apps: they share a protocol.
+`--check` only says whether there's one; `--yes` doesn't ask. Within a protocol major version any
+app works with any server, so server updates don't wait for app updates; when a release changes
+the major version, update the server first.
 
 **Statistics.** The server counts, for its admin only (the screen's *Stats* tab and `stats`;
 nothing on its web pages): bytes and packets the relay carried, packets it dropped, connections,

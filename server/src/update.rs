@@ -3,11 +3,14 @@
 //! `sudo remotesync-server update`, which installs the release's .deb for
 //! this machine.
 //!
-//! The release job signs every update file with the project's updater key
-//! (as for the apps) and lists the server's under `server-linux-<arch>` in
-//! `latest.json`. Nothing is installed unless its signature matches the
-//! public key built in here, and it's bound to the version announced, so
-//! an old release can't be passed off as a new one.
+//! The server is released on its own, under `server-v<version>` tags (the
+//! apps use `v<version>`). Such a release is never GitHub's "latest" (that's
+//! the apps'), so the newest one is found in the list of releases. It
+//! carries `server.json`, listing its packages under `server-linux-<arch>`,
+//! each signed with the project's updater key (as for the apps). Nothing is
+//! installed unless its signature matches the public key built in here, and
+//! it's bound to the version announced, so an old release can't be passed
+//! off as a new one.
 
 use remotesync_net::Locked;
 use std::collections::HashMap;
@@ -47,7 +50,7 @@ pub struct Offer {
     signature: String,
 }
 
-/// This machine's entry in `latest.json`.
+/// This machine's entry in `server.json`.
 pub fn platform_key() -> Option<&'static str> {
     match std::env::consts::ARCH {
         "x86_64" => Some("server-linux-x86_64"),
@@ -73,10 +76,47 @@ fn http() -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// The latest release, if it's newer than this server and has a package
-/// for this machine.
+/// One entry of GitHub's list of releases.
+#[derive(Debug, Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// The tag of the newest published server release (`server-v<semver>`;
+/// not drafts or pre-releases).
+fn newest_server_tag(releases: &[Release]) -> Option<&str> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let v = semver::Version::parse(r.tag_name.strip_prefix("server-v")?).ok()?;
+            Some((v, r.tag_name.as_str()))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, tag)| tag)
+}
+
+/// The newest server release, if it's newer than this server and has a
+/// package for this machine.
 pub async fn latest(repo: &str) -> Result<Option<Offer>> {
-    let url = format!("https://github.com/{repo}/releases/latest/download/latest.json");
+    let list = format!("https://api.github.com/repos/{repo}/releases?per_page=100");
+    let releases: Vec<Release> = http()?
+        .get(&list)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()
+        .with_context(|| format!("listing the releases of {repo}"))?
+        .json()
+        .await?;
+    let Some(tag) = newest_server_tag(&releases) else {
+        return Ok(None);
+    };
+    let url = format!("https://github.com/{repo}/releases/download/{tag}/server.json");
     let m: Manifest = http()?
         .get(&url)
         .send()
@@ -244,6 +284,25 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_newest_published_server_release() {
+        let r = |tag: &str, draft: bool, prerelease: bool| Release {
+            tag_name: tag.into(),
+            draft,
+            prerelease,
+        };
+        let list = [
+            r("v0.3.0", false, false), // the apps': ignored
+            r("server-v0.1.10", false, false),
+            r("server-v0.1.9", false, false), // not newer than 0.1.10
+            r("server-v0.2.0", true, false),  // a draft
+            r("server-v0.2.0-rc1", false, true), // a pre-release
+            r("server-vjunk", false, false),
+        ];
+        assert_eq!(newest_server_tag(&list), Some("server-v0.1.10"));
+        assert_eq!(newest_server_tag(&list[..1]), None);
+    }
 
     /// A throwaway key and a package signed with it as 9.9.9 (as
     /// `tauri signer sign --app-version` does in the release job).
