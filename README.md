@@ -143,7 +143,10 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?; // other
 - `set_prompt_hook` answers incoming offers without a person.
 
 The window follows the system's light or dark appearance, or the one chosen in *Settings →
-General → Appearance*. The sidebar collapses to icons with the button at its foot.
+General → Appearance*. The sidebar collapses to icons with the button at its foot. People are
+shown with their GitHub profile pictures, which the app loads straight from GitHub
+(`avatars.githubusercontent.com`, by account ID); GitHub sees those requests. Service accounts,
+and anyone whose picture can't be loaded, get their initial instead.
 
 ## Chat
 

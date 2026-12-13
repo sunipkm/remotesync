@@ -14,6 +14,14 @@ import { splitLinks } from "../lib/links";
 import { conversations, summary, type Convo } from "../lib/convos";
 import { DeleteMessagesDialog } from "../components/DeleteMessagesDialog";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { Avatar } from "../components/Avatar";
+
+/** A conversation's picture: the person's avatar, or a dot for a lone device. */
+function ConvoMark({ convo, size }: { convo: Convo; size: number }) {
+  return convo.person
+    ? <Avatar id={convo.person.id} login={convo.person.name} online={convo.online} size={size} />
+    : <span className={`dot ${convo.online ? "ok" : ""}`} />;
+}
 
 export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string | null) => void }) {
   const { snap } = shell;
@@ -92,7 +100,7 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
                 onClick={() => setPeer(c.key)}
                 onContextMenu={(e) => { e.preventDefault(); setListMenu({ at: { x: e.clientX, y: e.clientY }, key: c.key }); }}
               >
-                <span className={`dot ${c.online ? "ok" : ""}`} />
+                <ConvoMark convo={c} size={32} />
                 <div className="vstack grow">
                   <span className="truncate" style={{ fontWeight: 500 }}>{c.name}{isAdmin(shell.snap.account, c.key) && <AdminBadge />}</span>
                   <span className="faint truncate">{preview}</span>
@@ -198,7 +206,7 @@ function Conversation({ shell, convo, own, chatMenu }: { shell: Shell; convo: Co
   return (
     <div className="convo">
       <div className="convo-head">
-        <span className={`dot ${convo.online ? "ok" : ""}`} />
+        <ConvoMark convo={convo} size={26} />
         <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}{isAdmin(shell.snap.account, peer) && <AdminBadge />}</span>
         <span className="faint grow truncate">{status}</span>
         <Menu label="Chat options" button={<DotsThreeIcon size={18} />} items={[
