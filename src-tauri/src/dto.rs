@@ -51,6 +51,8 @@ pub struct AccountDto {
     pub contacts: Vec<AccountContactDto>,
     pub invites_in: Vec<AccountRefDto>,
     pub invites_out: Vec<AccountRefDto>,
+    /// Accounts this one blocked.
+    pub blocked: Vec<AccountRefDto>,
     pub keys: Vec<KeyDto>,
     /// An enrollment key just created here: shown once, for ten minutes.
     pub new_key: Option<NewKeyDto>,
@@ -178,6 +180,7 @@ pub fn account(node: &Node) -> AccountDto {
             .collect(),
         invites_in: st.contacts.invites_in.iter().map(r).collect(),
         invites_out: st.contacts.invites_out.iter().map(r).collect(),
+        blocked: st.contacts.blocked.iter().map(r).collect(),
         keys: st
             .keys
             .iter()

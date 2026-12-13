@@ -23,17 +23,27 @@ pub enum Request {
     Subscribe,
     /// Ends every session of the account and revokes its enrollment keys;
     /// its devices are disconnected and must sign in again.
-    RevokeAccount { account: u64 },
+    RevokeAccount {
+        account: u64,
+    },
     /// Deletes the account with its devices, keys and contacts, after
     /// disconnecting them.
-    DeleteAccount { account: u64 },
+    DeleteAccount {
+        account: u64,
+    },
     /// Removes one device from its account and disconnects it.
-    RemoveDevice { key: String },
+    RemoveDevice {
+        key: String,
+    },
     /// Copies the database, as it is now, into `backups/` beside it,
     /// keeping the newest `keep` backups if given.
-    Backup { keep: Option<usize> },
+    Backup {
+        keep: Option<usize>,
+    },
     /// Makes a service account (machines only, no GitHub).
-    CreateService { name: String },
+    CreateService {
+        name: String,
+    },
     /// Makes an enrollment key for the account; the reply shows it once.
     CreateKey {
         account: u64,
@@ -42,10 +52,23 @@ pub enum Request {
         hours: u32,
         role: remotesync_coord::proto::Role,
     },
+    /// Deletes the account (as `DeleteAccount`) and refuses it from now on,
+    /// by its GitHub ID (renaming doesn't get around it).
+    Ban {
+        account: u64,
+    },
+    Unban {
+        account: u64,
+    },
     /// The account's live enrollment keys, as text.
-    Keys { account: u64 },
+    Keys {
+        account: u64,
+    },
     /// Revokes a key, by fingerprint, ID or name.
-    RevokeKey { account: u64, key: String },
+    RevokeKey {
+        account: u64,
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +107,9 @@ pub struct Snapshot {
     /// A newer server release (`sudo remotesync-server update`).
     #[serde(default)]
     pub update: Option<String>,
+    /// Banned accounts, newest first.
+    #[serde(default)]
+    pub bans: Vec<crate::db::Ban>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

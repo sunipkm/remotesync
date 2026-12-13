@@ -669,3 +669,44 @@ async fn admin_socket_shows_and_acts() {
         }
     }
 }
+
+/// A ban removes the account and its devices at once, and keeps it out:
+/// signing in again through GitHub is refused, until the ban is lifted.
+#[tokio::test(flavor = "multi_thread")]
+async fn banned_accounts_are_cut_off_and_stay_out() {
+    use remotesync_server::admin::Request;
+    let (running, public) = server().await;
+    let mut d = start_device(&public, "eve-laptop");
+    sign_in(&mut d, "5:eve").await;
+    running.app.admin(Request::Ban { account: 5 }).unwrap();
+    let reason = d
+        .wait(|m| match m {
+            ServerMsg::Denied { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("banned"), "{reason}");
+    assert!(running.app.db.account(5).unwrap().is_none());
+    assert_eq!(running.app.db.bans().unwrap()[0].login, "eve");
+
+    // Back through the browser, even under another name: refused.
+    let mut again = start_device(&public, "eve-desktop");
+    let url = again
+        .wait(|m| match m {
+            ServerMsg::LoginRequired { url } => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(!browser_sign_in(&url, "5:eve-renamed").await.is_success());
+    let reason = again
+        .wait(|m| match m {
+            ServerMsg::Denied { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("banned"), "{reason}");
+
+    running.app.admin(Request::Unban { account: 5 }).unwrap();
+    let mut back = start_device(&public, "eve-laptop");
+    sign_in(&mut back, "5:eve").await;
+}

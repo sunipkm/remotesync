@@ -103,6 +103,7 @@ fn contact_account(node: &Node, login: &str) -> Result<u64> {
         .map(|c| &c.account)
         .chain(st.contacts.invites_in.iter())
         .chain(st.contacts.invites_out.iter())
+        .chain(st.contacts.blocked.iter())
         .find(|a| a.login.to_lowercase() == login)
         .map(|a| a.id)
         .ok_or_else(|| anyhow!("no collaborator or request from @{login}"))
@@ -178,6 +179,15 @@ fn print_status(node: &Node) {
     for a in &st.contacts.invites_out {
         println!("Request to @{} not answered yet", a.login);
     }
+    if !st.contacts.blocked.is_empty() {
+        let names: Vec<String> = st
+            .contacts
+            .blocked
+            .iter()
+            .map(|a| format!("@{}", a.login))
+            .collect();
+        println!("Blocked: {}", names.join(", "));
+    }
     if !st.keys.is_empty() {
         println!("\nEnrollment keys:");
         for k in &st.keys {
@@ -221,6 +231,14 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         AccountCmd::Answer { login, decline } => {
             node.answer_invite(contact_account(node, &login)?, !decline)?;
             println!("{}", if decline { "Declined." } else { "Accepted." });
+        }
+        AccountCmd::Block { login } => {
+            node.block_account(contact_account(node, &login)?)?;
+            println!("Blocked @{}.", login.trim_start_matches('@'));
+        }
+        AccountCmd::Unblock { login } => {
+            node.unblock_account(contact_account(node, &login)?)?;
+            println!("Unblocked @{}.", login.trim_start_matches('@'));
         }
         AccountCmd::Drop { login } => {
             node.remove_contact_account(contact_account(node, &login)?)?;

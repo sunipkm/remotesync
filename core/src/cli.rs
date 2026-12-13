@@ -48,12 +48,19 @@ pub(crate) enum AccountCmd {
     /// Who this device is signed in as, and the account's devices (default).
     Status,
     /// Remove a device from your account (it loses access everywhere).
-    Remove { device: String },
+    Remove {
+        device: String,
+    },
     /// Rename one of your account's devices.
-    Rename { device: String, name: String },
+    Rename {
+        device: String,
+        name: String,
+    },
     /// Add a collaborator by GitHub login; they have to accept.
     #[command(alias = "invite")]
-    Add { login: String },
+    Add {
+        login: String,
+    },
     /// Accept (or --decline) someone's request to collaborate.
     Answer {
         login: String,
@@ -62,7 +69,17 @@ pub(crate) enum AccountCmd {
     },
     /// Stop collaborating with someone.
     #[command(alias = "uncontact")]
-    Drop { login: String },
+    Drop {
+        login: String,
+    },
+    /// Stop collaborating with someone, and ignore their requests from now
+    /// on (they aren't told).
+    Block {
+        login: String,
+    },
+    Unblock {
+        login: String,
+    },
     /// Enrollment keys, for signing in terminal-only devices.
     Key {
         #[command(subcommand)]

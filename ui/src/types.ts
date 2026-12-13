@@ -33,6 +33,8 @@ export interface AccountState {
   contacts: AccountContact[];
   invitesIn: AccountRef[];
   invitesOut: AccountRef[];
+  /** Accounts blocked: their requests are dropped. */
+  blocked: AccountRef[];
   keys: EnrollKey[];
   /** An enrollment key just created here; shown once, for ten minutes. */
   newKey: NewKey | null;

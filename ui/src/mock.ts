@@ -122,6 +122,7 @@ function snapshot(): Snapshot {
       contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
       invitesIn: [{ accountId: 77, login: "sam" }],
       invitesOut: [],
+      blocked: [{ accountId: 666, login: "spammer" }],
       keys: [
         { id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3, role: "receiver" },
         { id: "8a7b6c5d", fingerprint: "8A7B-6C5D", label: "render-box", expiresMs: Date.now() + 6 * 86400e3, createdMs: Date.now() - 86400e3, role: "both" },
@@ -174,7 +175,7 @@ export const mock = {
       }
       case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
       case "account_remove": case "account_rename": case "account_invite": case "account_answer":
-      case "account_uncontact": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
+      case "account_uncontact": case "account_block": case "account_unblock": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
         return undefined as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;

@@ -110,6 +110,9 @@ rsadmin accounts
 rsadmin devices <login>
 rsadmin revoke <login>          # end all sessions: its devices must sign in again
 rsadmin delete-account <login>  # the account, its devices, keys and contacts
+rsadmin ban <login>             # delete-account, and refuse it from now on
+rsadmin unban <login|id>        # let it sign in again
+rsadmin bans                    # banned accounts
 rsadmin backup [--keep N]       # copy the database now (see Backups)
 rsadmin stats [--json]          # traffic, connections and load: totals
 rsadmin service <name>          # a service account (machines; no GitHub)
@@ -129,12 +132,17 @@ it open at a time).
 which only the service's user and root can open; it isn't reachable from the network. Over SSH:
 `ssh vm -t sudo -u remotesync remotesync-server tui`. `Tab` switches between accounts, live
 connections and the log; `Enter` shows an account's devices. `r` signs an account out, `D`
-deletes it, `x` removes a device, each after a `y`. They act at once. `q` quits; the server
-keeps running.
+deletes it, `b` bans it, `x` removes a device, each after a `y`. The *Bans* tab lists banned
+accounts; `u` lifts a ban. They act at once. `q` quits; the server keeps running.
 
-`revoke` doesn't stop the user from signing in again; to keep someone out, remove them from
-the GitHub organisation (or delete the account after that). To cut off a single device,
-remove it from one of the account's own devices.
+`revoke` and `delete-account` don't stop the user from signing in again. To keep someone
+out, **ban** them: the account is deleted with its devices, keys and contacts, its devices are
+cut off at once, and signing in again is refused, by GitHub ID, so renaming doesn't get
+around it. On a server limited to an organisation, removing them from the organisation also
+works: sign-in is refused at once, and their sessions end when the server next re-checks
+membership. That happens hourly for accounts not checked in 6 hours, and within the hour when
+one of their devices reconnects. To cut off a single device, remove it from one of the
+account's own devices.
 
 ### Service accounts and keys
 
