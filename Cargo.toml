@@ -8,7 +8,6 @@ edition = "2024"
 license = "MIT"
 authors = ["Sunip K. Mukherjee"]
 repository = "https://github.com/sunipkm/remotesync"
-homepage = "https://github.com/sunipkm/remotesync"
 readme = "README.md"
 
 # The library crates, published to crates.io from each release tag (see
