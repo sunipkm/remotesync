@@ -26,6 +26,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDto {
     pub current: String,
+    /// The commit this build is from (short ID, "-dirty" with local changes).
+    pub commit: String,
     /// A newer version on offer.
     pub available: Option<String>,
     /// Its release notes.
@@ -49,6 +51,7 @@ impl Updates {
         Updates {
             state: Mutex::new(UpdateDto {
                 current,
+                commit: env!("REMOTESYNC_COMMIT").to_string(),
                 ..Default::default()
             }),
             pending: Mutex::new(None),

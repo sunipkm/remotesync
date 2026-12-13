@@ -44,7 +44,7 @@ export function UpdatesSection({ shell }: { shell: Shell }) {
       <div className="section">Updates</div>
       <div className="form-row"><span>Version</span>
         <div className="hstack">
-          <span>{u.current}{status && <span className="faint"> · {status}</span>}</span>
+          <span className="selectable">{u.current} <span className="faint">({u.commit})</span>{status && <span className="faint"> · {status}</span>}</span>
           {u.available && !u.busy
             ? <button className="btn primary" onClick={install}
                 title="Downloads it, checks its signature, installs it and restarts RemoteSync">Update and Restart</button>
