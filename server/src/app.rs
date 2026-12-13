@@ -1011,6 +1011,7 @@ impl App {
                         platform: d.platform,
                         status: d.status,
                         last_seen_ms: d.last_seen_ms,
+                        role: d.role,
                     }
                 })
                 .collect();
