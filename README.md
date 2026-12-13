@@ -375,7 +375,7 @@ public IPv4 address and one hostname; **[docs/SERVER.md](docs/SERVER.md)** walks
 Oracle Cloud Ampere A1 instance:
 
 ```sh
-sudo apt install ./remotesync-server_0.1.0-1_arm64.deb
+sudo apt install ./remotesync-server_0.1.1-1_arm64.deb
 sudo remotesync-server setup    # asks a few questions, gets the certificate, starts it
 ```
 
@@ -478,6 +478,17 @@ Apple ID it must be notarized with the ticket stapled. Otherwise the build fails
 
 ### Releases and updates
 
+The apps and the server are released separately, each with its own version:
+
+| Tag | Releases | Version in |
+|---|---|---|
+| `v1.2.0` | the apps, `remotesync-cli`, and the library crates on crates.io | `Cargo.toml`, `src-tauri/tauri.conf.json` |
+| `server-v0.4.0` | `remotesync-server` only | `server/Cargo.toml` |
+
+A server-only fix ships without a new app version, and the other way round. They need each
+other only through the protocol (`docs/PROTOCOL.md`): within a major version any app works with
+any server, so both are released together only for a breaking change.
+
 The app updates itself from this repository's GitHub releases (*Settings → Updates*; it also
 checks a minute after starting and every six hours, and says when there's a new version). It
 installs the update the way it was installed: the `.deb` or `.rpm` on Linux (asking for an
@@ -488,16 +499,23 @@ Every update file is signed with the project's **updater key**, and the app inst
 that key signed, bound to the version it claims, wherever it was downloaded from. The public key
 is in `src-tauri/tauri.conf.json`; the private key is the repository's only release secret.
 GitHub's "latest" release never points at a pre-release or a draft, so a tag like `v1.2.0-rc1`
-reaches no one's updater.
+reaches no one's updater. Server releases are never "latest" either: the server finds its own
+(below).
 
 The release job (`.github/workflows/ci.yml`) runs only for a `v*` tag and, before signing:
 
 1. checks the tag is signed by the release GPG key (`scripts/verify-tag.sh`, against a key held
    in the `release` environment, not in the repository);
 2. checks the tag matches the version in `Cargo.toml` and `src-tauri/tauri.conf.json`;
-3. signs the `.deb`, `.rpm`, `.app.tar.gz` and setup `.exe`, and the server's `.deb`s (x86-64
-   and aarch64, for `sudo remotesync-server update`), and writes `latest.json`
+3. signs the `.deb`, `.rpm`, `.app.tar.gz` and setup `.exe`, and writes `latest.json`
    (`scripts/release-updates.sh`, which also works by hand for signing locally).
+
+For a `server-v*` tag, the `server-release` job does the same for the server: the tag's
+signature, the tag against `server/Cargo.toml`, then it signs the two server `.deb`s (x86-64 and
+aarch64) with the same updater key and writes `server.json` (`scripts/release-server.sh`). The
+release is named "Server …" and never marked "latest". A server finds the newest `server-v*`
+release in the repository's list of releases and reads its `server.json` (see
+[docs/SERVER.md](docs/SERVER.md), "Updates").
 
 Once the release is out, the `crates` job publishes the library crates to crates.io:
 `remotesync-net`, `remotesync-coord` and `remotesync-core`, the ones a program embeds (nasd
@@ -510,7 +528,7 @@ be published fails there, not on the tag.
 **One-time setup** (repository *Settings*):
 
 - *Environments → New environment* `release`: under *Deployment branches and tags* choose
-  *Selected*, and add the tag rule `v*`. Optionally add yourself as a required reviewer, so every
+  *Selected*, and add the tag rules `v*` and `server-v*`. Optionally add yourself as a required reviewer, so every
   release waits for your approval.
 - In that environment, the secret `TAURI_SIGNING_PRIVATE_KEY`: the contents of
   `~/.tauri/remotesync-updater.key` (made with `npx tauri signer generate -w <file>`; if it has a
@@ -520,13 +538,13 @@ be published fails there, not on the tag.
 - In that environment, the secret `CARGO_REGISTRY_TOKEN`: a crates.io API token
   (*crates.io → Account Settings → API Tokens*) with the scopes `publish-new` and
   `publish-update`, limited to crates matching `remotesync-*`.
-- *Rules → Rulesets → New tag ruleset*: target `v*`, restrict creations, updates and deletions,
-  with only you allowed to bypass.
+- *Rules → Rulesets → New tag ruleset*: targets `v*` and `server-v*`, restrict creations,
+  updates and deletions, with only you allowed to bypass.
 - Keep a copy of the updater private key somewhere safe and offline. If it's lost, installed
   apps can't be updated any more (only reinstalled); if it leaks, make a new one, release with it
   and ask everyone to reinstall.
 
-**To release:** set the version in `Cargo.toml` (`[workspace.package]`, and the three
+**To release the apps:** set the version in `Cargo.toml` (`[workspace.package]`, and the three
 `remotesync-*` entries in `[workspace.dependencies]`) and `src-tauri/tauri.conf.json`, commit,
 then:
 
@@ -536,6 +554,15 @@ git push origin v1.2.0
 ```
 
 The tag's message becomes the release notes and what the app shows next to *Update and Restart*.
+
+**To release the server:** set `version` in `server/Cargo.toml`, commit, then:
+
+```sh
+git tag -s server-v0.4.0 -m "RemoteSync server 0.4.0" -m "What changed."
+git push origin server-v0.4.0
+```
+
+Its message is what `remotesync-server update` shows.
 
 This trusts GitHub's runners and the build's dependencies while a release is built. Signing on
 your own machine instead (download the outputs, run `scripts/release-updates.sh` with the key
