@@ -142,10 +142,14 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?; // other
 - `Who` says whether collaborators' devices may use the service, or only the account's own.
 - `set_prompt_hook` answers incoming offers without a person.
 
+The window follows the system's light or dark appearance, or the one chosen in *Settings →
+General → Appearance*. The sidebar collapses to icons with the button at its foot.
+
 ## Chat
 
 One conversation per person: **My devices** (notes and files between your own machines) and
-each collaborator. Text (URLs become clickable links) and attachments of any kind: images
+each collaborator. My devices is always at the top of the list; pin others under it with
+right-click → *Pin to Top*. Text (URLs become clickable links) and attachments of any kind: images
 show inline (click to enlarge), videos and audio play inline, and documents appear as cards
 with **Open** and **Show in Folder**. Drop files on the Chat tab, or use the paperclip, to
 attach them. Enter sends; Shift+Enter starts a new line.

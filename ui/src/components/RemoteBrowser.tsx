@@ -109,7 +109,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}>
       <div className="crumbs">
-        <button className="btn ghost icon" disabled={!path} title="Up" onClick={() => cd(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}>
+        <button className="btn ghost icon" disabled={!path} title="Up" aria-label="Up one folder" onClick={() => cd(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}>
           <ArrowUpIcon size={15} />
         </button>
         <button className="btn ghost" onClick={() => cd("")}>{p.peerName}</button>
@@ -121,7 +121,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
         ))}
         <span className="grow" />
         {listing.state === "loading" && <span className="spinner" />}
-        <button className="btn ghost icon" title="Refresh" onClick={() => load(p.peer, path)}><ArrowsClockwiseIcon size={15} /></button>
+        <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => load(p.peer, path)}><ArrowsClockwiseIcon size={15} /></button>
       </div>
 
       {!picking && (
@@ -129,14 +129,15 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
           <MagnifyingGlassIcon size={15} color="var(--faint)" />
           <input
             value={filter}
-            placeholder="Filter; Enter searches subfolders"
-            title="Type to filter this folder; press Enter to search all subfolders"
+            placeholder="Filter this folder"
+            title="Type to filter this folder; press Enter to search its subfolders too"
+            aria-label="Filter"
             style={{ width: 260 }}
             onChange={(e) => { setFilter(e.target.value); if (search) setSearch(null); }}
             onKeyDown={(e) => e.key === "Enter" && runSearch()}
           />
           <button className="btn" disabled={!filter.trim()} onClick={runSearch}>Search Subfolders</button>
-          {filter && <button className="btn ghost icon" title="Clear" onClick={() => { setFilter(""); setSearch(null); }}><XIcon size={14} /></button>}
+          {filter && <button className="btn ghost icon" title="Clear" aria-label="Clear filter" onClick={() => { setFilter(""); setSearch(null); }}><XIcon size={14} /></button>}
           <span className="grow" />
           <span className="dim">Group by</span>
           <select value={p.opts.group} onChange={(e) => p.setOpts({ ...p.opts, group: e.target.value as GroupBy })}>
@@ -170,9 +171,11 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
         </div>
       )}
       <div className="scroll">
-        {rows.state === "loading" && <div className="empty hstack"><span className="spinner" />Loading</div>}
+        {rows.state === "loading" && <div className="empty hstack"><span className="spinner" />Loading…</div>}
         {rows.state === "error" && <div className="empty danger">{rows.error}</div>}
-        {rows.state === "ok" && rows.data.length === 0 && <div className="empty">{search || filter ? "No matches" : "Empty"}</div>}
+        {rows.state === "ok" && rows.data.length === 0 && (
+          <div className="empty">{search || filter ? "Nothing matches" : atRoot ? `${p.peerName} doesn't share any folders yet.` : "This folder is empty"}</div>
+        )}
         {rows.state === "ok" &&
           arrange(rows.data, p.opts).map((g) => (
             <div key={g.heading}>
@@ -201,7 +204,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
                       {r.location && <span className="faint truncate">{r.location}</span>}
                     </div>
                     {!picking && <>
-                      <span className="meta">{atRoot ? "Share" : kindLabel(kind)}</span>
+                      <span className="meta">{atRoot ? "Shared folder" : kindLabel(kind)}</span>
                       <span className="meta">{r.entry.isDir ? "—" : bytes(r.entry.size)}</span>
                       <span className="meta">{atRoot ? "" : modified(r.entry.mtime)}</span>
                     </>}

@@ -208,6 +208,8 @@ pub struct Me {
     pub id: String,
     pub short_id: String,
     pub port: u16,
+    /// What this device may do with files: "both" | "sender" | "receiver".
+    pub role: &'static str,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -251,6 +253,8 @@ pub struct PeerDto {
     pub person: Option<String>,
     /// Its key on the account (to rename or remove it there).
     pub key: Option<String>,
+    /// What it may do with files: "both" | "sender" | "receiver".
+    pub role: &'static str,
 }
 
 #[derive(Serialize, Clone)]
@@ -262,6 +266,8 @@ pub struct TransferDto {
     /// "outgoing" | "incoming"
     pub direction: &'static str,
     pub peer: String,
+    /// The other device's ID, once connected (groups "By device").
+    pub peer_id: Option<String>,
     pub label: String,
     /// "waiting" | "running" | "done" | "failed"
     pub state: &'static str,
@@ -456,6 +462,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 contact: p.relation == remotesync_core::config::Relation::Contact,
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),
                 key: p.key.clone(),
+                role: p.role.as_str(),
             }
         })
         .collect();
@@ -487,6 +494,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             let failed = state == "failed";
             TransferDto {
                 id: t.id,
+                peer_id: t.peer_id.lock().ok().and_then(|g| g.clone()),
                 started_ms: t.started_ms,
                 direction: match t.direction {
                     Direction::Outgoing => "outgoing",
@@ -567,6 +575,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             id: node.id().to_string(),
             short_id: short_id(node.id()),
             port,
+            role: cfg.my_role().as_str(),
         },
         settings: settings(node),
         peers,

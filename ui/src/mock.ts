@@ -15,26 +15,26 @@ const MAYA_PHONE = "77e3b0c1" + "0".repeat(56);
 
 const transfers: Transfer[] = [
   {
-    id: 4, startedMs: Date.now() - 0.2 * 3600e3, direction: "outgoing", peer: "bravo", label: "Thesis drafts", state: "running", message: null,
+    id: 4, startedMs: Date.now() - 0.2 * 3600e3, direction: "outgoing", peer: "bravo", peerId: BRAVO, label: "Thesis drafts", state: "running", message: null,
     transport: "QUIC", fraction: 0.62, doneBytes: 1.24e9, totalBytes: 2.0e9, doneFiles: 31, totalFiles: 48,
     rate: 86.4 * MB, etaSecs: 9.2, current: "Thesis drafts/figures/fig-07.pdf", elapsedSecs: 14.1,
     averageRate: null, summary: null, canResume: false, canDiscard: false, canShow: true,
   },
   {
-    id: 3, startedMs: Date.now() - 3 * 3600e3, direction: "incoming", peer: "bravo", label: "Vacation 2026", state: "done", message: null,
+    id: 3, startedMs: Date.now() - 3 * 3600e3, direction: "incoming", peer: "bravo", peerId: BRAVO, label: "Vacation 2026", state: "done", message: null,
     transport: "QUIC", fraction: 1, doneBytes: 3.1e9, totalBytes: 3.1e9, doneFiles: 214, totalFiles: 214,
     rate: null, etaSecs: null, current: "", elapsedSecs: 31.4, averageRate: 98.7 * MB,
     summary: { filesTotal: 214, filesTransferred: 214, filesFailed: 0, bytesSent: 3.1e9, bytesLogical: 3.1e9, deleted: 0 },
     canResume: false, canDiscard: false, canShow: true,
   },
   {
-    id: 2, startedMs: Date.now() - 26 * 3600e3, direction: "outgoing", peer: "atlas", label: "dataset.tar", state: "failed", message: "Cancelled",
+    id: 2, startedMs: Date.now() - 26 * 3600e3, direction: "outgoing", peer: "atlas", peerId: ATLAS, label: "dataset.tar", state: "failed", message: "Cancelled",
     transport: "TCP", fraction: 0.41, doneBytes: 420 * MB, totalBytes: 1024 * MB, doneFiles: 0, totalFiles: 1,
     rate: null, etaSecs: null, current: "", elapsedSecs: 6.2, averageRate: null, summary: null,
     canResume: true, canDiscard: false, canShow: true,
   },
   {
-    id: 1, startedMs: Date.now() - 50 * 3600e3, direction: "incoming", peer: "ignify", label: "Scans", state: "failed", message: "Connection to ignify lost",
+    id: 1, startedMs: Date.now() - 50 * 3600e3, direction: "incoming", peer: "ignify", peerId: null, label: "Scans", state: "failed", message: "Connection to ignify lost",
     transport: "QUIC", fraction: 0.2, doneBytes: 40 * MB, totalBytes: 200 * MB, doneFiles: 3, totalFiles: 12,
     rate: null, etaSecs: null, current: "", elapsedSecs: 3.0, averageRate: null, summary: null,
     canResume: false, canDiscard: true, canShow: true,
@@ -85,7 +85,7 @@ function snapshot(): Snapshot {
   // ?account=signIn: waiting for the browser (for screenshots).
   const signingIn = params.get("account") === "signIn";
   return {
-    me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831 },
+    me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831, role: "both" },
     settings: {
       name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
       closeToTray: true, readReceipts: true, chatKeepDays: 0, transport: "auto", respectGitignore: true,
@@ -95,10 +95,10 @@ function snapshot(): Snapshot {
       ],
     },
     peers: [
-      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32) },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, contact: false, person: "7", key: "dd".repeat(32) },
-      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, lan: false, contact: true, person: "42", key: "ee".repeat(32) },
-      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32) },
+      { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32), role: "both" },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, contact: false, person: "7", key: "dd".repeat(32), role: "receiver" },
+      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, lan: false, contact: true, person: "42", key: "ee".repeat(32), role: "both" },
+      { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32), role: "both" },
     ],
     transfers,
     prompts,
@@ -152,10 +152,14 @@ function listing(path: string): DirEntry[] {
 }
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
+const push = () => listeners["state"]?.forEach((cb) => cb(snapshot()));
+/** `?fail`: every action fails, to see how errors are shown. */
+const READS = ["get_state", "chat_messages", "list_dir", "update_state", "chat_storage", "list_local", "paths_info", "ui_ready", "search"];
 
 export const mock = {
   async call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
     await new Promise((r) => setTimeout(r, 30));
+    if (params.has("fail") && !READS.includes(cmd)) throw new Error("The server didn't respond. Try again in a moment.");
     switch (cmd) {
       case "get_state": return snapshot() as T;
       case "chat_messages":
@@ -173,13 +177,19 @@ export const mock = {
         const first = devicesOf(args.peer as string)[0];
         messages = { ...messages, [first]: [...(messages[first] ?? []), {
           id, device: first, ts: Date.now(), outgoing: true, text: args.text as string, file: null,
-          status: "delivered", error: null, progress: null, rate: null,
+          status: "sending", error: null, progress: null, rate: null,
         }] };
-        listeners["state"]?.forEach((cb) => cb(snapshot()));
+        push();
+        // Like the backend: sending, then delivered once the device has it.
+        setTimeout(() => {
+          messages = { ...messages, [first]: messages[first].map((m) => (m.id === id ? { ...m, status: "delivered" } : m)) };
+          push();
+        }, 900);
         return undefined as T;
       }
       case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
       case "account_remove": case "account_rename": case "account_invite": case "account_answer":
+        return undefined as T;
       case "test_connection": {
         // After a while, like the real test: bravo on this network, atlas
         // (away) through the relay only.
@@ -216,10 +226,11 @@ export const mock = {
         return { path, parent, entries: listing("Home"), places } as T;
       }
       case "chat_delete_chat": {
-        messages = { ...messages, [args.peer as string]: [] };
-        listeners["state"]?.forEach((cb) => cb(snapshot()));
+        for (const d of devicesOf(args.peer as string)) messages = { ...messages, [d]: [] };
+        push();
         return undefined as T;
       }
+      case "discard_transfer": return 3 as T;
       case "chat_storage": return { messages: 1_843_200, attachments: 389_120_000 } as T;
       case "update_state": case "update_check": return {
         current: "0.0.1", available: cmd === "update_check" ? "0.1.0" : null,

@@ -5,13 +5,19 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
+import { Modal } from "./Modal";
 
 const DAY = 86_400_000;
 const OLDER: [string, number][] = [["1 week", 7], ["1 month", 30], ["3 months", 91], ["1 year", 365]];
 
 /** A local date ("YYYY-MM-DD") at midnight, in ms. */
 const midnight = (d: string) => new Date(`${d}T00:00`).getTime();
-const today = () => new Date().toISOString().slice(0, 10);
+/** Today on this computer's calendar ("YYYY-MM-DD"), not UTC's. */
+const today = () => {
+  const d = new Date();
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
 
 export function DeleteMessagesDialog({ shell, peer, name, own, close }: {
   shell: Shell;
@@ -38,21 +44,23 @@ export function DeleteMessagesDialog({ shell, peer, name, own, close }: {
       ? `messages older than ${OLDER.find(([, d]) => d === days)?.[0]}`
       : `messages from ${from || "…"} to ${to || "…"}`;
 
+  const [busy, setBusy] = useState(false);
   const go = async () => {
     if (!range) return;
+    setBusy(true);
     try {
       await api.deleteRange(peer, range[0], range[1]);
       shell.toast(own ? `Deleted ${what} on all your devices` : `Deleted ${what} with ${name}, here and on your other devices`);
       close();
     } catch (e) {
-      shell.toast(String(e), false);
+      shell.fail(e);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal" style={{ width: 440 }}>
-        <h2>Delete messages with {name}</h2>
+    <Modal onClose={close} width={460}>
+        <h2>{own ? "Delete messages in My devices" : `Delete messages with ${name}`}</h2>
         <div className="vstack" style={{ gap: 10, margin: "8px 0 4px" }}>
           <label className="check">
             <input type="radio" checked={mode === "older"} onChange={() => setMode("older")} />
@@ -78,9 +86,8 @@ export function DeleteMessagesDialog({ shell, peer, name, own, close }: {
         </div>
         <div className="actions">
           <button className="btn" onClick={close}>Cancel</button>
-          <button className="btn primary danger" disabled={!range} onClick={go}>Delete</button>
+          <button className="btn primary" disabled={!range || busy} onClick={go}>Delete</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

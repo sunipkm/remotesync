@@ -19,6 +19,12 @@
   --ok: #3fb950;
   --warn: #d29922;
   --danger: #f85149;
+  --input-bg: #101216;
+  --input-border: transparent;
+  --shadow: #000a;
+  --backdrop: #0009;
+  --edge: #0006;
+  --primary-hover: #3b88f0;
   --radius: 6px;
   color-scheme: dark;
   font-family: Inter, -apple-system, "Segoe UI", system-ui, sans-serif;
@@ -29,6 +35,33 @@
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
+}
+
+/* Light: chosen in Settings → General → Appearance (or the system's). */
+:root[data-theme="light"] {
+  --base: #f4f5f7;
+  --surface: #ebedf0;
+  --raised: #e2e5ea;
+  --raised-hover: #d7dbe1;
+  --hover: #e6e9ed;
+  --border: #d9dde3;
+  --text: #1c2027;
+  --dim: #535a66;
+  --faint: #7d8592;
+  --accent: #1f6feb;
+  --accent-strong: #1f6feb;
+  --accent-soft: #d6e6ff;
+  --mine: #d6e6ff;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --danger: #cf222e;
+  --input-bg: #ffffff;
+  --input-border: #cfd4db;
+  --shadow: #0003;
+  --backdrop: #1c202766;
+  --edge: #d9dde3;
+  --primary-hover: #3b82f0;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -53,8 +86,17 @@ a:hover { text-decoration: underline; }
 .drag-strip { position: fixed; top: 0; left: 0; right: 0; height: 38px; z-index: 5; }
 .sidebar {
   width: 208px; flex: none; background: var(--surface); display: flex; flex-direction: column;
-  padding: 12px 8px; border-right: 1px solid #0006;
+  padding: 12px 8px; border-right: 1px solid var(--edge); transition: width 0.15s;
 }
+/* Collapsed: icons only (toggled at the bottom, remembered). */
+.sidebar.collapsed { width: 56px; }
+.sidebar.collapsed .label, .sidebar.collapsed .brand-name, .sidebar.collapsed .me-text { display: none; }
+.sidebar.collapsed .nav { justify-content: center; padding: 0; position: relative; }
+.sidebar.collapsed .nav .badge { position: absolute; top: 3px; right: 6px; font-size: 10px; }
+.sidebar.collapsed .brand { justify-content: center; padding: 4px 0 14px; }
+.sidebar.collapsed .me { align-items: center; padding: 10px 0; }
+.sidebar-toggle { align-self: flex-end; }
+.sidebar.collapsed .sidebar-toggle { align-self: center; }
 .mac .sidebar { padding-top: 46px; }
 .brand { display: flex; align-items: center; gap: 8px; padding: 4px 10px 14px; font-weight: 600; font-size: 14px; }
 .brand svg { color: var(--accent); }
@@ -83,7 +125,8 @@ a:hover { text-decoration: underline; }
 }
 .nav .badge { margin-left: auto; color: var(--accent); font-size: 11px; font-weight: 600; }
 .me { margin-top: auto; padding: 10px; display: flex; flex-direction: column; gap: 3px; }
-.me .name { font-weight: 500; display: flex; align-items: center; gap: 8px; }
+.me .name { font-weight: 500; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.me .name > span:last-child, .me .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 18px 24px 18px; overflow: hidden; }
 .mac .content { padding-top: 30px; }
@@ -97,16 +140,17 @@ a:hover { text-decoration: underline; }
 .btn:hover:not(:disabled) { background: var(--raised-hover); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.primary { background: var(--accent-strong); color: white; }
-.btn.primary:hover:not(:disabled) { background: #3b88f0; }
+.btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
 .btn.ghost { background: none; color: var(--dim); padding: 0 6px; }
 .btn.ghost:hover:not(:disabled) { background: var(--raised); color: var(--text); }
 .btn.icon { width: 28px; padding: 0; justify-content: center; }
 .btn.danger-text { color: var(--danger); }
 input[type="text"], input:not([type]), select, textarea {
-  height: 28px; padding: 0 9px; border-radius: var(--radius); border: 1px solid transparent; background: #101216; outline: none;
+  height: 28px; padding: 0 9px; border-radius: var(--radius); border: 1px solid var(--input-border); background: var(--input-bg); outline: none;
   user-select: text; -webkit-user-select: text;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+input.invalid, input.invalid:focus { border-color: var(--danger); }
 textarea { height: auto; padding: 7px 9px; resize: none; line-height: 1.4; }
 label.check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height: 14px; margin: 0; }
@@ -117,7 +161,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .row:hover { background: var(--hover); }
 .row.clickable { cursor: pointer; }
 .row.selected { background: var(--accent-soft); }
-.row .title { font-weight: 500; font-size: 14px; }
+.row .title { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-badge { font-size: 11px; color: var(--dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: 500; }
+.pin { color: var(--faint); flex: none; }
+.wrap-anywhere { overflow-wrap: anywhere; word-break: break-all; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
 .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.danger { background: var(--danger); }
 .bar { height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; }
@@ -176,19 +223,20 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 .composer textarea { flex: 1; max-height: 140px; }
 
 /* ── overlays ─────────────────────────────────────────── */
-.backdrop { position: fixed; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; z-index: 20; }
+.backdrop { position: fixed; inset: 0; background: var(--backdrop); display: flex; align-items: center; justify-content: center; z-index: 20; }
 .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; width: 540px; max-height: 86vh;
-  display: flex; flex-direction: column; gap: 6px; box-shadow: 0 20px 60px #000a; overflow: hidden; }
+  display: flex; flex-direction: column; gap: 6px; box-shadow: 0 20px 60px var(--shadow); overflow: hidden; }
 .modal h2 { font-size: 17px; font-weight: 600; margin: 0 0 2px; }
 .modal .body { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .code { font: 600 30px ui-monospace, "SF Mono", Menlo, monospace; text-align: center; padding: 10px 0; letter-spacing: 0.06em; }
 .picker { background: var(--base); border-radius: 8px; padding: 8px; margin-top: 4px; }
 .toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 30; }
-.toast { background: var(--raised); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; max-width: 360px; display: flex; align-items: center; gap: 9px; box-shadow: 0 8px 24px #0008; }
+.toast { background: var(--raised); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; max-width: 380px; display: flex; align-items: center; gap: 9px; box-shadow: 0 8px 24px var(--shadow); overflow-wrap: anywhere; }
+.toast.error { border-color: var(--danger); }
 .toast.clickable { cursor: pointer; }
 .toast.clickable:hover { border-color: var(--accent); }
-.dropzone { position: fixed; inset: 0; background: #000b; z-index: 40; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.dropzone { position: fixed; inset: 0; background: var(--backdrop); backdrop-filter: blur(2px); z-index: 40; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .dropzone > div { position: absolute; inset: 14px; border: 1.5px solid var(--accent); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 600; }
 .lightbox { position: fixed; inset: 0; background: #000e; z-index: 50; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
 .lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 6px; }
@@ -212,7 +260,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 /* Settings → Account */
 .table { border-collapse: collapse; width: 100%; }
 .table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.error { color: #d0453d; }
+.error { color: var(--danger); }
 
 /* Sign-in: the whole window until this device is signed in. */
 .signin { flex: 1; display: flex; align-items: center; justify-content: center; }
@@ -226,7 +274,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 
 /* Two or three choices side by side (Transfers' grouping and order). */
 .segmented { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.segmented button { background: none; border: none; color: var(--dim); padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.segmented button { background: none; border: none; color: var(--dim); padding: 4px 10px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
 .segmented button + button { border-left: 1px solid var(--border); }
 .segmented button:hover { background: var(--hover); color: var(--text); }
 .segmented button.active { background: var(--accent-soft); color: var(--text); }
@@ -237,7 +285,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
 
 /* Enrollment keys: an aligned table. */
 .keys {
-  display: grid; grid-template-columns: 104px minmax(120px, 1fr) 132px 96px max-content;
+  display: grid; grid-template-columns: 96px minmax(90px, 1fr) 112px 84px max-content;
   /* Cells fill their row (each centers its own content), so the row lines
      meet. */
   align-items: stretch; margin-top: 14px; max-width: 820px;
@@ -248,3 +296,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
   font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint);
 }
 .keys > .end { justify-content: flex-end; padding-right: 0; }
+
+/* Narrow windows: labels above their content, so wide content (the key
+   table) fits. */
+@media (max-width: 940px) {
+  .form-row.top { grid-template-columns: 1fr; gap: 4px; }
+  .form-row.top > :first-child { padding-top: 10px; }
+}

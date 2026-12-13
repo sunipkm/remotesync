@@ -3,7 +3,8 @@
 export type Transport = "auto" | "quic" | "tcp";
 
 export interface Snapshot {
-  me: { name: string; id: string; shortId: string; port: number };
+  /** `role`: what this device may do with files (its enrollment key's). */
+  me: { name: string; id: string; shortId: string; port: number; role: Role };
   settings: Settings;
   peers: Peer[];
   transfers: Transfer[];
@@ -55,7 +56,6 @@ export interface AccountDevice {
 
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
-/** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
 /** The ways of reaching a device, in the order the test tries them. */
 export type ConnWay = "lanUdp" | "lanTcp" | "direct" | "relay";
 export type ConnOutcome = "works" | "failed" | "notNeeded" | "unavailable";
@@ -65,6 +65,7 @@ export interface ConnTest { device: string; steps: ConnStep[]; best: ConnWay | n
 
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";
+/** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
 export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number; role: Role }
 export interface NewKey { key: string; fingerprint: string; name: string }
 
@@ -101,6 +102,8 @@ export interface Peer {
   person: string | null;
   /** Its key on the account (to rename or remove it). */
   key: string | null;
+  /** What it may do with files (its enrollment key's). */
+  role: Role;
 }
 
 /** A folder on this computer, for the built-in picker. */
@@ -125,7 +128,10 @@ export interface Transfer {
   /** When it started (ms since 1970). */
   startedMs: number;
   direction: "outgoing" | "incoming";
+  /** The other device's name, as shown. */
   peer: string;
+  /** The other device's ID, once connected. */
+  peerId: string | null;
   label: string;
   state: "waiting" | "running" | "done" | "failed";
   message: string | null;

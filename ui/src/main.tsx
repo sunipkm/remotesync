@@ -2,6 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import { applyTheme } from "./lib/prefs";
+
+// Light or dark before the first paint (Settings → General → Appearance).
+applyTheme();
 
 // This is an app, not a web page: no browser context menu (Reload, Inspect…)
 // except where it's useful — editing text or copying a selection. Views with

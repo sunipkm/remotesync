@@ -6,8 +6,15 @@ export interface MenuItem {
   danger?: boolean;
 }
 
-/** A button that opens a small dropdown menu. */
-export function Menu({ button, items }: { button: ReactNode; items: MenuItem[] }) {
+/** A button that opens a small dropdown menu. `label` names it (tooltip
+ *  and screen readers): "More", unless said otherwise. */
+export function Menu({ button, items, label = "More", text = false }: {
+  button: ReactNode;
+  items: MenuItem[];
+  label?: string;
+  /** The button shows text (not just an icon). */
+  text?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -18,7 +25,8 @@ export function Menu({ button, items }: { button: ReactNode; items: MenuItem[] }
   }, [open]);
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button className="btn ghost icon" onClick={() => setOpen(!open)}>{button}</button>
+      <button className={text ? "btn" : "btn ghost icon"} title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open}
+        onClick={() => setOpen(!open)}>{button}</button>
       {open && <PopupList items={items} close={() => setOpen(false)} style={{ right: 0, top: 32 }} />}
     </div>
   );
@@ -38,15 +46,17 @@ export function ContextMenu({ at, items, close }: { at: { x: number; y: number }
 function PopupList({ items, close, style }: { items: MenuItem[]; close: () => void; style: React.CSSProperties }) {
   return (
     <div
+      role="menu"
       onMouseDown={(e) => e.stopPropagation()}
       style={{
         position: "absolute", zIndex: 60, minWidth: 160, padding: 5, borderRadius: 8,
-        background: "var(--raised)", border: "1px solid var(--border)", boxShadow: "0 10px 30px #000a", ...style,
+        background: "var(--raised)", border: "1px solid var(--border)", boxShadow: "0 10px 30px var(--shadow)", ...style,
       }}
     >
       {items.map((it) => (
         <button
           key={it.label}
+          role="menuitem"
           className={`btn ghost ${it.danger ? "danger-text" : ""}`}
           style={{ width: "100%", justifyContent: "flex-start", color: it.danger ? "var(--danger)" : "var(--text)" }}
           onClick={() => { close(); it.onClick(); }}

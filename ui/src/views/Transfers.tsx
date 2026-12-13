@@ -1,36 +1,32 @@
 import { ArrowDownLeftIcon, ArrowUpRightIcon, XIcon } from "@phosphor-icons/react";
-import { useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Transfer } from "../types";
 import { bytes, duration, plural, rate } from "../lib/format";
+import { useStored } from "../lib/prefs";
 
 type View = "time" | "device";
 type Order = "newest" | "oldest";
-
-/** A choice remembered between launches. */
-function useStored<T extends string>(key: string, initial: T): [T, (v: T) => void] {
-  const [v, setV] = useState<T>(() => (localStorage.getItem(key) as T | null) ?? initial);
-  return [v, (x: T) => { localStorage.setItem(key, x); setV(x); }];
-}
 
 export function Transfers({ shell }: { shell: Shell }) {
   const { snap } = shell;
   const [view, setView] = useStored<View>("transfers.view", "time");
   const [order, setOrder] = useStored<Order>("transfers.order", "newest");
   const finished = snap.transfers.some((t) => t.state === "done" || t.state === "failed");
-  const fail = (e: unknown) => shell.toast(String(e), false);
+  const fail = shell.fail;
 
   // Start time, then ID (creation order) for ties.
   const sorted = [...snap.transfers].sort((a, b) => a.startedMs - b.startedMs || a.id - b.id);
   if (order === "newest") sorted.reverse();
-  // By device: groups in the same order as their newest/oldest transfer.
-  const groups: [string, Transfer[]][] = [];
+  // By device (its ID: names can repeat or change): groups in the same
+  // order as their newest/oldest transfer, titled with its latest name.
+  const groups: [string, string, Transfer[]][] = [];
   if (view === "device") {
     const at = new Map<string, Transfer[]>();
     for (const t of sorted) {
-      if (!at.has(t.peer)) { at.set(t.peer, []); groups.push([t.peer, at.get(t.peer)!]); }
-      at.get(t.peer)!.push(t);
+      const key = t.peerId ?? `name:${t.peer}`;
+      if (!at.has(key)) { at.set(key, []); groups.push([key, t.peer, at.get(key)!]); }
+      at.get(key)!.push(t);
     }
   }
 
@@ -46,20 +42,21 @@ export function Transfers({ shell }: { shell: Shell }) {
           <button className={order === "newest" ? "active" : ""} onClick={() => setOrder("newest")}>Newest first</button>
           <button className={order === "oldest" ? "active" : ""} onClick={() => setOrder("oldest")}>Oldest first</button>
         </div>
-        <button className="btn" disabled={!finished} onClick={() => api.clearFinished()}>Clear Finished</button>
+        <button className="btn" disabled={!finished} title="Remove finished and stopped transfers from this list"
+          onClick={() => { api.clearFinished().catch(fail); }}>Clear Finished</button>
       </div>
       <div className="scroll">
-        {snap.transfers.length === 0 && <div className="empty">No transfers</div>}
+        {snap.transfers.length === 0 && <div className="empty">No transfers yet. Files you send and receive show up here.</div>}
         {view === "time"
-          ? sorted.map((t) => <Item key={t.id} t={t} fail={fail} />)
-          : groups.map(([peer, ts]) => (
-            <div key={peer}>
-              <div className="section">{peer} <span>{ts.length}</span></div>
-              {ts.map((t) => <Item key={t.id} t={t} fail={fail} showPeer={false} />)}
+          ? sorted.map((t) => <Item key={t.id} t={t} shell={shell} />)
+          : groups.map(([key, name, ts]) => (
+            <div key={key}>
+              <div className="section">{name} <span>{ts.length}</span></div>
+              {ts.map((t) => <Item key={t.id} t={t} shell={shell} showPeer={false} />)}
             </div>
           ))}
         <details style={{ marginTop: 14 }}>
-          <summary className="dim" style={{ cursor: "pointer" }}>Activity</summary>
+          <summary className="dim" style={{ cursor: "pointer" }}>Activity log</summary>
           <div className="selectable mono dim" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
             {snap.log.map((l, i) => <span key={i}>{l}</span>)}
           </div>
@@ -78,7 +75,22 @@ function started(ms: number): string {
     : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${hm}`;
 }
 
-function Item({ t, fail, showPeer = true }: { t: Transfer; fail: (e: unknown) => void; showPeer?: boolean }) {
+function Item({ t, shell, showPeer = true }: { t: Transfer; shell: Shell; showPeer?: boolean }) {
+  const fail = shell.fail;
+  const discard = async () => {
+    const ok = await api.confirm(
+      "The files and folders this transfer created here, and any partly received files, will be deleted. Files that were already here are kept.",
+      `Discard ${t.label}?`,
+      "Discard",
+    );
+    if (!ok) return;
+    try {
+      const n = await api.discard(t.id);
+      shell.toast(n ? `Deleted ${plural(n, "item")}` : "Nothing to delete");
+    } catch (e) {
+      fail(e);
+    }
+  };
   const Icon = t.direction === "outgoing" ? ArrowUpRightIcon : ArrowDownLeftIcon;
   const kind = t.transport ? ` · ${t.transport}` : "";
   const failedFiles = t.summary?.filesFailed ?? 0;
@@ -123,19 +135,19 @@ function Item({ t, fail, showPeer = true }: { t: Transfer; fail: (e: unknown) =>
           </button>
         )}
         {t.canDiscard && (
-          <button className="btn ghost" onClick={() => api.discard(t.id)}
-            title="Delete what this transfer received here: new files and folders, and partial files. Files that already existed are kept.">
-            Discard
+          <button className="btn ghost" onClick={discard}
+            title="Delete what this transfer received here: new files and folders, and partial files">
+            Discard…
           </button>
         )}
         {t.canResume && (
-          <button className="btn" onClick={() => api.resume(t.id)}
+          <button className="btn" onClick={() => { api.resume(t.id).catch(fail); }}
             title="Continue: finished files are skipped and partial ones pick up where they stopped">
             Resume
           </button>
         )}
         {(t.state === "waiting" || t.state === "running") && (
-          <button className="btn ghost icon" title="Cancel" onClick={() => api.cancel(t.id)}><XIcon size={14} /></button>
+          <button className="btn ghost icon" title="Cancel" aria-label="Cancel" onClick={() => { api.cancel(t.id).catch(fail); }}><XIcon size={14} /></button>
         )}
       </div>
       <div className={`bar ${barClass}`}><div style={{ width: `${fraction * 100}%` }} /></div>
