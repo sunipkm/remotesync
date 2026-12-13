@@ -5974,7 +5974,7 @@ dependencies = [
 
 [[package]]
 name = "remotesync"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -5996,14 +5996,14 @@ dependencies = [
 
 [[package]]
 name = "remotesync-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "remotesync-core",
 ]
 
 [[package]]
 name = "remotesync-coord"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6020,7 +6020,7 @@ dependencies = [
 
 [[package]]
 name = "remotesync-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6065,7 +6065,7 @@ dependencies = [
 
 [[package]]
 name = "remotesync-net"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6088,7 +6088,7 @@ dependencies = [
 
 [[package]]
 name = "remotesync-server"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",

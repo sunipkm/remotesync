@@ -45,7 +45,7 @@ Download `remotesync-server_<version>_arm64.deb` from a release, or build it wit
 `scripts/build-server.sh` (see the README), copy it to the VM, then:
 
 ```sh
-sudo apt install ./remotesync-server_0.0.1-1_arm64.deb
+sudo apt install ./remotesync-server_0.1.0-1_arm64.deb
 sudo remotesync-server setup
 ```
 

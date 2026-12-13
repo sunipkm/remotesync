@@ -375,7 +375,7 @@ public IPv4 address and one hostname; **[docs/SERVER.md](docs/SERVER.md)** walks
 Oracle Cloud Ampere A1 instance:
 
 ```sh
-sudo apt install ./remotesync-server_0.0.1-1_arm64.deb
+sudo apt install ./remotesync-server_0.1.0-1_arm64.deb
 sudo remotesync-server setup    # asks a few questions, gets the certificate, starts it
 ```
 
