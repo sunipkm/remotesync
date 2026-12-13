@@ -175,7 +175,15 @@ impl Ui {
             }
             KeyCode::Char('x') => self.ask = self.target_device().map(|(k, n)| Ask::Remove(k, n)),
             KeyCode::Char('a') => {
-                if let Some((id, login)) = self.target_account() {
+                if let Some((id, login)) = self.target_account()
+                    && remotesync_coord::proto::Account::is_service(id)
+                {
+                    self.note = Some((
+                        false,
+                        format!("@{login} is a service account: it can't be an admin"),
+                        Instant::now(),
+                    ));
+                } else if let Some((id, login)) = self.target_account() {
                     let admin = self.snap.accounts.iter().any(|a| a.id == id && a.admin);
                     self.ask = Some(Ask::Admin(id, login, !admin));
                 }
@@ -1092,5 +1100,19 @@ mod tests {
         render("tui-4-bans-tab", &ui);
         ui.on_key(key(KeyCode::Char('u')));
         render("tui-5-unban-confirm", &ui);
+    }
+
+    #[test]
+    fn service_accounts_cant_be_tagged_admin() {
+        let mut ui = Ui::new();
+        ui.snap = snap();
+        ui.snap.accounts[0].id = remotesync_coord::proto::SERVICE_BASE;
+        ui.on_key(key(KeyCode::Char('a')));
+        assert!(ui.ask.is_none(), "not even asked");
+        assert!(matches!(&ui.note, Some((false, m, _)) if m.contains("service account")));
+        // A person's account is asked about.
+        ui.snap.accounts[0].id = 7;
+        ui.on_key(key(KeyCode::Char('a')));
+        assert!(matches!(ui.ask, Some(Ask::Admin(7, _, true))));
     }
 }

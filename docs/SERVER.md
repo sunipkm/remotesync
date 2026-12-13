@@ -141,7 +141,8 @@ accounts; `u` lifts a ban. They act at once. `q` quits; the server keeps running
 apps then show an *admin* badge next to their names, list them under *Settings → Account →
 Server Admins* with a button to add them as a collaborator, and the CLI shows them in
 `remotesync account`. So everyone on the server knows whom to reach out to. Admins can't be
-blocked, and tagging someone lifts any blocks against them.
+blocked, and tagging someone lifts any blocks against them. Service accounts can't be tagged:
+admins are people.
 
 `revoke` and `delete-account` don't stop the user from signing in again. To keep someone
 out, **ban** them: the account is deleted with its devices, keys and contacts, its devices are
