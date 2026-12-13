@@ -20,6 +20,7 @@ pub mod node;
 pub mod notify;
 pub mod power;
 pub mod protocol;
+pub mod service;
 pub mod sync;
 pub use remotesync_net::Locked;
 pub use remotesync_net::transport;

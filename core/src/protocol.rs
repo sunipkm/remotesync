@@ -123,6 +123,10 @@ pub enum Request {
     /// An attachment another of the account's devices has: `Accepted`, then
     /// `send_blob` (acknowledged with `Accepted`), or `Error`.
     ChatMedia { peer: String, id: String },
+    /// A stream for a service a host program registered (`service.rs`),
+    /// e.g. `nasd.ingest/1`: answered `Accepted` (the stream is the
+    /// service's from then on) or `Rejected`.
+    Service { name: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,6 +491,7 @@ mod tests {
                     id: s("i"),
                 },
             ),
+            r("req.service", Request::Service { name: s("x/1") }),
             (
                 "hello",
                 Msg::Hello {

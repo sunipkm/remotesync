@@ -1,0 +1,169 @@
+//! Services: a program embedding this engine (e.g. nasd) speaks its own
+//! protocol over RemoteSync's connections. They come with RemoteSync's
+//! authentication (each device's certificate, checked against the account
+//! server's list), its roles, and every path it finds (LAN, hole-punched,
+//! relay).
+//!
+//! The host registers a service by name on the receiving side
+//! ([`Node::register_service`]); the other side opens a stream to it
+//! ([`Node::open_service`]). The name carries the service's own version,
+//! e.g. `nasd.ingest/1`, independent of RemoteSync's: register one name per
+//! version spoken.
+//!
+//! On the wire: the opener sends `Request::Service { name }`; the receiver
+//! answers `Accepted` (the stream is then the service's) or `Rejected`.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use remotesync_coord::proto::Role;
+use remotesync_net::Locked;
+use remotesync_net::transport::Stream;
+
+use crate::config::Relation;
+use crate::node::{Node, Target};
+use crate::protocol::{Msg, Request, expect_msg, write_msg};
+
+/// Which way a service's data goes, seen from this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// This device takes data in (e.g. nasd ingesting from instruments):
+    /// needs this device to receive and the other to send.
+    Receive,
+    /// This device gives data out: needs this device to send and the other
+    /// to receive.
+    Send,
+    /// Both ways: both devices must send and receive.
+    Both,
+}
+
+/// Who may open a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    /// The account's own devices only (a service account's instruments and
+    /// its NAS, say).
+    Own,
+    /// Collaborators' devices too.
+    Known,
+}
+
+/// An accepted stream, handed to the service's handler.
+pub struct ServiceConn {
+    pub service: String,
+    /// The other device's ID (its certificate fingerprint, as the account
+    /// server lists it).
+    pub peer_id: String,
+    pub peer_name: String,
+    pub relation: Relation,
+    /// The other device's role, as the account server lists it.
+    pub role: Role,
+    pub stream: Stream,
+}
+
+type Handler = Arc<dyn Fn(ServiceConn) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct Service {
+    flow: Flow,
+    who: Who,
+    handler: Handler,
+}
+
+/// Whether data may flow as `flow` (seen from this device) with `peer`.
+fn flow_allowed(cfg: &crate::config::Config, peer: &str, flow: Flow) -> Result<()> {
+    match flow {
+        Flow::Receive => cfg.may_take_from(peer),
+        Flow::Send => cfg.may_send_to(peer),
+        Flow::Both => cfg.may_take_from(peer).and_then(|()| cfg.may_send_to(peer)),
+    }
+}
+
+impl Node {
+    /// Accepts streams for the service `name` (e.g. `nasd.ingest/1`):
+    /// `handler` runs for each, on its own task. `flow` is which way data
+    /// goes from this device, checked against both devices' roles; `who`,
+    /// which devices may open it. Registering a name again replaces it.
+    pub fn register_service<F, Fut>(&self, name: &str, flow: Flow, who: Who, handler: F)
+    where
+        F: Fn(ServiceConn) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let handler: Handler = Arc::new(move |c| Box::pin(handler(c)));
+        self.services
+            .locked()
+            .insert(name.to_string(), Service { flow, who, handler });
+    }
+
+    pub fn unregister_service(&self, name: &str) {
+        self.services.locked().remove(name);
+    }
+
+    /// Opens a stream to the service `name` on the device `peer_id`, by
+    /// any path (LAN, direct, relay). `flow` is which way data goes from
+    /// this device; the other side checks its own.
+    pub async fn open_service(&self, peer_id: &str, name: &str, flow: Flow) -> Result<Stream> {
+        {
+            let cfg = self.config.locked();
+            if cfg.relation(peer_id).is_none() {
+                bail!("not a device of this account or a collaborator");
+            }
+            flow_allowed(&cfg, peer_id, flow)?;
+        }
+        let mut s = self.connect(&Target::Device(peer_id.to_string())).await?;
+        write_msg(
+            &mut s,
+            &Msg::Request(Request::Service {
+                name: name.to_string(),
+            }),
+        )
+        .await?;
+        match expect_msg(&mut s).await? {
+            Msg::Accepted => Ok(s),
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
+
+    /// The receiving side of `Request::Service` (see `handle_stream`).
+    pub(crate) async fn serve_service(&self, mut stream: Stream, name: String) -> Result<()> {
+        let peer_id = stream.peer_id.clone();
+        let service = self.services.locked().get(&name).cloned();
+        let (relation, role, peer_name, refused) = {
+            let cfg = self.config.locked();
+            let relation = cfg.relation(&peer_id);
+            let refused = match (&service, relation) {
+                (None, _) => Some(format!("no service “{name}” here")),
+                (_, None) => Some("not a device of this account or a collaborator".into()),
+                (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
+                    Some("only its owner's devices can use this service".into())
+                }
+                (Some(s), Some(_)) => flow_allowed(&cfg, &peer_id, s.flow)
+                    .err()
+                    .map(|e| e.to_string()),
+            };
+            let name = cfg
+                .peer(&peer_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            (relation, cfg.role_of(&peer_id), name, refused)
+        };
+        let (Some(service), Some(relation), None) = (service, relation, refused.clone()) else {
+            let why = refused.unwrap_or_else(|| "refused".into());
+            write_msg(&mut stream, &Msg::Rejected(why)).await?;
+            stream.finish().await;
+            return Ok(());
+        };
+        write_msg(&mut stream, &Msg::Accepted).await?;
+        (service.handler)(ServiceConn {
+            service: name,
+            peer_id,
+            peer_name,
+            relation,
+            role,
+            stream,
+        })
+        .await;
+        Ok(())
+    }
+}

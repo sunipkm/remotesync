@@ -75,6 +75,7 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
 ### Device-to-device
 
 - **1.0**: the first versioned protocol (development builds counted up to 6, unnegotiated).
+  Includes `Request::Service`, streams for a host program's own services.
 
 ### Device-to-server
 

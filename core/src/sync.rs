@@ -506,6 +506,9 @@ pub struct Journal {
     /// renamed (`Photos` → `Photos (2)`), so a resumed transfer continues
     /// into the same folder instead of starting a third copy.
     pub roots: std::collections::HashMap<String, String>,
+    /// Every file this transfer wrote here, new or replaced (complete
+    /// files only), in the order they arrived.
+    pub received: Vec<PathBuf>,
 }
 
 impl Journal {
@@ -987,8 +990,12 @@ async fn receive_file<R: AsyncRead + Unpin>(
     if std::fs::remove_file(&partial).is_ok() {
         journal.locked().partials.retain(|p| *p != partial);
     }
-    if !existed {
-        journal.locked().created_files.push(target.to_path_buf());
+    {
+        let mut j = journal.locked();
+        if !existed {
+            j.created_files.push(target.to_path_buf());
+        }
+        j.received.push(target.to_path_buf());
     }
     Ok(Ok(wire))
 }

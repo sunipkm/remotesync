@@ -111,6 +111,27 @@ the administrator makes (`remotesync-server service` and `key create`, see
 [docs/SERVER.md](docs/SERVER.md#service-accounts-and-keys)). Its devices are each other's own
 devices, so they reach each other through the server and its relay from any site.
 
+### Embedding the engine (e.g. nasd)
+
+A program can embed the engine (`remotesync-core`) instead of running `remotesync-cli`. It
+then gets sign-in, the account's device list, roles, LAN/hole-punched/relay paths and resumable
+transfers:
+
+```rust
+let node = Node::new(home, tokio::runtime::Handle::current())?;
+node.start_server().await?;
+node.sign_in_with("https://sync.example.org", Some(enroll_key))?;  // once
+node.set_transfer_hook(|e| index(e.peer_id, e.received, e.ended_ms)); // files that arrived
+node.register_service("nasd.ingest/1", Flow::Receive, Who::Own, |c| handle(c.stream));
+let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?; // other side
+```
+
+- **Services** are the host's own protocol over RemoteSync's authenticated connections. The
+  name carries the service's own version, independent of RemoteSync's.
+- `Flow` says which way the data goes; both devices' roles are checked against it.
+- `Who` says whether collaborators' devices may use the service, or only the account's own.
+- `set_prompt_hook` answers incoming offers without a person.
+
 ## Chat
 
 One conversation per person: **My devices** (notes and files between your own machines) and
