@@ -148,12 +148,8 @@ struct Conn {
     addr: Option<PeerAddr>,
 }
 
-/// How long sessions outlive a GitHub token that can no longer confirm
-/// membership (expired or revoked, not renewable). Signing in again
-/// stores a fresh token.
-pub const UNVERIFIED_GRACE: Duration = Duration::from_secs(7 * 24 * 3600);
-/// How often a failing re-check (GitHub unreachable, token rejected) is
-/// tried again.
+/// How often a re-check GitHub couldn't answer (unreachable) is tried
+/// again.
 const RETRY_EVERY: Duration = Duration::from_secs(1800);
 
 pub struct PendingLogin {
@@ -1176,26 +1172,20 @@ impl App {
                 let _ = self.db.mark_checked(id);
             }
             Membership::BadToken => {
-                let unverified = crate::db::now_ms() - due.checked_ms;
-                if unverified > UNVERIFIED_GRACE.as_millis() as i64 {
-                    log::warn!(
-                        "account {id}: GitHub rejects its token and membership is unconfirmed for \
-                         over {} days; ending its sessions (signing in again restores access)",
-                        UNVERIFIED_GRACE.as_secs() / 86400
-                    );
-                    let _ = self.revoke_account(
-                        id,
-                        "Sign in again: this server couldn't confirm your organisation membership.",
-                    );
-                } else {
-                    log::warn!(
-                        "account {id}: GitHub rejects its stored token (expired or revoked); \
-                         sessions kept, last confirmed {}h ago (ended after {} days unconfirmed)",
-                        unverified / 3_600_000,
-                        UNVERIFIED_GRACE.as_secs() / 86400
-                    );
-                }
-                let _ = self.db.mark_tried(id);
+                // Membership can't be confirmed any more: access ends, but
+                // as "sign in again", not as having left. The dead token is
+                // dropped (no point asking with it again); a sign-in stores
+                // a fresh one.
+                log::warn!(
+                    "account {id}: GitHub rejects its stored token (revoked, or expired and not \
+                     renewable); ending its sessions until it signs in again"
+                );
+                let _ = self.revoke_account(
+                    id,
+                    "Sign in again: GitHub no longer accepts this server's token, so your \
+                     organisation membership can't be confirmed.",
+                );
+                let _ = self.db.clear_gh_token(id);
             }
             Membership::Unknown => {
                 let _ = self.db.mark_tried(id);

@@ -357,6 +357,16 @@ impl Db {
         self.update_account(id, |a| set_gh(a, gh))
     }
 
+    /// Forgets an account's GitHub token (GitHub rejects it): not re-checked
+    /// until it signs in again.
+    pub fn clear_gh_token(&self, id: u64) -> Result<()> {
+        self.update_account(id, |a| {
+            a.gh_token = None;
+            a.gh_refresh = None;
+            a.gh_expires_ms = None;
+        })
+    }
+
     /// Notes that a re-check was tried now.
     pub fn mark_tried(&self, id: u64) -> Result<()> {
         self.update_account(id, |a| a.tried_ms = now_ms())
