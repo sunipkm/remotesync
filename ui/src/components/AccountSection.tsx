@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Role } from "../types";
+import { AdminBadge, isAdmin } from "./AdminBadge";
 
 /** The server takes 1 hour to 30 days, or 0 (no expiry); names of at
  *  least 6 characters, unique among the account's keys. */
@@ -124,7 +125,7 @@ export function AccountSection({ shell }: { shell: Shell }) {
       <div className="form-row"><span>Signed in</span>
         <div className="hstack">
           <span>
-            @{a.login} on {a.server}
+            @{a.login}{a.id !== null && isAdmin(a, Number(a.id)) && <AdminBadge />} on {a.server}
             {a.org && <span className="faint"> · {a.org} only</span>}
             {a.status === "connecting" && <span className="faint"> · connecting…</span>}
             {a.status === "offline" && <span className="faint" title={a.detail ?? ""}> · server unreachable, retrying</span>}
@@ -135,6 +136,29 @@ export function AccountSection({ shell }: { shell: Shell }) {
           }}>Sign Out</button>
         </div>
       </div>
+
+      {a.admins.length > 0 && (
+        <div className="form-row top"><span>Server Admins</span>
+          <div className="vstack" style={{ gap: 6 }}>
+            {a.admins.map((x) => {
+              const known = a.contacts.some((c) => c.accountId === x.accountId)
+                || a.invitesOut.some((c) => c.accountId === x.accountId)
+                || String(x.accountId) === a.id;
+              return (
+                <div key={x.accountId} className="hstack">
+                  <span>@{x.login}</span>
+                  {!known && (
+                    <button className="btn" onClick={() => run(() => api.account.addCollaborator(x.login), `Asked @${x.login} to collaborate`)}>
+                      Add Collaborator
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <span className="faint">Whom to reach out to about this server.</span>
+          </div>
+        </div>
+      )}
 
       <div className="form-row top"><span>CLI Endpoints</span>
         <div>

@@ -99,6 +99,7 @@ impl GitHub {
             id: u.id,
             login: u.login,
             name: u.name,
+            admin: false,
         })
     }
 
@@ -249,7 +250,7 @@ impl Provider for Fake {
                 account: Account {
                     id: id.parse()?,
                     login: login.into(),
-                    name: None,
+                    ..Default::default()
                 },
                 token: None,
             })

@@ -35,6 +35,8 @@ export interface AccountState {
   invitesOut: AccountRef[];
   /** Accounts blocked: their requests are dropped. */
   blocked: AccountRef[];
+  /** Accounts tagged as the server's admins (whom to reach out to). */
+  admins: AccountRef[];
   keys: EnrollKey[];
   /** An enrollment key just created here; shown once, for ten minutes. */
   newKey: NewKey | null;

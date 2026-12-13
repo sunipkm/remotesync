@@ -113,6 +113,7 @@ rsadmin delete-account <login>  # the account, its devices, keys and contacts
 rsadmin ban <login>             # delete-account, and refuse it from now on
 rsadmin unban <login|id>        # let it sign in again
 rsadmin bans                    # banned accounts
+rsadmin tag-admin <login> [--remove]  # show @login as an admin in the apps
 rsadmin backup [--keep N]       # copy the database now (see Backups)
 rsadmin stats [--json]          # traffic, connections and load: totals
 rsadmin service <name>          # a service account (machines; no GitHub)
@@ -132,8 +133,15 @@ it open at a time).
 which only the service's user and root can open; it isn't reachable from the network. Over SSH:
 `ssh vm -t sudo -u remotesync remotesync-server tui`. `Tab` switches between accounts, live
 connections and the log; `Enter` shows an account's devices. `r` signs an account out, `D`
-deletes it, `b` bans it, `x` removes a device, each after a `y`. The *Bans* tab lists banned
+deletes it, `b` bans it, `a` tags it as an admin (or takes the tag off), `x` removes a
+device, each after a `y`. The *Bans* tab lists banned
 accounts; `u` lifts a ban. They act at once. `q` quits; the server keeps running.
+
+**Admin tags.** Tag the people who run the server (`a` in the screen, or `tag-admin`). The
+apps then show an *admin* badge next to their names, list them under *Settings → Account →
+Server Admins* with a button to add them as a collaborator, and the CLI shows them in
+`remotesync account`. So everyone on the server knows whom to reach out to. Admins can't be
+blocked, and tagging someone lifts any blocks against them.
 
 `revoke` and `delete-account` don't stop the user from signing in again. To keep someone
 out, **ban** them: the account is deleted with its devices, keys and contacts, its devices are

@@ -11,6 +11,7 @@ import { bytes, day, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
 import { conversations, summary, type Convo } from "../lib/convos";
 import { DeleteMessagesDialog } from "../components/DeleteMessagesDialog";
+import { AdminBadge, isAdmin } from "../components/AdminBadge";
 
 export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | null; setPeer: (p: string | null) => void }) {
   const { snap } = shell;
@@ -75,7 +76,7 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
               >
                 <span className={`dot ${c.online ? "ok" : ""}`} />
                 <div className="vstack grow">
-                  <span className="truncate" style={{ fontWeight: 500 }}>{c.name}</span>
+                  <span className="truncate" style={{ fontWeight: 500 }}>{c.name}{isAdmin(shell.snap.account, c.key) && <AdminBadge />}</span>
                   <span className="faint truncate">{preview}</span>
                 </div>
                 {unread > 0 && <span style={{ color: "var(--accent)", fontWeight: 600, fontSize: 11 }}>{unread}</span>}
@@ -155,7 +156,7 @@ function Conversation({ shell, convo, onDelete }: { shell: Shell; convo: Convo; 
     <div className="convo">
       <div className="convo-head">
         <span className={`dot ${convo.online ? "ok" : ""}`} />
-        <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}</span>
+        <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}{isAdmin(shell.snap.account, peer) && <AdminBadge />}</span>
         <span className="faint grow truncate">{status}</span>
         <Menu button={<DotsThreeIcon size={18} />} items={[
           {

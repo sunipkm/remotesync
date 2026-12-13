@@ -35,6 +35,8 @@ enum Ask {
     Remove(String, String),
     Ban(u64, String),
     Unban(u64, String),
+    /// (account, login, tag it: true; take the tag off: false)
+    Admin(u64, String, bool),
 }
 
 struct Ui {
@@ -111,6 +113,7 @@ impl Ui {
                 Ask::Remove(key, _) => Request::RemoveDevice { key },
                 Ask::Ban(account, _) => Request::Ban { account },
                 Ask::Unban(account, _) => Request::Unban { account },
+                Ask::Admin(account, _, admin) => Request::SetAdmin { account, admin },
             }));
         }
         let n = self.rows();
@@ -171,6 +174,12 @@ impl Ui {
                 self.ask = self.target_account().map(|(id, l)| Ask::Delete(id, l));
             }
             KeyCode::Char('x') => self.ask = self.target_device().map(|(k, n)| Ask::Remove(k, n)),
+            KeyCode::Char('a') => {
+                if let Some((id, login)) = self.target_account() {
+                    let admin = self.snap.accounts.iter().any(|a| a.id == id && a.admin);
+                    self.ask = Some(Ask::Admin(id, login, !admin));
+                }
+            }
             KeyCode::Char('b') => {
                 self.ask = self.target_account().map(|(id, l)| Ask::Ban(id, l));
             }
@@ -320,8 +329,16 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 } else {
                     Span::raw(a.name.clone().unwrap_or_default())
                 };
+                let login = Line::from(if a.admin {
+                    vec![
+                        Span::raw(format!("@{} ", a.login)),
+                        Span::styled("admin", Style::default().fg(Color::Yellow)),
+                    ]
+                } else {
+                    vec![Span::raw(format!("@{}", a.login))]
+                });
                 Row::new(vec![
-                    Cell::from(format!("@{}", a.login)),
+                    Cell::from(login),
                     Cell::from(name),
                     Cell::from(a.devices.len().to_string()),
                     Cell::from(online.to_string()),
@@ -575,6 +592,10 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 format!("Ban @{l}: delete it with its devices, and refuse it from now on?")
             }
             Ask::Unban(_, l) => format!("Let @{l} sign in again?"),
+            Ask::Admin(_, l, true) => {
+                format!("Tag @{l} as an admin (shown to everyone; can't be blocked)?")
+            }
+            Ask::Admin(_, l, false) => format!("Take the admin tag off @{l}?"),
         };
         Line::from(vec![
             Span::styled(
@@ -601,6 +622,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     txt(" sign out  "),
                 ]);
                 v.extend([key("D"), txt(" delete  "), key("b"), txt(" ban  ")]);
+                v.extend([key("a"), txt(" admin tag  ")]);
             }
             (Tab::Accounts, true) => {
                 v.extend([key("x"), txt(" remove  "), key("r"), txt(" sign out all  ")]);
@@ -696,6 +718,7 @@ mod tests {
                 id: 7,
                 login: "ann".into(),
                 name: None,
+                admin: false,
                 devices: vec![DeviceView {
                     key: "ab".repeat(32),
                     name: "laptop".into(),
@@ -915,6 +938,7 @@ mod tests {
         };
         let acct = |id, login: &str, devices, contacts: Vec<&str>| AccountView {
             id,
+            admin: login == "ann",
             login: login.into(),
             name: None,
             devices,
@@ -1060,6 +1084,9 @@ mod tests {
         ui.on_key(key(KeyCode::Up));
         ui.on_key(key(KeyCode::Char('b')));
         render("tui-3-ban-confirm", &ui);
+        ui.on_key(key(KeyCode::Char('n')));
+        ui.on_key(key(KeyCode::Char('a')));
+        render("tui-6-admin-tag-confirm", &ui);
         ui.on_key(key(KeyCode::Char('n')));
         ui.on_key(key(KeyCode::Char('5')));
         render("tui-4-bans-tab", &ui);

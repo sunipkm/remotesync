@@ -437,6 +437,13 @@ impl App {
             },
         )
         .await?;
+        send(
+            ws,
+            &ServerMsg::Admins {
+                admins: self.db.admins()?,
+            },
+        )
+        .await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -917,6 +924,20 @@ impl App {
                     "Banned @{login}: its devices are removed, and it can't sign in again"
                 ))
             }
+            Request::SetAdmin { account, admin } => {
+                let a = self.db.set_admin(account, admin)?;
+                log::info!(
+                    "admin: @{} {}",
+                    a.login,
+                    if admin { "tagged admin" } else { "untagged" }
+                );
+                self.push_admins();
+                Ok(if admin {
+                    format!("@{} is tagged as an admin", a.login)
+                } else {
+                    format!("@{} is no longer tagged as an admin", a.login)
+                })
+            }
             Request::Unban { account } => {
                 if !self.db.unban(account)? {
                     bail!("account {account} isn't banned");
@@ -1028,6 +1049,7 @@ impl App {
                 id: a.id,
                 login: a.login,
                 name: a.name,
+                admin: a.admin,
             });
         }
         let connections = conns
@@ -1144,6 +1166,25 @@ impl App {
             d.addr = reachable(&conns, &d.key).and_then(|c| c.addr.clone());
         }
         devices
+    }
+
+    /// Every device hears the new list; each account's contacts are sent
+    /// again, so the tag shows on collaborators too.
+    fn push_admins(&self) {
+        let Ok(admins) = self.db.admins() else {
+            return;
+        };
+        let msg = ServerMsg::Admins { admins };
+        let accounts: HashSet<u64> = {
+            let conns = self.conns.locked();
+            for c in conns.values() {
+                let _ = c.tx.send(msg.clone());
+            }
+            conns.values().map(|c| c.account).collect()
+        };
+        for a in accounts {
+            self.push_contacts(a);
+        }
     }
 
     fn send_account(&self, account: u64, msg: &ServerMsg) {

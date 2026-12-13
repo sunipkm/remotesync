@@ -59,6 +59,9 @@ struct AccountRec {
     gh_token: Option<String>,
     created_ms: i64,
     checked_ms: i64,
+    /// Tagged as one of the server's admins.
+    #[serde(default)]
+    admin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +174,7 @@ fn account_of(id: u64, a: &AccountRec) -> Account {
         id,
         login: a.login.clone(),
         name: a.name.clone(),
+        admin: a.admin,
     }
 }
 
@@ -302,6 +306,7 @@ impl Db {
                     gh_token: gh_token.map(String::from).or(old.gh_token),
                     created_ms: old.created_ms,
                     checked_ms: now,
+                    admin: old.admin,
                 },
                 None => AccountRec {
                     login: a.login.clone(),
@@ -309,6 +314,7 @@ impl Db {
                     gh_token: gh_token.map(String::from),
                     created_ms: now,
                     checked_ms: now,
+                    admin: false,
                 },
             };
             put(&mut t, &key, &rec)
@@ -372,12 +378,13 @@ impl Db {
                     gh_token: None,
                     created_ms: now,
                     checked_ms: now,
+                    admin: false,
                 },
             )?;
             Ok(Account {
                 id,
                 login: name.into(),
-                name: None,
+                ..Default::default()
             })
         })
     }
@@ -432,6 +439,39 @@ impl Db {
             remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| involves(k, id).is_some())?;
             Ok(())
         })
+    }
+
+    // ── admin tags ──
+
+    /// Tags (or untags) an account as one of the server's admins. Tagging
+    /// lifts every block against it: admins can't be blocked.
+    pub fn set_admin(&self, id: u64, admin: bool) -> Result<Account> {
+        self.write(|w| {
+            let mut t = w.open_table(ACCOUNTS)?;
+            let key = id.to_string();
+            let Some(mut rec) = get::<AccountRec>(&t, &key)? else {
+                bail!("no such account");
+            };
+            rec.admin = admin;
+            put(&mut t, &key, &rec)?;
+            if admin {
+                let suffix = format!(":{id}");
+                remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| k.ends_with(&suffix))?;
+            }
+            Ok(account_of(id, &rec))
+        })
+    }
+
+    /// The accounts tagged as admins, by login.
+    pub fn admins(&self) -> Result<Vec<Account>> {
+        let mut list: Vec<Account> = self
+            .read_all::<AccountRec>(ACCOUNTS)?
+            .into_iter()
+            .filter(|(_, a)| a.admin)
+            .filter_map(|(k, a)| Some(account_of(k.parse().ok()?, &a)))
+            .collect();
+        list.sort_by(|x, y| x.login.cmp(&y.login));
+        Ok(list)
     }
 
     // ── bans ──
@@ -808,6 +848,11 @@ impl Db {
             bail!("that's your own account");
         }
         self.write(|w| {
+            if get::<AccountRec>(&w.open_table(ACCOUNTS)?, &blocked.to_string())?
+                .is_some_and(|a| a.admin)
+            {
+                bail!("the server's admins can't be blocked");
+            }
             w.open_table(CONTACTS)?
                 .remove(pair(blocker, blocked).as_str())?;
             put(
@@ -1041,7 +1086,7 @@ mod tests {
         Account {
             id,
             login: login.into(),
-            name: None,
+            ..Default::default()
         }
     }
 
@@ -1143,6 +1188,29 @@ mod tests {
         assert_eq!(db.bans().unwrap()[0].id, 1);
         assert!(db.unban(1).unwrap());
         assert!(!db.unban(1).unwrap(), "already lifted");
+    }
+
+    #[test]
+    fn admin_tags_show_and_cant_be_blocked() {
+        let db = Db::memory().unwrap();
+        for (i, l) in [(1, "ann"), (2, "bob")] {
+            db.upsert_account(&acct(i, l), None).unwrap();
+        }
+        db.block(2, 1).unwrap();
+        // Tagging lifts blocks against the admin, and refuses new ones.
+        assert!(db.set_admin(1, true).unwrap().admin);
+        assert!(db.blocked(2).unwrap().is_empty());
+        let e = db.block(2, 1).unwrap_err().to_string();
+        assert!(e.contains("can't be blocked"), "{e}");
+        assert_eq!(db.admins().unwrap()[0].login, "ann");
+        assert!(db.account(1).unwrap().unwrap().admin);
+        // Signing in again keeps the tag.
+        db.upsert_account(&acct(1, "ann"), None).unwrap();
+        assert!(db.account(1).unwrap().unwrap().admin);
+        db.set_admin(1, false).unwrap();
+        assert!(db.admins().unwrap().is_empty());
+        db.block(2, 1).unwrap();
+        assert!(db.set_admin(9, true).is_err(), "no such account");
     }
 
     #[test]
@@ -1266,7 +1334,7 @@ mod tests {
         let a = Account {
             id: 7,
             login: "ann".into(),
-            name: None,
+            ..Default::default()
         };
         db.upsert_account(&a, Some("ghtoken")).unwrap();
         let backups = backups_dir(&dir.path().join("server.db"));

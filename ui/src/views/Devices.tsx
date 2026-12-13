@@ -3,6 +3,7 @@ import { ArrowsClockwiseIcon, DotsThreeIcon, PaperPlaneTiltIcon, UserPlusIcon } 
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Person } from "../types";
+import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Menu } from "../components/Menu";
 
 /** My devices (every device signed in to this account) and collaborators
@@ -74,22 +75,22 @@ export function Devices({ shell }: { shell: Shell }) {
         {a.invitesIn.map((i) => (
           <div key={`in${i.accountId}`} className="row">
             <span className="dot warn" />
-            <span className="grow">@{i.login} wants to collaborate</span>
+            <span className="grow">@{i.login}{isAdmin(a, i.accountId) && <AdminBadge />} wants to collaborate</span>
             <button className="btn primary" onClick={() => run(() => api.account.answer(i.accountId, true))}>Accept</button>
             <button className="btn" onClick={() => run(() => api.account.answer(i.accountId, false))}>Decline</button>
-            <Menu button={<DotsThreeIcon size={18} />} items={[{
+            {!isAdmin(a, i.accountId) && <Menu button={<DotsThreeIcon size={18} />} items={[{
               label: "Block", danger: true,
               onClick: async () => {
                 if (await api.confirm(`Requests from @${i.login} will be dropped from now on. They aren't told.`, `Block @${i.login}?`, "Block"))
                   run(() => api.account.block(i.accountId));
               },
-            }]} />
+            }]} />}
           </div>
         ))}
         {a.invitesOut.map((i) => (
           <div key={`out${i.accountId}`} className="row">
             <span className="dot" />
-            <span className="grow faint">Waiting for @{i.login} to accept</span>
+            <span className="grow faint">Waiting for @{i.login}{isAdmin(a, i.accountId) && <AdminBadge />} to accept</span>
           </div>
         ))}
         {collaborators.length === 0 && a.invitesIn.length === 0 && a.invitesOut.length === 0 && (
@@ -103,7 +104,7 @@ export function Devices({ shell }: { shell: Shell }) {
             <div key={person.id} className="row">
               <span className={`dot ${online.length ? "ok" : ""}`} />
               <div className="vstack grow">
-                <span className="title">@{person.name}</span>
+                <span className="title">@{person.name}{isAdmin(a, accountId) && <AdminBadge />}</span>
                 <span className="faint">
                   {online.length ? `online on ${online.map((d) => d.name).join(", ")}` : "offline"}
                   {" · "}{devices.length} {devices.length === 1 ? "device" : "devices"}
@@ -117,13 +118,13 @@ export function Devices({ shell }: { shell: Shell }) {
                   if (await api.confirm(`@${person.name} will no longer be able to message you or send you files.`, `Remove @${person.name}?`, "Remove"))
                     run(() => api.account.removeCollaborator(accountId));
                 },
-              }, {
+              }, ...(isAdmin(a, accountId) ? [] : [{
                 label: "Block", danger: true,
                 onClick: async () => {
                   if (await api.confirm(`@${person.name} will no longer be able to message you or send you files, and their requests to collaborate will be dropped. They aren't told.`, `Block @${person.name}?`, "Block"))
                     run(() => api.account.block(accountId));
                 },
-              }]} />
+              }])]} />
             </div>
           );
         })}

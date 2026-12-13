@@ -28,12 +28,16 @@ pub const HELLO_CONTEXT: &[u8] = b"remotesync-coord-hello-v1\0";
 
 /// An account: a GitHub account (by its numeric ID; logins can be
 /// renamed), or a service account the server's administrator made.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: u64,
     pub login: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// Tagged by the server's administrator as one of the server's admins:
+    /// whom its users can reach out to. Admins can't be blocked.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 /// Service accounts' IDs start here, far above GitHub's, and still below
@@ -303,6 +307,11 @@ pub enum ServerMsg {
     /// The key `id` was stored (the creating device has the key itself).
     KeyCreated {
         id: String,
+    },
+    /// The accounts tagged as the server's admins (after `Welcome`, and
+    /// whenever that changes).
+    Admins {
+        admins: Vec<Account>,
     },
     /// Sign-in refused or session ended; don't retry until the user acts.
     Denied {

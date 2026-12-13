@@ -45,6 +45,14 @@ enum Cmd {
     Unban { login: String },
     /// List banned accounts.
     Bans,
+    /// Tag an account as one of the server's admins: the apps show it next
+    /// to its name, so people know whom to reach out to (and it can't be
+    /// blocked). `--remove` takes the tag off.
+    TagAdmin {
+        login: String,
+        #[arg(long)]
+        remove: bool,
+    },
     /// Install the latest release (as root: sudo remotesync-server update).
     Update {
         /// Only say whether there's one.
@@ -171,7 +179,8 @@ fn main() -> Result<()> {
         }
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
-                println!("@{:<24} {:>12}  {n} device(s)", a.login, a.id);
+                let tag = if a.admin { "  admin" } else { "" };
+                println!("@{:<24} {:>16}  {n} device(s){tag}", a.login, a.id);
             }
         }
         Cmd::Devices { login } => {
@@ -216,6 +225,18 @@ fn main() -> Result<()> {
             println!("Lifted the ban on account {id}.");
         }
         Cmd::Bans => print_bans(&db.bans()?),
+        Cmd::TagAdmin { login, remove } => {
+            let a = db.set_admin(find(&db, &login)?.id, !remove)?;
+            println!(
+                "@{} is {} (the server isn't running).",
+                a.login,
+                if remove {
+                    "no longer an admin"
+                } else {
+                    "tagged as an admin"
+                }
+            );
+        }
         Cmd::Service { name } => {
             let a = db.create_service_account(&name)?;
             println!("Created service account @{} (ID {})", a.login, a.id);
@@ -278,6 +299,10 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             print_bans(&snap.bans);
             return Ok(Some(()));
         }
+        Cmd::TagAdmin { login, remove } => Some(Request::SetAdmin {
+            account: find(login)?.id,
+            admin: !remove,
+        }),
         Cmd::Key { cmd } => Some(cmd.request(find(cmd.account())?.id)),
         _ => None,
     };
@@ -293,10 +318,11 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             for a in &snap.accounts {
                 let online = a.devices.iter().filter(|d| d.connections > 0).count();
                 println!(
-                    "@{:<24} {:>12}  {} device(s), {online} online",
+                    "@{:<24} {:>16}  {} device(s), {online} online{}",
                     a.login,
                     a.id,
-                    a.devices.len()
+                    a.devices.len(),
+                    if a.admin { "  admin" } else { "" }
                 );
             }
             return Ok(Some(()));
@@ -341,7 +367,12 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             return Ok(Some(()));
         }
         Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => return Ok(None),
-        Cmd::Service { .. } | Cmd::Key { .. } | Cmd::Ban { .. } | Cmd::Unban { .. } | Cmd::Bans => {
+        Cmd::Service { .. }
+        | Cmd::Key { .. }
+        | Cmd::Ban { .. }
+        | Cmd::Unban { .. }
+        | Cmd::Bans
+        | Cmd::TagAdmin { .. } => {
             bail!("answered above")
         }
     };
