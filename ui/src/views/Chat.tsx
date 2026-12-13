@@ -55,9 +55,17 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
   const isPinned = (key: string) => pinned.includes(key);
   const togglePin = (key: string) => setPinned(isPinned(key) ? pinned.filter((k) => k !== key) : [...pinned, key]);
   const others = all.filter((c) => !convos.some((x) => x.key === c.key));
-  const newChat = others.length > 0 && (
+  // Always there: whoever has no chat yet, and a way to invite someone.
+  const newChat = (
     <Menu label="Start a chat" text button={<><NotePencilIcon size={15} />New Chat</>}
-      items={others.map((c) => ({ label: c.name, onClick: () => setPeer(c.key) }))} />
+      items={[
+        ...others.map((c) => ({ label: c.name, onClick: () => setPeer(c.key) })),
+        { label: "Invite a Collaborator…", onClick: () => {
+          shell.go("devices");
+          // The invite field, once Devices is showing.
+          setTimeout(() => document.getElementById("invite-login")?.focus(), 0);
+        } },
+      ]} />
   );
 
   const remove = async (key: string) => {
@@ -102,7 +110,7 @@ export function Chat({ shell, peer, setPeer }: { shell: Shell; peer: string | nu
               >
                 <ConvoMark convo={c} size={32} />
                 <div className="vstack grow">
-                  <span className="truncate" style={{ fontWeight: 500 }}>{c.name}{isAdmin(shell.snap.account, c.key) && <AdminBadge />}</span>
+                  <span className="truncate" style={{ fontWeight: 500 }}>{c.name}{c.key !== mine && isAdmin(shell.snap.account, c.key) && <AdminBadge />}</span>
                   <span className="faint truncate">{preview}</span>
                 </div>
                 {isPinned(c.key) && <PushPinIcon size={12} className="pin" aria-label="Pinned" />}
@@ -207,7 +215,7 @@ function Conversation({ shell, convo, own, chatMenu }: { shell: Shell; convo: Co
     <div className="convo">
       <div className="convo-head">
         <ConvoMark convo={convo} size={26} />
-        <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}{isAdmin(shell.snap.account, peer) && <AdminBadge />}</span>
+        <span style={{ fontWeight: 600, fontSize: 15 }}>{convo.name}{!own && isAdmin(shell.snap.account, peer) && <AdminBadge />}</span>
         <span className="faint grow truncate">{status}</span>
         <Menu label="Chat options" button={<DotsThreeIcon size={18} />} items={[
           {
