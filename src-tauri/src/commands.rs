@@ -478,7 +478,7 @@ pub async fn chat_decline_file(state: State<'_, AppState>, peer: String, id: Str
 
 /// macOS: a native open panel that picks files and folders together.
 /// Elsewhere `None`: the native pickers there can't mix the two, so the UI
-/// offers separate "Add Files…" and "Add Folders…".
+/// uses its built-in picker (LocalPicker) for a mix.
 #[tauri::command]
 pub async fn pick_items(app: tauri::AppHandle) -> Res<Option<Vec<String>>> {
     #[cfg(target_os = "macos")]
