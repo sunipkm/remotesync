@@ -104,7 +104,7 @@ export function Devices({ shell }: { shell: Shell }) {
 
         <div className="section">Collaborators <span>{collaborators.length}</span></div>
         <div className="hstack" style={{ marginBottom: 6 }}>
-          <input value={login} placeholder="GitHub username" style={{ width: 220 }} aria-label="GitHub username to invite"
+          <input id="invite-login" value={login} placeholder="GitHub username" style={{ width: 220 }} aria-label="GitHub username to invite"
             onChange={(e) => setLogin(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
           <button className="btn" disabled={!login.trim()} onClick={add}><UserPlusIcon size={15} />Invite</button>
         </div>
