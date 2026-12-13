@@ -94,7 +94,7 @@ function snapshot(): Snapshot {
     },
     peers: [
       { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32) },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: false, lan: false, contact: false, person: "7", key: "dd".repeat(32) },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, contact: false, person: "7", key: "dd".repeat(32) },
       { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, lan: false, contact: true, person: "42", key: "ee".repeat(32) },
       { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32) },
     ],
@@ -176,6 +176,29 @@ export const mock = {
       }
       case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
       case "account_remove": case "account_rename": case "account_invite": case "account_answer":
+      case "test_connection": {
+        // After a while, like the real test: bravo on this network, atlas
+        // (away) through the relay only.
+        await new Promise((r) => setTimeout(r, 2500));
+        const lan = args.deviceId === BRAVO;
+        return (lan
+          ? {
+              device: "bravo", best: "lanUdp", steps: [
+                { way: "lanUdp", outcome: "works", ms: 4, detail: "192.168.1.23:47831" },
+                { way: "lanTcp", outcome: "notNeeded", ms: null, detail: "" },
+                { way: "direct", outcome: "notNeeded", ms: null, detail: "" },
+                { way: "relay", outcome: "notNeeded", ms: null, detail: "" },
+              ],
+            }
+          : {
+              device: "atlas", best: "relay", steps: [
+                { way: "lanUdp", outcome: "unavailable", ms: null, detail: "not seen on this network" },
+                { way: "lanTcp", outcome: "unavailable", ms: null, detail: "not seen on this network" },
+                { way: "direct", outcome: "failed", ms: null, detail: "the networks didn't allow it" },
+                { way: "relay", outcome: "works", ms: 420, detail: "https://sync.example.org" },
+              ],
+            }) as T;
+      }
       case "account_uncontact": case "account_block": case "account_unblock": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
         return undefined as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;

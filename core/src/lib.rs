@@ -11,6 +11,7 @@ pub mod autostart;
 pub mod chat;
 pub mod cli;
 pub mod config;
+pub mod conntest;
 pub mod discovery;
 pub mod fsutil;
 pub use remotesync_net::identity;

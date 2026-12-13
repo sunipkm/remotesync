@@ -53,6 +53,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::account_answer,
             commands::account_uncontact,
             commands::account_block,
+            commands::test_connection,
             commands::account_unblock,
             commands::account_create_key,
             commands::account_revoke_key,

@@ -69,6 +69,13 @@ records each change (`connection to 3FA9-1C07: relay → direct (203.0.113.7:416
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 
+**Test** (next to each of your devices) shows which of these works between this device and
+that one, so which one transfers will use. It tries them in order and stops at the first that
+works: this network over UDP (QUIC), then over TCP, then the internet on a direct
+(hole-punched) path, then the relay. The internet ways are tried only when the device is
+online (green dot: connected to the server). It takes at most 20 seconds, the app stays usable
+meanwhile, and a device can be tested once a minute.
+
 ### Terminal-only devices
 
 `remotesync-cli` has every command except the window. It can't sign in through a browser on

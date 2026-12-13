@@ -274,7 +274,7 @@ pub struct Node {
     transfer_hook: Hook<TransferEnded>,
     /// Services a host program registered (see `service.rs`), by name.
     pub(crate) services: Mutex<std::collections::HashMap<String, crate::service::Service>>,
-    transports: Transports,
+    pub(crate) transports: Transports,
     next_id: AtomicU64,
     pub chat: Mutex<chat::Store>,
     /// Live progress of attachment transfers, by `progress_key`.
@@ -287,6 +287,8 @@ pub struct Node {
     /// other devices (ms), see `catch_up_chat`.
     /// When the chat retention limit was last applied.
     chat_swept: Mutex<Option<std::time::Instant>>,
+    /// When each device's connection was last tested (see `conntest.rs`).
+    pub(crate) conn_tests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
 impl Node {
@@ -301,6 +303,7 @@ impl Node {
         Ok(Arc::new_cyclic(|me| Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
+            conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
             chat_progress: Default::default(),
@@ -1096,7 +1099,7 @@ impl Node {
 
     // ───────────────────────────── client ─────────────────────────────
 
-    async fn candidates(&self, target: &Target) -> Result<Vec<SocketAddr>> {
+    pub(crate) async fn candidates(&self, target: &Target) -> Result<Vec<SocketAddr>> {
         let mut out: Vec<SocketAddr> = Vec::new();
         let Target::Device(id) = target else {
             bail!("connect to one device at a time");
@@ -1187,7 +1190,7 @@ impl Node {
 
     /// The peer must present exactly the certificate the account lists for
     /// it: a different one is refused, like a changed SSH host key.
-    fn check_identity(&self, target: &Target, stream: Stream) -> Result<Stream> {
+    pub(crate) fn check_identity(&self, target: &Target, stream: Stream) -> Result<Stream> {
         if let Target::Device(want) = target
             && *want != stream.peer_id
         {

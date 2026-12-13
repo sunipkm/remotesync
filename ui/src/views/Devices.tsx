@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Person } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { ConnTestButton } from "../components/ConnTest";
 import { Menu } from "../components/Menu";
 
 /** My devices (every device signed in to this account) and collaborators
@@ -156,6 +157,7 @@ function OwnRow({ shell, p, run }: { shell: Shell; p: Peer; run: (f: () => Promi
       </div>
       <button className="btn" onClick={() => shell.pickAndSend({ device: p.id })}>Send…</button>
       <button className="btn" onClick={() => shell.browse(p.id)}>Browse</button>
+      <ConnTestButton shell={shell} p={p} />
       <Menu button={<DotsThreeIcon size={18} />} items={[
         {
           label: "Rename…",

@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
+import type { ConnTest, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -48,6 +48,8 @@ export const api = {
     /** Asks a GitHub user to collaborate; they have to accept. */
     addCollaborator: (login: string) => call<void>("account_invite", { login }),
     answer: (accountId: number, accept: boolean) => call<void>("account_answer", { accountId, accept }),
+    /** Every way of reaching one of the devices (about 20 s at most). */
+    testConnection: (deviceId: string) => call<ConnTest>("test_connection", { deviceId }),
     removeCollaborator: (accountId: number) => call<void>("account_uncontact", { accountId }),
     block: (accountId: number) => call<void>("account_block", { accountId }),
     unblock: (accountId: number) => call<void>("account_unblock", { accountId }),
