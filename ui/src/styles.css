@@ -98,6 +98,11 @@ a:hover { text-decoration: underline; }
 .sidebar-toggle { align-self: flex-end; }
 .sidebar.collapsed .sidebar-toggle { align-self: center; }
 .mac .sidebar { padding-top: 46px; }
+/* The window buttons overlay the top left and reach ~67px in: collapsed on
+   macOS, the ribbon is wide enough to hold them, its items icon-sized. */
+.mac .sidebar.collapsed { width: 78px; }
+.mac .sidebar.collapsed .nav { width: 46px; align-self: center; }
+.mac .sidebar.collapsed .nav .badge { right: 4px; }
 .brand { display: flex; align-items: center; gap: 8px; padding: 4px 10px 14px; font-weight: 600; font-size: 14px; }
 .brand svg { color: var(--accent); }
 .mac .brand { display: none; }
