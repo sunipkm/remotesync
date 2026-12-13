@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["networking", "quic", "iroh", "nat-traversal", "p2p"]
+categories = ["network-programming"]
 description = "RemoteSync transport: device identity, tuned QUIC/TCP for LAN and host:port, iroh (hole punching + relay) for everything else"
 
 [lib]
