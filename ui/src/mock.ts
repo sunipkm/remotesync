@@ -233,7 +233,7 @@ export const mock = {
       case "discard_transfer": return 3 as T;
       case "chat_storage": return { messages: 1_843_200, attachments: 389_120_000 } as T;
       case "update_state": case "update_check": return {
-        current: "0.0.1", available: cmd === "update_check" ? "0.1.0" : null,
+        current: "0.1.0", commit: "bafbfeb", available: cmd === "update_check" ? "0.2.0" : null,
         notes: cmd === "update_check" ? "Self-update, and an .rpm for Fedora." : null,
         busy: null, progress: null, error: null, checkedMs: cmd === "update_check" ? Date.now() : null,
       } as T;

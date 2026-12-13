@@ -233,6 +233,8 @@ export interface Notice {
 /** Self-update (Settings → Updates). */
 export interface UpdateInfo {
   current: string;
+  /** The commit this build is from (short ID; "-dirty" with local changes). */
+  commit: string;
   /** A newer release on offer. */
   available: string | null;
   notes: string | null;
