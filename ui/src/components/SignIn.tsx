@@ -18,7 +18,7 @@ export function SignIn({ shell }: { shell: Shell }) {
     try {
       await api.account.signIn(server.trim());
     } catch (e) {
-      shell.toast(String(e), false);
+      shell.fail(e);
       setBusy(false);
     }
   };
@@ -30,7 +30,7 @@ export function SignIn({ shell }: { shell: Shell }) {
           <PaperPlaneTiltIcon size={22} weight="bold" /> RemoteSync
         </div>
         <div className="dim" style={{ marginBottom: 16 }}>
-          Sign in to use this device with your others, anywhere, and with your collaborators.
+          Sign in to reach your other devices from anywhere and share files with the people you work with.
         </div>
         {a.status === "denied" && a.detail && <div className="error" style={{ marginBottom: 10 }}>{a.detail}</div>}
         {a.status === "offline" && (
@@ -38,10 +38,10 @@ export function SignIn({ shell }: { shell: Shell }) {
         )}
         {waiting ? (
           <>
-            <div style={{ marginBottom: 10 }}>Finish signing in in your browser.</div>
+            <div style={{ marginBottom: 10 }}>Continue in your browser to sign in with GitHub.</div>
             <div className="hstack">
-              <button className="btn" onClick={() => api.account.openSignIn().catch((e) => shell.toast(String(e), false))}>Open Again</button>
-              <button className="btn" onClick={() => { setBusy(false); api.account.signOut(); }}>Cancel</button>
+              <button className="btn" onClick={() => { api.account.openSignIn().catch(shell.fail); }}>Open Browser Again</button>
+              <button className="btn" onClick={() => { setBusy(false); api.account.signOut().catch(shell.fail); }}>Cancel</button>
             </div>
             {a.detail && (
               <div style={{ marginTop: 16 }}>
@@ -51,16 +51,16 @@ export function SignIn({ shell }: { shell: Shell }) {
                 </div>
                 <div className="signin-link mono" title={a.detail}>{a.detail}</div>
                 <button className="btn" style={{ marginTop: 6 }} onClick={() => {
-                  navigator.clipboard?.writeText(a.detail!).then(() => shell.toast("Link copied"), () => shell.toast("Couldn't copy: select the link instead", false));
+                  navigator.clipboard.writeText(a.detail!).then(() => shell.toast("Link copied"), () => shell.toast("Couldn't copy: select the link and copy it", false));
                 }}>Copy Link</button>
               </div>
             )}
           </>
         ) : (
           <>
-            <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org"
+            <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org" aria-label="Server address"
               onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
-            <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server</div>
+            <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server's address</div>
             <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={connecting || !/^https?:\/\/./.test(server.trim())} onClick={go}>
               {connecting ? "Connecting…" : "Sign in with GitHub"}
             </button>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { ConnStep, ConnTest, ConnWay, Peer } from "../types";
+import { Modal } from "./Modal";
 
 /** Seconds between tests of the same device (the backend refuses sooner). */
 const COOLDOWN_S = 60;
@@ -43,7 +44,7 @@ export function ConnTestButton({ shell, p }: { shell: Shell; p: Peer }) {
     try {
       setResult(await api.account.testConnection(p.id));
     } catch (e) {
-      shell.toast(String(e), false);
+      shell.fail(e);
     } finally {
       setRunning(false);
     }
@@ -83,8 +84,7 @@ function StepRow({ s }: { s: ConnStep }) {
 export function ConnTestDialog({ t, close }: { t: ConnTest; close: () => void }) {
   const [title, sub, cls] = BEST[t.best ?? "none"];
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal" style={{ width: 520 }}>
+    <Modal onClose={close} width={520}>
         <h2>Connection to {t.device}</h2>
         <div className={`conn-verdict ${cls}`}>
           <span className={`dot ${cls}`} />
@@ -100,7 +100,6 @@ export function ConnTestDialog({ t, close }: { t: ConnTest; close: () => void })
         <div className="hstack" style={{ justifyContent: "flex-end", marginTop: 14 }}>
           <button className="btn primary" onClick={close}>Done</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

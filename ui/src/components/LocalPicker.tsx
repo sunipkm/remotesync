@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { ArrowUpIcon, CheckSquareIcon, FileIcon, FolderSimpleIcon, SquareIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { LocalListing } from "../types";
-import { bytes } from "../lib/format";
+import { bytes, plural } from "../lib/format";
+import { Modal } from "./Modal";
 
 /** Picks any mix of files and folders on this computer, from several
  *  folders if needed. `pick` gets the selection (the caller closes it);
@@ -28,9 +29,8 @@ export function LocalPicker({ close, pick }: { close: () => void; pick: (paths: 
     .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal" style={{ width: 720, height: "80vh" }}>
-        <h2>Add Files or Folders</h2>
+    <Modal onClose={close} width={720} height="80vh">
+        <h2>Add files or folders</h2>
         <div className="picker-layout">
           <div className="places">
             {listing?.places.map((p) => (
@@ -39,7 +39,7 @@ export function LocalPicker({ close, pick }: { close: () => void; pick: (paths: 
           </div>
           <div className="vstack grow" style={{ minWidth: 0 }}>
             <div className="hstack">
-              <button className="btn ghost icon" disabled={!listing?.parent} title="Up" onClick={() => listing?.parent && open(listing.parent)}>
+              <button className="btn ghost icon" disabled={!listing?.parent} title="Up" aria-label="Up one folder" onClick={() => listing?.parent && open(listing.parent)}>
                 <ArrowUpIcon size={15} />
               </button>
               <span className="mono dim truncate grow" title={listing?.path}>{listing?.path}</span>
@@ -67,12 +67,11 @@ export function LocalPicker({ close, pick }: { close: () => void; pick: (paths: 
         </div>
         <div className="actions">
           <span className="dim grow" style={{ alignSelf: "center" }}>
-            {selected.length === 0 ? "Tick files and folders; double-click a folder to open it" : `${selected.length} selected`}
+            {selected.length === 0 ? "Select files and folders. Double-click a folder to open it." : `${plural(selected.length, "item")} selected`}
           </span>
           <button className="btn" onClick={close}>Cancel</button>
           <button className="btn primary" disabled={!selected.length} onClick={() => pick(selected)}>Add</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

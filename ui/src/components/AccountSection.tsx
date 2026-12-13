@@ -28,16 +28,16 @@ function expiry(ms: number): string {
  *  signs in one device. */
 const ROLES: [Role, string][] = [["both", "Sends and receives"], ["sender", "Sends only"], ["receiver", "Receives only"]];
 const ROLE_HINT: Record<Role, string> = {
-  both: "Like any of your devices.",
-  sender: "Offers and pushes files; takes none in. E.g. an instrument.",
-  receiver: "Takes files in; gives none out, can't be browsed. E.g. a data store.",
+  both: "Sends and receives files, like your other devices.",
+  sender: "Can send files but never receive any: for instruments and sensors.",
+  receiver: "Can receive files but never send any or be browsed: for backup and storage machines.",
 };
 export const roleLabel = (r: Role) => ROLES.find(([x]) => x === r)?.[1] ?? r;
 
 function NewKeyForm({ taken, done, run }: {
   taken: string[];
   done: () => void;
-  run: (f: () => Promise<unknown>) => Promise<void>;
+  run: (f: () => Promise<unknown>) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [preset, setPreset] = useState<string>("24");
@@ -48,19 +48,19 @@ function NewKeyForm({ taken, done, run }: {
   const hours = preset === "custom" ? amount * (unit === "days" ? 24 : 1) : Number(preset);
   const clean = name.trim();
   const nameProblem =
-    clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
+    clean.length < NAME_MIN ? `Use at least ${NAME_MIN} characters.`
     : taken.some((t) => t.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
     : null;
   const hoursOk = preset === "0" || (hours >= 1 && hours <= MAX_HOURS);
   const valid = nameProblem === null && hoursOk;
-  const create = () => valid && run(() => api.account.createKey(clean, hours, role)).then(done);
+  const create = () => valid && run(() => api.account.createKey(clean, hours, role)).then((ok) => { if (ok) done(); });
   const num = (v: string) => Math.max(0, Math.floor(Number(v.replace(/\D/g, "")) || 0));
 
   return (
     <div className="vstack" style={{ gap: 6, marginTop: 6 }}>
       <div className="hstack">
         <span className="faint" style={{ width: 64 }}>Name</span>
-        <input autoFocus value={name} placeholder="e.g. the device's name: lab-nas01" style={{ width: 260 }}
+        <input autoFocus value={name} placeholder="Usually the device's name, e.g. lab-nas01" style={{ width: 260 }} aria-label="Key name"
           onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
         {name !== "" && nameProblem && <span className="faint">{nameProblem}</span>}
       </div>
@@ -78,10 +78,10 @@ function NewKeyForm({ taken, done, run }: {
               <option value="hours">hours</option>
               <option value="days">days</option>
             </select>
-            {!hoursOk && <span className="faint">1 hour to 30 days.</span>}
+            {!hoursOk && <span className="faint">Between 1 hour and 30 days.</span>}
           </>
         )}
-        {preset === "0" && <span className="faint">Until it's used or you revoke it.</span>}
+        {preset === "0" && <span className="faint">Valid until it's used or you revoke it.</span>}
       </div>
       <div className="hstack">
         <span className="faint" style={{ width: 64 }}>Role</span>
@@ -93,7 +93,7 @@ function NewKeyForm({ taken, done, run }: {
       <div className="hstack">
         <button className="btn primary" disabled={!valid} onClick={create}>Create Key</button>
         <button className="btn" onClick={done}>Cancel</button>
-        <span className="faint">It signs in one device, once.</span>
+        <span className="faint">Each key signs in one device, once.</span>
       </div>
     </div>
   );
@@ -110,14 +110,19 @@ export function AccountSection({ shell }: { shell: Shell }) {
     const t = setTimeout(() => api.account.clearNewKey(), SHOWN_MS);
     return () => clearTimeout(t);
   }, [shown]);
+  /** Runs an action; true if it worked (failures are reported). */
   const run = async (f: () => Promise<unknown>, done?: string) => {
     try {
       await f();
       if (done) shell.toast(done);
+      return true;
     } catch (e) {
-      shell.toast(String(e), false);
+      shell.fail(e);
+      return false;
     }
   };
+  const copyKey = (key: string) =>
+    navigator.clipboard.writeText(key).then(() => shell.toast("Key copied"), () => shell.toast("Couldn't copy: select the key and copy it", false));
 
   return (
     <>
@@ -128,10 +133,10 @@ export function AccountSection({ shell }: { shell: Shell }) {
             @{a.login}{a.id !== null && isAdmin(a, Number(a.id)) && <AdminBadge />} on {a.server}
             {a.org && <span className="faint"> · {a.org} only</span>}
             {a.status === "connecting" && <span className="faint"> · connecting…</span>}
-            {a.status === "offline" && <span className="faint" title={a.detail ?? ""}> · server unreachable, retrying</span>}
+            {a.status === "offline" && <span className="faint" title={a.detail ?? ""}> · can't reach the server, retrying</span>}
           </span>
           <button className="btn" onClick={async () => {
-            if (await api.confirm("This device leaves your account and forgets your devices and collaborators.", "Sign out?", "Sign Out"))
+            if (await api.confirm("This device leaves your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
               run(() => api.account.signOut());
           }}>Sign Out</button>
         </div>
@@ -155,7 +160,7 @@ export function AccountSection({ shell }: { shell: Shell }) {
                 </div>
               );
             })}
-            <span className="faint">Whom to reach out to about this server.</span>
+            <span className="faint">Contact them about anything to do with this server.</span>
           </div>
         </div>
       )}
@@ -164,19 +169,19 @@ export function AccountSection({ shell }: { shell: Shell }) {
         <div>
           <div className="hstack">
             <button className="btn" disabled={creating} onClick={() => setCreating(true)}>Create Enrollment Key</button>
-            <span className="faint">Signs in a device without a browser (remotesync-cli).</span>
+            <span className="faint">For machines without a browser, like servers or a NAS running remotesync-cli.</span>
           </div>
           {creating && <NewKeyForm taken={a.keys.map((k) => k.label)} done={() => setCreating(false)} run={run} />}
           {a.newKey && (
             <div style={{ marginTop: 6 }}>
               <div>
-                Key <b>{a.newKey.name}</b> <span className="mono faint">{a.newKey.fingerprint}</span>.
-                Shown only now, for ten minutes, and kept nowhere. On the device run:
+                Key <b>{a.newKey.name}</b> <span className="mono faint">{a.newKey.fingerprint}</span> is ready.
+                Copy it now: it's shown for ten minutes and never stored. On the device, run:
               </div>
               <code className="mono" style={{ userSelect: "all", display: "block", margin: "4px 0" }}>
                 remotesync-cli login {a.server} --key {a.newKey.key}
               </code>
-              <button className="btn" onClick={() => { navigator.clipboard?.writeText(a.newKey!.key); shell.toast("Copied"); }}>Copy Key</button>{" "}
+              <button className="btn" onClick={() => copyKey(a.newKey!.key)}>Copy Key</button>{" "}
               <button className="btn" onClick={() => run(() => api.account.clearNewKey())}>Done</button>
             </div>
           )}
@@ -196,7 +201,7 @@ export function AccountSection({ shell }: { shell: Shell }) {
                   <span className="end">
                     <button className="btn" onClick={async () => {
                       if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
-                        run(() => api.account.revokeKey(k.id));
+                        run(() => api.account.revokeKey(k.id), `Revoked ${k.label}`);
                     }}>Revoke</button>
                   </span>
                 </Fragment>
