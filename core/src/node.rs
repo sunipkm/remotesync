@@ -121,6 +121,30 @@ pub struct Transfer {
     /// file manager: what was received (where it landed, renamed or not),
     /// downloaded, or sent.
     pub place: Mutex<Option<PathBuf>>,
+    /// The other device's ID, once connected.
+    pub peer_id: Mutex<Option<String>>,
+}
+
+/// What a program embedding this engine learns when a transfer ends (see
+/// [`Node::set_transfer_hook`]): enough to index what arrived.
+#[derive(Debug, Clone)]
+pub struct TransferEnded {
+    pub id: u64,
+    pub direction: Direction,
+    /// The other device's ID (its certificate fingerprint), if it connected.
+    pub peer_id: Option<String>,
+    /// The other device's name, as shown.
+    pub peer: String,
+    pub label: String,
+    /// When it started and ended (ms since 1970, this device's clock).
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    /// Every file written here, new or replaced, complete, in the order
+    /// they arrived (incoming transfers). Also after a failure: what
+    /// arrived before it stays, unless the user discards the transfer.
+    pub received: Vec<PathBuf>,
+    /// The totals, or why it failed.
+    pub outcome: std::result::Result<Summary, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +187,11 @@ impl Transfer {
     fn set_stream(&self, s: &Stream) {
         *self.transport.locked() = Some(s.kind());
         *self.path.locked() = Some(s.probe());
+        self.set_peer(s);
+    }
+
+    fn set_peer(&self, s: &Stream) {
+        *self.peer_id.locked() = Some(s.peer_id.clone());
     }
 
     /// The path the transfer runs over now (or ran over last).
@@ -242,6 +271,9 @@ pub struct Node {
     pub mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
     notifier: Hook<()>,
     prompt_hook: Hook<Arc<Prompt>>,
+    transfer_hook: Hook<TransferEnded>,
+    /// Services a host program registered (see `service.rs`), by name.
+    pub(crate) services: Mutex<std::collections::HashMap<String, crate::service::Service>>,
     transports: Transports,
     next_id: AtomicU64,
     pub chat: Mutex<chat::Store>,
@@ -287,6 +319,8 @@ impl Node {
             mdns: Default::default(),
             notifier: Default::default(),
             prompt_hook: Default::default(),
+            transfer_hook: Default::default(),
+            services: Default::default(),
             next_id: AtomicU64::new(1),
             account: Default::default(),
         }))
@@ -306,6 +340,13 @@ impl Node {
 
     pub fn set_prompt_hook(&self, f: impl Fn(Arc<Prompt>) + Send + Sync + 'static) {
         *self.prompt_hook.locked() = Some(Arc::new(f));
+    }
+
+    /// Called as each transfer ends, done or failed, for a program
+    /// embedding this engine (e.g. to index what arrived). Runs on the
+    /// transfer's task: hand long work off.
+    pub fn set_transfer_hook(&self, f: impl Fn(TransferEnded) + Send + Sync + 'static) {
+        *self.transfer_hook.locked() = Some(Arc::new(f));
     }
 
     pub fn notify(&self) {
@@ -786,6 +827,7 @@ impl Node {
                 }
                 stream
             }
+            Request::Service { name } => return self.serve_service(stream, name).await,
             Request::ChatMedia { peer, id } => {
                 if !own {
                     reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
@@ -1259,6 +1301,7 @@ impl Node {
             resume,
             origin: Mutex::new(None),
             place: Mutex::new(None),
+            peer_id: Mutex::new(None),
         });
         self.transfers.locked().push(t.clone());
         self.notify();
@@ -1268,6 +1311,23 @@ impl Node {
     fn finish(&self, t: &Transfer, res: Result<Summary>) {
         t.activity.locked().take();
         t.progress.mark_ended();
+        let hook = self.transfer_hook.locked().clone();
+        if let Some(hook) = hook {
+            hook(TransferEnded {
+                id: t.id,
+                direction: t.direction,
+                peer_id: t.peer_id.locked().clone(),
+                peer: t.peer.clone(),
+                label: t.label.clone(),
+                started_ms: t.started_ms,
+                ended_ms: chat::now_ms(),
+                received: t.journal.locked().received.clone(),
+                outcome: match &res {
+                    Ok(s) => Ok(s.clone()),
+                    Err(e) => Err(describe_failure(e, &t.peer)),
+                },
+            });
+        }
         if res.is_ok() {
             // Complete: nothing to discard.
             *t.journal.locked() = sync::Journal::default();
@@ -1646,6 +1706,7 @@ impl Node {
                 t2.set(TransferState::Waiting("Connecting…".into()));
                 let mut tls = node.connect(&target).await?;
                 *t2.transport.locked() = Some(tls.kind());
+                t2.set_peer(&tls);
                 node.config.locked().may_take_from(&tls.peer_id)?;
                 let res = async {
                     let req = Request::Pull {
@@ -2220,6 +2281,7 @@ impl Node {
         let t = self.new_transfer(Direction::Incoming, &who, name.to_string());
         *t.place.locked() = Some(target.clone());
         *t.transport.locked() = Some(s.kind());
+        t.set_peer(&s);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress
@@ -2547,6 +2609,7 @@ impl Node {
         let t = self.new_transfer(Direction::Outgoing, &peer_name, name.to_string());
         *t.place.locked() = Some(path.clone());
         *t.transport.locked() = Some(s.kind());
+        t.set_peer(s);
         t.set(TransferState::Running);
         let prog = t.progress.clone();
         self.chat_progress

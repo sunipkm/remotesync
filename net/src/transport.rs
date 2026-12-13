@@ -145,6 +145,17 @@ pub struct Stream {
     pub alpn: Vec<u8>,
 }
 
+impl std::fmt::Debug for Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stream")
+            .field("peer_id", &self.peer_id)
+            .field("peer_addr", &self.peer_addr)
+            .field("kind", &self.kind())
+            .field("alpn", &String::from_utf8_lossy(&self.alpn))
+            .finish()
+    }
+}
+
 impl Stream {
     /// The path in use now. An iroh connection can move from the relay
     /// to a direct path while it runs.

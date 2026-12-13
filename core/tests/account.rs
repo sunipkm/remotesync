@@ -365,3 +365,154 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     until("A dropped B", || relation(&a, b.node.id()).is_none()).await;
     assert!(b.node.config.locked().peers.is_empty(), "B forgot everyone");
 }
+
+/// What nasd needs from the engine it embeds: machines of a service
+/// account, enrolled with the administrator's keys, each with a role; a
+/// service of the host's own over RemoteSync's connections; and word of
+/// every file that arrived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_account_roles_services_and_transfer_events() {
+    use remotesync_coord::proto::Role;
+    use remotesync_core::node::{Direction, TransferEnded};
+    use remotesync_core::service::{Flow, Who};
+    use remotesync_server::admin::Request;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (running, public) = server().await;
+    running
+        .app
+        .admin(Request::CreateService {
+            name: "nasd".into(),
+        })
+        .unwrap();
+    let svc = running.app.db.account_by_login("nasd").unwrap().unwrap();
+    let key_for = |name: &str, role| {
+        let out = running
+            .app
+            .admin(Request::CreateKey {
+                account: svc.id,
+                name: name.into(),
+                hours: 1,
+                role,
+            })
+            .unwrap();
+        out.split_whitespace().next().unwrap().to_string()
+    };
+
+    let inst = device("spectrometer", false);
+    let nas = device("lab-nas01", true);
+    for (d, k) in [
+        (&inst, key_for("spectrometer", Role::Sender)),
+        (&nas, key_for("lab-nas01", Role::Receiver)),
+    ] {
+        d.node.sign_in_with(&public, Some(k)).unwrap();
+        until("signed in with a key", || {
+            let st = d.node.account.locked();
+            st.status == Status::Online && st.remote().is_some()
+        })
+        .await;
+    }
+    let (inst_id, nas_id) = (inst.node.id().to_string(), nas.node.id().to_string());
+    until("each lists the other with its role", || {
+        nas.node.config.locked().role_of(&inst_id) == Role::Sender
+            && inst.node.config.locked().role_of(&nas_id) == Role::Receiver
+    })
+    .await;
+    assert_eq!(nas.node.config.locked().my_role(), Role::Receiver);
+    assert_eq!(relation(&nas, &inst_id), Some(Relation::Device));
+
+    // nasd's own protocol: the NAS takes records in.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    nas.node
+        .register_service("test.ingest/1", Flow::Receive, Who::Own, move |mut c| {
+            let tx = tx.clone();
+            async move {
+                let mut buf = vec![0u8; 5];
+                if c.stream.read_exact(&mut buf).await.is_ok() {
+                    let _ = c.stream.write_all(b"ok").await;
+                    c.stream.finish().await;
+                    let _ = tx.send((c.peer_id, c.role, buf));
+                }
+            }
+        });
+    let mut s = inst
+        .node
+        .open_service(&nas_id, "test.ingest/1", Flow::Send)
+        .await
+        .unwrap();
+    s.write_all(b"t=1.5").await.unwrap();
+    let mut ok = [0u8; 2];
+    s.read_exact(&mut ok).await.unwrap();
+    let (from, role, record) = rx.recv().await.unwrap();
+    assert_eq!(
+        (from, role, record),
+        (inst_id.clone(), Role::Sender, b"t=1.5".to_vec())
+    );
+    // Unknown services and the wrong direction are refused.
+    let e = inst
+        .node
+        .open_service(&nas_id, "nope/1", Flow::Send)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("no service"), "{e:#}");
+    let e = nas
+        .node
+        .open_service(&inst_id, "test.ingest/1", Flow::Send)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("only receives"), "{e:#}");
+    let e = inst
+        .node
+        .open_service(&nas_id, "test.ingest/1", Flow::Receive)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("only sends"), "{e:#}");
+
+    // Files: the instrument pushes, the NAS hears what arrived.
+    let ended: Arc<std::sync::Mutex<Vec<TransferEnded>>> = Default::default();
+    let sink = ended.clone();
+    nas.node.set_transfer_hook(move |e| sink.locked().push(e));
+    let run = inst.dir.path().join("run-0001");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("spectrum.csv"), b"1,2,3\n").unwrap();
+    std::fs::write(run.join("meta.json"), b"{}").unwrap();
+    let t = inst.node.start_push(
+        Target::Device(nas_id.clone()),
+        vec![run],
+        None,
+        SyncOpts::default(),
+    );
+    until("pushed to the NAS", || {
+        matches!(t.state(), TransferState::Done(_) | TransferState::Failed(_))
+    })
+    .await;
+    assert!(
+        matches!(t.state(), TransferState::Done(_)),
+        "{:?}",
+        t.state()
+    );
+    until("the NAS heard of it", || !ended.locked().is_empty()).await;
+    let e = ended.locked()[0].clone();
+    assert_eq!(e.direction, Direction::Incoming);
+    assert_eq!(e.peer_id.as_deref(), Some(inst_id.as_str()));
+    assert!(e.outcome.is_ok() && e.ended_ms >= e.started_ms);
+    let mut names: Vec<String> = e
+        .received
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["meta.json", "spectrum.csv"]);
+    assert!(e.received.iter().all(|p| p.exists()));
+
+    // Nothing goes the other way: the NAS can't push to the instrument.
+    let back = nas.dir.path().join("back.txt");
+    std::fs::write(&back, b"x").unwrap();
+    let t = nas.node.start_push(
+        Target::Device(inst_id.clone()),
+        vec![back],
+        None,
+        SyncOpts::default(),
+    );
+    until("refused", || matches!(t.state(), TransferState::Failed(_))).await;
+}
