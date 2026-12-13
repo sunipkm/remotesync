@@ -42,7 +42,13 @@ const KEYS: Def = TableDefinition::new("enroll_keys");
 const CONTACTS: Def = TableDefinition::new("contacts");
 /// Hour (zero-padded hours since 1970) -> `stats::Hour`: totals only.
 const STATS: Def = TableDefinition::new("stats_hours");
-const ALL: [Def; 6] = [ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS];
+/// "<blocker ID>:<blocked ID>" → [`BlockRec`]: one account blocked another.
+const BLOCKS: Def = TableDefinition::new("blocks");
+/// Account ID → [`BanRec`]: refused by the server's administrator.
+const BANS: Def = TableDefinition::new("bans");
+const ALL: [Def; 8] = [
+    ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS,
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AccountRec {
@@ -96,6 +102,26 @@ struct ContactRec {
     inviter: u64,
     accepted: bool,
     created_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BlockRec {
+    at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BanRec {
+    /// Its login when banned (the ban holds by ID, through renames).
+    login: String,
+    at_ms: i64,
+}
+
+/// An account the administrator banned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ban {
+    pub id: u64,
+    pub login: String,
+    pub at_ms: i64,
 }
 
 /// Sorts in time order as text.
@@ -403,8 +429,55 @@ impl Db {
             remove_where::<ContactRec>(&mut w.open_table(CONTACTS)?, |k, _| {
                 involves(k, id).is_some()
             })?;
+            remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| involves(k, id).is_some())?;
             Ok(())
         })
+    }
+
+    // ── bans ──
+
+    /// Records a ban (the caller deletes the account itself).
+    pub fn ban(&self, id: u64, login: &str) -> Result<()> {
+        self.write(|w| {
+            put(
+                &mut w.open_table(BANS)?,
+                &id.to_string(),
+                &BanRec {
+                    login: login.into(),
+                    at_ms: now_ms(),
+                },
+            )
+        })
+    }
+
+    /// Lifts a ban; false if there wasn't one.
+    pub fn unban(&self, id: u64) -> Result<bool> {
+        self.write(|w| {
+            Ok(w.open_table(BANS)?
+                .remove(id.to_string().as_str())?
+                .is_some())
+        })
+    }
+
+    pub fn is_banned(&self, id: u64) -> Result<bool> {
+        Ok(self.read::<BanRec>(BANS, &id.to_string())?.is_some())
+    }
+
+    /// Banned accounts, newest first.
+    pub fn bans(&self) -> Result<Vec<Ban>> {
+        let mut list: Vec<Ban> = self
+            .read_all::<BanRec>(BANS)?
+            .into_iter()
+            .filter_map(|(k, b)| {
+                Some(Ban {
+                    id: k.parse().ok()?,
+                    login: b.login,
+                    at_ms: b.at_ms,
+                })
+            })
+            .collect();
+        list.sort_by_key(|b| std::cmp::Reverse(b.at_ms));
+        Ok(list)
     }
 
     /// Registers a device with an account: signing in is enough to join it.
@@ -673,12 +746,21 @@ impl Db {
 
     /// Invites `to` from `from`. If `to` had already invited `from`, the
     /// contact is accepted.
+    /// `from` asks `to` to collaborate. If `to` blocked `from`, nothing
+    /// happens (and `from` isn't told). Asking someone `from` blocked
+    /// unblocks them.
     pub fn invite(&self, from: u64, to: u64) -> Result<()> {
         if from == to {
             bail!("that's your own account");
         }
         let key = pair(from, to);
         self.write(|w| {
+            let mut blocks = w.open_table(BLOCKS)?;
+            if get::<BlockRec>(&blocks, &format!("{to}:{from}"))?.is_some() {
+                return Ok(());
+            }
+            blocks.remove(format!("{from}:{to}").as_str())?;
+            drop(blocks);
             let mut t = w.open_table(CONTACTS)?;
             match get::<ContactRec>(&t, &key)? {
                 None => put(
@@ -717,6 +799,54 @@ impl Db {
                 _ => Ok(false),
             }
         })
+    }
+
+    /// `blocker` blocks `blocked`: their collaboration (or invitation, either
+    /// way) ends, and `blocked`'s invitations are dropped from now on.
+    pub fn block(&self, blocker: u64, blocked: u64) -> Result<()> {
+        if blocker == blocked {
+            bail!("that's your own account");
+        }
+        self.write(|w| {
+            w.open_table(CONTACTS)?
+                .remove(pair(blocker, blocked).as_str())?;
+            put(
+                &mut w.open_table(BLOCKS)?,
+                &format!("{blocker}:{blocked}"),
+                &BlockRec { at_ms: now_ms() },
+            )
+        })
+    }
+
+    pub fn unblock(&self, blocker: u64, blocked: u64) -> Result<()> {
+        self.write(|w| {
+            w.open_table(BLOCKS)?
+                .remove(format!("{blocker}:{blocked}").as_str())?;
+            Ok(())
+        })
+    }
+
+    /// The accounts `account` blocked, by login.
+    pub fn blocked(&self, account: u64) -> Result<Vec<Account>> {
+        let r = self.0.begin_read()?;
+        let accounts = r.open_table(ACCOUNTS)?;
+        let mut out = Vec::new();
+        for (k, _) in all::<BlockRec>(&r.open_table(BLOCKS)?)? {
+            let Some((by, other)) = k.split_once(':') else {
+                continue;
+            };
+            if by != account.to_string() {
+                continue;
+            }
+            let Ok(other) = other.parse::<u64>() else {
+                continue;
+            };
+            if let Some(a) = get::<AccountRec>(&accounts, &other.to_string())? {
+                out.push(account_of(other, &a));
+            }
+        }
+        out.sort_by(|x, y| x.login.cmp(&y.login));
+        Ok(out)
     }
 
     pub fn remove_contact(&self, x: u64, y: u64) -> Result<()> {
@@ -980,6 +1110,39 @@ mod tests {
         assert_eq!(r("i1", None), Role::Sender, "a browser sign-in keeps it");
         assert_eq!(r("i1", Some(Role::Both)), Role::Both);
         assert_eq!(r("i2", None), Role::Both);
+    }
+
+    #[test]
+    fn blocks_drop_requests_and_bans_hold_by_id() {
+        let db = Db::memory().unwrap();
+        for (i, l) in [(1, "ann"), (2, "bob")] {
+            db.upsert_account(&acct(i, l), None).unwrap();
+        }
+        db.invite(1, 2).unwrap();
+        db.answer(2, 1, true).unwrap();
+        // Blocking ends the collaboration; their requests go nowhere.
+        db.block(2, 1).unwrap();
+        assert!(!db.are_contacts(1, 2).unwrap());
+        assert_eq!(db.blocked(2).unwrap()[0].login, "ann");
+        db.invite(1, 2).unwrap();
+        assert!(db.contacts(2).unwrap().1.is_empty(), "no request shows up");
+        // Asking someone you blocked unblocks them.
+        db.invite(2, 1).unwrap();
+        assert!(db.blocked(2).unwrap().is_empty());
+        assert_eq!(db.contacts(1).unwrap().1.len(), 1);
+        db.block(2, 1).unwrap();
+        db.unblock(2, 1).unwrap();
+        assert!(db.blocked(2).unwrap().is_empty());
+        // Deleting an account takes its blocks along.
+        db.block(2, 1).unwrap();
+        db.delete_account(2).unwrap();
+        assert!(db.blocked(2).unwrap().is_empty());
+
+        db.ban(1, "ann").unwrap();
+        assert!(db.is_banned(1).unwrap() && !db.is_banned(2).unwrap());
+        assert_eq!(db.bans().unwrap()[0].id, 1);
+        assert!(db.unban(1).unwrap());
+        assert!(!db.unban(1).unwrap(), "already lifted");
     }
 
     #[test]

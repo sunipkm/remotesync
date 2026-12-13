@@ -38,6 +38,13 @@ enum Cmd {
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
     DeleteAccount { login: String },
+    /// Delete an account and refuse it from now on (by its GitHub ID, so
+    /// renaming doesn't get around it).
+    Ban { login: String },
+    /// Lift a ban (login or ID, as `bans` lists them).
+    Unban { login: String },
+    /// List banned accounts.
+    Bans,
     /// Install the latest release (as root: sudo remotesync-server update).
     Update {
         /// Only say whether there's one.
@@ -197,6 +204,18 @@ fn main() -> Result<()> {
             let b = db.backup_into(&remotesync_server::db::backups_dir(&cfg.database), keep)?;
             println!("{}", remotesync_server::app::backup_message(&b));
         }
+        Cmd::Ban { login } => {
+            let a = find(&db, &login)?;
+            db.delete_account(a.id)?;
+            db.ban(a.id, &a.login)?;
+            println!("Banned @{} (the server isn't running).", a.login);
+        }
+        Cmd::Unban { login } => {
+            let id = banned_id(&db.bans()?, &login)?;
+            db.unban(id)?;
+            println!("Lifted the ban on account {id}.");
+        }
+        Cmd::Bans => print_bans(&db.bans()?),
         Cmd::Service { name } => {
             let a = db.create_service_account(&name)?;
             println!("Created service account @{} (ID {})", a.login, a.id);
@@ -249,6 +268,16 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
     // Replies printed as they are.
     let plain = match cmd {
         Cmd::Service { name } => Some(Request::CreateService { name: name.clone() }),
+        Cmd::Ban { login } => Some(Request::Ban {
+            account: find(login)?.id,
+        }),
+        Cmd::Unban { login } => Some(Request::Unban {
+            account: banned_id(&snap.bans, login)?,
+        }),
+        Cmd::Bans => {
+            print_bans(&snap.bans);
+            return Ok(Some(()));
+        }
         Cmd::Key { cmd } => Some(cmd.request(find(cmd.account())?.id)),
         _ => None,
     };
@@ -312,7 +341,9 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             return Ok(Some(()));
         }
         Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => return Ok(None),
-        Cmd::Service { .. } | Cmd::Key { .. } => bail!("answered above"),
+        Cmd::Service { .. } | Cmd::Key { .. } | Cmd::Ban { .. } | Cmd::Unban { .. } | Cmd::Bans => {
+            bail!("answered above")
+        }
     };
     if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {
         println!("{message}; its devices are disconnected.");
@@ -323,6 +354,25 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
 #[cfg(not(unix))]
 fn through_server(_: &Config, _: &Cmd) -> Result<Option<()>> {
     Ok(None)
+}
+
+/// A banned account by its login when banned, or its ID.
+fn banned_id(bans: &[remotesync_server::db::Ban], which: &str) -> Result<u64> {
+    let which = which.trim().trim_start_matches('@');
+    bans.iter()
+        .find(|b| b.id.to_string() == which || b.login.eq_ignore_ascii_case(which))
+        .map(|b| b.id)
+        .ok_or_else(|| anyhow::anyhow!("@{which} isn't banned"))
+}
+
+fn print_bans(bans: &[remotesync_server::db::Ban]) {
+    if bans.is_empty() {
+        println!("No banned accounts.");
+    }
+    for b in bans {
+        let days = (remotesync_server::db::now_ms() - b.at_ms).max(0) / 86_400_000;
+        println!("@{:<24} {:>16}  banned {days} day(s) ago", b.login, b.id);
+    }
 }
 
 fn find(db: &Db, login: &str) -> Result<remotesync_coord::proto::Account> {

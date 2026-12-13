@@ -362,6 +362,16 @@ impl Node {
         self.send_server(ClientMsg::RemoveContact { account })
     }
 
+    /// Ends any collaboration or request with `account`, and drops its
+    /// requests from now on (it isn't told it's blocked).
+    pub fn block_account(&self, account: u64) -> Result<()> {
+        self.send_server(ClientMsg::Block { account })
+    }
+
+    pub fn unblock_account(&self, account: u64) -> Result<()> {
+        self.send_server(ClientMsg::Unblock { account })
+    }
+
     async fn account_events(
         self: Arc<Self>,
         mut events: tokio::sync::mpsc::UnboundedReceiver<Event>,

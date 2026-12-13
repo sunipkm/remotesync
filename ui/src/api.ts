@@ -49,6 +49,8 @@ export const api = {
     addCollaborator: (login: string) => call<void>("account_invite", { login }),
     answer: (accountId: number, accept: boolean) => call<void>("account_answer", { accountId, accept }),
     removeCollaborator: (accountId: number) => call<void>("account_uncontact", { accountId }),
+    block: (accountId: number) => call<void>("account_block", { accountId }),
+    unblock: (accountId: number) => call<void>("account_unblock", { accountId }),
     /** A key for one device, valid `hours` (0: until used or revoked). */
     createKey: (name: string, hours: number, role: Role = "both") => call<void>("account_create_key", { name, hours, role }),
     revokeKey: (id: string) => call<void>("account_revoke_key", { id }),

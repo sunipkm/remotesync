@@ -282,7 +282,15 @@ impl App {
             .provider
             .complete(code, &pending.verifier)
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|id| match self.db.is_banned(id.account.id) {
+                Ok(false) => Ok(id),
+                Ok(true) => {
+                    log::info!("sign-in refused: @{} is banned", id.account.login);
+                    Err("This account is banned from this server.".to_string())
+                }
+                Err(e) => Err(format!("{e:#}")),
+            });
         let msg = match &res {
             Ok(id) => {
                 crate::stats::Counters::bump(&self.stats.counters.sign_ins);
@@ -384,7 +392,19 @@ impl App {
             None => None,
         };
         let (token, account) = match (resumed, enroll_key) {
-            (Some(resumed), _) => resumed,
+            (Some(resumed), _) => {
+                // Membership is re-checked hourly in the background; a
+                // device coming back re-checks its account sooner.
+                if self.provider.org().is_some() {
+                    let app = self.clone();
+                    let account = resumed.1;
+                    tokio::spawn(async move {
+                        app.recheck_account(account, Duration::from_secs(3600))
+                            .await;
+                    });
+                }
+                resumed
+            }
             (None, Some(k)) => match self.enroll(ws, &k, &key, &cert, &name, &platform).await? {
                 Some(v) => v,
                 None => return Ok(()),
@@ -724,6 +744,16 @@ impl App {
                 self.push_contacts(account);
                 self.push_contacts(other);
             }
+            ClientMsg::Block { account: other } => {
+                self.db.block(account, other)?;
+                self.push_contacts(account);
+                // They only see the collaboration end, not the block.
+                self.push_contacts(other);
+            }
+            ClientMsg::Unblock { account: other } => {
+                self.db.unblock(account, other)?;
+                self.push_contacts(account);
+            }
         }
         Ok(())
     }
@@ -869,24 +899,30 @@ impl App {
                 Ok(format!("Signed out @{}", a.login))
             }
             Request::DeleteAccount { account } => {
-                let a = self
-                    .db
-                    .account(account)?
-                    .ok_or_else(|| anyhow!("no such account"))?;
-                let contacts = self.db.contacts(account)?.0;
-                let devices = self.db.devices(account)?;
-                self.db.delete_account(account)?;
-                for d in &devices {
-                    self.kick(
-                        &d.key,
-                        "This account was deleted by the server's administrator.",
-                    );
+                let login = self.delete_account_now(
+                    account,
+                    "This account was deleted by the server's administrator.",
+                )?;
+                log::info!("admin: deleted @{login}");
+                Ok(format!("Deleted @{login}"))
+            }
+            Request::Ban { account } => {
+                let login = self.delete_account_now(
+                    account,
+                    "This account was banned by the server's administrator.",
+                )?;
+                self.db.ban(account, &login)?;
+                log::info!("admin: banned @{login} ({account})");
+                Ok(format!(
+                    "Banned @{login}: its devices are removed, and it can't sign in again"
+                ))
+            }
+            Request::Unban { account } => {
+                if !self.db.unban(account)? {
+                    bail!("account {account} isn't banned");
                 }
-                for c in contacts {
-                    self.push_contacts(c.id);
-                }
-                log::info!("admin: deleted @{}", a.login);
-                Ok(format!("Deleted @{}", a.login))
+                log::info!("admin: unbanned {account}");
+                Ok(format!("Lifted the ban on account {account}"))
             }
             Request::Backup { keep } => {
                 let b = self
@@ -1022,11 +1058,31 @@ impl App {
             connections,
             log: crate::logbuf::recent(),
             update: self.update_available.locked().clone(),
+            bans: self.db.bans()?,
             stats: self.stats.view(
                 self.devices_online(),
                 crate::stats::system(&self.cfg.database),
             ),
         })
+    }
+
+    /// Deletes an account with its devices, keys and contacts, and cuts its
+    /// devices off at once. Returns its login.
+    fn delete_account_now(&self, account: u64, why: &str) -> Result<String> {
+        let a = self
+            .db
+            .account(account)?
+            .ok_or_else(|| anyhow!("no such account"))?;
+        let contacts = self.db.contacts(account)?.0;
+        let devices = self.db.devices(account)?;
+        self.db.delete_account(account)?;
+        for d in &devices {
+            self.kick(&d.key, why);
+        }
+        for c in contacts {
+            self.push_contacts(c.id);
+        }
+        Ok(a.login)
     }
 
     /// Ends every session of an account (e.g. it left the organisation).
@@ -1046,20 +1102,35 @@ impl App {
             return;
         };
         for (id, token) in list {
-            match self.provider.recheck(&token).await {
-                Membership::Member => {
-                    let _ = self.db.mark_checked(id);
-                }
-                Membership::NotMember(_) => {
-                    log::warn!("account {id} is no longer allowed; ending its sessions");
-                    let _ = self.revoke_account(
-                        id,
-                        "Your account is no longer allowed on this server (organisation membership).",
-                    );
-                    let _ = self.db.mark_checked(id);
-                }
-                Membership::Unknown => {}
+            self.recheck_one(id, &token).await;
+        }
+    }
+
+    /// Re-checks one account, if it wasn't checked within `older_than`.
+    pub async fn recheck_account(&self, account: u64, older_than: Duration) {
+        let cutoff = crate::db::now_ms() - older_than.as_millis() as i64;
+        let Ok(list) = self.db.accounts_to_check(cutoff) else {
+            return;
+        };
+        if let Some((id, token)) = list.into_iter().find(|(id, _)| *id == account) {
+            self.recheck_one(id, &token).await;
+        }
+    }
+
+    async fn recheck_one(&self, id: u64, token: &str) {
+        match self.provider.recheck(token).await {
+            Membership::Member => {
+                let _ = self.db.mark_checked(id);
             }
+            Membership::NotMember(_) => {
+                log::warn!("account {id} is no longer allowed; ending its sessions");
+                let _ = self.revoke_account(
+                    id,
+                    "Your account is no longer allowed on this server (organisation membership).",
+                );
+                let _ = self.db.mark_checked(id);
+            }
+            Membership::Unknown => {}
         }
     }
 
@@ -1115,6 +1186,7 @@ impl App {
             accepted,
             invites_in,
             invites_out,
+            blocked: self.db.blocked(account)?,
         })
     }
 

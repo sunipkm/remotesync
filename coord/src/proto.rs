@@ -144,6 +144,9 @@ pub struct Contacts {
     pub invites_in: Vec<Account>,
     /// Invitations this account sent.
     pub invites_out: Vec<Account>,
+    /// Accounts this one blocked: their invitations are dropped.
+    #[serde(default)]
+    pub blocked: Vec<Account>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +213,14 @@ pub enum ClientMsg {
         accept: bool,
     },
     RemoveContact {
+        account: u64,
+    },
+    /// End any collaboration or invitation with `account`, and drop its
+    /// invitations from now on.
+    Block {
+        account: u64,
+    },
+    Unblock {
         account: u64,
     },
     /// End this device's session.

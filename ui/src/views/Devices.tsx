@@ -77,6 +77,13 @@ export function Devices({ shell }: { shell: Shell }) {
             <span className="grow">@{i.login} wants to collaborate</span>
             <button className="btn primary" onClick={() => run(() => api.account.answer(i.accountId, true))}>Accept</button>
             <button className="btn" onClick={() => run(() => api.account.answer(i.accountId, false))}>Decline</button>
+            <Menu button={<DotsThreeIcon size={18} />} items={[{
+              label: "Block", danger: true,
+              onClick: async () => {
+                if (await api.confirm(`Requests from @${i.login} will be dropped from now on. They aren't told.`, `Block @${i.login}?`, "Block"))
+                  run(() => api.account.block(i.accountId));
+              },
+            }]} />
           </div>
         ))}
         {a.invitesOut.map((i) => (
@@ -110,10 +117,28 @@ export function Devices({ shell }: { shell: Shell }) {
                   if (await api.confirm(`@${person.name} will no longer be able to message you or send you files.`, `Remove @${person.name}?`, "Remove"))
                     run(() => api.account.removeCollaborator(accountId));
                 },
+              }, {
+                label: "Block", danger: true,
+                onClick: async () => {
+                  if (await api.confirm(`@${person.name} will no longer be able to message you or send you files, and their requests to collaborate will be dropped. They aren't told.`, `Block @${person.name}?`, "Block"))
+                    run(() => api.account.block(accountId));
+                },
               }]} />
             </div>
           );
         })}
+        {a.blocked.length > 0 && (
+          <>
+            <div className="section">Blocked <span>{a.blocked.length}</span></div>
+            {a.blocked.map((b) => (
+              <div key={`b${b.accountId}`} className="row">
+                <span className="dot" />
+                <span className="grow faint">@{b.login}</span>
+                <button className="btn" onClick={() => run(() => api.account.unblock(b.accountId))}>Unblock</button>
+              </div>
+            ))}
+          </>
+        )}
       </div>
     </>
   );

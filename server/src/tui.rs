@@ -25,6 +25,7 @@ enum Tab {
     Online,
     Log,
     Stats,
+    Bans,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,8 @@ enum Ask {
     Revoke(u64, String),
     Delete(u64, String),
     Remove(String, String),
+    Ban(u64, String),
+    Unban(u64, String),
 }
 
 struct Ui {
@@ -79,6 +82,7 @@ impl Ui {
             (Tab::Online, _) => self.snap.connections.len(),
             (Tab::Log, _) => self.snap.log.len(),
             (Tab::Stats, _) => 0,
+            (Tab::Bans, _) => self.snap.bans.len(),
         }
     }
 
@@ -105,6 +109,8 @@ impl Ui {
                 Ask::Revoke(account, _) => Request::RevokeAccount { account },
                 Ask::Delete(account, _) => Request::DeleteAccount { account },
                 Ask::Remove(key, _) => Request::RemoveDevice { key },
+                Ask::Ban(account, _) => Request::Ban { account },
+                Ask::Unban(account, _) => Request::Unban { account },
             }));
         }
         let n = self.rows();
@@ -118,7 +124,7 @@ impl Ui {
             }
             KeyCode::Esc => return Some(Act::Quit),
             KeyCode::Tab | KeyCode::BackTab => {
-                let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats];
+                let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats, Tab::Bans];
                 let i = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let step = if k.code == KeyCode::Tab {
                     1
@@ -133,6 +139,7 @@ impl Ui {
             KeyCode::Char('2') => self.tab = Tab::Online,
             KeyCode::Char('3') => self.tab = Tab::Log,
             KeyCode::Char('4') => self.tab = Tab::Stats,
+            KeyCode::Char('5') => self.tab = Tab::Bans,
             KeyCode::Up | KeyCode::Char('k') if self.tab == Tab::Log => {
                 self.scroll = (self.scroll + 1).min(n.saturating_sub(1))
             }
@@ -160,6 +167,16 @@ impl Ui {
                 self.ask = self.target_account().map(|(id, l)| Ask::Delete(id, l));
             }
             KeyCode::Char('x') => self.ask = self.target_device().map(|(k, n)| Ask::Remove(k, n)),
+            KeyCode::Char('b') => {
+                self.ask = self.target_account().map(|(id, l)| Ask::Ban(id, l));
+            }
+            KeyCode::Char('u') if self.tab == Tab::Bans => {
+                self.ask = self
+                    .snap
+                    .bans
+                    .get(self.sel)
+                    .map(|b| Ask::Unban(b.id, b.login.clone()));
+            }
             _ => {}
         }
         None
@@ -181,7 +198,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.account, c.login.clone())),
-            Tab::Log | Tab::Stats => None,
+            Tab::Log | Tab::Stats | Tab::Bans => None,
         }
     }
 
@@ -197,7 +214,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.key.clone(), c.name.clone())),
-            Tab::Log | Tab::Stats => None,
+            Tab::Log | Tab::Stats | Tab::Bans => None,
         }
     }
 }
@@ -242,6 +259,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
         (Tab::Online, "Online"),
         (Tab::Log, "Log"),
         (Tab::Stats, "Stats"),
+        (Tab::Bans, "Bans"),
     ] {
         let style = if t == ui.tab {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
@@ -368,6 +386,27 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     )));
                 }
             }
+        }
+        (Tab::Bans, _) => {
+            let rows = s.bans.iter().map(|b| {
+                Row::new(vec![
+                    format!("@{}", b.login),
+                    b.id.to_string(),
+                    ago(s.now_ms, b.at_ms),
+                ])
+            });
+            let t = Table::new(
+                rows,
+                [
+                    Constraint::Min(14),
+                    Constraint::Length(17),
+                    Constraint::Length(8),
+                ],
+            )
+            .header(head(&["account", "GitHub ID", "since"]))
+            .block(block(" banned: can't sign in ".into()))
+            .row_highlight_style(hl);
+            f.render_stateful_widget(t, main, &mut state);
         }
         (Tab::Online, _) => {
             let rows = s.connections.iter().map(|c| {
@@ -518,6 +557,10 @@ fn draw(f: &mut Frame, ui: &Ui) {
             Ask::Revoke(_, l) => format!("Sign out every device of @{l}?"),
             Ask::Delete(_, l) => format!("Delete @{l} with its devices and contacts?"),
             Ask::Remove(_, n) => format!("Remove device {n}?"),
+            Ask::Ban(_, l) => {
+                format!("Ban @{l}: delete it with its devices, and refuse it from now on?")
+            }
+            Ask::Unban(_, l) => format!("Let @{l} sign in again?"),
         };
         Line::from(vec![
             Span::styled(
@@ -543,7 +586,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     key("r"),
                     txt(" sign out  "),
                 ]);
-                v.extend([key("D"), txt(" delete  ")]);
+                v.extend([key("D"), txt(" delete  "), key("b"), txt(" ban  ")]);
             }
             (Tab::Accounts, true) => {
                 v.extend([key("x"), txt(" remove  "), key("r"), txt(" sign out all  ")]);
@@ -559,6 +602,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
             }
             (Tab::Log, _) => v.extend([key("↑↓"), txt(" scroll  ")]),
             (Tab::Stats, _) => {}
+            (Tab::Bans, _) => v.extend([key("u"), txt(" lift ban  ")]),
         }
         v.extend([key("q"), txt(" quit")]);
         Line::from(v)

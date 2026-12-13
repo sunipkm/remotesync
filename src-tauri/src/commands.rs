@@ -647,6 +647,22 @@ pub fn account_uncontact(state: State<AppState>, account_id: u64) -> Res<()> {
 }
 
 #[tauri::command]
+pub fn account_block(state: State<AppState>, account_id: u64) -> Res<()> {
+    state
+        .node
+        .block_account(account_id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn account_unblock(state: State<AppState>, account_id: u64) -> Res<()> {
+    state
+        .node
+        .unblock_account(account_id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 pub fn account_create_key(
     state: State<AppState>,
     name: String,
