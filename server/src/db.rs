@@ -446,6 +446,10 @@ impl Db {
     /// Tags (or untags) an account as one of the server's admins. Tagging
     /// lifts every block against it: admins can't be blocked.
     pub fn set_admin(&self, id: u64, admin: bool) -> Result<Account> {
+        // Admins are people to reach out to; a service account is machines.
+        if admin && Account::is_service(id) {
+            bail!("a service account can't be an admin");
+        }
         self.write(|w| {
             let mut t = w.open_table(ACCOUNTS)?;
             let key = id.to_string();
@@ -1211,6 +1215,10 @@ mod tests {
         assert!(db.admins().unwrap().is_empty());
         db.block(2, 1).unwrap();
         assert!(db.set_admin(9, true).is_err(), "no such account");
+        let svc = db.create_service_account("nasd").unwrap();
+        let e = db.set_admin(svc.id, true).unwrap_err().to_string();
+        assert!(e.contains("service account"), "{e}");
+        assert!(db.set_admin(svc.id, false).is_ok(), "untagging is harmless");
     }
 
     #[test]
