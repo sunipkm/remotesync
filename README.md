@@ -42,7 +42,9 @@ the members of a GitHub organisation.
   (`remotesync account answer <login> [--decline]`). Collaborators can chat with you and
   offer you files; they can't see your files. *Remove Collaborator* (or `account drop`)
   ends it for both. *Block* (or `account block <login>`) also drops their requests from then
-  on, without telling them; unblock under *Blocked* (or `account unblock`).
+  on, without telling them; unblock under *Blocked* (or `account unblock`). The server's
+  admins (tagged by its administrator) carry an *admin* badge, are listed under *Settings →
+  Account → Server Admins*, and can't be blocked.
 - **Removing a device** (*⋯ → Remove from Account* on any of your devices, or
   `remotesync account remove <name>`) ends its session, cuts it off the relay at once, and
   your other devices drop it.

@@ -126,11 +126,16 @@ fn print_status(node: &Node) {
     let st = node.account.locked();
     let server = st.server.clone().unwrap_or_default();
     match &st.account {
+        Some(a) if a.admin => println!("Signed in as @{} (admin) on {server}", a.login),
         Some(a) => println!("Signed in as @{} on {server}", a.login),
         None => println!("Server: {server} ({:?})", st.status),
     }
     if let Some(org) = st.info.as_ref().and_then(|i| i.github_org.clone()) {
         println!("Limited to members of {org}");
+    }
+    if !st.admins.is_empty() {
+        let names: Vec<String> = st.admins.iter().map(|a| format!("@{}", a.login)).collect();
+        println!("Server admins: {}", names.join(", "));
     }
     let my_key = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
     if let Some(me) = st.me.as_ref().filter(|m| m.role != Role::Both) {
@@ -164,9 +169,10 @@ fn print_status(node: &Node) {
         for c in &st.contacts.accepted {
             let online = c.devices.iter().filter(|d| d.online).count();
             println!(
-                "  @{:<24} {} device(s), {online} online",
+                "  @{:<24} {} device(s), {online} online{}",
                 c.account.login,
-                c.devices.len()
+                c.devices.len(),
+                if c.account.admin { "  admin" } else { "" }
             );
         }
     }

@@ -60,6 +60,12 @@ pub enum Request {
     Unban {
         account: u64,
     },
+    /// Tags (or untags) the account as one of the server's admins: shown
+    /// next to its name in the apps, and it can't be blocked.
+    SetAdmin {
+        account: u64,
+        admin: bool,
+    },
     /// The account's live enrollment keys, as text.
     Keys {
         account: u64,
@@ -117,6 +123,9 @@ pub struct AccountView {
     pub id: u64,
     pub login: String,
     pub name: Option<String>,
+    /// Tagged as one of the server's admins.
+    #[serde(default)]
+    pub admin: bool,
     pub devices: Vec<DeviceView>,
     /// Live enrollment keys.
     pub keys: Vec<KeyInfo>,

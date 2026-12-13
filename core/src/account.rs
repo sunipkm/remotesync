@@ -85,6 +85,8 @@ pub struct State {
     pub me: Option<DeviceInfo>,
     pub devices: Vec<DeviceInfo>,
     pub contacts: Contacts,
+    /// The accounts tagged as the server's admins.
+    pub admins: Vec<Account>,
     client: Option<Client>,
     remote: Option<Remote>,
     /// Keys allowed to connect over iroh (account devices, contacts).
@@ -458,6 +460,17 @@ impl Node {
                 }
             }
             ServerMsg::Keys { keys } => self.account.locked().keys = keys,
+            ServerMsg::Admins { admins } => {
+                {
+                    let mut st = self.account.locked();
+                    // This account's own tag, too.
+                    if let Some(me) = st.account.as_mut() {
+                        me.admin = admins.iter().any(|a| a.id == me.id);
+                    }
+                    st.admins = admins;
+                }
+                self.notify();
+            }
             ServerMsg::KeyCreated { id } => {
                 let mut st = self.account.locked();
                 if let Some((secret, name)) = st.pending_keys.remove(&id) {

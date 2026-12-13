@@ -123,6 +123,7 @@ function snapshot(): Snapshot {
       invitesIn: [{ accountId: 77, login: "sam" }],
       invitesOut: [],
       blocked: [{ accountId: 666, login: "spammer" }],
+      admins: [{ accountId: 42, login: "maya" }, { accountId: 4242, login: "lab-it" }],
       keys: [
         { id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3, role: "receiver" },
         { id: "8a7b6c5d", fingerprint: "8A7B-6C5D", label: "render-box", expiresMs: Date.now() + 6 * 86400e3, createdMs: Date.now() - 86400e3, role: "both" },
