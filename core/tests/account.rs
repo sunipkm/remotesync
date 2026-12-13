@@ -517,4 +517,38 @@ async fn service_account_roles_services_and_transfer_events() {
         SyncOpts::default(),
     );
     until("refused", || matches!(t.state(), TransferState::Failed(_))).await;
+
+    // "Test": through the account it works (direct or relayed; no LAN
+    // addresses in this test), within the cap; again at once is refused.
+    let started = std::time::Instant::now();
+    let r = inst.node.test_connection(&nas_id).await.unwrap();
+    assert!(started.elapsed() < remotesync_core::conntest::TEST_CAP + Duration::from_secs(1));
+    use remotesync_core::conntest::{Outcome, Way};
+    let ways: Vec<(Way, Outcome)> = r.steps.iter().map(|s| (s.way, s.outcome)).collect();
+    assert_eq!(
+        &ways[..2],
+        [
+            (Way::LanUdp, Outcome::Unavailable),
+            (Way::LanTcp, Outcome::Unavailable)
+        ]
+    );
+    // In order, stopping at the first that works: direct (relay not
+    // needed), or relay when no direct path formed.
+    assert!(
+        ways[2..]
+            == [
+                (Way::Direct, Outcome::Works),
+                (Way::Relay, Outcome::NotNeeded)
+            ]
+            || ways[2..] == [(Way::Direct, Outcome::Failed), (Way::Relay, Outcome::Works)],
+        "{r:?}"
+    );
+    assert!(matches!(r.best, Some(Way::Direct | Way::Relay)));
+    let e = inst
+        .node
+        .test_connection(&nas_id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("try again in"), "{e}");
 }

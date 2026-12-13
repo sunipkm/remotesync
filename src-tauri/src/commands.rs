@@ -47,6 +47,21 @@ pub fn get_state(state: State<AppState>) -> Snapshot {
 
 /// Checks every known device now (the same exchange that runs every
 /// minute); returns (reachable, known).
+/// Which ways this device can reach `device_id` (LAN UDP/TCP, internet
+/// direct or relay). Async: the UI stays responsive; it ends within 20 s
+/// and is refused within a minute of the last test of the same device.
+#[tauri::command]
+pub async fn test_connection(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Res<remotesync_core::conntest::ConnTest> {
+    state
+        .node
+        .test_connection(&device_id)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 pub async fn sync_now(state: State<'_, AppState>) -> Res<(usize, usize)> {
     let node = state.node.clone();

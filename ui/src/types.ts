@@ -56,6 +56,13 @@ export interface AccountDevice {
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
 /** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
+/** The ways of reaching a device, in the order the test tries them. */
+export type ConnWay = "lanUdp" | "lanTcp" | "direct" | "relay";
+export type ConnOutcome = "works" | "failed" | "notNeeded" | "unavailable";
+export interface ConnStep { way: ConnWay; outcome: ConnOutcome; ms: number | null; detail: string }
+/** "Test": the ways tried in order, stopping at the first that works. */
+export interface ConnTest { device: string; steps: ConnStep[]; best: ConnWay | null }
+
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";
 export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number; role: Role }
