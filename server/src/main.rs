@@ -116,6 +116,8 @@ impl KeyCmd {
         }
     }
 
+    // Through the running server's admin socket (Unix only).
+    #[cfg(unix)]
     fn request(&self, account: u64) -> remotesync_server::admin::Request {
         use remotesync_server::admin::Request;
         match self {
