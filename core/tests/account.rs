@@ -279,10 +279,12 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     };
     until("A sees it read", || read(&a)).await;
     until("B sees it read too", || read(&b)).await;
-    assert!(
-        d1.node.chat.locked().receipts_due(a.node.id()).is_empty(),
-        "the receipt was confirmed"
-    );
+    // A marks it read before it answers; Dan's laptop counts the receipt as
+    // sent once the answer arrives, a moment later.
+    until("the receipt was confirmed", || {
+        d1.node.chat.locked().receipts_due(a.node.id()).is_empty()
+    })
+    .await;
 
     // ── A small attachment travels with the copy ──
     let pic = a.dir.path().join("map.png");
