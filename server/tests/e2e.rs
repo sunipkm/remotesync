@@ -711,12 +711,11 @@ async fn banned_accounts_are_cut_off_and_stay_out() {
     sign_in(&mut back, "5:eve").await;
 }
 
-/// A GitHub token that stops working (expired, revoked) isn't taken for
-/// leaving the organisation: sessions stay through the grace period, and
-/// only then end. A renewed token is stored; leaving still ends access.
+/// A renewed GitHub token is stored and keeps access. One GitHub rejects
+/// (and can't be renewed) ends access with "sign in again", and is
+/// dropped; signing in again restores access. Leaving ends it too.
 #[tokio::test(flavor = "multi_thread")]
-async fn rejected_github_tokens_keep_sessions_for_a_grace_period() {
-    use remotesync_server::app::UNVERIFIED_GRACE;
+async fn renewed_tokens_keep_access_and_rejected_ones_end_it() {
     use remotesync_server::auth::GhToken;
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -728,17 +727,9 @@ async fn rejected_github_tokens_keep_sessions_for_a_grace_period() {
     let now = remotesync_server::db::now_ms();
     let day = 24 * 3600 * 1000;
 
-    // Rejected, last confirmed a day ago: sessions kept.
-    app.db
-        .upsert_account(&ann, Some(&GhToken::lasting("expired")))
-        .unwrap();
-    app.db.set_checked_ms(6, now - day).unwrap();
-    app.recheck_members(Duration::ZERO).await;
-    assert!(app.db.session(&session).unwrap().is_some());
-
     // Renewable: the renewed token is stored, membership confirmed.
     app.db
-        .set_gh_token(6, &GhToken::lasting("renewable"))
+        .upsert_account(&ann, Some(&GhToken::lasting("renewable")))
         .unwrap();
     app.db.set_checked_ms(6, now - day).unwrap();
     app.recheck_members(Duration::ZERO).await;
@@ -747,17 +738,29 @@ async fn rejected_github_tokens_keep_sessions_for_a_grace_period() {
     assert!(due[0].checked_ms >= now);
     assert!(app.db.session(&session).unwrap().is_some());
 
-    // Rejected and unconfirmed for longer than the grace period: ended.
+    // Rejected, not renewable: access ends, told to sign in again, and the
+    // dead token is dropped (no more checks with it).
     app.db
         .set_gh_token(6, &GhToken::lasting("expired"))
         .unwrap();
-    app.db
-        .set_checked_ms(6, now - UNVERIFIED_GRACE.as_millis() as i64 - day)
-        .unwrap();
+    app.db.set_checked_ms(6, now - day).unwrap();
     app.recheck_members(Duration::ZERO).await;
     assert!(app.db.session(&session).unwrap().is_none());
-    d.wait(|m| matches!(m, ServerMsg::Denied { .. } | ServerMsg::Error { .. }).then_some(()))
+    let reason = d
+        .wait(|m| match m {
+            ServerMsg::Denied { reason } | ServerMsg::Error { message: reason } => {
+                Some(reason.clone())
+            }
+            _ => None,
+        })
         .await;
+    assert!(reason.contains("Sign in again"), "{reason}");
+    assert!(
+        app.db
+            .accounts_to_check(i64::MAX, i64::MAX)
+            .unwrap()
+            .is_empty()
+    );
 
     // Signing in again restores access; actually leaving ends it at once.
     let mut again = start_device(&public, "ann-laptop-2");

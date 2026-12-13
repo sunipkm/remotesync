@@ -71,10 +71,11 @@ sign-in and again every 6 hours; when someone leaves, all their devices' session
 
 If the OAuth app issues expiring tokens (8 hours, with a refresh token), the server renews them
 as they expire. We recommend turning expiry off anyway: on the app's page under *Developer
-settings → OAuth Apps*, opt out of user token expiration. A token GitHub rejects (revoked, or
-expired and not renewable) is not taken for leaving: the sessions stay, and the server keeps
-trying every 30 minutes. If membership stays unconfirmed for 7 days, the sessions end, and
-signing in again restores access. The log shows each confirmation, renewal and rejection.
+settings → OAuth Apps*, opt out of user token expiration. If GitHub rejects a stored token
+(revoked, or expired and not renewable), membership can't be confirmed, so the sessions end
+too, with "sign in again" (not "no longer allowed"); signing in again restores access. If
+GitHub can't be reached, nothing ends; the check is tried again every 30 minutes. The log shows
+each confirmation, renewal and rejection.
 
 The service runs as the `remotesync` user, sandboxed: a read-only system, no home directories,
 and only the capability to bind port 443. The database `/var/lib/remotesync/server.db`

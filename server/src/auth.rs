@@ -58,7 +58,7 @@ pub enum Membership {
     NotMember(String),
     /// GitHub rejected the stored token (expired or revoked) and it couldn't
     /// be renewed: membership can't be checked until the person signs in
-    /// again. Not a sign that they left.
+    /// again. Not a sign that they left, but access ends all the same.
     BadToken,
     /// Couldn't tell (GitHub unreachable); keep the current state.
     Unknown,
