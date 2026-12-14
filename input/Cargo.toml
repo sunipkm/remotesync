@@ -40,6 +40,7 @@ windows-sys = { version = "0.61", features = [
 core-graphics = { version = "0.25", features = ["highsierra"] }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
+foreign-types = "0.5"
 
 [lints]
 workspace = true

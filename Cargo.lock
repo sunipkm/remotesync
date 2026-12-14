@@ -6163,6 +6163,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "core-graphics",
+ "foreign-types",
  "futures-util",
  "log",
  "reis",
