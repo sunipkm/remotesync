@@ -122,7 +122,7 @@ function snapshot(): Snapshot {
         // A wide display and a portrait one to its right.
         displays: [{ x: 0, y: 0, width: 2560, height: 1440 }, { x: 2560, y: 0, width: 1080, height: 1920 }],
         links: Object.fromEntries(km.screens.map((s) => [s.device, { state: "connected", path: "QUIC" } as const])),
-        controlling: null, controlledBy: null,
+        controlling: null, controlledBy: null, sessions: [...km.sessions],
       },
     },
     account: {
@@ -166,8 +166,8 @@ function listing(path: string): DirEntry[] {
 
 type MockRect = { x: number; y: number; width: number; height: number };
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
-const km: { allowControl: boolean; naturalScrolling: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
-  allowControl: false, naturalScrolling: false,
+const km: { allowControl: boolean; naturalScrolling: boolean; sessions: Set<string>; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
+  allowControl: false, naturalScrolling: false, sessions: new Set(),
   screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
 };
 
@@ -266,6 +266,8 @@ export const mock = {
         push();
         return undefined as T;
       }
+      case "start_control": km.sessions.add(args.device as string); push(); return undefined as T;
+      case "stop_control": km.sessions.delete(args.device as string); push(); return undefined as T;
       case "set_keyboard_mouse":
         km.allowControl = args.allowControl as boolean;
         km.naturalScrolling = args.naturalScrolling as boolean;

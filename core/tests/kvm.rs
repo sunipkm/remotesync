@@ -284,10 +284,14 @@ async fn run() {
         tokio::time::sleep(Duration::from_millis(300))
     };
 
-    // Into the sharer's right edge at y 300: onto the receiver's left
-    // monitor at the same height.
+    // Into the sharer's right edge at y 300, but no session: nothing.
     mouse.warp(600, 300).unwrap();
     step(5000, 0).await;
+    assert!(!on_receiver(), "no session: the edge leads nowhere");
+
+    // A session on (Control): the pointer, still at the edge, goes onto the
+    // receiver's left monitor at the same height.
+    sharer.start_control(&rid).unwrap();
     until("input on the receiver", || {
         on_receiver()
             && receiver.keyboard_mouse_status().controlled_by.as_deref() == Some(sid.as_str())
@@ -338,4 +342,15 @@ async fn run() {
         (by - y).abs() <= 2,
         "returned at y {by}, left the receiver at {y}"
     );
+
+    // Over again, then Stop while there: input comes back.
+    step(5000, 0).await;
+    until("input on the receiver again", on_receiver).await;
+    sharer.stop_control(&rid);
+    until("input back after Stop", || {
+        sharer.keyboard_mouse_status().controlling.is_none()
+            && receiver.keyboard_mouse_status().controlled_by.is_none()
+    })
+    .await;
+    assert!(sharer.keyboard_mouse_status().sessions.is_empty());
 }

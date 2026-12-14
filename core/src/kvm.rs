@@ -7,7 +7,9 @@
 //! protocol of its own).
 //!
 //! The account's own devices only, never collaborators', and only over
-//! direct paths (LAN, or hole-punched): never through the relay.
+//! direct paths (LAN, or hole-punched): never through the relay. And only to
+//! a device with a session on ([`Node::start_control`]): without one, its
+//! edge does nothing.
 //!
 //! - The sharing side owns the arrangement ([`KeyboardMouse::screens`]):
 //!   a watcher thread polls the pointer; at an edge with a screen beyond it
@@ -285,6 +287,9 @@ pub struct Status {
     pub controlling: Option<String>,
     /// The device whose keyboard and mouse are on this computer now.
     pub controlled_by: Option<String>,
+    /// The arranged devices with a control session on: the edges lead to
+    /// these only.
+    pub sessions: Vec<String>,
 }
 
 /// Runtime state, on the node.
@@ -299,6 +304,8 @@ pub struct State {
     /// Messages from arranged devices for the watcher: (device, message).
     events: Mutex<Option<std_mpsc::Sender<(String, ToSource)>>>,
     started: std::sync::atomic::AtomicBool,
+    /// Devices with a control session on (until stopped, or the app quits).
+    sessions: Mutex<std::collections::HashSet<String>>,
 }
 
 impl State {
@@ -401,6 +408,7 @@ impl Node {
 
     pub fn keyboard_mouse_status(&self) -> Status {
         let mut st = self.kvm.status.locked().clone();
+        st.sessions = self.kvm.sessions.locked().iter().cloned().collect();
         if let Ok(d) = self.kvm.desktop() {
             let a = d.access();
             st.can_inject = a.inject;
@@ -410,6 +418,35 @@ impl Node {
             }
         }
         st
+    }
+
+    /// Starts a control session with `device`: its shared edge now leads
+    /// there (and back). It has to be arranged.
+    pub fn start_control(&self, device: &str) -> Result<()> {
+        let arranged = self
+            .config
+            .locked()
+            .keyboard_mouse
+            .screens
+            .iter()
+            .any(|s| s.device == device);
+        if !arranged {
+            bail!("Arrange it first (Settings → Keyboard and mouse)");
+        }
+        self.kvm.sessions.locked().insert(device.to_string());
+        self.notify();
+        Ok(())
+    }
+
+    /// Ends the control session with `device`; if the keyboard and mouse
+    /// are there, they come back.
+    pub fn stop_control(&self, device: &str) {
+        self.kvm.sessions.locked().remove(device);
+        self.notify();
+    }
+
+    fn in_session(&self, device: &str) -> bool {
+        self.kvm.sessions.locked().contains(device)
     }
 
     /// Asks the system for the permissions sharing needs (macOS).
@@ -444,6 +481,7 @@ impl Node {
         }
         self.save_config()?;
         if at.is_none() {
+            self.kvm.sessions.locked().remove(device);
             self.kvm.links.locked().remove(device);
             self.kvm.status.locked().links.remove(device);
         }
@@ -724,7 +762,9 @@ impl Node {
                 };
                 let beyond: Vec<(String, Rect)> = all
                     .into_iter()
-                    .filter(|(k, _)| *k == ME || (*k != device && self.reachable(k)))
+                    .filter(|(k, _)| {
+                        *k == ME || (*k != device && self.reachable(k) && self.in_session(k))
+                    })
                     .collect();
                 let Some((next, entry)) = crossing(&from, edge, at, &beyond) else {
                     continue; // nothing beyond that point: input stays
@@ -760,8 +800,13 @@ impl Node {
             }
             match &now {
                 Where::Away { device, .. } => {
-                    // The device went away: input comes back here.
-                    if !self.kvm.links.locked().contains_key(device) {
+                    // The device went away, or its session was stopped:
+                    // input comes back here.
+                    let gone = !self.kvm.links.locked().contains_key(device);
+                    if gone || !self.in_session(device) {
+                        if !gone {
+                            self.send_to(device, ToTarget::Leave);
+                        }
                         now = Where::Here;
                         if let Ok(d) = desktop.displays()
                             && let Some(d) = d.first()
@@ -790,7 +835,7 @@ impl Node {
     ) -> Option<Where> {
         let natural = {
             let cfg = self.config.locked();
-            if cfg.keyboard_mouse.screens.is_empty() {
+            if cfg.keyboard_mouse.screens.is_empty() || self.kvm.sessions.locked().is_empty() {
                 return None;
             }
             cfg.keyboard_mouse.natural_scrolling
@@ -804,7 +849,7 @@ impl Node {
         let all = self.arrangement(&mine);
         let others: Vec<(String, Rect)> = all
             .into_iter()
-            .filter(|(k, _)| *k != ME && self.reachable(k))
+            .filter(|(k, _)| *k != ME && self.reachable(k) && self.in_session(k))
             .collect();
         let (device, entry) = EDGES
             .iter()
