@@ -6090,6 +6090,7 @@ dependencies = [
  "rcgen",
  "redb",
  "remotesync-coord",
+ "remotesync-input",
  "remotesync-net",
  "remotesync-server",
  "reqwest",
