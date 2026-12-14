@@ -630,7 +630,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             allow_control: cfg.keyboard_mouse.allow_control,
             natural_scrolling_mouse: cfg.keyboard_mouse.natural_scrolling_mouse,
             natural_scrolling_trackpad: cfg.keyboard_mouse.natural_scrolling_trackpad,
-            screens: cfg.keyboard_mouse.screens.clone(),
+            screens: node.arranged_screens(),
             status: node.keyboard_mouse_status(),
         },
     }

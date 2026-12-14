@@ -206,8 +206,12 @@ The computer you last touched is in charge. While another computer's keyboard an
 it, its own don't cross its edges; moving its own mouse takes it back: the other computer lets go,
 and its pointer reappears just inside the edge it left by.
 
-- The arrangement is shared by all your devices: arrange them on any one, and each sees the
-  others around it the same way (the latest change wins).
+- Each place you use your devices together gets its own arrangement (a desk): a laptop can sit
+  with the desktop at work and with the one at home. The desk in use is the one whose devices
+  are reachable directly; arranging a device that's in no desk, where none is in use, starts a
+  new one. Only devices on the same network (or linked directly) can be added.
+- A desk is shared by its devices: arrange it on any of them, and each sees the others around
+  it the same way (the latest change wins).
 - Computers with several monitors show them as their systems have them laid out, and move as
   one piece. The pointer leaves through any monitor edge with nothing of its own computer
   beyond, so a device can sit beside one monitor or in the gap below a shorter one.

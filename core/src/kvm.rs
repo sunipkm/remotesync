@@ -287,9 +287,14 @@ fn default_displays() -> Vec<Rect> {
 /// The settings, in `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyboardMouse {
-    /// The account's other devices arranged around this computer's screens
-    /// (whose desktop box is at 0, 0): its keyboard and mouse go to them.
+    /// Arrangements ("desks"): the account's other devices around this
+    /// computer's screens (its desktop box at 0, 0), one per place it's
+    /// used. The one whose devices are reachable directly is in use (see
+    /// [`layout`]).
     #[serde(default)]
+    pub desks: Vec<Desk>,
+    /// Before desks, the one arrangement: moved into a desk when read.
+    #[serde(default, skip_serializing)]
     pub screens: Vec<Screen>,
     /// Let the account's other devices use this computer with their
     /// keyboard and mouse.
@@ -302,13 +307,32 @@ pub struct KeyboardMouse {
     /// The same for a trackpad's scrolling.
     #[serde(default)]
     pub natural_scrolling_trackpad: bool,
-    /// The shared layout [`Self::screens`] comes from: when it was last
-    /// changed (Unix milliseconds; 0: never) and on which device. See
-    /// [`layout`].
-    #[serde(default)]
+    /// Before desks: the one arrangement's version (moved into its desk).
+    #[serde(default, skip_serializing)]
     pub layout_version: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub layout_by: String,
+}
+
+/// One arrangement: the devices used together in one place, around this
+/// computer. Shared with them (see [`layout`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Desk {
+    pub id: String,
+    /// When it was last changed (Unix milliseconds; 0: never) and on which
+    /// device: the latest change wins.
+    #[serde(default)]
+    pub version: u64,
+    #[serde(default)]
+    pub by: String,
+    /// Devices taken out of it, so the change still reaches them.
+    #[serde(default)]
+    pub left: Vec<String>,
+    /// When it was last the one in use here (Unix milliseconds; here only).
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default)]
+    pub screens: Vec<Screen>,
 }
 
 /// An arranged device.
@@ -426,6 +450,8 @@ pub struct State {
     heard: Mutex<HashMap<String, Instant>>,
     /// The arrangement changed here: send it to the other devices.
     layout_changed: tokio::sync::Notify,
+    /// The desk in use (its ID), if any.
+    active: Mutex<Option<String>>,
     /// Set when RemoteSync quits: input goes back where it belongs first.
     quit: tokio::sync::watch::Sender<bool>,
     /// Receiving links still open, and whether the watcher has given this
@@ -510,6 +536,14 @@ impl Node {
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             return;
+        }
+        // An arrangement from before desks becomes the first desk.
+        let migrated = {
+            let mut cfg = self.config.locked();
+            layout::migrate(&mut cfg.keyboard_mouse, self.id())
+        };
+        if migrated {
+            let _ = self.save_config();
         }
         let me = Arc::downgrade(self);
         self.register_service(SERVICE, Flow::Both, Who::Own, move |conn| {
@@ -607,34 +641,51 @@ impl Node {
     }
 
     /// Places `device`'s desktop box with its top-left at (x, y) in the
-    /// arrangement, or takes it out (None).
+    /// desk in use, or takes it out (None). With no desk in use: the one it
+    /// was last used in, or a new one.
     pub fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
         {
             let mut cfg = self.config.locked();
             if cfg.relation(device) != Some(crate::config::Relation::Device) {
                 bail!("only this account's own devices can share a keyboard and mouse");
             }
-            let screens = &mut cfg.keyboard_mouse.screens;
-            match (at, screens.iter_mut().find(|s| s.device == device)) {
+            let active = self.kvm.active.locked().clone();
+            let km = &mut cfg.keyboard_mouse;
+            let id = layout::desk_for(km, active.as_deref(), device, at.is_some(), self.id());
+            let Some(id) = id else {
+                return Ok(()); // taking out what isn't arranged
+            };
+            let desk = km
+                .desks
+                .iter_mut()
+                .find(|d| d.id == id)
+                .ok_or_else(|| anyhow::anyhow!("no such arrangement"))?;
+            match (at, desk.screens.iter_mut().find(|s| s.device == device)) {
                 (Some((x, y)), Some(s)) => {
                     s.x = x;
                     s.y = y;
                 }
-                (Some((x, y)), None) => screens.push(Screen {
-                    device: device.to_string(),
-                    x,
-                    y,
-                    displays: default_displays(),
-                }),
-                (None, _) => screens.retain(|s| s.device != device),
+                (Some((x, y)), None) => {
+                    desk.left.retain(|d| d != device);
+                    desk.screens.push(Screen {
+                        device: device.to_string(),
+                        x,
+                        y,
+                        displays: default_displays(),
+                    });
+                }
+                (None, _) => {
+                    desk.screens.retain(|s| s.device != device);
+                    if !desk.left.iter().any(|d| d == device) {
+                        desk.left.push(device.to_string());
+                    }
+                }
             }
-            self.layout_edited(&mut cfg.keyboard_mouse);
+            self.layout_edited(desk);
+            *self.kvm.active.locked() = Some(id);
         }
         self.save_config()?;
-        if at.is_none() {
-            self.kvm.links.locked().remove(device);
-            self.kvm.status.locked().links.remove(device);
-        }
+        self.forget_unarranged();
         self.notify();
         Ok(())
     }
@@ -679,6 +730,7 @@ impl Node {
             .insert(device.to_string(), s.clone())
             != Some(s);
         if changed {
+            self.choose_desk();
             self.notify();
         }
     }
@@ -690,18 +742,16 @@ impl Node {
         }
         let changed = {
             let mut cfg = self.config.locked();
-            match cfg
-                .keyboard_mouse
-                .screens
-                .iter_mut()
-                .find(|s| s.device == device)
-            {
-                Some(s) if s.displays != displays => {
-                    s.displays = displays;
-                    true
+            let mut changed = false;
+            for desk in &mut cfg.keyboard_mouse.desks {
+                for s in desk.screens.iter_mut().filter(|s| s.device == device) {
+                    if s.displays != displays {
+                        s.displays = displays.clone();
+                        changed = true;
+                    }
                 }
-                _ => false,
             }
+            changed
         };
         if changed {
             let _ = self.save_config();
@@ -709,18 +759,12 @@ impl Node {
         }
     }
 
-    /// Keeps a link open to each arranged device while it's reachable
-    /// directly.
+    /// Keeps a link open to each device in any desk while it's reachable
+    /// directly (which also tells which desk is in use).
     async fn keep_links(self: Arc<Self>) {
         loop {
-            let devices: Vec<String> = self
-                .config
-                .locked()
-                .keyboard_mouse
-                .screens
-                .iter()
-                .map(|s| s.device.clone())
-                .collect();
+            self.choose_desk();
+            let devices = self.desk_members();
             for device in devices {
                 let live = self
                     .kvm
@@ -851,7 +895,7 @@ impl Node {
     /// this computer's ([`ME`], its desktop box at 0, 0) first, `mine`.
     fn arrangement(&self, mine: &[Rect]) -> Vec<(String, Rect)> {
         let mut all: Vec<(String, Rect)> = mine.iter().map(|d| (ME.to_string(), *d)).collect();
-        for s in &self.config.locked().keyboard_mouse.screens {
+        for s in &self.arranged_screens() {
             all.extend(
                 s.displays
                     .iter()
@@ -866,10 +910,7 @@ impl Node {
         if device == ME {
             return Some((0, 0));
         }
-        self.config
-            .locked()
-            .keyboard_mouse
-            .screens
+        self.arranged_screens()
             .iter()
             .find(|s| s.device == device)
             .map(|s| (s.x, s.y))
@@ -1062,11 +1103,11 @@ impl Node {
         target: &Arc<Mutex<String>>,
         warned: &mut bool,
     ) -> Option<Where> {
+        if self.arranged_screens().is_empty() {
+            return None;
+        }
         let (natural_mouse, natural_trackpad) = {
             let cfg = self.config.locked();
-            if cfg.keyboard_mouse.screens.is_empty() {
-                return None;
-            }
             (
                 cfg.keyboard_mouse.natural_scrolling_mouse,
                 cfg.keyboard_mouse.natural_scrolling_trackpad,
@@ -1523,6 +1564,6 @@ mod tests {
     fn settings_default_off() {
         let km: KeyboardMouse = toml::from_str("").unwrap_or_default();
         assert!(!km.allow_control);
-        assert!(km.screens.is_empty());
+        assert!(km.desks.is_empty());
     }
 }
