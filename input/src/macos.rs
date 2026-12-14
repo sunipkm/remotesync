@@ -46,6 +46,8 @@ unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    // Deprecated, but the only way to ask.
+    fn CGCursorIsVisible() -> u32;
     // Private, long-standing (Deskflow and others rely on it): lets an app
     // that isn't in front hide the cursor.
     fn _CGSDefaultConnection() -> i32;
@@ -717,10 +719,32 @@ fn capture_loop(
         None => CallbackResult::Keep,
     });
     // Where the pointer stays meanwhile.
+    // Where the pointer waits meanwhile: the middle of its display, away
+    // from every edge (resting on one, macOS reveals a full-screen app's
+    // menu bar or the Dock, and shows the cursor).
     let hold = source()
         .ok()
         .and_then(|s| CGEvent::new(s).ok())
-        .map(|e| e.location());
+        .map(|e| e.location())
+        .map(|p| {
+            CGDisplay::active_displays()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|id| CGDisplay::new(id).bounds())
+                .find(|b| {
+                    p.x >= b.origin.x
+                        && p.x < b.origin.x + b.size.width
+                        && p.y >= b.origin.y
+                        && p.y < b.origin.y + b.size.height
+                })
+                .map(|b| {
+                    CGPoint::new(
+                        b.origin.x + b.size.width / 2.0,
+                        b.origin.y + b.size.height / 2.0,
+                    )
+                })
+                .unwrap_or(p)
+        });
     // At the HID level, before the window server: dropped there, the
     // pointer doesn't move and nothing here sees a click (a session tap
     // only keeps events from apps).
@@ -743,9 +767,16 @@ fn capture_loop(
     CFRunLoop::get_current().add_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     unsafe { CGEventTapEnable(tap.port.as_concrete_TypeRef(), true) };
     // The pointer stays put and out of sight while input goes elsewhere.
+    // Warped first: setting the association after a warp keeps macOS from
+    // ignoring the mouse for a moment.
+    if let Some(hold) = hold {
+        let _ = CGDisplay::warp_mouse_cursor_position(hold);
+    }
     unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
     hide_cursor_in_background();
     let _ = CGDisplay::main().hide_cursor();
+    // Hidden once more for each time macOS showed it again meanwhile.
+    let mut hidden = 1;
     let _ = ready.send(Ok(()));
 
     while !stop.load(Ordering::SeqCst) {
@@ -757,6 +788,10 @@ fn capture_loop(
         // macOS ties the pointer to the mouse again on its own (switching
         // spaces or apps): untie it, and put the pointer back if it moved.
         unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
+        if unsafe { CGCursorIsVisible() } != 0 {
+            let _ = CGDisplay::main().hide_cursor();
+            hidden += 1;
+        }
         if let Some(hold) = hold {
             let now = source()
                 .ok()
@@ -769,5 +804,7 @@ fn capture_loop(
     }
     drop(tap);
     unsafe { CGAssociateMouseAndMouseCursorPosition(1) };
-    let _ = CGDisplay::main().show_cursor();
+    for _ in 0..hidden {
+        let _ = CGDisplay::main().show_cursor();
+    }
 }
