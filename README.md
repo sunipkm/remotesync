@@ -490,23 +490,44 @@ devices (the first to accept takes it), copy chat (with a small attachment) to t
 other devices, catch up a device signed in later, and drop a removed device
 (`core/tests/account.rs`, `server/tests/e2e.rs`).
 
-**macOS signing.** Without Apple credentials the app is ad-hoc signed: on first open macOS refuses
-it as from an unidentified developer; allow it once under *System Settings → Privacy & Security →
-Open Anyway* (or `xattr -dr com.apple.quarantine /Applications/RemoteSync.app`). To ship it signed
-and notarized, so it opens without a prompt, add these repository secrets (an Apple Developer
-account is needed):
+**macOS signing.** Without a certificate the app is ad-hoc signed: on first open macOS refuses it
+as from an unidentified developer; allow it once under *System Settings → Privacy & Security →
+Open Anyway* (or `xattr -dr com.apple.quarantine /Applications/RemoteSync.app`). Ad-hoc, every
+build is a different app to macOS too, so permissions granted to one (Accessibility and Input
+Monitoring, for keyboard and mouse sharing) don't carry over to the next: *Allow…* in *Settings →
+Keyboard and mouse* clears the stale ones and asks again.
+
+Signed with a certificate, every build is the same app and keeps its permissions. A self-signed
+code-signing certificate does that (Gatekeeper still asks on first open); an Apple *Developer ID*
+also lets it be notarized, so it opens without a prompt (an Apple Developer account is needed).
+Repository secrets, for CI:
 
 | Secret | Value |
 |---|---|
-| `APPLE_CERTIFICATE` | The *Developer ID Application* certificate as a `.p12`, base64 (`base64 -i cert.p12`) |
+| `APPLE_CERTIFICATE` | The certificate and its key as a `.p12`, base64 (`base64 -i cert.p12`) |
 | `APPLE_CERTIFICATE_PASSWORD` | The `.p12`'s password |
-| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | For notarization: your Apple ID, an app-specific password, the team ID |
+| `APPLE_SIGNING_IDENTITY` | Its name: `RemoteSync Code Signing`, or e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | For notarization (Developer ID only): your Apple ID, an app-specific password, the team ID |
 
-Signing uses the first three; notarization needs all six. `scripts/build-macos.sh` (locally and in
-CI) then checks the app inside the DMG: its signature must seal the whole bundle (a bare linker
-signature shows as "damaged" once downloaded), with a Developer ID when one is set, and with an
-Apple ID it must be notarized with the ticket stapled. Otherwise the build fails.
+Signing uses the first three; notarization needs all six. Locally, `scripts/build-macos.sh` signs
+with `~/.config/remotesync-signing/signing.p12` (its password in `password` beside it) when no
+`APPLE_CERTIFICATE` is set. A self-signed certificate:
+
+```sh
+mkdir -p ~/.config/remotesync-signing && cd ~/.config/remotesync-signing && chmod 700 .
+openssl req -x509 -newkey rsa:3072 -keyout key.pem -out cert.pem -days 3650 -nodes \
+  -subj "/CN=RemoteSync Code Signing" -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning" -addext "basicConstraints=critical,CA:false"
+head -c 24 /dev/urandom | base64 > password && chmod 600 password key.pem
+openssl pkcs12 -export -inkey key.pem -in cert.pem -name "RemoteSync Code Signing" \
+  -out signing.p12 -passout file:password
+```
+
+Keep the key private: whatever is signed with it, under this app's identifier, is RemoteSync to
+macOS and gets its permissions. The build checks the app inside the DMG: its signature must seal
+the whole bundle (a bare linker signature shows as "damaged" once downloaded), be the identity set
+when one is, and with an Apple ID it must be notarized with the ticket stapled. Otherwise the build
+fails.
 
 ### Releases and updates
 

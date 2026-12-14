@@ -351,6 +351,23 @@ impl Desktop for MacDesktop {
     }
 
     fn request_access(&self) {
+        // A permission granted to another build of this app (ad-hoc signed,
+        // each build is a different app to macOS) stays listed, switched on,
+        // but doesn't count, and asking again does nothing while it's
+        // there: clear it first. Only what isn't working now is cleared.
+        if let Some(id) = bundle_id() {
+            let reset = |service: &str| {
+                let _ = std::process::Command::new("/usr/bin/tccutil")
+                    .args(["reset", service, &id])
+                    .status();
+            };
+            if unsafe { AXIsProcessTrusted() } == 0 {
+                reset("Accessibility");
+            }
+            if !unsafe { CGPreflightListenEventAccess() } {
+                reset("ListenEvent");
+            }
+        }
         unsafe {
             let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
             let options = CFDictionary::from_CFType_pairs(&[(
@@ -360,6 +377,22 @@ impl Desktop for MacDesktop {
             AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
             CGRequestListenEventAccess();
         }
+    }
+}
+
+/// This app's bundle identifier (None outside an app bundle).
+fn bundle_id() -> Option<String> {
+    use core_foundation_sys::bundle::{CFBundleGetIdentifier, CFBundleGetMainBundle};
+    unsafe {
+        let bundle = CFBundleGetMainBundle();
+        if bundle.is_null() {
+            return None;
+        }
+        let id = CFBundleGetIdentifier(bundle);
+        if id.is_null() {
+            return None;
+        }
+        Some(CFString::wrap_under_get_rule(id).to_string())
     }
 }
 
