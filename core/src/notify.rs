@@ -184,10 +184,10 @@ pub fn send(node: &Node, title: &str, body: &str, action: Action, thread: Option
 /// The app icon as a PNG, for toasts (Windows) and notifications (Linux).
 fn write_icon(home: &std::path::Path) -> Option<PathBuf> {
     let path = home.join("notification-icon.png");
-    if path.exists() {
-        return Some(path);
+    // Rewritten when the icon changed (an update brought a new one).
+    if std::fs::read(&path).ok().as_deref() != Some(crate::ICON_256) {
+        std::fs::write(&path, crate::ICON_256).ok()?;
     }
-    std::fs::write(&path, crate::ICON_256).ok()?;
     Some(path)
 }
 

@@ -221,8 +221,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         });
     // macOS menu bar icons are template images: a black shape that macOS
-    // tints to match the bar (light, dark, highlighted). Elsewhere the
-    // colored app icon is what trays expect.
+    // tints to match the bar (light, dark, highlighted). Elsewhere a tile
+    // filling the tray's square (scripts/icons.mjs).
     #[cfg(target_os = "macos")]
     {
         let template =
@@ -230,8 +230,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon_templated(template);
     }
     #[cfg(not(target_os = "macos"))]
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+    {
+        tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
     }
     tray.build(app)?;
     Ok(())
