@@ -6,7 +6,7 @@ app's and the server's release versions:
 | Protocol | Between | Encoding | Defined in | Now |
 |---|---|---|---|---|
 | Device-to-device | two devices (LAN QUIC/TCP, or iroh direct/relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.0 |
-| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.0 |
+| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.1 |
 
 The version type and the agreement rule are in `coord/src/version.rs`.
 
@@ -80,3 +80,6 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
 ### Device-to-server
 
 - **1.0**: the first versioned protocol.
+- **1.1**: `ServerInfo` (in `Challenge` and `Welcome`) also carries the server's release
+  `version` and the `commit` it was built from, for the app's *Settings → About*. Empty from
+  1.0 servers; 1.0 apps ignore them.

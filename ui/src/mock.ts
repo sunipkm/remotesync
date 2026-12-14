@@ -117,6 +117,7 @@ function snapshot(): Snapshot {
       status: signingIn ? "signIn" : signedOut ? "signedOut" : "online",
       detail: signingIn ? "https://sync.example.org/v1/login?state=4f9c2a7e1b8d3c6f0a5e9b2d7c4f1a8e" : null,
       server: "https://sync.example.org",
+      serverBuild: signedOut || signingIn ? null : { version: "0.1.1", commit: "e149b2b", protocol: "1.1" },
       login: signedOut || signingIn ? null : "you", id: signedOut || signingIn ? null : "7", org: "my-lab",
       devices: [
         { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true, role: "both" },
@@ -233,7 +234,7 @@ export const mock = {
       case "discard_transfer": return 3 as T;
       case "chat_storage": return { messages: 1_843_200, attachments: 389_120_000 } as T;
       case "update_state": case "update_check": return {
-        current: "0.1.0", commit: "bafbfeb", available: cmd === "update_check" ? "0.2.0" : null,
+        current: "0.1.0", commit: "bafbfeb", deviceProtocol: "1.0", serverProtocol: "1.1", available: cmd === "update_check" ? "0.2.0" : null,
         notes: cmd === "update_check" ? "Self-update, and an .rpm for Fedora." : null,
         busy: null, progress: null, error: null, checkedMs: cmd === "update_check" ? Date.now() : null,
       } as T;

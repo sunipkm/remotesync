@@ -51,6 +51,9 @@ export function UpdatesSection({ shell }: { shell: Shell }) {
             : <button className="btn" disabled={u.busy !== null} onClick={() => api.update.check().then(setU).catch(shell.fail)}>Check for Updates</button>}
         </div>
       </div>
+      <div className="form-row"><span>Protocols</span>
+        <span className="selectable">devices {u.deviceProtocol} <span className="faint">·</span> server {u.serverProtocol}</span>
+      </div>
       {u.available && u.notes && !u.busy && <div className="form-row"><span /><div className="faint" style={{ whiteSpace: "pre-wrap", maxWidth: 520 }}>{u.notes}</div></div>}
     </>
   );
