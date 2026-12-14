@@ -756,16 +756,57 @@ pub fn chat_storage(state: State<AppState>) -> ChatStorageDto {
     }
 }
 
-/// The tray icon, drawn by the UI in the chosen accent (a PNG). On macOS
-/// the menu bar keeps its template image, which macOS tints itself.
+/// The tray and window icons, drawn by the UI in the chosen accent (PNGs).
+/// On macOS the menu bar keeps its template image, which macOS tints, and
+/// the Dock keeps the bundle's icon.
 #[tauri::command]
-pub fn set_tray_icon(app: tauri::AppHandle, png: Vec<u8>) -> Res<()> {
+pub fn set_app_icons(app: tauri::AppHandle, tray: Vec<u8>, window: Vec<u8>) -> Res<()> {
     #[cfg(not(target_os = "macos"))]
-    if let Some(tray) = app.tray_by_id("main") {
-        let icon = tauri::image::Image::from_bytes(&png).map_err(|e| e.to_string())?;
-        tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+    {
+        use tauri::Manager;
+        if let Some(t) = app.tray_by_id("main") {
+            let icon = tauri::image::Image::from_bytes(&tray).map_err(|e| e.to_string())?;
+            t.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            let icon = tauri::image::Image::from_bytes(&window).map_err(|e| e.to_string())?;
+            w.set_icon(icon).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            set_taskbar_icon(&w, &window)?;
+        }
     }
     #[cfg(target_os = "macos")]
-    let _ = (app, png);
+    let _ = (app, tray, window);
+    Ok(())
+}
+
+/// Windows draws the taskbar button from the window's big icon, which
+/// Tauri's `set_icon` (the small, title bar one) doesn't touch.
+#[cfg(windows)]
+fn set_taskbar_icon(w: &tauri::WebviewWindow, png: &[u8]) -> Res<()> {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, DestroyIcon, SendMessageW, HICON, ICON_BIG, LR_DEFAULTCOLOR,
+        WM_SETICON,
+    };
+    // The icon set last, to free when it's replaced.
+    static LAST: AtomicIsize = AtomicIsize::new(0);
+    let hwnd = w.hwnd().map_err(|e| e.to_string())?;
+    // A PNG is a valid icon resource (Vista on); 0×0 keeps its own size.
+    let icon = unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR) }
+        .map_err(|e| e.to_string())?;
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+    }
+    let old = LAST.swap(icon.0 as isize, Ordering::SeqCst);
+    if old != 0 {
+        let _ = unsafe { DestroyIcon(HICON(old as *mut _)) };
+    }
     Ok(())
 }
