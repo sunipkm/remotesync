@@ -330,7 +330,15 @@ jobs:
     environment: release
     timeout-minutes: 150
     steps:
+      # Only release tags reach crates.io: vX.Y.Z or vX.Y.Z-preN, never a
+      # dev build or another tag (publish-crates.py checks again).
+      - name: Only from a release tag
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]] ||
+            { echo "::error::not publishing crates from $GITHUB_REF_TYPE $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: Publish to crates.io
         timeout-minutes: 120
