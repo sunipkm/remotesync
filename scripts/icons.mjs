@@ -6,9 +6,10 @@
 //     crate embeds), and tray.png (the app redraws it in the chosen accent).
 //   - macOS: icon.icns, the tile inset in Apple's icon grid; and the menu bar
 //     icon tray-template.png, the mark in black for macOS to tint.
+//   - The server's pages: server/src/site/icons/mark.svg.
 import { chromium } from "playwright";
 import { copyFileSync, writeFileSync } from "node:fs";
-import { macSvg, markSvg, templateSvg } from "../ui/src/lib/mark.ts";
+import { DEFAULT_ACCENT, macSvg, markArt, markSvg, templateSvg } from "../ui/src/lib/mark.ts";
 
 const dir = "src-tauri/icons";
 const browser = await chromium.launch();
@@ -57,4 +58,9 @@ top.write("icns", 0, "ascii"); top.writeUInt32BE(body.length + 8, 4);
 writeFileSync(`${dir}/icon.icns`, Buffer.concat([top, body]));
 
 await browser.close();
-console.log("wrote", ["tray-template.png", ...files.map(([n]) => n), "icon.ico", "icon.icns"].join(", "));
+
+// The server's pages show the mark inline (they load nothing).
+writeFileSync("server/src/site/icons/mark.svg",
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">${markArt(DEFAULT_ACCENT, "rs-mark")}</svg>\n`);
+
+console.log("wrote", ["tray-template.png", ...files.map(([n]) => n), "icon.ico", "icon.icns", "mark.svg"].join(", "));

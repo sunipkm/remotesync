@@ -19,7 +19,7 @@ const STYLE: &str = include_str!("site/style.css");
 /// The pages' icons (`site/icons/`), placed with `{{icon:<name>}}`. Put into
 /// the page itself, since the pages load nothing (`default-src 'none'`).
 const ICONS: &[(&str, &str)] = &[
-    ("plane", include_str!("site/icons/plane.svg")),
+    ("mark", include_str!("site/icons/mark.svg")),
     ("apple", include_str!("site/icons/apple.svg")),
     ("windows", include_str!("site/icons/windows.svg")),
     ("linux", include_str!("site/icons/linux.svg")),
