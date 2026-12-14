@@ -5993,6 +5993,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

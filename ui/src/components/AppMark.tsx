@@ -1,5 +1,5 @@
-// The app's mark in the chosen accent (sign-in, About), and the tray icon
-// redrawn to match it (Windows, Linux).
+// The app's mark in the chosen accent (sign-in, About), and the tray and
+// window (taskbar) icons redrawn to match it (Windows, Linux).
 
 import { useEffect } from "react";
 import { api, inTauri, isMac } from "../api";
@@ -24,12 +24,17 @@ async function markPng(accent: string, px: number): Promise<number[]> {
   return blob ? [...new Uint8Array(await blob.arrayBuffer())] : [];
 }
 
-/** Keeps the tray icon in the accent (not on macOS: its menu bar icon is a
- *  template macOS tints). */
+/** Keeps the tray and window icons in the accent (not on macOS: its menu
+ *  bar icon is a template macOS tints, and the Dock keeps the bundle's). */
 export function useTrayAccent() {
   const accent = useAccent();
   useEffect(() => {
     if (!inTauri || isMac) return;
-    markPng(accent, 64).then((png) => { if (png.length) return api.setTrayIcon(png); }).catch(() => {});
+    // Windows' taskbar wants its large icon size (32 px, scaled with the
+    // display), drawn sharp rather than shrunk; Linux docks scale a big one.
+    const windowPx = /Win/.test(navigator.platform) ? Math.round(32 * devicePixelRatio) : 256;
+    Promise.all([markPng(accent, 64), markPng(accent, windowPx)])
+      .then(([tray, win]) => { if (tray.length && win.length) return api.setAppIcons(tray, win); })
+      .catch(() => {});
   }, [accent]);
 }
