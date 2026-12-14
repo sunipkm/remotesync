@@ -28,6 +28,8 @@
 //! On the wire: length-prefixed (u32 big-endian) postcard frames of
 //! [`ToTarget`] and [`ToSource`], one stream per pair of devices.
 
+mod layout;
+
 use std::collections::HashMap;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -242,6 +244,22 @@ fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
     out
 }
 
+/// Whether the pointer is on an edge of a display with none of this
+/// computer's beyond (where it could leave). Unknown (Wayland, away from
+/// the barriers): no.
+fn at_outer_edge(desktop: &dyn Desktop) -> bool {
+    let (Some((b, mine)), Ok((px, py))) = (local_displays(desktop), desktop.pointer()) else {
+        return false;
+    };
+    let local = (px - b.x, py - b.y);
+    let Some(on) = mine.iter().find(|d| d.contains(local)) else {
+        return false;
+    };
+    EDGES
+        .iter()
+        .any(|e| e.holds(on, local) && !mine.iter().any(|d| d.contains(e.beyond(local))))
+}
+
 fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
     let displays = desktop.displays().ok()?;
     let b = remotesync_input::around(&displays)?;
@@ -284,6 +302,13 @@ pub struct KeyboardMouse {
     /// The same for a trackpad's scrolling.
     #[serde(default)]
     pub natural_scrolling_trackpad: bool,
+    /// The shared layout [`Self::screens`] comes from: when it was last
+    /// changed (Unix milliseconds; 0: never) and on which device. See
+    /// [`layout`].
+    #[serde(default)]
+    pub layout_version: u64,
+    #[serde(default)]
+    pub layout_by: String,
 }
 
 /// An arranged device.
@@ -399,6 +424,8 @@ pub struct State {
     started: std::sync::atomic::AtomicBool,
     /// When each arranged device was last heard from (the sharing side).
     heard: Mutex<HashMap<String, Instant>>,
+    /// The arrangement changed here: send it to the other devices.
+    layout_changed: tokio::sync::Notify,
     /// Set when RemoteSync quits: input goes back where it belongs first.
     quit: tokio::sync::watch::Sender<bool>,
     /// Receiving links still open, and whether the watcher has given this
@@ -495,6 +522,19 @@ impl Node {
                 }
             }
         });
+        let me = Arc::downgrade(self);
+        self.register_service(layout::SERVICE, Flow::Both, Who::Own, move |conn| {
+            let me = me.clone();
+            async move {
+                if let Some(node) = me.upgrade()
+                    && let Err(e) = node.answer_layout(conn).await
+                {
+                    log::debug!("arrangement: {e:#}");
+                }
+            }
+        });
+        let node = self.clone();
+        self.rt.spawn(async move { node.keep_layout().await });
         {
             let mut st = self.kvm.status.locked();
             match self.kvm.desktop() {
@@ -588,6 +628,7 @@ impl Node {
                 }),
                 (None, _) => screens.retain(|s| s.device != device),
             }
+            self.layout_edited(&mut cfg.keyboard_mouse);
         }
         self.save_config()?;
         if at.is_none() {
@@ -848,6 +889,7 @@ impl Node {
         let mut now = Where::Here;
         let mut warned = false;
         let mut last_exits = Instant::now() - EXITS_EVERY;
+        let mut armed = true;
         loop {
             // Quitting: input comes back here, and stays.
             if *self.kvm.quit.borrow() {
@@ -920,6 +962,15 @@ impl Node {
                 if let Some(text) = &clipboard {
                     remotesync_input::set_clipboard_text(text);
                 }
+                log::info!(
+                    "keyboard and mouse: {} through its {edge:?} edge at ({x}, {y}) to {}",
+                    crate::identity::short_id(&device),
+                    if next == ME {
+                        "here".to_string()
+                    } else {
+                        crate::identity::short_id(&next).to_string()
+                    }
+                );
                 if next == ME {
                     come_back(&desktop, &mut now, (b.x + ex, b.y + ey));
                     self.set_controlling(None);
@@ -985,7 +1036,15 @@ impl Node {
                 // Another computer's keyboard and mouse are on this one:
                 // it doesn't share its own until they leave or it's
                 // touched (the receiving side tells which).
-                Where::Here if self.kvm.status.locked().controlled_by.is_some() => {}
+                Where::Here if self.kvm.status.locked().controlled_by.is_some() => {
+                    armed = false;
+                }
+                // Input that just left through an edge left the pointer on
+                // it: this computer shares once its own pointer has been
+                // off every edge (else it would follow straight back).
+                Where::Here if !armed => {
+                    armed = !at_outer_edge(desktop.as_ref());
+                }
                 Where::Here => {
                     if let Some(w) = self.try_leave(&desktop, &target, &mut warned) {
                         now = w;
@@ -1089,6 +1148,10 @@ impl Node {
         if !entered {
             return None; // dropping the capture gives input back
         }
+        log::info!(
+            "keyboard and mouse: to {} through the {edge:?} edge at {local:?}",
+            crate::identity::short_id(&device)
+        );
         self.set_controlling(Some(device.clone()));
         Some(Where::Away {
             device,

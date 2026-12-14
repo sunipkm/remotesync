@@ -274,6 +274,39 @@ async fn run() {
     let s = sharer.config.locked().keyboard_mouse.screens[0].clone();
     assert_eq!(s.displays.len(), 2, "the receiver's monitors were learned");
 
+    // The arrangement is shared: the receiver sees the sharer to its left,
+    // tops aligned, at the sharer's size. (Placed again now that both are
+    // listening, rather than waiting for the minutely exchange.)
+    sharer.place_screen(&rid, Some((1280, 0))).unwrap();
+    until("the receiver has the arrangement", || {
+        receiver
+            .config
+            .locked()
+            .keyboard_mouse
+            .screens
+            .first()
+            .is_some_and(|s| {
+                s.device == sid
+                    && (s.x, s.y) == (-1280, 0)
+                    && s.displays
+                        .first()
+                        .is_some_and(|d| (d.width, d.height) == (1280, 800))
+            })
+    })
+    .await;
+    // The sharer takes control too (so the receiver could follow input
+    // back, which it mustn't), and the receiver links to it.
+    sharer
+        .set_keyboard_mouse_options(true, false, false)
+        .unwrap();
+    until("the receiver's link to the sharer", || {
+        matches!(
+            receiver.keyboard_mouse_status().links.get(&sid),
+            Some(LinkStatus::Connected { .. })
+        )
+    })
+    .await;
+
     let mouse = open_x11(SHARER).unwrap();
     let screen = open_x11(RECEIVER).unwrap();
     let on_receiver =
@@ -336,6 +369,13 @@ async fn run() {
     .await;
     let (bx, by) = mouse.pointer().unwrap();
     assert!(bx >= 1270, "returned at x {bx}");
+    // The receiver's pointer was left on its left edge, the sharer beyond
+    // it: it mustn't follow straight back.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        sharer.keyboard_mouse_status().controlled_by.is_none(),
+        "the receiver followed input back"
+    );
     assert!(
         (by - y).abs() <= 2,
         "returned at y {by}, left the receiver at {y}"
