@@ -67,6 +67,11 @@ const TOUCH_MOVE: i32 = 3;
 const HOME_INSET: i32 = 48;
 /// How often the places the pointer can leave are worked out again.
 const EXITS_EVERY: Duration = Duration::from_millis(500);
+/// How often a receiver with input on it says it's still there.
+const ALIVE_EVERY: Duration = Duration::from_secs(1);
+/// A sharer that hears nothing for this long from the device its input
+/// is on takes it back.
+const SILENT_FOR: Duration = Duration::from_secs(3);
 /// A screen whose size isn't known yet.
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 
@@ -334,6 +339,10 @@ enum ToSource {
     TakenBack {
         clipboard: Option<String>,
     },
+    /// Still here, with input on it: sent every [`ALIVE_EVERY`] while
+    /// it is. A sharer that stops hearing from it takes its keyboard and
+    /// mouse back (it quit, slept or lost the network).
+    Alive,
 }
 
 /// A link to an arranged device (the sharing side).
@@ -388,6 +397,8 @@ pub struct State {
     /// Messages from arranged devices for the watcher: (device, message).
     events: Mutex<Option<std_mpsc::Sender<(String, ToSource)>>>,
     started: std::sync::atomic::AtomicBool,
+    /// When each arranged device was last heard from (the sharing side).
+    heard: Mutex<HashMap<String, Instant>>,
 }
 
 impl State {
@@ -737,6 +748,10 @@ impl Node {
             }
         });
         while let Ok(m) = read_frame::<_, ToSource>(&mut rd).await {
+            self.kvm
+                .heard
+                .locked()
+                .insert(device.clone(), Instant::now());
             if let Some(tx) = self.kvm.events.locked().as_ref() {
                 let _ = tx.send((device.clone(), m));
             }
@@ -866,6 +881,7 @@ impl Node {
                 } else {
                     *target.locked() = next.clone();
                     let clipboard = clipboard.or_else(clipboard_to_send);
+                    self.kvm.heard.locked().insert(next.clone(), Instant::now());
                     self.send_to(
                         &next,
                         ToTarget::Enter {
@@ -902,7 +918,16 @@ impl Node {
                 } => {
                     // The device went away, or the system took input back:
                     // it comes back here.
-                    let gone = !self.kvm.links.locked().contains_key(device);
+                    let silent = self
+                        .kvm
+                        .heard
+                        .locked()
+                        .get(device)
+                        .is_none_or(|t| t.elapsed() > SILENT_FOR);
+                    if silent {
+                        log::info!("keyboard and mouse: {device} went quiet, input back here");
+                    }
+                    let gone = silent || !self.kvm.links.locked().contains_key(device);
                     if gone || capture.ended() {
                         if !gone {
                             self.send_to(device, ToTarget::Leave);
@@ -1004,6 +1029,10 @@ impl Node {
             }
         };
         *warned = false;
+        self.kvm
+            .heard
+            .locked()
+            .insert(device.clone(), Instant::now());
         let entered = self.send_to(
             &device,
             ToTarget::Enter {
@@ -1081,6 +1110,7 @@ impl Node {
         let mut here: Option<Option<String>> = None;
         let mut reported: Option<Edge> = None;
         let mut placed: Option<((i32, i32), Instant)> = None;
+        let mut last_alive = Instant::now();
         let result = loop {
             let m = tokio::select! {
                 m = frames.recv() => match m {
@@ -1088,6 +1118,12 @@ impl Node {
                     None => break Ok(()),
                 },
                 _ = tick.tick() => {
+                    if here.is_some() && last_alive.elapsed() >= ALIVE_EVERY {
+                        last_alive = Instant::now();
+                        if let Err(e) = write_frame(&mut wr, &ToSource::Alive).await {
+                            break Err(e);
+                        }
+                    }
                     let Some((at, when)) = placed else { continue };
                     if here.is_none() || when.elapsed() < SETTLE {
                         continue;
