@@ -286,14 +286,10 @@ async fn run() {
         tokio::time::sleep(Duration::from_millis(300))
     };
 
-    // Into the sharer's right edge at y 300, but no session: nothing.
+    // Into the sharer's right edge at y 300: onto the receiver's left
+    // monitor at the same height.
     mouse.warp(600, 300).unwrap();
     step(5000, 0).await;
-    assert!(!on_receiver(), "no session: the edge leads nowhere");
-
-    // A session on (Control): the pointer, still at the edge, goes onto the
-    // receiver's left monitor at the same height.
-    sharer.start_control(&rid).unwrap();
     until("input on the receiver", || {
         on_receiver()
             && receiver.keyboard_mouse_status().controlled_by.as_deref() == Some(sid.as_str())
@@ -345,14 +341,26 @@ async fn run() {
         "returned at y {by}, left the receiver at {y}"
     );
 
-    // Over again, then Stop while there: input comes back.
+    // Over again, then the receiver's own mouse moves: it takes over, and
+    // the sharer's pointer comes back just inside the edge it left by.
     step(5000, 0).await;
     until("input on the receiver again", on_receiver).await;
-    sharer.stop_control(&rid);
-    until("input back after Stop", || {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(on_receiver(), "input stays while only it moves the pointer");
+    let (x, y) = screen.pointer().unwrap();
+    screen.warp(x + 200, y + 100).unwrap();
+    until("input taken back by the receiver", || {
         sharer.keyboard_mouse_status().controlling.is_none()
             && receiver.keyboard_mouse_status().controlled_by.is_none()
     })
     .await;
-    assert!(sharer.keyboard_mouse_status().sessions.is_empty());
+    let (bx, _) = mouse.pointer().unwrap();
+    assert!(
+        (1280 - 100..1280 - 10).contains(&bx),
+        "back just inside the right edge: x {bx}"
+    );
+
+    // And the sharer's edge works again.
+    step(5000, 0).await;
+    until("input on the receiver once more", on_receiver).await;
 }

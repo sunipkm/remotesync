@@ -198,11 +198,13 @@ attach them. Enter sends; Shift+Enter starts a new line.
 One computer's keyboard and mouse can work your other devices, as with Deskflow (formerly
 Synergy). In *Settings → Keyboard and mouse*, arrange your devices' screens around this one the
 way your system's display settings arrange monitors: each is its screen's size, dragged (mouse
-or touch) to where it sits on your desk, and lands flush against another. To use a device, press
-*Control* on its page in *Devices* (it turns into *Stop*): while that session is on, moving the
-pointer past an edge where its screen touches yours takes the keyboard and mouse there, at the same
-point, and on to any screen touching that one with a session on too, and back. Without a session
-its edge does nothing; *Stop* brings the keyboard and mouse back. Text you copied comes along.
+or touch) to where it sits on your desk, and lands flush against another. Moving the pointer past
+an edge where another screen touches yours takes the keyboard and mouse there, at the same point,
+on to any screen touching that one, and back. Text you copied comes along.
+
+The computer you last touched is in charge. While another computer's keyboard and mouse are on
+it, its own don't cross its edges; moving its own mouse takes it back: the other computer lets go,
+and its pointer reappears just inside the edge it left by.
 
 - Computers with several monitors show them as their systems have them laid out, and move as
   one piece. The pointer leaves through any monitor edge with nothing of its own computer

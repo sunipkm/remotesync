@@ -169,8 +169,6 @@ export const api = {
   setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),
-  startControl: (device: string) => call<void>("start_control", { device }),
-  stopControl: (device: string) => call<void>("stop_control", { device }),
   /** The screen arrangement in a window of its own (a browser window here). */
   openArrangeWindow: () => {
     if (inTauri) return call<void>("open_arrange_window");
