@@ -129,7 +129,7 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
                 "keyboard and mouse sharing needs an X11 session for now (this is Wayland)"
             );
         }
-        Ok(Box::new(x11::X11Desktop::open()?))
+        Ok(Box::new(x11::X11Desktop::open(None)?))
     }
     #[cfg(target_os = "macos")]
     {
@@ -139,6 +139,13 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
     {
         anyhow::bail!("keyboard and mouse sharing isn't available on this system yet")
     }
+}
+
+/// The desktop of a given X display (e.g. `:99`), not `$DISPLAY`'s: for
+/// tests on virtual displays.
+#[cfg(target_os = "linux")]
+pub fn open_x11(display: &str) -> anyhow::Result<Box<dyn Desktop>> {
+    Ok(Box::new(x11::X11Desktop::open(Some(display))?))
 }
 
 /// The clipboard's text, if it holds text.

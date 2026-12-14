@@ -28,6 +28,8 @@ const KEYCODE_OFFSET: u16 = 8;
 const NOTCH: i32 = 120;
 
 pub struct X11Desktop {
+    /// The display (`$DISPLAY` when None).
+    display: Option<String>,
     conn: RustConnection,
     root: Window,
     held: Mutex<Held>,
@@ -42,13 +44,14 @@ struct Held {
 }
 
 impl X11Desktop {
-    pub fn open() -> Result<X11Desktop> {
-        let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    pub fn open(display: Option<&str>) -> Result<X11Desktop> {
+        let (conn, screen) = x11rb::connect(display).context("connecting to the X server")?;
         let root = conn.setup().roots[screen].root;
         conn.xtest_get_version(2, 2)?
             .reply()
             .context("the X server has no XTEST extension")?;
         Ok(X11Desktop {
+            display: display.map(str::to_string),
             conn,
             root,
             held: Mutex::new(Held::default()),
@@ -184,10 +187,11 @@ impl Desktop for X11Desktop {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = {
             let stop = stop.clone();
+            let display = self.display.clone();
             std::thread::Builder::new()
                 .name("x11-capture".into())
                 .spawn(move || {
-                    if let Err(e) = capture_loop(sink, &stop, &ready_tx) {
+                    if let Err(e) = capture_loop(display.as_deref(), sink, &stop, &ready_tx) {
                         log::warn!("input capture: {e:#}");
                         let _ = ready_tx.send(Err(e));
                     }
@@ -235,11 +239,12 @@ impl Drop for X11Capture {
 /// Grabs the pointer and keyboard on its own connection, sends what it
 /// gets to `sink` until `stop`, then lets go.
 fn capture_loop(
+    display: Option<&str>,
     mut sink: Box<dyn FnMut(Event) + Send>,
     stop: &AtomicBool,
     ready: &std::sync::mpsc::Sender<Result<()>>,
 ) -> Result<()> {
-    let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    let (conn, screen) = x11rb::connect(display).context("connecting to the X server")?;
     let s = &conn.setup().roots[screen];
     let (root, cx, cy) = (
         s.root,

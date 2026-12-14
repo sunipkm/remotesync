@@ -289,6 +289,8 @@ pub struct Node {
     chat_swept: Mutex<Option<std::time::Instant>>,
     /// When each device's connection was last tested (see `conntest.rs`).
     pub(crate) conn_tests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Keyboard and mouse sharing (see `kvm.rs`).
+    pub(crate) kvm: crate::kvm::State,
 }
 
 impl Node {
@@ -303,6 +305,7 @@ impl Node {
         Ok(Arc::new_cyclic(|me| Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
+            kvm: Default::default(),
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),

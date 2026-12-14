@@ -121,6 +121,9 @@ pub struct Config {
     /// lives apart, in `session.token`.
     #[serde(default)]
     pub account: Option<AccountConfig>,
+    /// Keyboard and mouse sharing (see `kvm.rs`).
+    #[serde(default)]
+    pub keyboard_mouse: crate::kvm::KeyboardMouse,
 }
 
 /// Where this device's account lives.
@@ -172,6 +175,7 @@ impl Default for Config {
             peers: Vec::new(),
             people: Vec::new(),
             account: None,
+            keyboard_mouse: Default::default(),
         }
     }
 }
