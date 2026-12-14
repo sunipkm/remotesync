@@ -216,10 +216,16 @@ and its pointer reappears just inside the edge it left by.
 - Keys go as physical keys, so each computer types with its own keyboard layout.
 - *Natural scrolling on other devices* sets the scroll direction for the devices this keyboard
   and mouse are working, separately for a mouse and a trackpad, whatever this computer uses for
-  itself. (On Linux, trackpad scrolling counts as mouse for now: X11 doesn't say which it is.)
+  itself. (On X11 and Windows, trackpad scrolling counts as mouse: they don't say which it is.)
 - macOS asks for *Accessibility* (to type and move the pointer) and *Input Monitoring* (to lend
   its keyboard and mouse): *Settings → Keyboard and mouse → Allow…*.
-- Linux needs an X11 session for now (Wayland comes later); Windows comes later.
+- Wayland works through the desktop's portals (GNOME 45 or later; any desktop with the input
+  capture and remote desktop portals). Being controlled needs remote desktop access, asked once
+  (*Allow…*). Sharing this keyboard and mouse asks each time RemoteSync starts (the portal can't
+  remember it), and again when the arrangement changes.
+  Wayland doesn't tell a program where the pointer is, so on a Wayland computer being controlled,
+  touching its own mouse doesn't take it back: move the other computer's pointer back instead.
+- Windows can't type into a program running as administrator, or on the lock screen.
 
 ## How syncing works
 

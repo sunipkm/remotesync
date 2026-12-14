@@ -6,7 +6,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "RemoteSync's keyboard and mouse layer: capture and inject input, the desktop's bounds, the clipboard (X11, macOS)"
+description = "RemoteSync's keyboard and mouse layer: capture and inject input, the desktop's bounds, the clipboard (X11, Wayland, macOS, Windows)"
 
 [dependencies]
 anyhow = "1"
@@ -16,6 +16,24 @@ arboard = { version = "3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", features = ["xtest", "xkb", "randr"] }
+# Wayland: the remote desktop and input capture portals, libei, xdg-output.
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture", "remote_desktop", "screencast"] }
+reis = { version = "0.7", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+futures-util = "0.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # new_scroll_event needs "highsierra" (macOS 10.13; the app needs 11).

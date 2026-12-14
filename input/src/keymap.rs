@@ -1,6 +1,7 @@
 //! Physical keys: USB HID usages (keyboard page, what travels between
-//! computers), Linux evdev codes (X11 keycodes are these plus 8) and macOS
-//! virtual key codes (`kVK_*`). One row per key; a key a system doesn't
+//! computers), Linux evdev codes (X11 keycodes are these plus 8; Wayland's
+//! are these), macOS virtual key codes (`kVK_*`) and PC scan codes
+//! (Windows, derived from evdev's). One row per key; a key a system doesn't
 //! have is [`NONE`] there.
 
 /// No such key on that system.
@@ -173,6 +174,75 @@ pub fn to_mac(usage: u16) -> Option<u16> {
         .filter(|&c| c != NONE)
 }
 
+/// evdev codes whose PC (set 1) scan code differs from the code itself:
+/// (evdev, scan code, extended with an E0 prefix). Besides these, evdev
+/// codes 1 to 83 and 86 to 88 are their scan codes. Pause (E1 1D 45) has
+/// none: Windows sends it by virtual key.
+const PC_SCAN: &[(u16, u16, bool)] = &[
+    (96, 0x1C, true),   // Keypad Enter
+    (97, 0x1D, true),   // Right Control
+    (98, 0x35, true),   // Keypad /
+    (99, 0x37, true),   // Print Screen
+    (100, 0x38, true),  // Right Alt
+    (102, 0x47, true),  // Home
+    (103, 0x48, true),  // Up
+    (104, 0x49, true),  // Page Up
+    (105, 0x4B, true),  // Left
+    (106, 0x4D, true),  // Right
+    (107, 0x4F, true),  // End
+    (108, 0x50, true),  // Down
+    (109, 0x51, true),  // Page Down
+    (110, 0x52, true),  // Insert
+    (111, 0x53, true),  // Delete
+    (113, 0x20, true),  // Mute
+    (114, 0x2E, true),  // Volume Down
+    (115, 0x30, true),  // Volume Up
+    (117, 0x59, false), // Keypad =
+    (125, 0x5B, true),  // Left Super
+    (126, 0x5C, true),  // Right Super
+    (127, 0x5D, true),  // Menu
+    (89, 0x73, false),  // International1 (Ro)
+    (124, 0x7D, false), // International3 (Yen)
+    (92, 0x79, false),  // Henkan
+    (94, 0x7B, false),  // Muhenkan
+    (93, 0x70, false),  // Katakana/Hiragana
+    (183, 0x64, false), // F13
+    (184, 0x65, false), // F14
+    (185, 0x66, false), // F15
+    (186, 0x67, false), // F16
+    (187, 0x68, false), // F17
+    (188, 0x69, false), // F18
+    (189, 0x6A, false), // F19
+    (190, 0x6B, false), // F20
+    (191, 0x6C, false), // F21
+    (192, 0x6D, false), // F22
+    (193, 0x6E, false), // F23
+    (194, 0x76, false), // F24
+];
+
+/// The PC scan code (Windows) of the key with this HID usage, and whether
+/// it's an extended (E0) one.
+pub fn to_pc_scan(usage: u16) -> Option<(u16, bool)> {
+    let evdev = to_evdev(usage)?;
+    if let Some(k) = PC_SCAN.iter().find(|k| k.0 == evdev) {
+        return Some((k.1, k.2));
+    }
+    matches!(evdev, 1..=83 | 86..=88).then_some((evdev, false))
+}
+
+/// The HID usage of the key with this PC scan code (Windows).
+pub fn from_pc_scan(scan: u16, extended: bool) -> Option<u16> {
+    let evdev = match PC_SCAN.iter().find(|k| k.1 == scan && k.2 == extended) {
+        Some(k) => k.0,
+        None if !extended && matches!(scan, 1..=83 | 86..=88) => scan,
+        // Keys some keyboards report as extended for no reason (the right
+        // Shift, Keypad *).
+        None if extended && matches!(scan, 1..=83 | 86..=88) => scan,
+        None => return None,
+    };
+    from_evdev(evdev)
+}
+
 /// Modifier keys (HID usages 0xE0 to 0xE7).
 pub fn is_modifier(usage: u16) -> bool {
     (0xE0..=0xE7).contains(&usage)
@@ -213,5 +283,24 @@ mod tests {
         // A key macOS lacks.
         assert_eq!(to_mac(0x46), None);
         assert_eq!(to_evdev(0x04), Some(30));
+    }
+
+    #[test]
+    fn pc_scan_codes() {
+        assert_eq!(to_pc_scan(0x04), Some((0x1E, false))); // A
+        assert_eq!(to_pc_scan(0x4F), Some((0x4D, true))); // Right arrow
+        assert_eq!(to_pc_scan(0xE4), Some((0x1D, true))); // Right Control
+        assert_eq!(to_pc_scan(0xE0), Some((0x1D, false))); // Left Control
+        assert_eq!(from_pc_scan(0x1D, true), Some(0xE4));
+        assert_eq!(from_pc_scan(0x1D, false), Some(0xE0));
+        assert_eq!(from_pc_scan(0x36, true), Some(0xE5)); // Right Shift
+        for &(usage, evdev, _) in KEYS {
+            if evdev == NONE || usage == 0x32 {
+                continue;
+            }
+            if let Some((scan, ext)) = to_pc_scan(usage) {
+                assert_eq!(from_pc_scan(scan, ext), Some(usage), "usage {usage:#x}");
+            }
+        }
     }
 }

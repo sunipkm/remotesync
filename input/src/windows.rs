@@ -1,0 +1,538 @@
+//! Windows: SendInput injects (keys as scan codes, so the layout here
+//! applies); capturing installs low-level keyboard and mouse hooks that
+//! swallow local input and measure motion against a pointer held still in
+//! the middle of a monitor, under an invisible full-desktop window that
+//! hides it.
+//!
+//! Windows doesn't let a program inject into one running as administrator
+//! (unless it is one too), or onto the lock screen.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    SendInput, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE, VK_RSHIFT, VK_SNAPSHOT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetMessageW, GetSystemMetrics, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+    LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_SHOWNOACTIVATE, SetCursor, SetCursorPos, SetLayeredWindowAttributes, SetWindowsHookExW,
+    ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
+};
+
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, confine, keymap};
+
+// evdev codes of keys handled by virtual key (their scan codes are odd).
+const EVDEV_NUMLOCK: u16 = 69;
+const EVDEV_PAUSE: u16 = 119;
+const EVDEV_SYSRQ: u16 = 99;
+
+pub struct WindowsDesktop {
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    keys: HashSet<u16>,
+    buttons: HashSet<Button>,
+}
+
+impl WindowsDesktop {
+    pub fn open() -> Result<WindowsDesktop> {
+        // Physical pixels on every monitor (fails harmlessly if the app's
+        // manifest already said so).
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Ok(WindowsDesktop {
+            held: Mutex::new(Held::default()),
+        })
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn send(inputs: &[INPUT]) -> Result<()> {
+    let n = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if n as usize != inputs.len() {
+        bail!(
+            "Windows refused the input (the lock screen, or a program running as administrator?)"
+        );
+    }
+    Ok(())
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data as u32,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, scan: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn virtual_screen() -> Bounds {
+    unsafe {
+        Bounds {
+            x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+            y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+            width: GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+            height: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+        }
+    }
+}
+
+fn cursor() -> Result<(i32, i32)> {
+    let mut p = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut p) } == 0 {
+        bail!("no pointer (the lock screen?)");
+    }
+    Ok((p.x, p.y))
+}
+
+unsafe extern "system" fn monitor(_: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> i32 {
+    let list = unsafe { &mut *(data as *mut Vec<Bounds>) };
+    let r = unsafe { &*r };
+    list.push(Bounds {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    });
+    1
+}
+
+fn button_flags(b: Button, down: bool) -> (MOUSE_EVENT_FLAGS, i32) {
+    match (b, down) {
+        (Button::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (Button::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (Button::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (Button::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (Button::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (Button::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (Button::Back, true) => (MOUSEEVENTF_XDOWN, XBUTTON1 as i32),
+        (Button::Back, false) => (MOUSEEVENTF_XUP, XBUTTON1 as i32),
+        (Button::Forward, true) => (MOUSEEVENTF_XDOWN, XBUTTON2 as i32),
+        (Button::Forward, false) => (MOUSEEVENTF_XUP, XBUTTON2 as i32),
+    }
+}
+
+/// The input for a key (HID usage) going down or up.
+fn key_input(usage: u16, down: bool) -> Option<INPUT> {
+    let up = if down { 0 } else { KEYEVENTF_KEYUP };
+    match keymap::to_evdev(usage)? {
+        EVDEV_PAUSE => return Some(key(VK_PAUSE, 0, up)),
+        EVDEV_NUMLOCK => return Some(key(VK_NUMLOCK, 0, up)),
+        _ => {}
+    }
+    let (scan, extended) = keymap::to_pc_scan(usage)?;
+    let ext = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    Some(key(0, scan, KEYEVENTF_SCANCODE | ext | up))
+}
+
+impl Desktop for WindowsDesktop {
+    fn bounds(&self) -> Result<Bounds> {
+        Ok(virtual_screen())
+    }
+
+    fn displays(&self) -> Result<Vec<Bounds>> {
+        let mut list: Vec<Bounds> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(monitor),
+                &mut list as *mut Vec<Bounds> as LPARAM,
+            )
+        };
+        if list.is_empty() {
+            return Ok(vec![virtual_screen()]);
+        }
+        Ok(list)
+    }
+
+    fn pointer(&self) -> Result<(i32, i32)> {
+        cursor()
+    }
+
+    fn warp(&self, x: i32, y: i32) -> Result<()> {
+        if unsafe { SetCursorPos(x, y) } == 0 {
+            bail!("couldn't move the pointer");
+        }
+        Ok(())
+    }
+
+    fn inject(&self, event: &Event) -> Result<(i32, i32)> {
+        match *event {
+            Event::Motion { dx, dy } => {
+                let here = cursor()?;
+                let to = confine(&self.displays()?, here, (here.0 + dx, here.1 + dy));
+                // Absolute, over the whole desktop: 0 to 65535 each way.
+                let v = virtual_screen();
+                let scale = |p: i32, origin: i32, size: i32| {
+                    let span = (size as i64 - 1).max(1);
+                    (((p - origin) as i64 * 65535 + span / 2) / span) as i32
+                };
+                send(&[mouse(
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    scale(to.0, v.x, v.width),
+                    scale(to.1, v.y, v.height),
+                    0,
+                )])?;
+                // Rounding can land a pixel off.
+                if cursor().is_ok_and(|p| p != to) {
+                    unsafe { SetCursorPos(to.0, to.1) };
+                }
+                return Ok(to);
+            }
+            Event::Button { button, down } => {
+                {
+                    let mut held = self.held();
+                    if down {
+                        held.buttons.insert(button);
+                    } else {
+                        held.buttons.remove(&button);
+                    }
+                }
+                let (flags, data) = button_flags(button, down);
+                send(&[mouse(flags, 0, 0, data)])?;
+            }
+            Event::Wheel { dx, dy, .. } => {
+                // Windows' wheel: 120 a notch, positive away from the user
+                // and to the right, as here.
+                if dy != 0 {
+                    send(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, dy)])?;
+                }
+                if dx != 0 {
+                    send(&[mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx)])?;
+                }
+            }
+            Event::Key { usage, down } => {
+                if let Some(input) = key_input(usage, down) {
+                    {
+                        let mut held = self.held();
+                        if down {
+                            held.keys.insert(usage);
+                        } else {
+                            held.keys.remove(&usage);
+                        }
+                    }
+                    send(&[input])?;
+                }
+            }
+        }
+        cursor()
+    }
+
+    fn release_all(&self) {
+        let held = std::mem::take(&mut *self.held());
+        for usage in held.keys {
+            if let Some(input) = key_input(usage, false) {
+                let _ = send(&[input]);
+            }
+        }
+        for b in held.buttons {
+            let (flags, data) = button_flags(b, false);
+            let _ = send(&[mouse(flags, 0, 0, data)]);
+        }
+    }
+
+    fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
+        let here = cursor()?;
+        let displays = self.displays()?;
+        let on = displays
+            .iter()
+            .find(|d| d.contains(here.0, here.1))
+            .or(displays.first())
+            .copied()
+            .ok_or_else(|| anyhow!("no monitors"))?;
+        let centre = POINT {
+            x: on.x + on.width / 2,
+            y: on.y + on.height / 2,
+        };
+        {
+            let mut hook = HOOK.lock().unwrap_or_else(|p| p.into_inner());
+            if hook.is_some() {
+                bail!("already taking the keyboard and mouse");
+            }
+            *hook = Some(HookState {
+                sink,
+                centre,
+                keys_down: HashSet::new(),
+            });
+        }
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("windows-capture".into())
+            .spawn(move || capture_thread(centre, ready_tx))?;
+        match ready_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(thread_id)) => Ok(Box::new(WindowsCapture {
+                thread_id,
+                thread: Some(thread),
+            })),
+            other => {
+                *HOOK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                match other {
+                    Ok(Err(e)) => Err(e),
+                    _ => bail!("couldn't take the keyboard and mouse"),
+                }
+            }
+        }
+    }
+
+    fn access(&self) -> Access {
+        Access {
+            inject: true,
+            capture: true,
+        }
+    }
+
+    fn request_access(&self) {}
+}
+
+/// What the hooks need: one capture at a time.
+struct HookState {
+    sink: Box<dyn FnMut(Event) + Send>,
+    centre: POINT,
+    keys_down: HashSet<u16>,
+}
+
+static HOOK: Mutex<Option<HookState>> = Mutex::new(None);
+
+struct WindowsCapture {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Capture for WindowsCapture {}
+
+impl Drop for WindowsCapture {
+    fn drop(&mut self) {
+        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        *HOOK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Installs the hooks and the cover window, then pumps messages (the hooks
+/// run in this thread's message loop) until told to quit.
+fn capture_thread(centre: POINT, ready: std::sync::mpsc::Sender<Result<u32>>) {
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
+        let keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
+        if mouse_hook.is_null() || keyboard_hook.is_null() {
+            unhook(mouse_hook, keyboard_hook);
+            let _ = ready.send(Err(anyhow!("couldn't hook the keyboard and mouse")));
+            return;
+        }
+        let cover = cover_window(module);
+        SetCursorPos(centre.x, centre.y);
+        SetCursor(std::ptr::null_mut());
+        let _ = ready.send(Ok(GetCurrentThreadId()));
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        unhook(mouse_hook, keyboard_hook);
+        if !cover.is_null() {
+            DestroyWindow(cover);
+        }
+    }
+}
+
+unsafe fn unhook(a: HHOOK, b: HHOOK) {
+    unsafe {
+        if !a.is_null() {
+            UnhookWindowsHookEx(a);
+        }
+        if !b.is_null() {
+            UnhookWindowsHookEx(b);
+        }
+    }
+}
+
+/// A topmost, all but transparent window over the whole desktop with no
+/// cursor: the pointer, held under it, disappears.
+unsafe fn cover_window(module: *mut core::ffi::c_void) -> HWND {
+    unsafe {
+        let class = wide("RemoteSyncInputCover");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(cover_proc),
+            hInstance: module,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc); // already registered the next time: fine
+        let v = virtual_screen();
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            v.x,
+            v.y,
+            v.width,
+            v.height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            module,
+            std::ptr::null(),
+        );
+        if !hwnd.is_null() {
+            SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        hwnd
+    }
+}
+
+unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        unsafe { SetCursor(std::ptr::null_mut()) };
+        return 1;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
+        if m.flags & LLMHF_INJECTED == 0
+            && let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut()
+        {
+            let high = (m.mouseData >> 16) as u16;
+            let e = match w as u32 {
+                WM_MOUSEMOVE => {
+                    let (dx, dy) = (m.pt.x - st.centre.x, m.pt.y - st.centre.y);
+                    ((dx, dy) != (0, 0)).then_some(Event::Motion { dx, dy })
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Event::Button {
+                    button: Button::Left,
+                    down: w as u32 == WM_LBUTTONDOWN,
+                }),
+                WM_RBUTTONDOWN | WM_RBUTTONUP => Some(Event::Button {
+                    button: Button::Right,
+                    down: w as u32 == WM_RBUTTONDOWN,
+                }),
+                WM_MBUTTONDOWN | WM_MBUTTONUP => Some(Event::Button {
+                    button: Button::Middle,
+                    down: w as u32 == WM_MBUTTONDOWN,
+                }),
+                WM_XBUTTONDOWN | WM_XBUTTONUP => Some(Event::Button {
+                    button: if high == XBUTTON1 {
+                        Button::Back
+                    } else {
+                        Button::Forward
+                    },
+                    down: w as u32 == WM_XBUTTONDOWN,
+                }),
+                WM_MOUSEWHEEL => Some(Event::Wheel {
+                    dx: 0,
+                    dy: high as i16 as i32,
+                    trackpad: false,
+                }),
+                WM_MOUSEHWHEEL => Some(Event::Wheel {
+                    dx: high as i16 as i32,
+                    dy: 0,
+                    trackpad: false,
+                }),
+                _ => None,
+            };
+            if let Some(e) = e {
+                (st.sink)(e);
+            }
+            // Swallowed: the pointer stays put, and nothing here sees it.
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        if k.flags & LLKHF_INJECTED == 0
+            && let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut()
+        {
+            let down = k.flags & LLKHF_UP == 0;
+            let usage = match k.vkCode as VIRTUAL_KEY {
+                VK_PAUSE => keymap::from_evdev(EVDEV_PAUSE),
+                VK_NUMLOCK => keymap::from_evdev(EVDEV_NUMLOCK),
+                VK_SNAPSHOT => keymap::from_evdev(EVDEV_SYSRQ),
+                VK_LSHIFT => Some(0xE1),
+                VK_RSHIFT => Some(0xE5),
+                _ => keymap::from_pc_scan(k.scanCode as u16, k.flags & LLKHF_EXTENDED != 0),
+            };
+            if let Some(usage) = usage {
+                // A held key repeats as presses: the other side repeats on
+                // its own.
+                let repeat = down && !st.keys_down.insert(usage);
+                if !down {
+                    st.keys_down.remove(&usage);
+                }
+                if !repeat {
+                    (st.sink)(Event::Key { usage, down });
+                }
+            }
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+}
