@@ -112,7 +112,8 @@ a:hover { text-decoration: underline; }
 .pane-head .name { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pane-head .name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-head h2 { font-size: 16px; font-weight: 600; margin: 0; flex: 1; }
-.mac .app.one .pane-head { padding-left: 84px; }
+/* One column: the page header is under the window buttons. (.mac is on .app itself.) */
+.app.mac.one .pane-head { padding-left: 84px; }
 .mac .pane-head { padding-top: 0; }
 .pane-body { flex: 1; overflow-y: auto; min-height: 0; padding: 10px 16px 18px; }
 .placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--dim); text-align: center; padding: 30px; }
