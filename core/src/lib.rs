@@ -17,6 +17,7 @@ pub mod fsutil;
 pub use remotesync_net::identity;
 pub mod integration;
 pub mod ipc;
+pub mod kvm;
 pub mod node;
 pub mod notify;
 pub mod power;
