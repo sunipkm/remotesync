@@ -1,37 +1,59 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ArrowsDownUpIcon, CaretDoubleLeftIcon, CaretDoubleRightIcon, ChatCircleIcon, DevicesIcon, FolderOpenIcon,
-  GearSixIcon, PaperPlaneTiltIcon,
-} from "@phosphor-icons/react";
+import { ChatCircleIcon } from "@phosphor-icons/react";
 import { api, inTauri, isMac } from "./api";
-import { convoOf } from "./lib/convos";
+import { conversations, convoOf } from "./lib/convos";
+import { LIST_MAX, LIST_MIN, MAIN_MIN, SNAP_BELOW, THIRD_MIN, columnsFor, useWindowWidth, type Columns } from "./lib/layout";
 import { useStored } from "./lib/prefs";
 import type { Snapshot, Target } from "./types";
-import { Devices } from "./views/Devices";
-import { Chat } from "./views/Chat";
-import { Browse } from "./views/Browse";
-import { Transfers } from "./views/Transfers";
-import { SettingsView } from "./views/Settings";
+import { ChatList } from "./views/ChatList";
+import { Conversation } from "./views/Conversation";
+import { People } from "./views/People";
+import { DevicePage, DevicesTab, NewKeyDialog } from "./views/DevicesTab";
+import { TransferPage, TransfersList } from "./views/Transfers";
+import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Settings";
+import { BrowsePage } from "./views/Browse";
 import { SendDialog } from "./components/SendDialog";
 import { PromptDialog } from "./components/PromptDialog";
 import { Toasts, type Toast } from "./components/Toasts";
 import { SignIn } from "./components/SignIn";
-import { Avatar } from "./components/Avatar";
+import { TabBubble } from "./components/TabBubble";
+import { InfoPanel } from "./components/InfoPanel";
+import { Modal, TextDialog } from "./components/Modal";
 
-export type View = "devices" | "chat" | "browse" | "transfers" | "settings";
+export type Tab = "chats" | "people" | "devices" | "transfers" | "settings";
 
-/** What views can ask the shell to do. */
+/** What the main column shows. */
+export type Route =
+  | { kind: "chat"; key: string }
+  | { kind: "device"; id: string }
+  | { kind: "transfer"; id: number }
+  | { kind: "settings"; page: SettingsPage }
+  | { kind: "browse"; peer: string | null };
+
+/** What screens can ask the shell to do. */
 export interface Shell {
   snap: Snapshot;
+  columns: Columns;
   toast: (text: string, ok?: boolean) => void;
   /** Reports a failed action (its error, as a toast that stays). */
   fail: (e: unknown) => void;
   send: (paths: string[], target?: Target) => void;
   pickAndSend: (target?: Target) => void;
+  /** A device's or a person's (`person:<id>`) conversation. */
   openChat: (peer: string) => void;
+  open: (route: Route) => void;
+  /** One column: back to the list (Browse: back to where it was opened). */
+  back: () => void;
   browse: (peer: string) => void;
-  go: (view: View) => void;
-  /** Asked before leaving the view (unsaved changes); `null` clears it. */
+  go: (tab: Tab) => void;
+  toggleInfo: () => void;
+  addCollaborator: () => void;
+  pinned: string[];
+  isPinned: (key: string) => boolean;
+  togglePin: (key: string) => void;
+  /** Snaps the list to avatars, or back. */
+  setNarrow: (v: boolean) => void;
+  /** Asked before leaving a page (unsaved changes); `null` clears it. */
   setLeaveGuard: (guard: (() => Promise<boolean>) | null) => void;
   /** Shows an incoming offer that was put off with "Later". */
   reviewPrompt: (id: number) => void;
@@ -40,6 +62,7 @@ export interface Shell {
 }
 
 const params = new URLSearchParams(location.search);
+const TABS: Tab[] = ["chats", "people", "devices", "transfers", "settings"];
 
 /** An error as a sentence ("Error: …" prefixes dropped). */
 export const errorText = (e: unknown) => String(e).replace(/^Error:\s*/, "");
@@ -47,26 +70,33 @@ export const errorText = (e: unknown) => String(e).replace(/^Error:\s*/, "");
 export default function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [view, setView] = useState<View>((params.get("view") as View) ?? "devices");
-  const [chatPeer, setChatPeer] = useState<string | null>(null);
-  const [browsePeer, setBrowsePeer] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>(TABS.includes(params.get("tab") as Tab) ? (params.get("tab") as Tab) : "chats");
+  const [route, setRoute] = useState<Route | null>(null);
+  const [prevRoute, setPrevRoute] = useState<Route | null>(null);
+  /** One column: the main column shows instead of the list. */
+  const [detail, setDetail] = useState(false);
+  const [info, setInfo] = useState(params.get("info") === "1");
+  const [listWidth, setListWidth] = useStored("ui.listWidth", 300);
+  const [narrow, setNarrowState] = useStored("ui.listNarrow", false);
+  const [pinned, setPinned] = useStored<string[]>("chat.pinned", []);
+  const [adding, setAdding] = useState(false);
   const [sending, setSending] = useState<{ paths: string[]; target?: Target; pick?: boolean } | null>(
     params.get("dialog") === "send" ? { paths: ["/Users/you/Documents/Q3-report.pdf", "/Users/you/Photos/Vacation 2026"] } : null,
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [collapsed, setCollapsed] = useStored("ui.sidebarCollapsed", false);
+  const [resizing, setResizing] = useState(false);
   const [later, setLater] = useState<Set<number>>(new Set());
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
+  const width = useWindowWidth();
+  const columns = columnsFor(width);
 
   // Listeners are registered once; they read current state through refs.
-  const viewRef = useRef(view);
-  const chatRef = useRef(chatPeer);
+  const routeRef = useRef(route);
   const snapRef = useRef(snap);
-  /** The update already announced (one toast per version). */
+  const visibleRef = useRef(false);
   const offeredRef = useRef<string | null>(null);
-  viewRef.current = view;
-  chatRef.current = chatPeer;
+  routeRef.current = route;
   snapRef.current = snap;
 
   const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
@@ -78,13 +108,38 @@ export default function App() {
   }, [dismiss]);
   const fail = useCallback((e: unknown) => toast(errorText(e), false), [toast]);
 
-  /** Changes view, unless the current one has unsaved changes the user keeps. */
-  const go = useCallback(async (next: View) => {
-    if (next === viewRef.current) return;
+  /** Runs `f` unless a page has unsaved changes the user keeps. */
+  const guarded = useCallback(async (f: () => void) => {
     if (leaveGuard.current && !(await leaveGuard.current())) return;
     leaveGuard.current = null;
-    setView(next);
+    f();
   }, []);
+
+  const go = useCallback((next: Tab) => {
+    guarded(() => {
+      setTab(next);
+      setDetail(false);
+      // Settings shows a page beside its list (two columns).
+      if (next === "settings" && routeRef.current?.kind !== "settings") setRoute({ kind: "settings", page: "general" });
+    });
+  }, [guarded]);
+
+  const open = useCallback((r: Route) => {
+    guarded(() => {
+      if (r.kind === "browse") setPrevRoute(routeRef.current);
+      setRoute(r);
+      setDetail(true);
+    });
+  }, [guarded]);
+
+  const back = useCallback(() => {
+    guarded(() => {
+      if (routeRef.current?.kind === "browse") {
+        setRoute(prevRoute);
+        if (!prevRoute) setDetail(false);
+      } else setDetail(false);
+    });
+  }, [guarded, prevRoute]);
 
   const send = useCallback((paths: string[], target?: Target) => {
     setSending((cur) => (cur ? { ...cur, paths: [...new Set([...cur.paths, ...paths])], target: target ?? cur.target } : { paths, target }));
@@ -103,12 +158,10 @@ export default function App() {
     }
   }, [send, fail]);
 
-  /** Opens the conversation of a device (or person:<id>): a device that's
-   *  grouped under a person opens the person's conversation. */
+  /** A device grouped under a person opens the person's conversation. */
   const openChat = useCallback((peer: string) => {
-    setChatPeer(peer.startsWith("person:") ? peer : convoOf(snapRef.current, peer));
-    go("chat");
-  }, [go]);
+    open({ kind: "chat", key: peer.startsWith("person:") ? peer : convoOf(snapRef.current, peer) });
+  }, [open]);
 
   const load = useCallback(() => {
     setLoadError(null);
@@ -127,15 +180,18 @@ export default function App() {
       api.onSendFiles((paths) => send(paths)),
       api.onPickAndSend(() => pickAndSend()),
       api.onNavigate(({ view, peer }) => {
-        if (view === "chat" && peer) openChat(peer);
-        else go(view as View);
+        if (view === "chat" && peer) { setTab("chats"); openChat(peer); }
+        else if (view === "devices") go("devices");
+        else if (view === "transfers") go("transfers");
+        else if (view === "settings") go("settings");
+        else go("chats");
       }),
       api.onNotice((n) => {
         const id = Math.random();
         const close = () => dismiss(id);
         const actions = n.kind === "newDevice" && n.key
           ? [{ label: "Remove", run: () => { close(); api.account.remove(n.key!).catch(fail); } }]
-          : [{ label: "Show", run: () => { close(); go("devices"); } }];
+          : [{ label: "Show", run: () => { close(); go(n.kind === "collaborator" ? "people" : "devices"); } }];
         setToasts((t) => [...t, { id, text: `${n.title}. ${n.body}`, ok: true, actions }]);
         setTimeout(close, 30000);
       }),
@@ -147,13 +203,14 @@ export default function App() {
         const close = () => dismiss(id);
         setToasts((t) => [...t, {
           id, text: `RemoteSync ${u.available} is available.`, ok: true,
-          actions: [{ label: "Update", run: () => { close(); go("settings"); } }],
+          actions: [{ label: "Update", run: () => { close(); setTab("settings"); open({ kind: "settings", page: "about" }); } }],
         }]);
         setTimeout(close, 30000);
       }),
       api.onChatMessage(({ peer, name, preview }) => {
         const convo = convoOf(snapRef.current, peer);
-        if (!(viewRef.current === "chat" && chatRef.current === convo)) toast(`${name}: ${preview}`, true, convo);
+        const r = routeRef.current;
+        if (!(visibleRef.current && r?.kind === "chat" && r.key === convo)) toast(`${name}: ${preview}`, true, convo);
       }),
       api.onDragDrop((e) => {
         // Before signing in there's nowhere to send to.
@@ -163,8 +220,9 @@ export default function App() {
         else {
           setDragging(false);
           // In a conversation, dropped files become attachments.
-          if (viewRef.current === "chat" && chatRef.current) {
-            api.sendAttachments(chatRef.current, e.paths).then((skipped) => {
+          const r = routeRef.current;
+          if (visibleRef.current && r?.kind === "chat") {
+            api.sendAttachments(r.key, e.paths).then((skipped) => {
               if (skipped > 0) toast(`${skipped === 1 ? "A folder wasn't" : `${skipped} folders weren't`} attached: use Send for folders`, false);
             }).catch(fail);
           } else send(e.paths);
@@ -174,15 +232,34 @@ export default function App() {
     // Deliver queued events (e.g. the Send that launched the app) now.
     Promise.all(subs).then(() => api.ready()).catch(fail);
     return () => { subs.forEach((s) => s.then((un) => un())); };
-  }, [send, pickAndSend, openChat, toast, fail, dismiss, go, load]);
+  }, [send, pickAndSend, openChat, toast, fail, dismiss, go, open, load]);
+
+  // Dragging the list's edge: wider or narrower, or snapped to avatars.
+  useEffect(() => {
+    if (!resizing) return;
+    const move = (e: MouseEvent) => {
+      if (e.clientX < SNAP_BELOW) { setNarrowState(true); return; }
+      setNarrowState(false);
+      setListWidth(Math.round(Math.min(Math.max(e.clientX, LIST_MIN), Math.min(LIST_MAX, window.innerWidth - MAIN_MIN))));
+    };
+    const up = () => setResizing(false);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    document.body.style.cursor = "col-resize";
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.style.cursor = "";
+    };
+  }, [resizing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!snap) {
     return (
       <div className="app">
         {loadError && (
           <div className="signin"><div className="signin-card">
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>RemoteSync couldn't start</div>
-            <div className="error" style={{ marginBottom: 14 }}>{loadError}</div>
+            <h1>RemoteSync couldn't start</h1>
+            <div className="error">{loadError}</div>
             <button className="btn primary" onClick={load}>Try Again</button>
           </div></div>
         )}
@@ -190,17 +267,20 @@ export default function App() {
     );
   }
 
+  const isPinned = (k: string) => pinned.includes(k);
   const shell: Shell = {
-    snap, toast, fail, send, pickAndSend, openChat, go, later,
-    browse: (peer) => { setBrowsePeer(peer); go("browse"); },
+    snap, columns, toast, fail, send, pickAndSend, openChat, open, back, go, later, pinned, isPinned,
+    browse: (peer) => open({ kind: "browse", peer }),
+    toggleInfo: () => setInfo((v) => !v),
+    addCollaborator: () => setAdding(true),
+    togglePin: (k) => setPinned(isPinned(k) ? pinned.filter((x) => x !== k) : [...pinned, k]),
+    setNarrow: setNarrowState,
     setLeaveGuard: (g) => { leaveGuard.current = g; },
     reviewPrompt: (id) => setLater((s) => { const n = new Set(s); n.delete(id); return n; }),
   };
   const toastsEl = (
-    <Toasts toasts={toasts} dismiss={(t) => dismiss(t.id)} open={(t) => { dismiss(t.id); if (t.chat) openChat(t.chat); }} />
+    <Toasts toasts={toasts} dismiss={(t) => dismiss(t.id)} open={(t) => { dismiss(t.id); if (t.chat) { setTab("chats"); openChat(t.chat); } }} />
   );
-  const unread = snap.chats.reduce((n, c) => n + c.unread, 0);
-  const active = snap.transfers.filter((t) => t.state === "waiting" || t.state === "running").length;
   // Signed in once (also while the server can't be reached): the app;
   // otherwise only the sign-in screen.
   const a = snap.account;
@@ -213,51 +293,80 @@ export default function App() {
       </div>
     );
   }
-  const requests = a.invitesIn.length;
-  const nav: [View, string, typeof DevicesIcon, number][] = [
-    ["devices", "Devices", DevicesIcon, snap.prompts.length + requests],
-    ["chat", "Chat", ChatCircleIcon, unread],
-    ["browse", "Browse", FolderOpenIcon, 0],
-    ["transfers", "Transfers", ArrowsDownUpIcon, active],
-    ["settings", "Settings", GearSixIcon, 0],
-  ];
+
+  // What's open: the route, else (two columns) the first conversation.
+  const all = conversations(snap);
+  const mine = `person:${a.id}`;
+  let shown: Route | null = route;
+  if (shown?.kind === "chat" && !all.some((c) => c.key === (shown as { key: string }).key)) shown = null;
+  if (!shown && columns === "two" && tab === "chats" && all.length) {
+    shown = { kind: "chat", key: all.find((c) => c.key === mine)?.key ?? all[0].key };
+  }
+  const listVisible = columns === "two" || !detail || !shown;
+  const mainVisible = columns === "two" || (detail && !!shown);
+  visibleRef.current = mainVisible;
+  const convo = shown?.kind === "chat" ? all.find((c) => c.key === shown.key) ?? null : null;
+  const snapped = narrow && columns === "two" && tab === "chats";
+  const listW = Math.min(Math.max(listWidth, LIST_MIN), Math.max(LIST_MIN, width - MAIN_MIN));
+  const listPx = snapped ? (isMac && inTauri ? 76 : 64) : listW;
+  const third = columns === "two" && width >= listPx + MAIN_MIN + THIRD_MIN;
+  const infoShown = info && !!convo && mainVisible;
+
+  const putOff = snap.prompts.filter((p) => later.has(p.id)).length;
+  const badges: Partial<Record<Tab, number>> = {
+    chats: snap.chats.reduce((n, c) => n + c.unread, 0),
+    people: a.invitesIn.length + putOff,
+    transfers: snap.transfers.filter((t) => t.state === "waiting" || t.state === "running").length,
+  };
   const prompt = snap.prompts.find((p) => !later.has(p.id));
-  const online = a.status === "online";
+  const current = {
+    chat: shown?.kind === "chat" ? shown.key : null,
+    device: shown?.kind === "device" ? shown.id : null,
+    transfer: shown?.kind === "transfer" ? shown.id : null,
+    settings: shown?.kind === "settings" ? shown.page : null,
+  };
+
+  const main = !shown ? (
+    <div className="main-col">
+      <div className="placeholder" data-tauri-drag-region>
+        <div className="big"><ChatCircleIcon size={30} /></div>
+        <div>{tab === "devices" ? "Choose a device" : tab === "transfers" ? "Choose a transfer" : tab === "people" ? "Choose someone to chat with" : "Choose a conversation"}</div>
+      </div>
+    </div>
+  ) : shown.kind === "chat" && convo ? (
+    <Conversation key={convo.key} shell={shell} convo={convo} own={convo.key === mine} infoOpen={infoShown} />
+  ) : shown.kind === "device" ? <DevicePage key={shown.id} shell={shell} id={shown.id} />
+    : shown.kind === "transfer" ? <TransferPage shell={shell} id={shown.id} />
+    : shown.kind === "settings" ? <SettingsPageView key={shown.page} shell={shell} page={shown.page} />
+    : shown.kind === "browse" ? <BrowsePage shell={shell} peer={shown.peer} />
+    : null;
 
   return (
-    <div className={`app ${isMac && inTauri ? "mac" : ""}`}>
-      {isMac && inTauri && <div className="drag-strip" data-tauri-drag-region />}
-      <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
-        <div className="brand"><PaperPlaneTiltIcon size={18} weight="bold" /><span className="brand-name">RemoteSync</span></div>
-        {nav.map(([id, label, Icon, badge]) => (
-          <button key={id} className={`nav ${view === id ? "active" : ""}`} onClick={() => go(id)}
-            title={collapsed ? (badge > 0 ? `${label} (${badge})` : label) : undefined} aria-label={label}>
-            <Icon size={16} />
-            <span className="label">{label}</span>
-            {badge > 0 && <span className="badge">{badge}</span>}
-          </button>
-        ))}
-        <div className="me">
-          <button className="btn ghost icon sidebar-toggle" onClick={() => setCollapsed(!collapsed)}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
-            {collapsed ? <CaretDoubleRightIcon size={14} /> : <CaretDoubleLeftIcon size={14} />}
-          </button>
-          <div className="me-card" title={`${snap.me.name} · @${a.login} · ${online ? "online" : "offline"}`}>
-            <Avatar id={a.id} login={a.login} online={online} size={30} />
-            <div className="vstack me-text" style={{ minWidth: 0 }}>
-              <span className="me-name">{snap.me.name}</span>
-              <span className="faint me-login">@{a.login}{online ? "" : " · offline"}</span>
-            </div>
-          </div>
-        </div>
-      </aside>
-      <main className="content">
-        {view === "devices" && <Devices shell={shell} />}
-        {view === "chat" && <Chat shell={shell} peer={chatPeer} setPeer={setChatPeer} />}
-        {view === "browse" && <Browse shell={shell} peer={browsePeer} setPeer={setBrowsePeer} />}
-        {view === "transfers" && <Transfers shell={shell} />}
-        {view === "settings" && <SettingsView shell={shell} />}
-      </main>
+    <div className={`app ${isMac && inTauri ? "mac" : ""} ${columns}`}>
+      {listVisible && (
+        <aside className={`list-col ${columns === "one" ? "full" : ""} ${snapped ? "narrow" : ""}`} style={columns === "two" ? { width: listPx } : undefined}>
+          {tab === "chats" && <ChatList shell={shell} current={current.chat} narrow={snapped} />}
+          {tab === "people" && <People shell={shell} current={current.chat} />}
+          {tab === "devices" && <DevicesTab shell={shell} current={current.device} />}
+          {tab === "transfers" && <TransfersList shell={shell} current={current.transfer} />}
+          {tab === "settings" && <SettingsList shell={shell} current={current.settings} />}
+          <TabBubble tab={tab} go={go} badges={badges} narrow={snapped} compact={columns === "two" && listPx < 290} />
+          {columns === "two" && (
+            <div className={`resize-handle ${resizing ? "active" : ""}`} title="Drag to resize; drag all the way in for pictures only"
+              onMouseDown={(e) => { e.preventDefault(); setResizing(true); }}
+              onDoubleClick={() => { setNarrowState(false); setListWidth(300); }} />
+          )}
+        </aside>
+      )}
+      {mainVisible && main}
+      {infoShown && convo && third && (
+        <aside className="third-col"><InfoPanel shell={shell} convo={convo} close={() => setInfo(false)} /></aside>
+      )}
+      {infoShown && convo && !third && (
+        <Modal onClose={() => setInfo(false)} width={360} height="min(620px, 92vh)" className="info-layer">
+          <InfoPanel shell={shell} convo={convo} close={() => setInfo(false)} />
+        </Modal>
+      )}
 
       {sending && (
         <SendDialog
@@ -271,14 +380,22 @@ export default function App() {
         />
       )}
       {prompt && (
-        <PromptDialog key={prompt.id} prompt={prompt} fail={fail}
-          later={() => setLater((s) => new Set(s).add(prompt.id))} />
+        <PromptDialog key={prompt.id} prompt={prompt} fail={fail} later={() => setLater((s) => new Set(s).add(prompt.id))} />
       )}
+      {adding && (
+        <TextDialog title="Add a collaborator" label="Their GitHub username" initial="" okLabel="Send Request"
+          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username: letters, digits and dashes")}
+          onClose={() => setAdding(false)}
+          onOk={(login) => {
+            setAdding(false);
+            const who = login.replace(/^@/, "");
+            api.account.addCollaborator(who).then(() => toast(`Invitation sent to @${who}`), fail);
+          }} />
+      )}
+      <NewKeyDialog shell={shell} />
       {toastsEl}
       {dragging && (
-        <div className="dropzone"><div>
-          {view === "chat" && chatPeer ? "Drop to send in this chat" : "Drop to send"}
-        </div></div>
+        <div className="dropzone"><div>{mainVisible && shown?.kind === "chat" ? "Drop to send in this chat" : "Drop to send"}</div></div>
       )}
     </div>
   );

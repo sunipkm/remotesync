@@ -69,10 +69,9 @@ records each change (`connection to 3FA9-1C07: relay → direct (203.0.113.7:416
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 
-**Test** (next to each of your devices) shows which of these works between this device and
-that one, so which one transfers will use. It tries them in order and stops at the first that
-works: this network over UDP (QUIC), then over TCP, then the internet on a direct
-(hole-punched) path, then the relay. The internet ways are tried only when the device is
+**Test** (on each of your devices) shows which of these works between this device and that one,
+so which one transfers will use: **Local: UDP**, **Local: TCP**, **Internet: Direct** or
+**Internet: Relay**. It tries them in that order and shows the first that works. The internet ways are tried only when the device is
 online (green dot: connected to the server). It takes at most 20 seconds, the app stays usable
 meanwhile, and a device can be tested once a minute.
 
@@ -82,8 +81,8 @@ meanwhile, and a device can be tested once a minute.
 the device itself, so either:
 
 - open the link it prints on any other device's browser: `remotesync-cli login <server>`; or
-- use an **enrollment key**. On one of your devices, *Settings → Account → Create Enrollment
-  Key* (or `remotesync account key create lab-nas01 [--hours N]`), then on the terminal device:
+- use an **enrollment key**. On one of your devices, *Devices → Add a CLI Device…* (or
+  `remotesync account key create lab-nas01 [--hours N]`), then on the terminal device:
   `remotesync-cli login <server> --key rsk_…` (or set `REMOTESYNC_ENROLL_KEY`).
 
   Each key signs in one device: the first to use it spends it, and any other is refused. Your
@@ -142,8 +141,16 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?; // other
 - `Who` says whether collaborators' devices may use the service, or only the account's own.
 - `set_prompt_hook` answers incoming offers without a person.
 
-The window follows the system's light or dark appearance, or the one chosen in *Settings →
-General → Appearance*. The sidebar collapses to icons with the button at its foot. People are
+The window is laid out like Telegram Desktop's. On the left, the list of the tab chosen in the
+bubble at its foot: **Chats**, **People**, **Devices**, **Transfers** and **Settings**. On the
+right, what's open: a conversation, a device, a transfer or a settings page. ⓘ shows who a chat is
+with, their devices (with **Test**) and the files shared in it: as a third column when the window
+is wide enough, else over it. Below 640 px wide the window shows one column at a time, with ←;
+it can shrink to 380 px. Drag the list's edge to resize it, or all the way in for pictures only
+(the tabs then fold into one button). The window remembers its size and place.
+
+The theme follows the system's light or dark appearance, or the one chosen in *Settings →
+General*, with an accent colour of your choice. People are
 shown with their GitHub profile pictures, which the app loads straight from GitHub
 (`avatars.githubusercontent.com`, by account ID); GitHub sees those requests. Service accounts,
 and anyone whose picture can't be loaded, get their initial instead.
@@ -152,9 +159,9 @@ and anyone whose picture can't be loaded, get their initial instead.
 
 One conversation per person: **My devices** (notes and files between your own machines) and
 each collaborator. My devices is always at the top of the list; pin others under it with
-right-click → *Pin to Top*. Text (URLs become clickable links) and attachments of any kind: images
+right-click → *Pin to Top* (or ⓘ → *Pin*). Text (URLs become clickable links) and attachments of any kind: images
 show inline (click to enlarge), videos and audio play inline, and documents appear as cards
-with **Open** and **Show in Folder**. Drop files on the Chat tab, or use the paperclip, to
+with **Open** and **Show in Folder**. Drop files on a conversation, or use the paperclip, to
 attach them. Enter sends; Shift+Enter starts a new line.
 
 - A message to a person goes to each of their devices that's reachable, and is retried on the

@@ -1,0 +1,246 @@
+// The Devices tab: this device, your other devices, and the keys that sign
+// in CLI devices (NAS boxes, servers, instruments). A device opens its page.
+
+import { useEffect, useState } from "react";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, PaperPlaneTiltIcon, PulseIcon } from "@phosphor-icons/react";
+import { api } from "../api";
+import type { Shell } from "../App";
+import type { Role } from "../types";
+import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
+import { ConnTestSheet, statusOf, useConnTest } from "../components/ConnTest";
+import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
+import { Modal, TextDialog } from "../components/Modal";
+import { plural } from "../lib/format";
+
+/** "in 40 min", "in 5 h", "in 3 days", "never" (0). */
+function expiry(ms: number): string {
+  if (ms === 0) return "never expires";
+  const min = Math.max(0, Math.round((ms - Date.now()) / 60e3));
+  if (min < 60) return `expires in ${min} min`;
+  if (min < 48 * 60) return `expires in ${Math.round(min / 60)} h`;
+  return `expires in ${Math.round(min / 1440)} days`;
+}
+
+export function DevicesTab({ shell, current }: { shell: Shell; current: string | null }) {
+  const { snap } = shell;
+  const a = snap.account;
+  const [q, setQ] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [actions, setActions] = useState<string | null>(null);
+  const [renamingMe, setRenamingMe] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const own = snap.peers.filter((p) => !p.contact && matches(q, p.name, p.shortId));
+  const meKey = a.devices.find((d) => d.isMe)?.key ?? null;
+  const keys = a.keys.filter((k) => matches(q, k.label, k.fingerprint));
+  const actionsFor = snap.peers.find((p) => p.id === actions);
+
+  const refresh = async () => {
+    setChecking(true);
+    try {
+      const [ok, total] = await api.syncNow();
+      shell.toast(total === 0 ? "No other devices yet" : `${ok} of ${plural(total, "device")} reachable`);
+    } catch (e) {
+      shell.fail(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="list-top" data-tauri-drag-region>
+        <SearchBox value={q} set={setQ} placeholder="Search devices" />
+        <button className="btn round" disabled={checking} title="See which devices can be reached now" aria-label="Refresh" onClick={refresh}>
+          {checking ? <span className="spinner" /> : <ArrowsClockwiseIcon size={16} />}
+        </button>
+      </div>
+      <div className="list-scroll">
+        {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Can't reach the server. Retrying; devices on this network still work.</div>}
+        <div className="sect">This device</div>
+        <div className="prow">
+          <DevIcon p={{ online: true, name: snap.me.name }} />
+          <div className="body">
+            <div className="t"><span className="nm">{snap.me.name}</span><RoleBadge role={snap.me.role} /></div>
+            <div className="s">{snap.me.shortId} · port {snap.me.port}</div>
+          </div>
+          {meKey && <div className="acts-r"><button className="btn round" title="Rename this device" aria-label="Rename this device" onClick={() => setRenamingMe(true)}>⋯</button></div>}
+        </div>
+
+        <div className="sect">My other devices · {own.length}</div>
+        {own.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}
+        {own.map((p) => (
+          <div key={p.id} className={`item ${current === p.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "device", id: p.id })}>
+            <DevIcon p={p} server={p.role !== "both"} />
+            <div className="body">
+              <div className="l1"><span className="nm">{p.name}</span><RoleBadge role={p.role} /></div>
+              <div className="l2">{statusOf(p)}</div>
+            </div>
+            <div className="acts-r" style={{ display: "flex", gap: 6 }} onClick={(e) => e.stopPropagation()}>
+              <button className="btn round" title={`More for ${p.name}`} aria-label={`More for ${p.name}`} onClick={() => setActions(p.id)}>⋯</button>
+            </div>
+          </div>
+        ))}
+
+        {keys.length > 0 && <div className="sect">Keys waiting to be used · {keys.length}</div>}
+        {keys.map((k) => (
+          <div key={k.id} className="prow">
+            <div className="devicon"><HardDrivesIcon size={19} /></div>
+            <div className="body">
+              <div className="t"><span className="nm">{k.label}</span><RoleBadge role={k.role} /></div>
+              <div className="s"><span className="mono">{k.fingerprint}</span> · {expiry(k.expiresMs)}</div>
+            </div>
+            <div className="acts-r">
+              <button className="btn small danger" onClick={async () => {
+                if (await api.confirm(`No device will be able to sign in with ${k.label} (${k.fingerprint}).`, `Revoke ${k.label}?`, "Revoke"))
+                  api.account.revokeKey(k.id).then(() => shell.toast(`Revoked ${k.label}`), shell.fail);
+              }}>Revoke</button>
+            </div>
+          </div>
+        ))}
+        <button className="add-row" onClick={() => setAdding(true)}><HardDrivesIcon size={16} />Add a CLI Device…</button>
+        <div className="hint">Makes a one-time key to sign in a NAS, server or instrument.</div>
+      </div>
+      {actionsFor && <DeviceActions shell={shell} p={actionsFor} close={() => setActions(null)} />}
+      {renamingMe && meKey && (
+        <TextDialog title="Rename this device" label="Name" initial={snap.me.name} okLabel="Rename"
+          validate={(t) => (t.length > 64 ? "64 characters at most" : null)}
+          onClose={() => setRenamingMe(false)}
+          onOk={(name) => {
+            setRenamingMe(false);
+            if (name !== snap.me.name) api.account.rename(meKey, name).then(() => shell.toast(`Renamed to ${name}`), shell.fail);
+          }} />
+      )}
+      {adding && <AddCliDevice shell={shell} close={() => setAdding(false)} />}
+    </>
+  );
+}
+
+/** A device's page: its status, what it can do, and what can be done. */
+export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
+  const p = shell.snap.peers.find((x) => x.id === id);
+  const [actions, setActions] = useState(false);
+  if (!p) {
+    return (
+      <div className="main-col">
+        <div className="pane-head">{shell.columns === "one" && <button className="btn round" aria-label="Back" onClick={shell.back}><ArrowLeftIcon size={17} /></button>}<h2>Device</h2></div>
+        <div className="placeholder">This device is no longer on your account.</div>
+      </div>
+    );
+  }
+  return <DevicePageFor shell={shell} p={p} actions={actions} setActions={setActions} />;
+}
+
+function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: import("../types").Peer; actions: boolean; setActions: (v: boolean) => void }) {
+  const test = useConnTest(shell, p);
+  const roleText: Record<Role, string> = { both: "Sends and receives", sender: "Sends only", receiver: "Receives only" };
+  return (
+    <div className="main-col">
+      <div className="pane-head" data-tauri-drag-region>
+        {shell.columns === "one" && <button className="btn round" title="Back" aria-label="Back" onClick={shell.back}><ArrowLeftIcon size={17} /></button>}
+        <h2>{p.name}</h2>
+        <button className="btn round" title={`More for ${p.name}`} aria-label={`More for ${p.name}`} onClick={() => setActions(true)}>⋯</button>
+      </div>
+      <div className="info-scroll">
+        <div className="hero">
+          <DevIcon p={p} size={72} server={p.role !== "both"} />
+          <div className="nm">{p.name}<RoleBadge role={p.role} /></div>
+          <div className="faint">{statusOf(p)}</div>
+          <div className="pill-acts">
+            <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
+            <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
+            <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>
+              {test.running ? <span className="spinner" /> : <PulseIcon size={18} />}{test.left > 0 && !test.running ? `${test.left} s` : "Test"}
+            </button>
+          </div>
+        </div>
+        <div className="sect">Device</div>
+        <div className="set"><div className="lbl">Status</div><div className="val">{statusOf(p)}</div></div>
+        <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
+        <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
+        {p.role === "receiver" && <div className="hint">It only receives files: nothing to browse.</div>}
+      </div>
+      {p.key && (
+        <div className="actions-foot">
+          <button className="btn danger" onClick={() => setActions(true)}>Remove from My Devices</button>
+        </div>
+      )}
+      {test.result && <ConnTestSheet t={test.result} again={null} close={test.clear} />}
+      {actions && <DeviceActions shell={shell} p={p} close={() => setActions(false)} />}
+    </div>
+  );
+}
+
+/** The server takes 1 hour to 30 days, or 0 (no expiry); names of at least
+ *  6 characters, unique among the account's keys. */
+const NAME_MIN = 6;
+const EXPIRES: [number, string][] = [[1, "1 hour"], [24, "1 day"], [24 * 7, "7 days"], [24 * 30, "30 days"], [0, "Never"]];
+const ROLES: [Role, string][] = [["both", "Sends and receives"], ["sender", "Sends only"], ["receiver", "Receives only"]];
+
+function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
+  const [name, setName] = useState("");
+  const [hours, setHours] = useState(24);
+  const [role, setRole] = useState<Role>("both");
+  const [busy, setBusy] = useState(false);
+  const clean = name.trim();
+  const problem = clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
+    : shell.snap.account.keys.some((k) => k.label.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
+    : null;
+  const create = async () => {
+    if (problem || busy) return;
+    setBusy(true);
+    try {
+      await api.account.createKey(clean, hours, role);
+      close();
+    } catch (e) {
+      shell.fail(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal onClose={close} width={440}>
+      <h2>Add a CLI device</h2>
+      <div className="faint">Makes a one-time key to sign in a NAS, server or instrument.</div>
+      <label className="field">Name
+        <input value={name} placeholder="Usually the device's name, e.g. lab-nas01" data-autofocus
+          onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+      </label>
+      {name !== "" && problem && <div className="faint">{problem}</div>}
+      <div className="field">Expires<Seg value={hours} options={EXPIRES} set={setHours} label="Expires" /></div>
+      <div className="field">Role<Seg value={role} options={ROLES} set={setRole} label="Role" /></div>
+      <div className="faint" style={{ marginTop: 6 }}>Each key signs in one device, once.</div>
+      <div className="actions">
+        <button className="btn" onClick={close}>Cancel</button>
+        <button className="btn primary" disabled={!!problem || busy} onClick={create}>{busy ? "Creating…" : "Create Key"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** How long a new key stays on screen (the backend forgets it then too). */
+const SHOWN_MS = 10 * 60e3;
+
+/** A key just created: shown once, to copy. */
+export function NewKeyDialog({ shell }: { shell: Shell }) {
+  const a = shell.snap.account;
+  const k = a.newKey;
+  useEffect(() => {
+    if (!k) return;
+    const t = setTimeout(() => api.account.clearNewKey(), SHOWN_MS);
+    return () => clearTimeout(t);
+  }, [k?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!k) return null;
+  const done = () => { api.account.clearNewKey().catch(shell.fail); };
+  return (
+    <Modal onClose={done} width={460}>
+      <h2>Key for {k.name}</h2>
+      <div className="dim">Shown once. On the device, run:</div>
+      <code className="signin-link mono" style={{ userSelect: "all", display: "block" }}>remotesync-cli login {a.server} --key {k.key}</code>
+      <div className="faint">Fingerprint {k.fingerprint}</div>
+      <div className="actions">
+        <button className="btn" onClick={() => navigator.clipboard.writeText(k.key)
+          .then(() => shell.toast("Key copied"), () => shell.toast("Couldn't copy: select the key and copy it", false))}>Copy Key</button>
+        <button className="btn primary" onClick={done}>Done</button>
+      </div>
+    </Modal>
+  );
+}

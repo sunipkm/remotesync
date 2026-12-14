@@ -26,10 +26,9 @@ export function SignIn({ shell }: { shell: Shell }) {
   return (
     <div className="signin">
       <div className="signin-card">
-        <div className="brand" style={{ fontSize: 20, marginBottom: 6 }}>
-          <PaperPlaneTiltIcon size={22} weight="bold" /> RemoteSync
-        </div>
-        <div className="dim" style={{ marginBottom: 16 }}>
+        <div className="logo"><PaperPlaneTiltIcon size={34} weight="bold" /></div>
+        <h1>RemoteSync</h1>
+        <div className="dim">
           Sign in to reach your other devices from anywhere and share files with the people you work with.
         </div>
         {a.status === "denied" && a.detail && <div className="error" style={{ marginBottom: 10 }}>{a.detail}</div>}
@@ -60,7 +59,7 @@ export function SignIn({ shell }: { shell: Shell }) {
           <>
             <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org" aria-label="Server address"
               onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
-            <div className="faint" style={{ margin: "4px 0 14px" }}>Your RemoteSync server's address</div>
+            <div className="faint left" style={{ marginTop: -6 }}>Your RemoteSync server's address</div>
             <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={connecting || !/^https?:\/\/./.test(server.trim())} onClick={go}>
               {connecting ? "Connecting…" : "Sign in with GitHub"}
             </button>

@@ -1,74 +1,89 @@
-import { useEffect, useState } from "react";
-import { FolderSimpleIcon, TrashIcon } from "@phosphor-icons/react";
+// The Settings tab: your profile (which opens Account), then the sections,
+// each a page of its own.
+
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, TrashIcon, UserIcon, WifiHighIcon,
+} from "@phosphor-icons/react";
 import { api, isMac } from "../api";
-import { bytes } from "../lib/format";
-import { setTheme, storedTheme, type Theme } from "../lib/prefs";
 import type { Shell } from "../App";
 import type { Settings, Transport } from "../types";
-import { AccountSection } from "../components/AccountSection";
+import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { Avatar } from "../components/Avatar";
+import { Seg, Switch } from "../components/Bits";
 import { UpdatesSection } from "../components/UpdatesSection";
+import { bytes, plural } from "../lib/format";
+import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-type Tab = "general" | "account" | "chat" | "network" | "folders" | "about";
-const TABS: [Tab, string][] = [
-  ["general", "General"], ["account", "Account"], ["chat", "Chat"],
-  ["network", "Network"], ["folders", "Shared Folders"], ["about", "About"],
-];
+export type SettingsPage = "account" | "general" | "chat" | "network" | "folders" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
-/** "Applies right away", for settings that don't wait for Save. */
-const Now = () => <span className="faint">Applies right away</span>;
-
-/** How much space chat takes here: the history and received attachments. */
-function ChatStorage() {
-  const [use, setUse] = useState<{ messages: number; attachments: number } | null>(null);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    api.chatStorage().then(setUse).catch(() => setError(true));
-  }, []);
-  if (!use && !error) return null;
+export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
+  const { snap } = shell;
+  const a = snap.account;
+  const online = a.status === "online";
+  const sections: [SettingsPage, string, string, ReactNode][] = [
+    ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
+    ["account", "Account", "Sign out, server admins", <UserIcon size={18} />],
+    ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
+    ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
+    ["folders", "Shared folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
+    ["about", "About", "Version, server", <InfoIcon size={18} />],
+  ];
   return (
-    <div className="form-row"><span>Space used</span>
-      {use ? (
-        <span>
-          {bytes(use.messages + use.attachments)}
-          <span className="faint"> · messages {bytes(use.messages)}, received attachments {bytes(use.attachments)}</span>
-        </span>
-      ) : <span className="faint">Couldn't be measured</span>}
+    <>
+      <div className="list-top" data-tauri-drag-region><h1>Settings</h1></div>
+      <div className="list-scroll">
+        <div className="profile-card" onClick={() => shell.open({ kind: "settings", page: "account" })}>
+          <Avatar id={a.id} login={a.login ?? "?"} online={online} size={52} />
+          <div className="grow">
+            <div style={{ fontWeight: 600 }}>{snap.me.name}</div>
+            <div className="faint truncate">@{a.login} · {online ? "online" : a.status === "connecting" ? "connecting" : "offline"} · {a.server?.replace(/^https?:\/\//, "")}</div>
+          </div>
+          <CaretRightIcon size={15} color="var(--faint)" />
+        </div>
+        {sections.map(([id, label, desc, icon]) => (
+          <div key={id} className={`set clickable ${current === id ? "sel" : ""}`} style={current === id ? { background: "var(--accent-soft)" } : undefined}
+            onClick={() => shell.open({ kind: "settings", page: id })}>
+            <span className="ico">{icon}</span>
+            <div className="lbl"><div style={{ fontWeight: 500 }}>{label}</div><div className="faint">{desc}</div></div>
+            <CaretRightIcon size={15} color="var(--faint)" />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** A page's frame: ← (one column), its title, and Save/Revert while edited. */
+function Page({ shell, title, children, edit }: { shell: Shell; title: string; children: ReactNode; edit?: ReturnType<typeof useDraft> }) {
+  return (
+    <div className="main-col">
+      <div className="pane-head" data-tauri-drag-region>
+        {shell.columns === "one" && <button className="btn round" title="Back" aria-label="Back" onClick={shell.back}><ArrowLeftIcon size={17} /></button>}
+        <h2>{title}</h2>
+        {edit?.dirty && (
+          <div className="save-bar">
+            <button className="btn" disabled={edit.saving} onClick={edit.revert}>Revert</button>
+            <button className="btn primary" disabled={!edit.valid || edit.saving} onClick={edit.save}>{edit.saving ? "Saving…" : "Save"}</button>
+          </div>
+        )}
+      </div>
+      <div className="info-scroll" style={{ paddingBottom: 18 }}>{children}</div>
     </div>
   );
 }
 
-/** The server's version line, as it said when this device last connected. */
-function serverVersion(b: { version: string; commit: string; protocol: string } | null, online: boolean): string {
-  if (!b) return online ? "Unknown" : "Not connected";
-  // Servers before protocol 1.1 don't say their version.
-  const release = b.version ? `${b.version}${b.commit ? ` (${b.commit})` : ""} · ` : "";
-  return `${release}protocol ${b.protocol}${online ? "" : " (when last connected)"}`;
-}
-
-export function SettingsView({ shell }: { shell: Shell }) {
+/** Settings edited on a page: saved together, and asked about on leaving. */
+function useDraft(shell: Shell, valid: (s: Settings) => boolean = () => true) {
   const { snap } = shell;
   const [s, setS] = useState<Settings>(snap.settings);
-  const [tab, setTab] = useState<Tab>("general");
-  const [theme, setThemeState] = useState<Theme>(storedTheme());
   const [saving, setSaving] = useState(false);
-  // Unsaved changes, in any tab.
   const dirty = JSON.stringify(s) !== JSON.stringify(snap.settings);
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
-  const isWindows = /Win/.test(navigator.platform);
-  const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
-  const portOk = Number.isInteger(s.port) && s.port >= 1 && s.port <= 65535;
-  const nameOk = s.name.trim().length > 0;
-  const valid = portOk && nameOk;
-
-  // Leaving with unsaved changes asks first.
   useEffect(() => {
-    shell.setLeaveGuard(dirty
-      ? () => api.confirm("Your changes to settings haven't been saved.", "Discard changes?", "Discard")
-      : null);
+    shell.setLeaveGuard(dirty ? () => api.confirm("Your changes to settings haven't been saved.", "Discard changes?", "Discard") : null);
     return () => shell.setLeaveGuard(null);
   }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const save = async () => {
     setSaving(true);
     try {
@@ -80,179 +95,247 @@ export function SettingsView({ shell }: { shell: Shell }) {
       setSaving(false);
     }
   };
-  const addShare = async () => {
+  return {
+    s, dirty, saving, valid: valid(s), save,
+    set: <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v }),
+    revert: () => setS(snap.settings),
+    setAll: setS,
+  };
+}
+
+const Row = ({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: ReactNode }) => (
+  <>
+    <div className="set"><div className="lbl">{label}</div>{children}</div>
+    {hint && <div className="hint" style={{ marginTop: -6 }}>{hint}</div>}
+  </>
+);
+
+export function SettingsPageView({ shell, page }: { shell: Shell; page: SettingsPage }) {
+  switch (page) {
+    case "general": return <General shell={shell} />;
+    case "account": return <Account shell={shell} />;
+    case "chat": return <Chat shell={shell} />;
+    case "network": return <Network shell={shell} />;
+    case "folders": return <Folders shell={shell} />;
+    case "about": return <About shell={shell} />;
+  }
+}
+
+function General({ shell }: { shell: Shell }) {
+  const { snap } = shell;
+  const d = useDraft(shell, (s) => s.name.trim().length > 0);
+  const [theme, setThemeState] = useState<Theme>(storedTheme());
+  const [accent, setAccentState] = useState(storedAccent());
+  const isWindows = /Win/.test(navigator.platform);
+  const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
+  const pickAccent = (c: string) => { setAccent(c); setAccentState(c); };
+  const preset = ACCENTS.find(([, c]) => c.toLowerCase() === accent.toLowerCase());
+  return (
+    <Page shell={shell} title="General" edit={d}>
+      <div className="set col">
+        <div className="lbl">Device name</div>
+        <input value={d.s.name} className={d.s.name.trim() ? "" : "invalid"} aria-label="Device name" onChange={(e) => d.set("name", e.target.value)} />
+      </div>
+      <div className="set col">
+        <div className="lbl">Downloads</div>
+        <div className="hstack">
+          <input value={d.s.downloadDir} className="grow" aria-label="Download folder" onChange={(e) => d.set("downloadDir", e.target.value)} />
+          <button className="btn" onClick={async () => {
+            try { const p = await api.pickFolder(d.s.downloadDir); if (p) d.set("downloadDir", p); } catch (e) { shell.fail(e); }
+          }}>Choose…</button>
+        </div>
+      </div>
+      <Row label="Theme">
+        <Seg value={theme} options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} label="Theme"
+          set={(t) => { setTheme(t); setThemeState(t); }} />
+      </Row>
+      <div className="set col">
+        <div className="lbl">Accent color <span className="faint">· {preset ? preset[0] : "Custom"}</span></div>
+        <div className="swatches">
+          {ACCENTS.map(([name, c]) => (
+            <button key={c} className={`swatch ${preset?.[1] === c ? "on" : ""}`} style={{ background: c }} title={name} aria-label={name}
+              aria-pressed={preset?.[1] === c} onClick={() => pickAccent(c)} />
+          ))}
+          <label className={`swatch custom ${preset ? "" : "on"}`} title="Custom color">
+            <input type="color" value={accent} aria-label="Custom color" onChange={(e) => pickAccent(e.target.value)} />
+          </label>
+        </div>
+      </div>
+      <Row label="Skip files in .gitignore" hint="Not sent or downloaded, and Mirror never deletes them.">
+        <Switch on={d.s.respectGitignore} set={(v) => d.set("respectGitignore", v)} label="Skip files in .gitignore" />
+      </Row>
+      <Row label="Start when you log in">
+        <Switch on={snap.autostart} label="Start when you log in" set={async (v) => {
+          try { shell.toast(await api.setAutostart(v)); } catch (e) { shell.fail(e); }
+        }} />
+      </Row>
+      <Row label="Keep running in the tray" hint="Closing the window leaves RemoteSync running.">
+        <Switch on={d.s.closeToTray} set={(v) => d.set("closeToTray", v)} label="Keep running in the tray" />
+      </Row>
+      <Row label={integrationLabel}>
+        {snap.integrationInstalled
+          ? <button className="btn small" onClick={() => api.setIntegration(false).then(shell.toast, shell.fail)}>Remove</button>
+          : <button className="btn small primary" title="Adds “Send with RemoteSync” to files and folders"
+              onClick={() => api.setIntegration(true).then(shell.toast, shell.fail)}>Install</button>}
+      </Row>
+    </Page>
+  );
+}
+
+function Account({ shell }: { shell: Shell }) {
+  const a = shell.snap.account;
+  const run = async (f: () => Promise<unknown>, done?: string) => {
+    try { await f(); if (done) shell.toast(done); } catch (e) { shell.fail(e); }
+  };
+  return (
+    <Page shell={shell} title="Account">
+      <div className="prow">
+        <Avatar id={a.id} login={a.login ?? "?"} online={a.status === "online"} size={46} />
+        <div className="body">
+          <div className="t"><span className="nm">@{a.login}</span>{a.id !== null && isAdmin(a, Number(a.id)) && <AdminBadge />}</div>
+          <div className="s">{a.server?.replace(/^https?:\/\//, "")}{a.org ? ` · ${a.org}` : ""}
+            {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
+        </div>
+      </div>
+      {a.admins.length > 0 && <>
+        <div className="sect">Server admins</div>
+        {a.admins.map((x) => {
+          const known = a.contacts.some((c) => c.accountId === x.accountId) || a.invitesOut.some((c) => c.accountId === x.accountId) || String(x.accountId) === a.id;
+          return (
+            <div key={x.accountId} className="prow">
+              <Avatar id={String(x.accountId)} login={x.login} size={32} />
+              <div className="body"><div className="t"><span className="nm">@{x.login}</span></div></div>
+              {!known && (
+                <div className="acts-r">
+                  <button className="btn small" onClick={() => run(() => api.account.addCollaborator(x.login), `Asked @${x.login} to collaborate`)}>Add Collaborator</button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div className="hint">Contact them about anything to do with this server.</div>
+      </>}
+      <div className="hint" style={{ paddingTop: 12 }}>CLI devices and their keys are under Devices.</div>
+      <div style={{ padding: "8px 16px" }}>
+        <button className="btn big danger" onClick={async () => {
+          if (await api.confirm("This device leaves your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
+            run(() => api.account.signOut());
+        }}>Sign Out</button>
+      </div>
+    </Page>
+  );
+}
+
+function ChatStorage() {
+  const [use, setUse] = useState<{ messages: number; attachments: number } | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => { api.chatStorage().then(setUse).catch(() => setError(true)); }, []);
+  if (!use && !error) return null;
+  return (
+    <Row label="Space used" hint={use ? `Messages ${bytes(use.messages)} · received attachments ${bytes(use.attachments)}` : undefined}>
+      <div className="val">{use ? bytes(use.messages + use.attachments) : "Couldn't be measured"}</div>
+    </Row>
+  );
+}
+
+function Chat({ shell }: { shell: Shell }) {
+  const d = useDraft(shell);
+  return (
+    <Page shell={shell} title="Chat" edit={d}>
+      <Row label="Read receipts">
+        <Switch on={d.s.readReceipts} set={(v) => d.set("readReceipts", v)} label="Read receipts" />
+      </Row>
+      <Row label="Keep messages" hint="Older messages are deleted on this device only.">
+        <select value={d.s.chatKeepDays} aria-label="Keep messages" onChange={(e) => d.set("chatKeepDays", Number(e.target.value))}>
+          <option value={0}>Forever</option>
+          <option value={365}>1 year</option>
+          <option value={90}>90 days</option>
+          <option value={30}>30 days</option>
+        </select>
+      </Row>
+      <ChatStorage />
+    </Page>
+  );
+}
+
+function Network({ shell }: { shell: Shell }) {
+  const portOk = (p: number) => Number.isInteger(p) && p >= 1 && p <= 65535;
+  const d = useDraft(shell, (s) => portOk(s.port));
+  return (
+    <Page shell={shell} title="Network" edit={d}>
+      <Row label="Port" hint={portOk(d.s.port) ? "For devices on this network. Takes effect after a restart." : "A number from 1 to 65535."}>
+        <input value={Number.isFinite(d.s.port) && d.s.port > 0 ? d.s.port : ""} style={{ width: 96 }} inputMode="numeric"
+          className={portOk(d.s.port) ? "" : "invalid"} aria-label="Port"
+          onChange={(e) => d.set("port", Number(e.target.value.replace(/\D/g, "").slice(0, 5)))} />
+      </Row>
+      <Row label="Local connection">
+        <Seg<Transport> value={d.s.transport} options={[["auto", "Automatic"], ["quic", "UDP only"], ["tcp", "TCP only"]]} label="Local connection"
+          set={(v) => d.set("transport", v)} />
+      </Row>
+      <Row label="Server">
+        <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
+      </Row>
+    </Page>
+  );
+}
+
+function Folders({ shell }: { shell: Shell }) {
+  const d = useDraft(shell);
+  const shares = d.s.shares;
+  const add = async () => {
     try {
       const dir = await api.pickFolder();
       if (!dir) return;
       const base = dir.split(/[\\/]/).filter(Boolean).pop() ?? "Shared";
       let name = base;
-      for (let n = 2; s.shares.some((x) => x.name === name); n++) name = `${base} ${n}`;
-      set("shares", [...s.shares, { name, path: dir, writable: true }]);
+      for (let n = 2; shares.some((x) => x.name === name); n++) name = `${base} ${n}`;
+      d.set("shares", [...shares, { name, path: dir, writable: true }]);
     } catch (e) {
       shell.fail(e);
     }
   };
-  const integration = async (install: boolean) => {
-    try {
-      shell.toast(await api.setIntegration(install));
-    } catch (e) {
-      shell.fail(e);
-    }
-  };
-
-  const editable = tab === "general" || tab === "chat" || tab === "network" || tab === "folders";
+  const edit = (i: number, patch: Partial<Settings["shares"][number]>) => d.set("shares", shares.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
-    <>
-      <div className="view-header">
-        <h1>Settings</h1>
-        {editable && <>
-          <button className="btn" disabled={!dirty || saving} onClick={() => setS(snap.settings)}>Revert</button>
-          <button className="btn primary" disabled={!dirty || !valid || saving} onClick={save}
-            title={!valid ? "Fix the highlighted settings first" : dirty ? "Save your changes" : "No changes"}>
-            {saving ? "Saving…" : "Save"}
+    <Page shell={shell} title="Shared folders" edit={d}>
+      <div className="hint" style={{ paddingTop: 12 }}>Your other devices can browse these and download from them.</div>
+      {shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
+      {shares.map((sh, i) => (
+        <div key={i} className="prow" style={{ alignItems: "flex-start" }}>
+          <span className="set" style={{ padding: 0, minHeight: 0 }}><span className="ico"><FolderSimpleIcon size={18} /></span></span>
+          <div className="body vstack" style={{ gap: 6 }}>
+            <input value={sh.name} aria-label="Name shown to your other devices" onChange={(e) => edit(i, { name: e.target.value })} />
+            <span className="faint mono truncate" title={sh.path}>{sh.path}</span>
+            <label className="check faint"><input type="checkbox" checked={sh.writable} onChange={(e) => edit(i, { writable: e.target.checked })} />Writable: your other devices can add and change files here</label>
+          </div>
+          <button className="btn round" title="Stop sharing" aria-label={`Stop sharing ${sh.name}`} onClick={() => d.set("shares", shares.filter((_, j) => j !== i))}>
+            <TrashIcon size={15} />
           </button>
-        </>}
-      </div>
-      <div className="tabs" role="tablist">
-        {TABS.map(([id, label]) => (
-          <button key={id} role="tab" aria-selected={tab === id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>{label}</button>
-        ))}
-        {dirty && <span className="faint" style={{ marginLeft: "auto", alignSelf: "center" }}>Unsaved changes</span>}
-      </div>
-      <div className="scroll">
-        {tab === "general" && <>
-        <div className="form-row"><span>Device name</span>
-          <div className="hstack">
-            <input value={s.name} style={{ width: 260 }} className={nameOk ? "" : "invalid"} aria-label="Device name"
-              onChange={(e) => set("name", e.target.value)} />
-            {!nameOk && <span className="faint">Required</span>}
-          </div>
         </div>
-        <div className="form-row">
-          <span>Download folder</span>
-          <div className="hstack">
-            <input value={s.downloadDir} style={{ width: 340, minWidth: 0, flex: "0 1 auto" }} aria-label="Download folder"
-              onChange={(e) => set("downloadDir", e.target.value)} />
-            <button className="btn" onClick={async () => {
-              try { const d = await api.pickFolder(s.downloadDir); if (d) set("downloadDir", d); } catch (e) { shell.fail(e); }
-            }}>Choose…</button>
-          </div>
-        </div>
-        <div className="form-row"><span>Appearance</span>
-          <div className="hstack">
-            <div className="segmented" role="group" aria-label="Appearance">
-              {(["system", "light", "dark"] as Theme[]).map((t) => (
-                <button key={t} className={theme === t ? "active" : ""} onClick={() => { setTheme(t); setThemeState(t); }}>
-                  {t === "system" ? "System" : t === "light" ? "Light" : "Dark"}
-                </button>
-              ))}
-            </div>
-            <Now />
-          </div>
-        </div>
-        <div className="form-row"><span>Ignored files</span>
-          <label className="check" title="Files a folder's .gitignore excludes aren't sent or downloaded, and Mirror never deletes them. Send and Browse can include them for one transfer.">
-            <input type="checkbox" checked={s.respectGitignore} onChange={(e) => set("respectGitignore", e.target.checked)} />Skip files listed in .gitignore
-          </label>
-        </div>
-        <div className="form-row"><span>Startup</span>
-          <div className="hstack">
-            <label className="check" title="RemoteSync starts in the tray, without opening its window.">
-              <input type="checkbox" checked={snap.autostart} onChange={async (e) => {
-                try { shell.toast(await api.setAutostart(e.target.checked)); } catch (err) { shell.fail(err); }
-              }} />Start RemoteSync when you log in
-            </label>
-            <Now />
-          </div>
-        </div>
-        <div className="form-row"><span>Closing the window</span>
-          <label className="check"><input type="checkbox" checked={s.closeToTray} onChange={(e) => set("closeToTray", e.target.checked)} />Keep running in the tray</label>
-        </div>
-        <div className="form-row"><span>{integrationLabel}</span>
-          <div className="hstack">
-            {snap.integrationInstalled
-              ? <><span className="ok">Installed</span><button className="btn" onClick={() => integration(false)}>Remove</button></>
-              : <button className="btn" onClick={() => integration(true)} title="Adds “Send with RemoteSync” to files and folders">Install</button>}
-            <Now />
-          </div>
-        </div>
+      ))}
+      <button className="add-row" onClick={add}><FolderSimpleIcon size={16} />Share a Folder…</button>
+    </Page>
+  );
+}
 
-        </>}
-        {tab === "account" && <AccountSection shell={shell} />}
-        {tab === "chat" && <>
-        <div className="form-row"><span>Read receipts</span>
-          <label className="check" title="When off, the people you chat with don't see when you've read their messages.">
-            <input type="checkbox" checked={s.readReceipts} onChange={(e) => set("readReceipts", e.target.checked)} />Let others see when you've read their messages
-          </label>
-        </div>
-        <div className="form-row"><span>Keep messages</span>
-          <div className="hstack">
-            <select value={s.chatKeepDays} aria-label="Keep messages" onChange={(e) => set("chatKeepDays", Number(e.target.value))}
-              title="Older messages are deleted on this device only (your other devices have their own setting).">
-              <option value={0}>Forever</option>
-              <option value={365}>For 1 year</option>
-              <option value={90}>For 90 days</option>
-              <option value={30}>For 30 days</option>
-            </select>
-            <span className="faint">on this device</span>
-          </div>
-        </div>
-        <ChatStorage />
+/** The server's version line, as it said when this device last connected. */
+function serverVersion(b: { version: string; commit: string; protocol: string } | null, online: boolean): string {
+  if (!b) return online ? "Unknown" : "Not connected";
+  const release = b.version ? `${b.version}${b.commit ? ` (${b.commit})` : ""} · ` : "";
+  return `${release}protocol ${b.protocol}${online ? "" : " (when last connected)"}`;
+}
 
-        </>}
-        {tab === "network" && <>
-        <div className="form-row"><span>Port</span>
-          <div className="hstack">
-            <input value={Number.isFinite(s.port) && s.port > 0 ? s.port : ""} style={{ width: 90 }} inputMode="numeric"
-              className={portOk ? "" : "invalid"} aria-label="Port" title="TCP and UDP, on this network. Takes effect after RemoteSync restarts."
-              onChange={(e) => set("port", Number(e.target.value.replace(/\D/g, "").slice(0, 5)))} />
-            <span className="faint">{portOk ? "Takes effect after a restart" : "A number from 1 to 65535"}</span>
-          </div>
-        </div>
-        <div className="form-row"><span>Connection</span>
-          <select value={s.transport} style={{ width: 240 }} aria-label="Connection" onChange={(e) => set("transport", e.target.value as Transport)}>
-            <option value="auto">Automatic (QUIC, then TCP)</option>
-            <option value="quic">QUIC only</option>
-            <option value="tcp">TCP only</option>
-          </select>
-        </div>
-
-        </>}
-        {tab === "folders" && <>
-        <div className="faint" style={{ margin: "6px 0 2px" }}>
-          Your other devices can browse these folders and download from them. Writable folders also accept files sent into them.
-        </div>
-        <div className="section">Shared folders <span>{s.shares.length}</span></div>
-        {s.shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
-        {s.shares.map((sh, i) => (
-          <div key={i} className="row" style={{ minHeight: 40 }}>
-            <FolderSimpleIcon size={16} color="var(--accent)" />
-            <input value={sh.name} style={{ width: 130 }} aria-label="Name shown to your other devices"
-              onChange={(e) => set("shares", s.shares.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-            <span className="mono dim grow truncate" title={sh.path}>{sh.path}</span>
-            <label className="check" title="Your other devices can add and change files here"><input type="checkbox" checked={sh.writable}
-              onChange={(e) => set("shares", s.shares.map((x, j) => (j === i ? { ...x, writable: e.target.checked } : x)))} />Writable</label>
-            <button className="btn ghost icon" title="Stop sharing" aria-label={`Stop sharing ${sh.name}`}
-              onClick={() => set("shares", s.shares.filter((_, j) => j !== i))}><TrashIcon size={15} /></button>
-          </div>
-        ))}
-        <button className="btn" style={{ marginTop: 8 }} onClick={addShare}>Share a Folder…</button>
-
-        </>}
-        {tab === "about" && <>
-          <UpdatesSection shell={shell} />
-          <div className="section">Server</div>
-          <div className="form-row"><span>Address</span>
-            <span className="selectable wrap-anywhere">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</span></div>
-          <div className="form-row"><span>Version</span>
-            <span className="selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</span></div>
-          <div className="section">This device</div>
-          <div className="form-row"><span>Device ID</span><span className="mono dim selectable wrap-anywhere">{snap.me.id}</span></div>
-          <div className="section">RemoteSync</div>
-          <div className="form-row"><span>Source code</span><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div>
-          <div className="form-row"><span>License</span><span>MIT</span></div>
-        </>}
-      </div>
-    </>
+function About({ shell }: { shell: Shell }) {
+  const { snap } = shell;
+  return (
+    <Page shell={shell} title="About">
+      <UpdatesSection shell={shell} />
+      <div className="sect">Server</div>
+      <div className="set"><div className="lbl">Address</div><div className="val selectable">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</div></div>
+      <div className="set"><div className="lbl">Version</div><div className="val selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</div></div>
+      <div className="sect">This device</div>
+      <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable" style={{ fontSize: 11 }}>{snap.me.id}</div></div>
+      <div className="set"><div className="lbl">Source code</div><div className="val"><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div></div>
+      <div className="set"><div className="lbl">License</div><div className="val">MIT</div></div>
+    </Page>
   );
 }

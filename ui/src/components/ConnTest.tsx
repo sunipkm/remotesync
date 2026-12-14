@@ -1,33 +1,42 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { ConnStep, ConnTest, ConnWay, Peer } from "../types";
+import type { ConnTest, ConnWay, Peer } from "../types";
 import { Modal } from "./Modal";
 
 /** Seconds between tests of the same device (the backend refuses sooner). */
 const COOLDOWN_S = 60;
-/** When each device was last tested: kept across views. */
+/** When each device was last tested, and how it went: kept across views. */
 const lastTest = new Map<string, number>();
+const lastResult = new Map<string, ConnTest>();
 
-const LABEL: Record<ConnWay, string> = {
-  lanUdp: "This network · UDP",
-  lanTcp: "This network · TCP",
-  direct: "Internet · direct",
-  relay: "Internet · relay",
+/** The ways of reaching a device, as the app names them. */
+export const WAY: Record<ConnWay, string> = {
+  lanUdp: "Local: UDP",
+  lanTcp: "Local: TCP",
+  direct: "Internet: Direct",
+  relay: "Internet: Relay",
 };
 
-/** The headline for the way that works (or none). */
-const BEST: Record<ConnWay | "none", [string, string, string]> = {
-  lanUdp: ["Direct on this network", "UDP (QUIC): the fastest way.", "ok"],
-  lanTcp: ["Direct on this network, over TCP", "UDP is blocked on this network; TCP works, a little slower.", "ok"],
-  direct: ["Direct through the internet", "Hole-punched: the two networks let the devices reach each other.", "ok"],
-  relay: ["Relay only", "Through your server's relay: it works, but slower. The networks didn't allow a direct path.", "warn"],
-  none: ["Can't reach it", "Neither on this network nor through the server.", "danger"],
-};
+/** How a device is reached: the way its last test found, else what's
+ *  known without one (on this network, or through the internet). */
+export function wayOf(p: Peer): string {
+  const t = lastResult.get(p.id);
+  if (t?.best) return WAY[t.best];
+  return p.lan ? "Local" : "Internet";
+}
 
-/** "Test" on a device row: a spinner while it runs (the UI stays usable),
- *  then the result; one test per device per minute. */
-export function ConnTestButton({ shell, p }: { shell: Shell; p: Peer }) {
+/** A device's status line: "Online · Local: UDP", "Offline". */
+export function statusOf(p: Peer): string {
+  return p.online ? `Online · ${wayOf(p)}` : "Offline";
+}
+
+function ms(v: number | null) {
+  return v === null ? "" : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`;
+}
+
+/** Runs a device's test: one per minute, the UI usable meanwhile. */
+export function useConnTest(shell: Shell, p: Peer) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ConnTest | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -42,64 +51,48 @@ export function ConnTestButton({ shell, p }: { shell: Shell; p: Peer }) {
     setNow(Date.now());
     setRunning(true);
     try {
-      setResult(await api.account.testConnection(p.id));
+      const r = await api.account.testConnection(p.id);
+      lastResult.set(p.id, r);
+      setResult(r);
     } catch (e) {
       shell.fail(e);
     } finally {
       setRunning(false);
     }
   };
-  const title = !p.online ? "Offline" : left > 0 && !running ? `Tested a moment ago: again in ${left} s` : "Which ways this device can reach it";
+  return { running, result, left, run, clear: () => setResult(null) };
+}
+
+/** "Test" on a device: a spinner while it runs, then the result. */
+export function ConnTestButton({ shell, p }: { shell: Shell; p: Peer }) {
+  const t = useConnTest(shell, p);
+  const title = !p.online ? "Offline" : t.left > 0 && !t.running ? `Again in ${t.left} s` : undefined;
   return (
     <>
-      <button className="btn" disabled={running || left > 0 || !p.online} title={title} onClick={run}>
-        {running ? <><span className="spinner" />Testing…</> : left > 0 ? `Test (${left} s)` : "Test"}
+      <button className="btn small" disabled={t.running || t.left > 0 || !p.online} title={title}
+        onClick={(e) => { e.stopPropagation(); t.run(); }}>
+        {t.running ? <><span className="spinner" />Testing…</> : t.left > 0 ? `Test (${t.left} s)` : "Test"}
       </button>
-      {result && <ConnTestDialog t={result} close={() => setResult(null)} />}
+      {t.result && <ConnTestSheet t={t.result} again={t.left > 0 ? null : t.run} close={t.clear} />}
     </>
   );
 }
 
-function ms(v: number | null) {
-  return v === null ? "" : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`;
-}
-
-function StepRow({ s }: { s: ConnStep }) {
-  const [dot, text] =
-    s.outcome === "works" ? ["ok", s.way === "direct" ? `works · direct after ${ms(s.ms)}` : `works · ${ms(s.ms)}`]
-    : s.outcome === "failed" ? ["danger", "no"]
-    : s.outcome === "notNeeded" ? ["", "not needed"]
-    : ["", s.detail];
-  const detail = s.outcome === "works" || s.outcome === "failed" ? s.detail : "";
+/** The result: the one way that works (or that none does). */
+export function ConnTestSheet({ t, again, close }: { t: ConnTest; again: (() => void) | null; close: () => void }) {
+  const best = t.steps.find((s) => s.way === t.best);
   return (
-    <div className={`conn-row ${s.outcome === "notNeeded" || s.outcome === "unavailable" ? "muted" : ""}`}>
-      <span className={`dot ${dot}`} />
-      <span className="conn-label">{LABEL[s.way]}</span>
-      <span>{text}</span>
-      {detail && <span className="faint mono conn-detail" title={detail}>{detail}</span>}
-    </div>
-  );
-}
-
-export function ConnTestDialog({ t, close }: { t: ConnTest; close: () => void }) {
-  const [title, sub, cls] = BEST[t.best ?? "none"];
-  return (
-    <Modal onClose={close} width={520}>
-        <h2>Connection to {t.device}</h2>
-        <div className={`conn-verdict ${cls}`}>
-          <span className={`dot ${cls}`} />
-          <div className="vstack">
-            <span className="title">{title}</span>
-            <span className="faint">{sub}</span>
-          </div>
-        </div>
-        <div className="faint" style={{ fontSize: 11, marginBottom: 4 }}>Tried in order, stopping at the first that works:</div>
-        <div className="conn-rows">
-          {t.steps.map((s) => <StepRow key={s.way} s={s} />)}
-        </div>
-        <div className="hstack" style={{ justifyContent: "flex-end", marginTop: 14 }}>
-          <button className="btn primary" onClick={close}>Done</button>
-        </div>
+    <Modal onClose={close} sheet>
+      <h2>{t.device}</h2>
+      <div className="verdict" style={best ? undefined : { background: "var(--danger-soft)" }}>
+        <span className={`dot ${best ? (t.best === "relay" ? "warn" : "ok") : "danger"}`} style={{ width: 11, height: 11 }} />
+        <span className="w">{t.best ? WAY[t.best] : "Can't reach it"}</span>
+        {best && <span className="faint">{ms(best.ms)}</span>}
+      </div>
+      <div className="actions">
+        <button className="btn" disabled={!again} onClick={() => again?.()}>Test Again</button>
+        <button className="btn primary" onClick={close}>Done</button>
+      </div>
     </Modal>
   );
 }

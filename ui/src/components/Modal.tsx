@@ -7,11 +7,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 const stack: number[] = [];
 let nextId = 1;
 
-export function Modal({ onClose, width = 540, height, children }: {
+export function Modal({ onClose, width = 540, height, sheet = false, className = "", children }: {
   /** Escape and a click outside. `undefined`: neither closes it. */
   onClose?: () => void;
   width?: number;
   height?: string;
+  /** Rises from the bottom (choices to tap), instead of the centre. */
+  sheet?: boolean;
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -37,8 +40,8 @@ export function Modal({ onClose, width = 540, height, children }: {
     };
   }, []);
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div ref={ref} className="modal" role="dialog" aria-modal="true" tabIndex={-1} style={{ width, height }}>
+    <div className={`backdrop ${sheet ? "bottom" : ""} ${className}`} onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+      <div ref={ref} className={`modal ${sheet ? "sheet" : ""}`} role="dialog" aria-modal="true" tabIndex={-1} style={{ width, height }}>
         {children}
       </div>
     </div>

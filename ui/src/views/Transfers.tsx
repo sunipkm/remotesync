@@ -1,162 +1,159 @@
-import { ArrowDownLeftIcon, ArrowUpRightIcon, XIcon } from "@phosphor-icons/react";
+// The Transfers tab: what's moving now, and what moved earlier. A transfer
+// opens its details.
+
+import { useState } from "react";
+import { ArrowDownLeftIcon, ArrowLeftIcon, ArrowUpRightIcon, CheckIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Transfer } from "../types";
+import { SearchBox, matches } from "../components/Bits";
+import { Modal } from "../components/Modal";
 import { bytes, duration, plural, rate } from "../lib/format";
-import { useStored } from "../lib/prefs";
 
-type View = "time" | "device";
-type Order = "newest" | "oldest";
-
-export function Transfers({ shell }: { shell: Shell }) {
-  const { snap } = shell;
-  const [view, setView] = useStored<View>("transfers.view", "time");
-  const [order, setOrder] = useStored<Order>("transfers.order", "newest");
-  const finished = snap.transfers.some((t) => t.state === "done" || t.state === "failed");
-  const fail = shell.fail;
-
-  // Start time, then ID (creation order) for ties.
-  const sorted = [...snap.transfers].sort((a, b) => a.startedMs - b.startedMs || a.id - b.id);
-  if (order === "newest") sorted.reverse();
-  // By device (its ID: names can repeat or change): groups in the same
-  // order as their newest/oldest transfer, titled with its latest name.
-  const groups: [string, string, Transfer[]][] = [];
-  if (view === "device") {
-    const at = new Map<string, Transfer[]>();
-    for (const t of sorted) {
-      const key = t.peerId ?? `name:${t.peer}`;
-      if (!at.has(key)) { at.set(key, []); groups.push([key, t.peer, at.get(key)!]); }
-      at.get(key)!.push(t);
-    }
-  }
-
-  return (
-    <>
-      <div className="view-header">
-        <h1>Transfers</h1>
-        <div className="segmented" role="group" aria-label="Group">
-          <button className={view === "time" ? "active" : ""} onClick={() => setView("time")}>By time</button>
-          <button className={view === "device" ? "active" : ""} onClick={() => setView("device")}>By device</button>
-        </div>
-        <div className="segmented" role="group" aria-label="Order">
-          <button className={order === "newest" ? "active" : ""} onClick={() => setOrder("newest")}>Newest first</button>
-          <button className={order === "oldest" ? "active" : ""} onClick={() => setOrder("oldest")}>Oldest first</button>
-        </div>
-        <button className="btn" disabled={!finished} title="Remove finished and stopped transfers from this list"
-          onClick={() => { api.clearFinished().catch(fail); }}>Clear Finished</button>
-      </div>
-      <div className="scroll">
-        {snap.transfers.length === 0 && <div className="empty">No transfers yet. Files you send and receive show up here.</div>}
-        {view === "time"
-          ? sorted.map((t) => <Item key={t.id} t={t} shell={shell} />)
-          : groups.map(([key, name, ts]) => (
-            <div key={key}>
-              <div className="section">{name} <span>{ts.length}</span></div>
-              {ts.map((t) => <Item key={t.id} t={t} shell={shell} showPeer={false} />)}
-            </div>
-          ))}
-        <details style={{ marginTop: 14 }}>
-          <summary className="dim" style={{ cursor: "pointer" }}>Activity log</summary>
-          <div className="selectable mono dim" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
-            {snap.log.map((l, i) => <span key={i}>{l}</span>)}
-          </div>
-        </details>
-      </div>
-    </>
-  );
-}
+/** A transfer's connection, as the app names them. */
+const CONNECTION: Record<string, string> = { QUIC: "Local: UDP", TCP: "Local: TCP", direct: "Internet: Direct", relay: "Internet: Relay" };
 
 /** "14:05" today, else "Dec 11, 14:05". */
 function started(ms: number): string {
   const d = new Date(ms);
   const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return d.toDateString() === new Date().toDateString()
-    ? hm
-    : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${hm}`;
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${hm}`;
 }
 
-function Item({ t, shell, showPeer = true }: { t: Transfer; shell: Shell; showPeer?: boolean }) {
-  const fail = shell.fail;
+const isActive = (t: Transfer) => t.state === "waiting" || t.state === "running";
+
+/** The one-line status under a transfer's name. */
+function line(t: Transfer): [string, string] {
+  const who = `${t.direction === "outgoing" ? "To" : "From"} ${t.peer}`;
+  if (t.state === "waiting") return [`${who} · ${t.message ?? "Waiting"}`, ""];
+  if (t.state === "running") {
+    let s = `${who} · ${bytes(t.doneBytes)} of ${bytes(t.totalBytes)}`;
+    if (t.rate) s += ` · ${rate(t.rate)}`;
+    if (t.etaSecs != null) s += ` · ${duration(t.etaSecs)} left`;
+    return [s, ""];
+  }
+  if (t.state === "done") {
+    const failed = t.summary?.filesFailed ?? 0;
+    return [`${who} · ${failed ? `${failed} failed` : bytes(t.summary?.bytesLogical ?? t.totalBytes)} · ${started(t.startedMs)}`, failed ? "warn" : ""];
+  }
+  return [`${who} · ${t.message ?? "Stopped"}`, "danger"];
+}
+
+export function TransfersList({ shell, current }: { shell: Shell; current: number | null }) {
+  const { snap } = shell;
+  const [q, setQ] = useState("");
+  const [log, setLog] = useState(false);
+  const shown = [...snap.transfers]
+    .filter((t) => matches(q, t.label, t.peer))
+    .sort((a, b) => b.startedMs - a.startedMs || b.id - a.id);
+  const now = shown.filter(isActive);
+  const earlier = shown.filter((t) => !isActive(t));
+  const finished = snap.transfers.some((t) => !isActive(t));
+
+  const row = (t: Transfer) => {
+    const [text, cls] = line(t);
+    const Icon = t.direction === "outgoing" ? ArrowUpRightIcon : ArrowDownLeftIcon;
+    return (
+      <div key={t.id} className={`item ${current === t.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "transfer", id: t.id })}>
+        <div className="devicon"><Icon size={18} /></div>
+        <div className="body">
+          <div className="l1" style={{ justifyContent: "space-between" }}>
+            <span className="nm">{t.label}</span>
+            {t.state === "running" && <span className="faint">{Math.round(t.fraction * 100)}%</span>}
+          </div>
+          <div className={`l2 ${cls}`}>{text}</div>
+          {isActive(t) && <div className="bar"><div style={{ width: `${(t.state === "running" ? t.fraction : 0) * 100}%` }} /></div>}
+        </div>
+        <div className="acts-r" onClick={(e) => e.stopPropagation()}>
+          {t.canResume && <button className="btn small" onClick={() => { api.resume(t.id).catch(shell.fail); }}>Resume</button>}
+          {t.state === "done" && !(t.summary?.filesFailed) && <CheckIcon size={16} color="var(--ok)" aria-label="Done" />}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="list-top" data-tauri-drag-region>
+        <SearchBox value={q} set={setQ} placeholder="Search transfers" />
+        <button className="btn round" title="Activity log" aria-label="Activity log" onClick={() => setLog(true)}><ClockCounterClockwiseIcon size={17} /></button>
+      </div>
+      <div className="list-scroll">
+        {shown.length === 0 && <div className="empty">{q ? `Nothing matches “${q.trim()}”.` : "No transfers yet. Files you send and receive show up here."}</div>}
+        {now.length > 0 && <div className="sect">Now</div>}
+        {now.map(row)}
+        {earlier.length > 0 && <div className="sect">Earlier</div>}
+        {earlier.map(row)}
+        {finished && (
+          <button className="add-row" onClick={() => { api.clearFinished().catch(shell.fail); }}>Clear Finished</button>
+        )}
+      </div>
+      {log && (
+        <Modal onClose={() => setLog(false)} width={640}>
+          <h2>Activity log</h2>
+          <div className="body selectable mono dim" style={{ gap: 3, maxHeight: "60vh" }}>
+            {snap.log.length === 0 && <span>Nothing yet.</span>}
+            {snap.log.map((l, i) => <span key={i}>{l}</span>)}
+          </div>
+          <div className="actions"><button className="btn primary" onClick={() => setLog(false)}>Done</button></div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+export function TransferPage({ shell, id }: { shell: Shell; id: number }) {
+  const t = shell.snap.transfers.find((x) => x.id === id);
+  const back = shell.columns === "one" && <button className="btn round" title="Back" aria-label="Back" onClick={shell.back}><ArrowLeftIcon size={17} /></button>;
+  if (!t) {
+    return <div className="main-col"><div className="pane-head">{back}<h2>Transfer</h2></div><div className="placeholder">This transfer was cleared from the list.</div></div>;
+  }
+  const s = t.summary;
   const discard = async () => {
     const ok = await api.confirm(
       "The files and folders this transfer created here, and any partly received files, will be deleted. Files that were already here are kept.",
-      `Discard ${t.label}?`,
-      "Discard",
+      `Discard ${t.label}?`, "Discard",
     );
     if (!ok) return;
     try {
       const n = await api.discard(t.id);
       shell.toast(n ? `Deleted ${plural(n, "item")}` : "Nothing to delete");
     } catch (e) {
-      fail(e);
+      shell.fail(e);
     }
   };
-  const Icon = t.direction === "outgoing" ? ArrowUpRightIcon : ArrowDownLeftIcon;
-  const kind = t.transport ? ` · ${t.transport}` : "";
-  const failedFiles = t.summary?.filesFailed ?? 0;
-  const [status, statusClass] =
-    t.state === "waiting" ? ["Waiting", "dim"]
-    : t.state === "running" ? [`${Math.round(t.fraction * 100)}%`, ""]
-    : t.state === "done" ? (failedFiles ? [`${failedFiles} failed`, "warn"] : ["Done", "ok"])
-    : ["Stopped", "danger"];
-  const barClass = t.state === "done" ? (failedFiles ? "warn" : "ok") : t.state === "failed" ? "danger" : "";
-  const fraction = t.state === "done" ? 1 : t.state === "waiting" ? 0 : t.fraction;
-
-  let detail = "";
-  if (t.state === "running") {
-    detail = `${bytes(t.doneBytes)} of ${bytes(t.totalBytes)}`;
-    if (t.rate) detail += ` · ${rate(t.rate)}`;
-    if (t.etaSecs != null) detail += ` · ${duration(t.etaSecs)} left`;
-    detail += ` · ${t.doneFiles}/${t.totalFiles} files${kind}`;
-  } else if (t.state === "done" && t.summary) {
-    const s = t.summary;
-    detail = `${s.filesTransferred} of ${plural(s.filesTotal, "file")} updated · ${bytes(s.bytesSent)} transferred`;
-    if (t.elapsedSecs != null) detail += ` in ${duration(t.elapsedSecs)}`;
-    if (t.averageRate && s.bytesLogical > 0) detail += ` · avg ${rate(t.averageRate)}`;
-    if (s.deleted) detail += ` · ${s.deleted} deleted`;
-    detail += kind;
-  }
+  const status = t.state === "waiting" ? (t.message ?? "Waiting")
+    : t.state === "running" ? `${Math.round(t.fraction * 100)}%`
+    : t.state === "done" ? (s?.filesFailed ? `Done · ${s.filesFailed} failed` : "Done")
+    : (t.message ?? "Stopped");
+  const rows: [string, string][] = [
+    [t.direction === "outgoing" ? "To" : "From", t.peer],
+    ["Started", started(t.startedMs)],
+    ["Status", status],
+    ["Files", s ? `${s.filesTransferred} of ${s.filesTotal} updated${s.deleted ? ` · ${s.deleted} deleted` : ""}` : `${t.doneFiles} of ${t.totalFiles}`],
+    ["Size", s ? `${bytes(s.bytesLogical)} · ${bytes(s.bytesSent)} transferred` : `${bytes(t.doneBytes)} of ${bytes(t.totalBytes)}`],
+  ];
+  if (t.state === "running" && t.rate) rows.push(["Speed", rate(t.rate)]);
+  if (t.elapsedSecs != null && t.state !== "running") rows.push(["Took", duration(t.elapsedSecs)]);
+  if (t.averageRate && s && s.bytesLogical > 0) rows.push(["Average speed", rate(t.averageRate)]);
+  if (t.transport) rows.push(["Connection", CONNECTION[t.transport] ?? t.transport]);
+  if (t.state === "running" && t.current) rows.push(["Now", t.current]);
 
   return (
-    <div className="transfer">
-      <div className="head">
-        <Icon size={15} color="var(--dim)" />
-        <span className="label truncate">{t.label}</span>
-        <span className="dim">
-          {showPeer ? `${t.direction === "outgoing" ? "to" : "from"} ${t.peer} · ` : `${t.direction === "outgoing" ? "sent" : "received"} · `}
-          {started(t.startedMs)}
-        </span>
-        <span className="grow" />
-        <span className={`status ${statusClass}`}>{status}</span>
-        {t.canShow && (
-          <button className="btn ghost" onClick={() => api.showTransfer(t.id).catch(fail)}
-            title={t.direction === "incoming" ? "Show where it was saved" : "Show the item that was sent"}>
-            Show
-          </button>
-        )}
-        {t.canDiscard && (
-          <button className="btn ghost" onClick={discard}
-            title="Delete what this transfer received here: new files and folders, and partial files">
-            Discard…
-          </button>
-        )}
-        {t.canResume && (
-          <button className="btn" onClick={() => { api.resume(t.id).catch(fail); }}
-            title="Continue: finished files are skipped and partial ones pick up where they stopped">
-            Resume
-          </button>
-        )}
-        {(t.state === "waiting" || t.state === "running") && (
-          <button className="btn ghost icon" title="Cancel" aria-label="Cancel" onClick={() => { api.cancel(t.id).catch(fail); }}><XIcon size={14} /></button>
-        )}
+    <div className="main-col">
+      <div className="pane-head" data-tauri-drag-region>{back}<h2 className="truncate">{t.label}</h2></div>
+      <div className="info-scroll">
+        {t.state === "running" && <div style={{ padding: "12px 16px 0" }}><div className="bar" style={{ height: 6 }}><div style={{ width: `${t.fraction * 100}%` }} /></div></div>}
+        <div style={{ paddingTop: 6 }}>
+          {rows.map(([k, v]) => <div key={k} className="set"><div className="lbl">{k}</div><div className="val selectable">{v}</div></div>)}
+        </div>
+        <div className="hstack" style={{ padding: "8px 16px", flexWrap: "wrap" }}>
+          {t.canShow && <button className="btn primary" onClick={() => api.showTransfer(t.id).catch(shell.fail)}>Show in Folder</button>}
+          {t.canResume && <button className="btn primary" onClick={() => { api.resume(t.id).catch(shell.fail); }}>Resume</button>}
+          {isActive(t) && <button className="btn danger" onClick={() => { api.cancel(t.id).catch(shell.fail); }}>Cancel</button>}
+          {t.canDiscard && <button className="btn danger" onClick={discard}>Discard…</button>}
+        </div>
       </div>
-      <div className={`bar ${barClass}`}><div style={{ width: `${fraction * 100}%` }} /></div>
-      {t.state === "waiting" && <span className="faint">{t.message}</span>}
-      {t.state === "running" && (
-        <div className="hstack faint"><span>{detail}</span><span className="grow" /><span className="truncate">{t.current}</span></div>
-      )}
-      {t.state === "done" && <span className="faint">{detail}</span>}
-      {t.state === "failed" && <span className="danger" style={{ fontSize: 11.5 }}>{t.message}</span>}
     </div>
   );
 }
