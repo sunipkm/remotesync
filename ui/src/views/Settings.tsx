@@ -278,7 +278,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
         <Switch on={km.naturalScrolling} set={(v) => set(km.allowControl, v)} label="Natural scrolling on other devices" />
       </Row>
       {!st.unavailable && (!st.canInject || !st.canCapture) && (
-        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring, in System Settings." : undefined}>
+        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : undefined}>
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}

@@ -10,10 +10,15 @@
 # Needs Rust (with `rustup target add aarch64-apple-darwin` on an Intel Mac),
 # Node.js 20+ and the Xcode command line tools.
 #
-# Signing: without Apple credentials the app is ad-hoc signed (see the README).
-# With APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY
-# set it's signed with that Developer ID, and with APPLE_ID, APPLE_PASSWORD
-# and APPLE_TEAM_ID too it's notarized (Tauri reads these variables).
+# Signing: with APPLE_CERTIFICATE (a base64 .p12), APPLE_CERTIFICATE_PASSWORD
+# and APPLE_SIGNING_IDENTITY set it's signed with that identity (a Developer
+# ID, or a self-signed code-signing certificate), and with APPLE_ID,
+# APPLE_PASSWORD and APPLE_TEAM_ID too it's notarized (Tauri reads these
+# variables). Without them it uses the certificate in
+# ~/.config/remotesync-signing (signing.p12, password) if there is one, else
+# signs ad-hoc. Signed with one certificate, every build is the same app to
+# macOS, so its permissions (Accessibility, Input Monitoring) survive
+# rebuilds and updates; ad-hoc, each build is a new app (see the README).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,6 +35,14 @@ done
 
 step() { printf '\n==> %s\n' "$*"; }
 target=aarch64-apple-darwin
+signing="$HOME/.config/remotesync-signing"
+if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -f "$signing/signing.p12" ] && [ -f "$signing/password" ]; then
+  APPLE_CERTIFICATE=$(base64 -i "$signing/signing.p12")
+  APPLE_CERTIFICATE_PASSWORD=$(cat "$signing/password")
+  APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY:-RemoteSync Code Signing}
+  export APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+  echo "Signing with \"$APPLE_SIGNING_IDENTITY\" from $signing"
+fi
 # The macOS every step builds for: `tauri build` sets this from the bundle's
 # minimumSystemVersion, so the cargo steps set it too. Otherwise the crates
 # that compile C rebuild (with everything above them) each time it changes
@@ -79,8 +92,8 @@ if echo "$info" | grep -q 'linker-signed' || echo "$info" | grep -q 'Sealed Reso
   fail "the app has only a linker signature (it would show as damaged)"
 fi
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  echo "$info" | grep -q 'Authority=Developer ID Application' ||
-    fail "APPLE_SIGNING_IDENTITY is set but the app isn't signed with a Developer ID"
+  echo "$info" | grep -qF "Authority=$APPLE_SIGNING_IDENTITY" ||
+    fail "APPLE_SIGNING_IDENTITY is \"$APPLE_SIGNING_IDENTITY\" but the app isn't signed with it"
 fi
 if [ -n "${APPLE_ID:-}" ]; then
   xcrun stapler validate "$inner" || fail "no notarization ticket stapled to the app"
@@ -90,7 +103,7 @@ if [ -n "${APPLE_ID:-}" ]; then
     fail "Gatekeeper doesn't accept the app as notarized"
   echo "Notarized and stapled."
 elif [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  echo "Developer ID signed, not notarized (no APPLE_ID): Gatekeeper will still ask."
+  echo "Signed with \"$APPLE_SIGNING_IDENTITY\", not notarized (no APPLE_ID): Gatekeeper will still ask."
 else
   echo "Ad-hoc signed: allow it under Privacy & Security on first open."
 fi

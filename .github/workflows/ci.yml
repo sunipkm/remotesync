@@ -112,9 +112,13 @@ jobs:
 
       # macOS signing. Without Apple secrets the app is ad-hoc signed
       # (tauri.conf.json `signingIdentity: "-"`): it opens after the user
-      # allows it under System Settings → Privacy & Security. With a
-      # Developer ID certificate it's signed properly, and with an Apple ID
-      # too it's notarized. Tauri does both from these variables; they're
+      # allows it under System Settings → Privacy & Security, and macOS
+      # sees each release as a new app (its Accessibility and Input
+      # Monitoring permissions don't survive updates). With a certificate
+      # (a Developer ID, or a self-signed code-signing one) releases stay
+      # the same app to macOS; with a Developer ID and an Apple ID they're
+      # notarized too. Repository secrets: this job runs outside the
+      # release environment. Tauri does both from these variables; they're
       # only set when the secrets exist (an empty APPLE_CERTIFICATE would
       # make it fail).
       - name: Apple signing (when configured)
@@ -132,7 +136,7 @@ jobs:
             put APPLE_CERTIFICATE "$CERTIFICATE"
             put APPLE_CERTIFICATE_PASSWORD "$CERTIFICATE_PASSWORD"
             put APPLE_SIGNING_IDENTITY "$SIGNING_IDENTITY"
-            echo "Signing with Developer ID"
+            echo "Signing with $SIGNING_IDENTITY"
             if [ -n "$ID" ]; then
               put APPLE_ID "$ID"
               put APPLE_PASSWORD "$PASSWORD"
