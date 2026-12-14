@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatCircleIcon } from "@phosphor-icons/react";
-import { api, inTauri, isMac } from "./api";
+import { api } from "./api";
 import { conversations, convoOf } from "./lib/convos";
 import { LIST_MAX, LIST_MIN, MAIN_MIN, SNAP_BELOW, THIRD_MIN, columnsFor, useWindowWidth, type Columns } from "./lib/layout";
 import { useStored } from "./lib/prefs";
@@ -288,8 +288,7 @@ export default function App() {
   const a = snap.account;
   if (!a.login || a.status === "signedOut" || a.status === "denied") {
     return (
-      <div className={`app ${isMac && inTauri ? "mac" : ""}`}>
-        {isMac && inTauri && <div className="drag-strip" data-tauri-drag-region />}
+      <div className="app">
         <SignIn shell={shell} />
         {toastsEl}
       </div>
@@ -310,7 +309,7 @@ export default function App() {
   const convo = shown?.kind === "chat" ? all.find((c) => c.key === shown.key) ?? null : null;
   const snapped = narrow && columns === "two" && tab === "chats";
   const listW = Math.min(Math.max(listWidth, LIST_MIN), Math.max(LIST_MIN, width - MAIN_MIN));
-  const listPx = snapped ? (isMac && inTauri ? 76 : 64) : listW;
+  const listPx = snapped ? 64 : listW;
   const third = columns === "two" && width >= listPx + MAIN_MIN + THIRD_MIN;
   const infoShown = info && !!convo && mainVisible;
 
@@ -344,7 +343,7 @@ export default function App() {
     : null;
 
   return (
-    <div className={`app ${isMac && inTauri ? "mac" : ""} ${columns}`}>
+    <div className={`app ${columns}`}>
       {listVisible && (
         <aside className={`list-col ${columns === "one" ? "full" : ""} ${snapped ? "narrow" : ""}`} style={columns === "two" ? { width: listPx } : undefined}>
           {tab === "chats" && <ChatList shell={shell} current={current.chat} narrow={snapped} />}
