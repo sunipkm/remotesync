@@ -588,10 +588,14 @@ fn capture_loop(
     // The tap's port, to turn it back on if macOS disables it for being
     // slow (set once the tap exists).
     let port = Arc::new(AtomicUsize::new(0));
+    // Set when this moves the pointer: macOS adds that jump to the next
+    // movement's delta, which isn't the user's.
+    let warped = Arc::new(AtomicBool::new(false));
     let emit = move |e: Event| (sink.lock().unwrap_or_else(|p| p.into_inner()))(e);
 
     let callback = {
         let port = port.clone();
+        let warped = warped.clone();
         move |kind: CGEventType, event: &CGEvent| -> CallbackResult {
             let field = |f| event.get_integer_value_field(f);
             match kind {
@@ -606,6 +610,9 @@ fn capture_loop(
                 | CGEventType::LeftMouseDragged
                 | CGEventType::RightMouseDragged
                 | CGEventType::OtherMouseDragged => {
+                    if warped.swap(false, Ordering::SeqCst) {
+                        return CallbackResult::Drop;
+                    }
                     let (dx, dy) = (
                         field(EventField::MOUSE_EVENT_DELTA_X),
                         field(EventField::MOUSE_EVENT_DELTA_Y),
@@ -770,6 +777,7 @@ fn capture_loop(
     // Warped first: setting the association after a warp keeps macOS from
     // ignoring the mouse for a moment.
     if let Some(hold) = hold {
+        warped.store(true, Ordering::SeqCst);
         let _ = CGDisplay::warp_mouse_cursor_position(hold);
     }
     unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
@@ -798,6 +806,7 @@ fn capture_loop(
                 .and_then(|s| CGEvent::new(s).ok())
                 .map(|e| e.location());
             if now.is_some_and(|p| (p.x - hold.x).abs() > 1.0 || (p.y - hold.y).abs() > 1.0) {
+                warped.store(true, Ordering::SeqCst);
                 let _ = CGDisplay::warp_mouse_cursor_position(hold);
             }
         }
