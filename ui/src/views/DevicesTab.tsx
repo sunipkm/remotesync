@@ -182,9 +182,9 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
   const status =
     st.controlling === p.id ? "In use"
     : st.controlledBy === p.id ? "Using this computer"
-    : !link || link.state === "offline" ? "Waiting for it"
+    : !link || link.state === "offline" ? "Waiting"
     : link.state === "connected" ? CONNECTION[link.path] ?? link.path
-    : link.state === "relayOnly" ? "Only through the relay, which this doesn't use"
+    : link.state === "relayOnly" ? "Relay only"
     : link.why;
   return (
     <>
