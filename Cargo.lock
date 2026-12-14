@@ -5984,6 +5984,7 @@ dependencies = [
  "objc2-foundation",
  "remotesync-coord",
  "remotesync-core",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

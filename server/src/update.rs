@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 /// The updater key's public half (also in the app's tauri.conf.json).
 pub const PUBLIC_KEY: &str = include_str!("../../packaging/updater-key.pub");
-const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const CURRENT: &str = crate::VERSION;
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Larger than any server package.
 const MAX_DOWNLOAD: usize = 200 << 20;

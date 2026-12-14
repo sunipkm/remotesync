@@ -1,6 +1,6 @@
 include!("../build-support/commit.rs");
 
 fn main() {
-    stamp_commit();
+    stamp_build("v");
     tauri_build::build()
 }

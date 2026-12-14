@@ -293,31 +293,31 @@ enum IntegrateCmd {
     Uninstall,
 }
 
-/// A client's version line: the release version, the commit it was built
-/// from (`commit`: the binary's, see build-support/commit.rs) and both
-/// protocols, e.g. `0.1.0 (595cd54) · device protocol 1.0 · server protocol 1.1`.
-pub fn version_text(commit: &str) -> String {
+/// A client's version line: the build (`build`: the binary's, see
+/// build-support/commit.rs) and both protocols, e.g. `0.1.1 (4ba08bb) ·
+/// device protocol 1.0 · server protocol 1.1`, or for a test build
+/// `0.1.2-dev.3+g4a29770.dirty · …`.
+pub fn version_text(build: &str) -> String {
     format!(
-        "{} ({commit}) · device protocol {} · server protocol {}",
-        env!("CARGO_PKG_VERSION"),
+        "{build} · device protocol {} · server protocol {}",
         crate::protocol::PROTOCOL.current,
         remotesync_coord::proto::PROTOCOL.current
     )
 }
 
 /// Program entry point. `gui` runs the desktop UI when RemoteSync starts in
-/// GUI mode (no subcommand, `gui`, or `send`). `commit`: the build's, for
+/// GUI mode (no subcommand, `gui`, or `send`). `build`: the build's version, for
 /// `--version`.
-pub fn main(gui: GuiRunner, commit: &str) {
-    main_with(Some(gui), commit)
+pub fn main(gui: GuiRunner, build: &str) {
+    main_with(Some(gui), build)
 }
 
 /// The terminal-only client (`remotesync-cli`): every command except the
 /// window ones. Without a command it prints help.
-pub fn main_terminal(commit: &str) {
+pub fn main_terminal(build: &str) {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command()
-        .version(version_text(commit).leak() as &str)
+        .version(version_text(build).leak() as &str)
         .name("remotesync-cli")
         .bin_name("remotesync-cli")
         .about("RemoteSync for the terminal: send, sync and chat with your devices, anywhere")
@@ -337,10 +337,10 @@ pub fn main_terminal(commit: &str) {
     run_main(cli, None)
 }
 
-fn main_with(gui: Option<GuiRunner>, commit: &str) {
+fn main_with(gui: Option<GuiRunner>, build: &str) {
     use clap::{CommandFactory, FromArgMatches};
     let matches = Cli::command()
-        .version(version_text(commit).leak() as &str)
+        .version(version_text(build).leak() as &str)
         .get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     run_main(cli, gui)

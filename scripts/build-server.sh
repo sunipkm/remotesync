@@ -35,11 +35,10 @@ case "$arch" in
 esac
 
 step() { printf '\n==> %s\n' "$*"; }
-# The commit this is built from, for --version (server/build.rs): computed
-# here, as cross's container may not have git (Cross.toml passes it in).
-if [ -z "${REMOTESYNC_COMMIT:-}" ] && commit=$(git rev-parse --short=7 HEAD 2>/dev/null); then
-  [ -n "$(git status --porcelain --untracked-files=no)" ] && commit="$commit-dirty"
-  export REMOTESYNC_COMMIT=$commit
+# The build's version and commit (server/build.rs): computed here, as
+# cross's container may not have git (Cross.toml passes them in).
+if [ -z "${REMOTESYNC_VERSION:-}" ] && git rev-parse HEAD >/dev/null 2>&1; then
+  eval "$(scripts/build-version.sh server-v)"
 fi
 host=$(uname -m); [ "$host" = arm64 ] && host=aarch64
 triple="$arch-unknown-linux-gnu"

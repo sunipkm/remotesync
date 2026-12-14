@@ -11,5 +11,5 @@ mod media;
 mod update;
 
 fn main() {
-    remotesync_core::cli::main(Box::new(app::run), env!("REMOTESYNC_COMMIT"));
+    remotesync_core::cli::main(Box::new(app::run), env!("REMOTESYNC_BUILD"));
 }

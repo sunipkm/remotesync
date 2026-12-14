@@ -47,7 +47,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
                 .build(),
         )
         .manage(crate::update::Updates::new(
-            env!("CARGO_PKG_VERSION").to_string(),
+            crate::update::VERSION.to_string(),
         ))
         .manage(AppState {
             node: node.clone(),

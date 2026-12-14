@@ -498,6 +498,13 @@ A server-only fix ships without a new app version, and the other way round. They
 other only through the protocol (`docs/PROTOCOL.md`): within a major version any app works with
 any server, so both are released together only for a breaking change.
 
+Builds between releases name themselves from the tags, as `git describe` does: M commits after
+`v0.1.1` an app is `0.1.2-dev.M+g<commit>`, with `.dirty` when built with uncommitted changes,
+and the server counts from its own `server-v*` tags. At a tag it's the release version and its
+commit, `0.1.1 (4ba08bb)`. A test build sorts after the release it follows, so the updaters
+don't offer that release to it, and before the next one, which they do offer
+(`build-support/commit.rs`).
+
 The app updates itself from this repository's GitHub releases (*Settings → Updates*; it also
 checks a minute after starting and every six hours, and says when there's a new version). It
 installs the update the way it was installed: the `.deb` or `.rpm` on Linux (asking for an
