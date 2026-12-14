@@ -67,6 +67,9 @@ const TOUCH_MOVE: i32 = 3;
 /// How far inside the edge the pointer comes back when input is taken
 /// back over there.
 const HOME_INSET: i32 = 48;
+/// After input crosses an edge, the pointer has to get this far from every
+/// edge it could leave by before it can leave again (pixels).
+const REARM: i32 = 10;
 /// How often the places the pointer can leave are worked out again.
 const EXITS_EVERY: Duration = Duration::from_millis(500);
 /// How often a receiver with input on it says it's still there.
@@ -244,20 +247,27 @@ fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
     out
 }
 
-/// Whether the pointer is on an edge of a display with none of this
-/// computer's beyond (where it could leave). Unknown (Wayland, away from
-/// the barriers): no.
-fn at_outer_edge(desktop: &dyn Desktop) -> bool {
+/// Whether the pointer is within [`REARM`] of an edge of a display with
+/// none of this computer's beyond (where it could leave). Unknown
+/// (Wayland, away from the barriers): no.
+fn near_outer_edge(desktop: &dyn Desktop) -> bool {
     let (Some((b, mine)), Ok((px, py))) = (local_displays(desktop), desktop.pointer()) else {
         return false;
     };
-    let local = (px - b.x, py - b.y);
-    let Some(on) = mine.iter().find(|d| d.contains(local)) else {
+    let (x, y) = (px - b.x, py - b.y);
+    let Some(on) = mine.iter().find(|d| d.contains((x, y))) else {
         return false;
     };
-    EDGES
-        .iter()
-        .any(|e| e.holds(on, local) && !mine.iter().any(|d| d.contains(e.beyond(local))))
+    EDGES.iter().any(|&e| {
+        // How far from that edge, and the point on it.
+        let (gap, at) = match e {
+            Edge::Left => (x - on.x, (on.x, y)),
+            Edge::Right => (on.x + on.width - 1 - x, (on.x + on.width - 1, y)),
+            Edge::Top => (y - on.y, (x, on.y)),
+            Edge::Bottom => (on.y + on.height - 1 - y, (x, on.y + on.height - 1)),
+        };
+        gap <= REARM && !mine.iter().any(|d| d.contains(e.beyond(at)))
+    })
 }
 
 fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
@@ -1014,6 +1024,7 @@ impl Node {
                 );
                 if next == ME {
                     come_back(&desktop, &mut now, (b.x + ex, b.y + ey));
+                    armed = false;
                     self.set_controlling(None);
                 } else {
                     *target.locked() = next.clone();
@@ -1080,11 +1091,12 @@ impl Node {
                 Where::Here if self.kvm.status.locked().controlled_by.is_some() => {
                     armed = false;
                 }
-                // Input that just left through an edge left the pointer on
-                // it: this computer shares once its own pointer has been
-                // off every edge (else it would follow straight back).
+                // Input that just came or went through an edge left the
+                // pointer by it: this computer shares again once its
+                // pointer has been clear of every edge (else input would
+                // bounce straight back).
                 Where::Here if !armed => {
-                    armed = !at_outer_edge(desktop.as_ref());
+                    armed = !near_outer_edge(desktop.as_ref());
                 }
                 Where::Here => {
                     if let Some(w) = self.try_leave(&desktop, &target, &mut warned) {

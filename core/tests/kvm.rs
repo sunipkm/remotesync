@@ -397,6 +397,13 @@ async fn run() {
         "returned at y {by}, left the receiver at {y}"
     );
 
+    // Pushed straight back against the edge it came in by: input doesn't
+    // bounce over (the pointer has to get clear of the edge first).
+    step(5000, 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!on_receiver(), "input bounced straight back");
+    step(-50, 0).await;
+
     // Over again, then the receiver's own mouse moves: it takes over, and
     // the sharer's pointer comes back just inside the edge it left by.
     step(5000, 0).await;
