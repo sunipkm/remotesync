@@ -31,15 +31,19 @@ use serde::Deserialize;
 
 pub use app::App;
 
-/// The commit this server was built from (see build-support/commit.rs).
+/// This build's version, from the `server-v*` tags (see
+/// build-support/commit.rs): `0.1.1` at a release, `0.1.2-dev.3+g4a29770`
+/// after it.
+pub const VERSION: &str = env!("REMOTESYNC_VERSION");
+/// The commit this server was built from.
 pub const COMMIT: &str = env!("REMOTESYNC_COMMIT");
 
-/// What `--version`, the log and the admin screen say: the release version,
-/// the commit and the protocol, e.g. `0.1.1 (e149b2b) · protocol 1.1`.
+/// What `--version`, the log and the admin screen say: the build and the
+/// protocol, e.g. `0.1.1 (e149b2b) · protocol 1.1`.
 pub fn version_text() -> String {
     format!(
-        "{} ({COMMIT}) · protocol {}",
-        env!("CARGO_PKG_VERSION"),
+        "{} · protocol {}",
+        env!("REMOTESYNC_BUILD"),
         remotesync_coord::proto::PROTOCOL.current
     )
 }

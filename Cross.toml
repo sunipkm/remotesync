@@ -1,10 +1,10 @@
 # cross-compiling the server (scripts/build-server.sh). Pinned to images with
 # an old glibc (Ubuntu 20.04, 2.31) so the binary runs on Ubuntu 22.04 and
 # later; the newer images link symbols that only glibc 2.39 has.
-# The commit a build is from: computed on the host by build-server.sh (the
-# image may not have git), passed into the container.
+# The build's version and commit: computed on the host by build-server.sh
+# (the image may not have git), passed into the container.
 [build.env]
-passthrough = ["REMOTESYNC_COMMIT"]
+passthrough = ["REMOTESYNC_VERSION", "REMOTESYNC_COMMIT"]
 
 [target.aarch64-unknown-linux-gnu]
 image = "ghcr.io/cross-rs/aarch64-unknown-linux-gnu:0.2.5"

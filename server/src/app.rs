@@ -216,7 +216,7 @@ impl App {
                 .and_then(|r| r.quic_listen)
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::VERSION.into(),
             commit: crate::COMMIT.into(),
         };
         let stats = crate::stats::Stats::new(db.stats_hours().unwrap_or_else(|e| {

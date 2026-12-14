@@ -43,6 +43,9 @@ pub struct UpdateDto {
     pub checked_ms: Option<i64>,
 }
 
+/// This build's version, from the `v*` tags (see build-support/commit.rs).
+pub const VERSION: &str = env!("REMOTESYNC_VERSION");
+
 #[derive(Default)]
 pub struct Updates {
     state: Mutex<UpdateDto>,
@@ -99,6 +102,11 @@ pub async fn check(app: &AppHandle) -> UpdateDto {
     let node = app.state::<crate::commands::AppState>().node.clone();
     let found = async {
         app.updater_builder()
+            // This build's own version (a test build's is past the release
+            // it follows), not the bundle's.
+            .version_comparator(|_, release| {
+                semver::Version::parse(VERSION).is_ok_and(|v| release.version > v)
+            })
             .on_before_exit(before_exit(node))
             .build()?
             .check()
