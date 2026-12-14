@@ -399,3 +399,12 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .set > :not(.lbl):last-child { margin-left: auto; }
 .set.col > * { margin-left: 0 !important; }
 .set.col > input, .set.col > .hstack { width: 100%; }
+
+/* Scrollbars: the app's own, thin and rounded in the theme's colours, the
+   same on every system (Windows' classic bars clashed; Linux and macOS
+   hid theirs until scrolling). */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--faint) 55%, transparent); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; min-height: 32px; }
+::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip: padding-box; border: 2px solid transparent; }
+::-webkit-scrollbar-corner { background: transparent; }

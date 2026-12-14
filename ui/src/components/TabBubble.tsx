@@ -48,6 +48,8 @@ export function TabBubble({ tab, go, badges, narrow, compact }: {
   const bubble = (cls: string) => (
     <div className={`tabs-bubble ${cls}`} role="tablist" aria-label="Sections"
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      // The bubble floats over the list: scrolling on it scrolls the list.
+      onWheel={(e) => ref.current?.closest(".list-col")?.querySelector(".list-scroll")?.scrollBy({ top: e.deltaY })}
       onKeyDown={(e) => {
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
         const i = TABS.findIndex(([k]) => k === tab);
@@ -69,7 +71,7 @@ export function TabBubble({ tab, go, badges, narrow, compact }: {
     </div>
   );
 
-  if (!narrow) return bubble(compact ? "compact" : "");
+  if (!narrow) return <div ref={ref}>{bubble(compact ? "compact" : "")}</div>;
   const Current = TABS.find(([k]) => k === tab)?.[2] ?? ChatCircleIcon;
   return (
     <div ref={ref}>
