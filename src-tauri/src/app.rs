@@ -232,7 +232,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+        tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!(
+            "../icons/tray.png"
+        ))?);
     }
     tray.build(app)?;
     Ok(())
