@@ -43,6 +43,30 @@ unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    // Private, long-standing (Deskflow and others rely on it): lets an app
+    // that isn't in front hide the cursor.
+    fn _CGSDefaultConnection() -> i32;
+    fn CGSSetConnectionProperty(
+        connection: i32,
+        target: i32,
+        key: CFStringRef,
+        value: CFTypeRef,
+    ) -> i32;
+}
+
+/// Lets this app hide the cursor while it isn't the one in front (it
+/// rarely is while sharing).
+fn hide_cursor_in_background() {
+    unsafe {
+        let key = CFString::new("SetsCursorInBackground");
+        let c = _CGSDefaultConnection();
+        CGSSetConnectionProperty(
+            c,
+            c,
+            key.as_concrete_TypeRef(),
+            CFBoolean::true_value().as_CFTypeRef(),
+        );
+    }
 }
 
 /// One wheel notch.
@@ -570,8 +594,11 @@ fn capture_loop(
         CGEventType::KeyUp,
         CGEventType::FlagsChanged,
     ];
+    // At the HID level, before the window server: dropped there, the
+    // pointer doesn't move and nothing here sees a click (a session tap
+    // only keeps events from apps).
     let tap = match CGEventTap::new(
-        CGEventTapLocation::Session,
+        CGEventTapLocation::HID,
         CGEventTapPlacement::HeadInsertEventTap,
         CGEventTapOptions::Default,
         kinds,
@@ -599,6 +626,7 @@ fn capture_loop(
     tap.enable();
     // The pointer stays put and out of sight while input goes elsewhere.
     unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
+    hide_cursor_in_background();
     let _ = CGDisplay::main().hide_cursor();
     let _ = ready.send(Ok(()));
 
