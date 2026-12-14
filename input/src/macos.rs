@@ -315,10 +315,15 @@ impl Desktop for MacDesktop {
     }
 
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
-        if !self.access().capture {
-            bail!(
-                "RemoteSync needs Accessibility and Input Monitoring permission to share this Mac's keyboard and mouse"
-            );
+        let inject = unsafe { AXIsProcessTrusted() } != 0;
+        let listen = unsafe { CGPreflightListenEventAccess() };
+        if !(inject && listen) {
+            let missing = match (inject, listen) {
+                (false, false) => "Accessibility and Input Monitoring",
+                (false, true) => "Accessibility",
+                _ => "Input Monitoring (macOS applies it once RemoteSync restarts)",
+            };
+            bail!("sharing this Mac's keyboard and mouse needs {missing}");
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
