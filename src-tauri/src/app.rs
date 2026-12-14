@@ -35,6 +35,17 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // The window opens where it was, at the size it was (or maximized).
+        // Not its visibility: RemoteSync decides that (tray, --background).
+        // A position that's off every screen now falls back to centered.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
+                .build(),
+        )
         .manage(crate::update::Updates::new(
             env!("CARGO_PKG_VERSION").to_string(),
         ))

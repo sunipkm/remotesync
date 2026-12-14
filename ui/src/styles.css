@@ -319,3 +319,16 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 14px; height
   .form-row.top { grid-template-columns: 1fr; gap: 4px; }
   .form-row.top > :first-child { padding-top: 10px; }
 }
+
+/* Narrow windows: the sidebar shows icons only, as when collapsed, so the
+   content keeps its room (the toggle then does nothing visible). */
+@media (max-width: 860px) {
+  .sidebar { width: 56px; }
+  .mac .sidebar { width: 78px; }
+  .sidebar .label, .sidebar .brand-name, .sidebar .me-text, .sidebar .sidebar-toggle { display: none; }
+  .sidebar .nav { justify-content: center; padding: 0; position: relative; }
+  .mac .sidebar .nav { width: 46px; align-self: center; }
+  .sidebar .nav .badge { position: absolute; top: 3px; right: 6px; font-size: 10px; }
+  .sidebar .brand { justify-content: center; padding: 4px 0 14px; }
+  .sidebar .me { align-items: center; padding: 10px 0; }
+}
