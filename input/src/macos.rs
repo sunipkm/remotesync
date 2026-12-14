@@ -315,15 +315,15 @@ impl Desktop for MacDesktop {
     }
 
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
-        let inject = unsafe { AXIsProcessTrusted() } != 0;
-        let listen = unsafe { CGPreflightListenEventAccess() };
-        if !(inject && listen) {
-            let missing = match (inject, listen) {
-                (false, false) => "Accessibility and Input Monitoring",
-                (false, true) => "Accessibility",
-                _ => "Input Monitoring (macOS applies it once RemoteSync restarts)",
-            };
-            bail!("sharing this Mac's keyboard and mouse needs {missing}");
+        if unsafe { AXIsProcessTrusted() } == 0 {
+            bail!("sharing this Mac's keyboard and mouse needs Accessibility");
+        }
+        // Without Input Monitoring, ask for it: macOS lists an app under
+        // Input Monitoring only once it has asked (or tried to watch the
+        // keyboard). The tap below is tried anyway, and fails without it.
+        let listening = unsafe { CGPreflightListenEventAccess() };
+        if !listening {
+            unsafe { CGRequestListenEventAccess() };
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -576,7 +576,7 @@ fn capture_loop(
         Ok(t) => t,
         Err(()) => {
             let _ = ready.send(Err(anyhow!(
-                "couldn't watch the keyboard and mouse (Input Monitoring permission?)"
+                "sharing this Mac's keyboard and mouse needs Input Monitoring (macOS applies it once RemoteSync restarts)"
             )));
             return;
         }
