@@ -193,6 +193,24 @@ attach them. Enter sends; Shift+Enter starts a new line.
 - From the command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync msg me
   "note to my devices"`, and `remotesync history <device>`.
 
+## Keyboard and mouse
+
+One computer's keyboard and mouse can work your other devices, as with Deskflow (formerly
+Synergy). On a device's page in *Devices*, choose which side of this screen it's on; push the
+pointer past that edge and the keyboard and mouse move to it, entering at the same point along
+its facing edge. Push back out through that edge and they return. Text you copied comes along.
+
+- Only between your own devices, never a collaborator's, and only over direct connections
+  (*Local: UDP*, *Local: TCP*, *Internet: Direct*): never through the relay.
+- A device takes input from your others only with *Settings → Keyboard and mouse → Let my other
+  devices use this computer* turned on.
+- Keys go as physical keys, so each computer types with its own keyboard layout.
+- *Natural scrolling on other devices* sets the scroll direction for the devices this keyboard
+  and mouse are working, whatever this computer uses for itself.
+- macOS asks for *Accessibility* (to type and move the pointer) and *Input Monitoring* (to lend
+  its keyboard and mouse): *Settings → Keyboard and mouse → Allow…*.
+- Linux needs an X11 session for now (Wayland comes later); Windows comes later.
+
 ## How syncing works
 
 Every transfer works like `rsync -a src… dest/`:

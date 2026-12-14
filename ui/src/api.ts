@@ -163,6 +163,10 @@ export const api = {
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
+  setNeighbour: (device: string, edge: import("./types").Edge | null) => call<void>("set_neighbour", { device, edge }),
+  setKeyboardMouse: (allowControl: boolean, naturalScrolling: boolean) =>
+    call<void>("set_keyboard_mouse", { allowControl, naturalScrolling }),
+  requestInputAccess: () => call<void>("request_input_access"),
   async setWindowTitle(title: string): Promise<void> {
     document.title = title;
     if (!inTauri) return;

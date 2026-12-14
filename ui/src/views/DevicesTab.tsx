@@ -5,12 +5,13 @@ import { useEffect, useState } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, PaperPlaneTiltIcon, PulseIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Role } from "../types";
+import type { Edge, Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
 import { ConnTestSheet, statusOf, useConnTest } from "../components/ConnTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
+import { CONNECTION } from "./Transfers";
 
 /** "in 40 min", "in 5 h", "in 3 days", "never" (0). */
 function expiry(ms: number): string {
@@ -158,6 +159,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {p.role === "receiver" && <div className="hint">It only receives files: nothing to browse.</div>}
+        {!p.contact && <KeyboardMouseSection shell={shell} p={p} />}
       </div>
       {p.key && (
         <div className="actions-foot">
@@ -167,6 +169,45 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
       {test.result && <ConnTestSheet t={test.result} again={null} close={test.clear} />}
       {actions && <DeviceActions shell={shell} p={p} close={() => setActions(false)} />}
     </div>
+  );
+}
+
+const EDGES: [Edge | "off", string][] = [["off", "Off"], ["left", "Left"], ["right", "Right"], ["top", "Above"], ["bottom", "Below"]];
+
+/** Keyboard and mouse sharing with one of the account's other devices:
+ *  which side of this screen it's on, and how its link is. */
+function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
+  const km = shell.snap.keyboardMouse;
+  const st = km.status;
+  const n = km.neighbours.find((x) => x.device === p.id);
+  const link = st.links[p.id];
+  const set = (v: Edge | "off") => api.setNeighbour(p.id, v === "off" ? null : v).catch(shell.fail);
+  const status =
+    st.controlling === p.id ? "In use"
+    : st.controlledBy === p.id ? "Using this computer"
+    : !link || link.state === "offline" ? "Waiting for it"
+    : link.state === "connected" ? CONNECTION[link.path] ?? link.path
+    : link.state === "relayOnly" ? "Only through the relay, which this doesn't use"
+    : link.why;
+  return (
+    <>
+      <div className="sect">Keyboard and mouse</div>
+      {st.unavailable ? <div className="hint">{st.unavailable}</div> : (
+        <>
+          <div className="set col">
+            <div className="lbl">Where it is</div>
+            <Seg value={n?.edge ?? "off"} options={EDGES} set={set} label={`Where ${p.name} is`} />
+          </div>
+          {n && <div className="set"><div className="lbl">Connection</div><div className="val">{status}</div></div>}
+          {n && !st.canCapture && (
+            <div className="set">
+              <div className="lbl">Needs permission to use this keyboard and mouse</div>
+              <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
+            </div>
+          )}
+        </>
+      )}
+    </>
   );
 }
 

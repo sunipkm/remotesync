@@ -113,6 +113,16 @@ function snapshot(): Snapshot {
     log: ["studio (3484-3BF9) listening on port 47831", "Received Vacation 2026 (214 of 214 files updated)"],
     integrationInstalled: true,
     autostart: false,
+    keyboardMouse: {
+      allowControl: km.allowControl,
+      naturalScrolling: km.naturalScrolling,
+      neighbours: km.neighbours,
+      status: {
+        unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
+        links: Object.fromEntries(km.neighbours.map((n) => [n.device, { state: "connected", path: "QUIC" } as const])),
+        controlling: null, controlledBy: null,
+      },
+    },
     account: {
       status: signingIn ? "signIn" : signedOut ? "signedOut" : "online",
       detail: signingIn ? "https://sync.example.org/v1/login?state=4f9c2a7e1b8d3c6f0a5e9b2d7c4f1a8e" : null,
@@ -151,6 +161,11 @@ function listing(path: string): DirEntry[] {
     d(".DS_Store", false, 6148, 1, true),
   ];
 }
+
+/** Keyboard and mouse sharing (`?km`: bravo already on the right). */
+const km: { allowControl: boolean; naturalScrolling: boolean; neighbours: { device: string; edge: "left" | "right" | "top" | "bottom" }[] } = {
+  allowControl: false, naturalScrolling: false, neighbours: params.has("km") ? [{ device: BRAVO, edge: "right" }] : [],
+};
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
 const push = () => listeners["state"]?.forEach((cb) => cb(snapshot()));
@@ -238,6 +253,18 @@ export const mock = {
         notes: cmd === "update_check" ? "Self-update, and an .rpm for Fedora." : null,
         busy: null, progress: null, error: null, checkedMs: cmd === "update_check" ? Date.now() : null,
       } as T;
+      case "set_neighbour": {
+        const { device, edge } = args as { device: string; edge: "left" | "right" | "top" | "bottom" | null };
+        km.neighbours = km.neighbours.filter((n) => n.device !== device && n.edge !== edge);
+        if (edge) km.neighbours.push({ device, edge });
+        push();
+        return undefined as T;
+      }
+      case "set_keyboard_mouse":
+        km.allowControl = args.allowControl as boolean;
+        km.naturalScrolling = args.naturalScrolling as boolean;
+        push();
+        return undefined as T;
       default: return undefined as T;
     }
   },
