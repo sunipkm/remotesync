@@ -867,7 +867,7 @@ impl Node {
     /// The receiving side of one sharing device's link.
     async fn receive_input(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
         let device = conn.peer_id.clone();
-        let (mut rd, mut wr) = tokio::io::split(conn.stream);
+        let mut stream = conn.stream;
         let allowed = self.config.locked().keyboard_mouse.allow_control;
         let desktop = self.kvm.desktop();
         let refusal = match (&desktop, allowed) {
@@ -879,9 +879,13 @@ impl Node {
             _ => None,
         };
         if let Some(why) = refusal {
-            write_frame(&mut wr, &ToSource::Refused(why)).await?;
+            write_frame(&mut stream, &ToSource::Refused(why)).await?;
+            // Finished, not dropped: a dropped stream is reset, and the
+            // refusal would never arrive.
+            stream.finish().await;
             return Ok(());
         }
+        let (mut rd, mut wr) = tokio::io::split(stream);
         let Ok(desktop) = desktop else {
             return Ok(());
         };

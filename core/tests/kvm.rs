@@ -247,12 +247,21 @@ async fn run() {
     })
     .await;
 
-    receiver.set_keyboard_mouse_options(true, false).unwrap();
     // The receiver's desktop flush against the sharer's right edge (the
     // sharer's screen is 1280×800), tops aligned.
     sharer.place_screen(&rid, Some((1280, 0))).unwrap();
     sharer.start_keyboard_mouse();
     receiver.start_keyboard_mouse();
+    // Not allowed there yet: the sharer is told so (the refusal arrives,
+    // not a dropped stream).
+    until("the receiver's refusal", || {
+        sharer.keyboard_mouse_status().links.get(&rid)
+            == Some(&LinkStatus::Refused {
+                why: "Not allowed there".into(),
+            })
+    })
+    .await;
+    receiver.set_keyboard_mouse_options(true, false).unwrap();
     until("a direct link to the receiver", || {
         matches!(
             sharer.keyboard_mouse_status().links.get(&rid),
