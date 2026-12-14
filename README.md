@@ -232,6 +232,11 @@ and its pointer reappears just inside the edge it left by.
   Wayland doesn't tell a program where the pointer is, so on a Wayland computer being controlled,
   touching its own mouse doesn't take it back: move the other computer's pointer back instead.
 - Windows can't type into a program running as administrator, or on the lock screen.
+- Trackpad gestures (three- and four-finger swipes, pinches) stay where they're made: they
+  aren't sent to other devices. macOS's are held back while its keyboard and mouse are elsewhere;
+  Windows handles its own before any program sees them, so a Windows laptop working another
+  device still switches desktops on a three-finger swipe. To stop that, set *Settings →
+  Bluetooth & devices → Touchpad → Three-finger gestures* to *Nothing*.
 
 ## How syncing works
 
