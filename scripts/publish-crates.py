@@ -12,8 +12,11 @@ the time crates.io names and tries again.
     python3 scripts/publish-crates.py            # needs CARGO_REGISTRY_TOKEN
     python3 scripts/publish-crates.py --dry-run  # list what would be published
 
-Run from a release tag: the versions are the workspace's (CI checks they match
-the tag). After annoray's tools/publish_crates.py.
+Only from a release tag: HEAD must be exactly at a ``vX.Y.Z`` or ``vX.Y.Z-preN``
+tag, with no uncommitted changes, and every crate's version must be the tag's.
+Anything else (a dev build, a stray tag, a branch) publishes nothing, even if
+CI runs this by mistake. ``--dry-run`` skips the check. After annoray's
+tools/publish_crates.py.
 """
 
 from __future__ import annotations
@@ -117,13 +120,41 @@ def publish(name: str) -> None:
         time.sleep(wait)
 
 
+RELEASE_TAG = re.compile(r"v(\d+\.\d+\.\d+(?:-pre\d+)?)")
+
+
+def git(*args: str) -> str | None:
+    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def release_version() -> str:
+    """The version of the release tag HEAD is exactly at; exits otherwise."""
+    tags = (git("tag", "--points-at", "HEAD") or "").split()
+    releases = [m.group(1) for t in tags if (m := RELEASE_TAG.fullmatch(t))]
+    if len(releases) != 1:
+        sys.exit(
+            "not publishing: HEAD isn't at exactly one vX.Y.Z or vX.Y.Z-preN tag "
+            f"(tags here: {', '.join(tags) or 'none'})"
+        )
+    if git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no"):
+        sys.exit("not publishing: uncommitted changes")
+    return releases[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     ap.add_argument(
         "--dry-run", action="store_true", help="only list what would be published"
     )
     a = ap.parse_args()
-    for name, version in workspace_order():
+    crates = workspace_order()
+    if not a.dry_run:
+        tag = release_version()
+        wrong = [f"{n} {v}" for n, v in crates if v != tag]
+        if wrong:
+            sys.exit(f"not publishing: versions don't match the tag v{tag}: {', '.join(wrong)}")
+    for name, version in crates:
         if published(name, version):
             print(f"{name} {version}: already on crates.io, skipped", flush=True)
             continue
