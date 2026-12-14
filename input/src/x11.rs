@@ -1,0 +1,384 @@
+//! X11: XTest injects; capturing grabs the pointer and keyboard on the root
+//! window (with an invisible cursor) and measures motion by putting the
+//! pointer back in the middle after each move.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use x11rb::connection::Connection;
+use x11rb::protocol::Event as XEvent;
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, EventMask, GrabMode, GrabStatus,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
+};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+use x11rb::{CURRENT_TIME, NONE};
+
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, keymap};
+
+/// X11 keycodes are evdev codes plus 8.
+const KEYCODE_OFFSET: u16 = 8;
+/// One wheel notch.
+const NOTCH: i32 = 120;
+
+pub struct X11Desktop {
+    conn: RustConnection,
+    root: Window,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    keys: HashSet<u8>,
+    buttons: HashSet<u8>,
+    /// Scrolling not yet a whole notch (x, y).
+    wheel: (i32, i32),
+}
+
+impl X11Desktop {
+    pub fn open() -> Result<X11Desktop> {
+        let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+        let root = conn.setup().roots[screen].root;
+        conn.xtest_get_version(2, 2)?
+            .reply()
+            .context("the X server has no XTEST extension")?;
+        Ok(X11Desktop {
+            conn,
+            root,
+            held: Mutex::new(Held::default()),
+        })
+    }
+
+    fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<()> {
+        self.conn
+            .xtest_fake_input(kind, detail, CURRENT_TIME, self.root, x, y, NONE as u8)?;
+        Ok(())
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn button_code(b: Button) -> u8 {
+    match b {
+        Button::Left => 1,
+        Button::Middle => 2,
+        Button::Right => 3,
+        Button::Back => 8,
+        Button::Forward => 9,
+    }
+}
+
+fn to_i16(v: i32) -> i16 {
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
+impl Desktop for X11Desktop {
+    fn bounds(&self) -> Result<Bounds> {
+        let g = self.conn.get_geometry(self.root)?.reply()?;
+        Ok(Bounds {
+            x: 0,
+            y: 0,
+            width: g.width as i32,
+            height: g.height as i32,
+        })
+    }
+
+    fn pointer(&self) -> Result<(i32, i32)> {
+        let p = self.conn.query_pointer(self.root)?.reply()?;
+        Ok((p.root_x as i32, p.root_y as i32))
+    }
+
+    fn warp(&self, x: i32, y: i32) -> Result<()> {
+        self.conn
+            .warp_pointer(NONE, self.root, 0, 0, 0, 0, to_i16(x), to_i16(y))?;
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    fn inject(&self, event: &Event) -> Result<(i32, i32)> {
+        match *event {
+            Event::Motion { dx, dy } => {
+                let (x, y) = self.pointer()?;
+                let (x, y) = self.bounds()?.clamp(x + dx, y + dy);
+                self.fake(MOTION_NOTIFY_EVENT, 0, to_i16(x), to_i16(y))?;
+                self.conn.flush()?;
+                return Ok((x, y));
+            }
+            Event::Button { button, down } => {
+                let code = button_code(button);
+                let mut held = self.held();
+                let kind = if down {
+                    held.buttons.insert(code);
+                    BUTTON_PRESS_EVENT
+                } else {
+                    held.buttons.remove(&code);
+                    BUTTON_RELEASE_EVENT
+                };
+                drop(held);
+                self.fake(kind, code, 0, 0)?;
+            }
+            Event::Wheel { dx, dy } => {
+                let clicks = {
+                    let mut held = self.held();
+                    held.wheel.0 += dx;
+                    held.wheel.1 += dy;
+                    let (cx, cy) = (held.wheel.0 / NOTCH, held.wheel.1 / NOTCH);
+                    held.wheel.0 -= cx * NOTCH;
+                    held.wheel.1 -= cy * NOTCH;
+                    (cx, cy)
+                };
+                // 4/5: up/down, 6/7: left/right.
+                let (vertical, horizontal) = (
+                    if clicks.1 > 0 { 4 } else { 5 },
+                    if clicks.0 > 0 { 7 } else { 6 },
+                );
+                for (code, n) in [(vertical, clicks.1.abs()), (horizontal, clicks.0.abs())] {
+                    for _ in 0..n {
+                        self.fake(BUTTON_PRESS_EVENT, code, 0, 0)?;
+                        self.fake(BUTTON_RELEASE_EVENT, code, 0, 0)?;
+                    }
+                }
+            }
+            Event::Key { usage, down } => {
+                let Some(evdev) = keymap::to_evdev(usage) else {
+                    return self.pointer();
+                };
+                let code = (evdev + KEYCODE_OFFSET).min(255) as u8;
+                let mut held = self.held();
+                let kind = if down {
+                    held.keys.insert(code);
+                    KEY_PRESS_EVENT
+                } else {
+                    held.keys.remove(&code);
+                    KEY_RELEASE_EVENT
+                };
+                drop(held);
+                self.fake(kind, code, 0, 0)?;
+            }
+        }
+        self.conn.flush()?;
+        self.pointer()
+    }
+
+    fn release_all(&self) {
+        let held = std::mem::take(&mut *self.held());
+        for code in held.keys {
+            let _ = self.fake(KEY_RELEASE_EVENT, code, 0, 0);
+        }
+        for code in held.buttons {
+            let _ = self.fake(BUTTON_RELEASE_EVENT, code, 0, 0);
+        }
+        let _ = self.conn.flush();
+    }
+
+    fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name("x11-capture".into())
+                .spawn(move || {
+                    if let Err(e) = capture_loop(sink, &stop, &ready_tx) {
+                        log::warn!("input capture: {e:#}");
+                        let _ = ready_tx.send(Err(e));
+                    }
+                })?
+        };
+        match ready_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok(Box::new(X11Capture {
+                stop,
+                thread: Some(thread),
+            })),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                stop.store(true, Ordering::SeqCst);
+                bail!("couldn't take the keyboard and mouse")
+            }
+        }
+    }
+
+    fn access(&self) -> Access {
+        Access {
+            inject: true,
+            capture: true,
+        }
+    }
+
+    fn request_access(&self) {}
+}
+
+struct X11Capture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Capture for X11Capture {}
+
+impl Drop for X11Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Grabs the pointer and keyboard on its own connection, sends what it
+/// gets to `sink` until `stop`, then lets go.
+fn capture_loop(
+    mut sink: Box<dyn FnMut(Event) + Send>,
+    stop: &AtomicBool,
+    ready: &std::sync::mpsc::Sender<Result<()>>,
+) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    let s = &conn.setup().roots[screen];
+    let (root, cx, cy) = (
+        s.root,
+        (s.width_in_pixels / 2) as i16,
+        (s.height_in_pixels / 2) as i16,
+    );
+
+    // A held key repeats as presses alone (no fake releases), so repeats
+    // can be told apart and dropped: the other side repeats on its own.
+    if conn
+        .xkb_use_extension(1, 0)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.supported)
+    {
+        let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let _ = conn
+            .xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                flag,
+                flag,
+                xkb::BoolCtrl::from(0u32),
+                xkb::BoolCtrl::from(0u32),
+                xkb::BoolCtrl::from(0u32),
+            )
+            .map(|c| c.reply());
+    }
+
+    // An invisible cursor: a 1×1 empty bitmap as both shape and mask.
+    let pixmap = conn.generate_id()?;
+    conn.create_pixmap(1, pixmap, root, 1, 1)?;
+    let cursor = conn.generate_id()?;
+    conn.create_cursor(cursor, pixmap, pixmap, 0, 0, 0, 0, 0, 0, 0, 0)?;
+
+    // Another client (a menu, a drag) may hold a grab for a moment.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let mask = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
+        let p = conn
+            .grab_pointer(
+                false,
+                root,
+                mask,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                NONE,
+                cursor,
+                CURRENT_TIME,
+            )?
+            .reply()?;
+        if p.status == GrabStatus::SUCCESS {
+            let k = conn
+                .grab_keyboard(false, root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
+                .reply()?;
+            if k.status == GrabStatus::SUCCESS {
+                break;
+            }
+            conn.ungrab_pointer(CURRENT_TIME)?;
+        }
+        if Instant::now() > deadline {
+            conn.flush()?;
+            bail!("another program holds the keyboard or mouse");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    conn.warp_pointer(NONE, root, 0, 0, 0, 0, cx, cy)?;
+    conn.flush()?;
+    let _ = ready.send(Ok(()));
+
+    let mut keys_down = HashSet::new();
+    while !stop.load(Ordering::SeqCst) {
+        let mut idle = true;
+        let (mut dx, mut dy) = (0i32, 0i32);
+        while let Some(event) = conn.poll_for_event()? {
+            idle = false;
+            match event {
+                XEvent::MotionNotify(e) => {
+                    if (e.root_x, e.root_y) != (cx, cy) {
+                        dx += (e.root_x - cx) as i32;
+                        dy += (e.root_y - cy) as i32;
+                    }
+                }
+                XEvent::ButtonPress(e) | XEvent::ButtonRelease(e) => {
+                    let down = e.response_type & 0x7f == BUTTON_PRESS_EVENT;
+                    let button = match e.detail {
+                        1 => Some(Button::Left),
+                        2 => Some(Button::Middle),
+                        3 => Some(Button::Right),
+                        8 => Some(Button::Back),
+                        9 => Some(Button::Forward),
+                        _ => None,
+                    };
+                    if let Some(button) = button {
+                        sink(Event::Button { button, down });
+                    } else if down {
+                        let (wx, wy) = match e.detail {
+                            4 => (0, NOTCH),
+                            5 => (0, -NOTCH),
+                            6 => (-NOTCH, 0),
+                            7 => (NOTCH, 0),
+                            _ => (0, 0),
+                        };
+                        if (wx, wy) != (0, 0) {
+                            sink(Event::Wheel { dx: wx, dy: wy });
+                        }
+                    }
+                }
+                XEvent::KeyPress(e) | XEvent::KeyRelease(e) => {
+                    let down = e.response_type & 0x7f == KEY_PRESS_EVENT;
+                    let Some(usage) = (e.detail as u16)
+                        .checked_sub(KEYCODE_OFFSET)
+                        .and_then(keymap::from_evdev)
+                    else {
+                        continue;
+                    };
+                    if down && !keys_down.insert(usage) {
+                        continue; // a repeat
+                    }
+                    if !down {
+                        keys_down.remove(&usage);
+                    }
+                    sink(Event::Key { usage, down });
+                }
+                _ => {}
+            }
+        }
+        if (dx, dy) != (0, 0) {
+            sink(Event::Motion { dx, dy });
+            conn.warp_pointer(NONE, root, 0, 0, 0, 0, cx, cy)?;
+            conn.flush()?;
+        }
+        if idle {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    conn.ungrab_keyboard(CURRENT_TIME)?;
+    conn.ungrab_pointer(CURRENT_TIME)?;
+    conn.free_cursor(cursor)?;
+    conn.free_pixmap(pixmap)?;
+    conn.flush()?;
+    Ok(())
+}
