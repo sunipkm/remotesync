@@ -427,3 +427,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .layout-chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; border: 0;
   background: var(--raised); font-size: 13px; cursor: pointer; color: var(--text); }
 .layout-chip:hover { background: var(--raised-hover); }
+.layout-screen.still { cursor: default; }
+.arrange-window { height: 100vh; display: flex; flex-direction: column; background: var(--base); }
+.arrange-window .screen-layout { flex: 1; padding: 16px; min-height: 0; }
+.arrange-window .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 16px; }

@@ -805,3 +805,28 @@ pub fn request_input_access(state: State<AppState>) {
     state.node.request_keyboard_mouse_access();
     state.node.notify();
 }
+
+/// The keyboard and mouse arrangement in a window of its own, for when the
+/// app's window is too narrow to drag screens around in. Brought to the
+/// front if it's open already.
+#[tauri::command]
+pub fn open_arrange_window(app: tauri::AppHandle) -> Res<()> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("arrange") {
+        let _ = w.unminimize();
+        w.show().map_err(|e| e.to_string())?;
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "arrange",
+        tauri::WebviewUrl::App("index.html?window=arrange".into()),
+    )
+    .title("Arrange screens")
+    .inner_size(760.0, 520.0)
+    .min_inner_size(520.0, 380.0)
+    .center()
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
