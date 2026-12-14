@@ -278,11 +278,11 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       <Row label="Mouse">
         <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />
       </Row>
-      <Row label="Trackpad" hint={isMac ? undefined : "Counts as mouse on Linux for now."}>
+      <Row label="Trackpad" hint={isMac ? undefined : /Win/.test(navigator.platform) ? "Counts as mouse on Windows." : "Counts as mouse on X11."}>
         <Switch on={km.naturalScrollingTrackpad} set={(v) => set(km.allowControl, km.naturalScrollingMouse, v)} label="Natural scrolling, trackpad" />
       </Row>
       {!st.unavailable && (!st.canInject || !st.canCapture) && (
-        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : undefined}>
+        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Remote desktop, asked once."}>
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}

@@ -8,8 +8,8 @@
 //! characters: each computer applies its own keyboard layout. Scrolling is
 //! in the device's own direction (see [`Event::Wheel`]).
 //!
-//! Platforms: X11 (Linux) and macOS. Elsewhere [`open`] says it's not
-//! supported.
+//! Platforms: X11 and Wayland (Linux), macOS, Windows. Elsewhere [`open`]
+//! says it's not supported.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,10 @@ pub mod keymap;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -62,7 +66,7 @@ pub enum Event {
 
 /// The desktop: the rectangle around all displays, in the platform's
 /// pointer coordinates (pixels on X11, points on macOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Bounds {
     pub x: i32,
     pub y: i32,
@@ -125,10 +129,30 @@ pub fn confine(displays: &[Bounds], from: (i32, i32), to: (i32, i32)) -> (i32, i
     }
 }
 
+/// A side of a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// Where the pointer can leave: the part of `display`'s `side` from `from`
+/// to `to` (inclusive; y for left and right, x for top and bottom).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Exit {
+    pub display: Bounds,
+    pub side: Side,
+    pub from: i32,
+    pub to: i32,
+}
+
 /// What this computer lets RemoteSync do with input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
-    /// Moving the pointer and typing here (macOS: Accessibility).
+    /// Moving the pointer and typing here (macOS: Accessibility; Wayland:
+    /// the remote desktop portal).
     pub inject: bool,
     /// Taking this computer's keyboard and mouse to send them elsewhere
     /// (macOS: Input Monitoring).
@@ -156,13 +180,31 @@ pub trait Desktop: Send + Sync {
     /// desktop, and the pointer is hidden and held still.
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> anyhow::Result<Box<dyn Capture>>;
     fn access(&self) -> Access;
-    /// Asks the system for what [`Desktop::access`] lacks (macOS opens its
-    /// prompts; elsewhere nothing is needed).
+    /// Asks the system for what [`Desktop::access`] lacks (macOS and
+    /// Wayland open their prompts; elsewhere nothing is needed).
     fn request_access(&self);
+    /// Where the pointer can leave this computer now. Where the system
+    /// doesn't let a program follow the pointer (Wayland), these become
+    /// barriers: [`Desktop::pointer`] then only knows where the pointer is
+    /// while it's pressing against one, and [`Desktop::capture`] works only
+    /// then. Elsewhere unused.
+    fn set_exits(&self, _exits: &[Exit]) {}
 }
 
 /// Taking local input; dropping it gives the keyboard and mouse back.
-pub trait Capture: Send {}
+pub trait Capture: Send {
+    /// Gives input back with the pointer at (x, y), where the system only
+    /// lets that happen as input comes back (Wayland); false if it's up to
+    /// the caller ([`Desktop::warp`], after dropping this).
+    fn release_to(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    /// The system ended the capture by itself (Wayland: the compositor took
+    /// input back).
+    fn ended(&self) -> bool {
+        false
+    }
+}
 
 /// This computer's desktop.
 pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
@@ -171,9 +213,7 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
             && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
         {
-            anyhow::bail!(
-                "keyboard and mouse sharing needs an X11 session for now (this is Wayland)"
-            );
+            return Ok(Box::new(wayland::WaylandDesktop::open()?));
         }
         Ok(Box::new(x11::X11Desktop::open(None)?))
     }
@@ -181,7 +221,11 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
     {
         Ok(Box::new(macos::MacDesktop::open()?))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        Ok(Box::new(windows::WindowsDesktop::open()?))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         anyhow::bail!("keyboard and mouse sharing isn't available on this system yet")
     }

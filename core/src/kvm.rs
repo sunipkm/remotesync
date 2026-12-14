@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use remotesync_input::{Bounds, Desktop, Event};
+use remotesync_input::{Bounds, Desktop, Event, Exit, Side};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -65,6 +65,8 @@ const TOUCH_MOVE: i32 = 3;
 /// How far inside the edge the pointer comes back when input is taken
 /// back over there.
 const HOME_INSET: i32 = 48;
+/// How often the places the pointer can leave are worked out again.
+const EXITS_EVERY: Duration = Duration::from_millis(500);
 /// A screen whose size isn't known yet.
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 
@@ -173,6 +175,68 @@ fn crossing<K: Clone>(
 }
 
 /// A computer's displays relative to the box around them, and that box.
+/// Where the pointer can leave this computer: each stretch of one of
+/// `mine`'s edges that one of `others` touches (arrangement coordinates,
+/// this computer's desktop box at 0, 0), in desktop coordinates (`b`: the
+/// desktop box).
+fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
+    let mut out = Vec::new();
+    for r in mine {
+        let display = Bounds {
+            x: b.x + r.x,
+            y: b.y + r.y,
+            width: r.width,
+            height: r.height,
+        };
+        for d in others {
+            // Overlap along an edge: (side, first, last), arrangement
+            // coordinates.
+            let vertical = (r.y.max(d.y), (r.y + r.height).min(d.y + d.height) - 1);
+            let horizontal = (r.x.max(d.x), (r.x + r.width).min(d.x + d.width) - 1);
+            let sides = [
+                (
+                    (d.x - (r.x + r.width)).abs() <= TOUCH,
+                    Side::Right,
+                    vertical,
+                    b.y,
+                ),
+                (
+                    (d.x + d.width - r.x).abs() <= TOUCH,
+                    Side::Left,
+                    vertical,
+                    b.y,
+                ),
+                (
+                    (d.y - (r.y + r.height)).abs() <= TOUCH,
+                    Side::Bottom,
+                    horizontal,
+                    b.x,
+                ),
+                (
+                    (d.y + d.height - r.y).abs() <= TOUCH,
+                    Side::Top,
+                    horizontal,
+                    b.x,
+                ),
+            ];
+            for (touching, side, (from, to), offset) in sides {
+                if touching && from <= to {
+                    let e = Exit {
+                        display,
+                        side,
+                        from: from + offset,
+                        to: to + offset,
+                    };
+                    if !out.contains(&e) {
+                        out.push(e);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
     let displays = desktop.displays().ok()?;
     let b = remotesync_input::around(&displays)?;
@@ -369,8 +433,24 @@ enum Where {
     Away {
         device: String,
         home: (i32, i32),
-        _capture: Box<dyn remotesync_input::Capture>,
+        capture: Box<dyn remotesync_input::Capture>,
     },
+}
+
+/// Input comes back here, with the pointer at `at` (desktop coordinates).
+/// False if it wasn't away.
+fn come_back(desktop: &Arc<dyn Desktop>, now: &mut Where, at: (i32, i32)) -> bool {
+    let Where::Away { mut capture, .. } = std::mem::replace(now, Where::Here) else {
+        return false;
+    };
+    // Where only the system can put the pointer back (Wayland), as it
+    // lets go; elsewhere once the capture is dropped.
+    let placed = capture.release_to(at.0, at.1);
+    drop(capture);
+    if !placed {
+        let _ = desktop.warp(at.0, at.1);
+    }
+    true
 }
 
 /// The key for this computer in the arrangement's lookups.
@@ -721,6 +801,7 @@ impl Node {
         let target: Arc<Mutex<String>> = Arc::default();
         let mut now = Where::Here;
         let mut warned = false;
+        let mut last_exits = Instant::now() - EXITS_EVERY;
         loop {
             // Messages from the device input is on.
             while let Ok((device, m)) = events.try_recv() {
@@ -740,9 +821,8 @@ impl Node {
                         if let Some(text) = &clipboard {
                             remotesync_input::set_clipboard_text(text);
                         }
-                        if let Where::Away { home, .. } = std::mem::replace(&mut now, Where::Here) {
-                            // The capture is gone: the pointer is free again.
-                            let _ = desktop.warp(home.0, home.1);
+                        if let Where::Away { home, .. } = now {
+                            come_back(&desktop, &mut now, home);
                         }
                         self.set_controlling(None);
                         continue;
@@ -781,8 +861,7 @@ impl Node {
                     remotesync_input::set_clipboard_text(text);
                 }
                 if next == ME {
-                    now = Where::Here; // drops the capture: input is back
-                    let _ = desktop.warp(b.x + ex, b.y + ey);
+                    come_back(&desktop, &mut now, (b.x + ex, b.y + ey));
                     self.set_controlling(None);
                 } else {
                     *target.locked() = next.clone();
@@ -801,13 +880,35 @@ impl Node {
                     self.set_controlling(Some(next));
                 }
             }
+            // Where the pointer can leave (barriers, where the system wants
+            // them).
+            if last_exits.elapsed() >= EXITS_EVERY {
+                last_exits = Instant::now();
+                if let Some((b, mine)) = local_displays(desktop.as_ref()) {
+                    let others: Vec<Rect> = self
+                        .arrangement(&mine)
+                        .into_iter()
+                        .filter(|(k, _)| *k != ME)
+                        .map(|(_, r)| r)
+                        .collect();
+                    desktop.set_exits(&exits(b, &mine, &others));
+                }
+            }
             match &now {
-                Where::Away { device, home, .. } => {
-                    // The device went away: input comes back here.
-                    if !self.kvm.links.locked().contains_key(device) {
+                Where::Away {
+                    device,
+                    home,
+                    capture,
+                } => {
+                    // The device went away, or the system took input back:
+                    // it comes back here.
+                    let gone = !self.kvm.links.locked().contains_key(device);
+                    if gone || capture.ended() {
+                        if !gone {
+                            self.send_to(device, ToTarget::Leave);
+                        }
                         let home = *home;
-                        now = Where::Here;
-                        let _ = desktop.warp(home.0, home.1);
+                        come_back(&desktop, &mut now, home);
                         self.set_controlling(None);
                     }
                 }
@@ -918,7 +1019,7 @@ impl Node {
         Some(Where::Away {
             device,
             home,
-            _capture: capture,
+            capture,
         })
     }
 
@@ -941,9 +1042,7 @@ impl Node {
         let refusal = match (&desktop, allowed) {
             (Err(e), _) => Some(e.clone()),
             (Ok(_), false) => Some("Not allowed there".into()),
-            (Ok(d), true) if !d.access().inject => {
-                Some("Needs Accessibility permission there".into())
-            }
+            (Ok(d), true) if !d.access().inject => Some("Needs permission there".into()),
             _ => None,
         };
         if let Some(why) = refusal {
@@ -1134,6 +1233,44 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn exits_where_screens_touch() {
+        // Two monitors side by side (the desktop box at -1920, 0), and a
+        // device to the right of the second, lower down and shorter.
+        let b = Bounds {
+            x: -1920,
+            y: 0,
+            width: 3840,
+            height: 1080,
+        };
+        let mine = [r(0, 0, 1920, 1080), r(1920, 0, 1920, 1080)];
+        let others = [r(3840, 500, 1280, 800)];
+        let e = exits(b, &mine, &others);
+        assert_eq!(
+            e,
+            vec![Exit {
+                display: Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080
+                },
+                side: Side::Right,
+                from: 500,
+                to: 1079,
+            }]
+        );
+        // Below the first monitor, overlapping it partly.
+        let e = exits(b, &mine, &[r(-300, 1080, 1000, 700)]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(
+            (e[0].side, e[0].from, e[0].to),
+            (Side::Bottom, -1920, -1221)
+        );
+        // Not touching: nothing.
+        assert!(exits(b, &mine, &[r(5000, 0, 100, 100)]).is_empty());
     }
 
     #[test]
