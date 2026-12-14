@@ -399,6 +399,12 @@ pub struct State {
     started: std::sync::atomic::AtomicBool,
     /// When each arranged device was last heard from (the sharing side).
     heard: Mutex<HashMap<String, Instant>>,
+    /// Set when RemoteSync quits: input goes back where it belongs first.
+    quit: tokio::sync::watch::Sender<bool>,
+    /// Receiving links still open, and whether the watcher has given this
+    /// computer's input back (for [`Node::stop_keyboard_mouse`] to wait on).
+    receiving: std::sync::atomic::AtomicUsize,
+    released: std::sync::atomic::AtomicBool,
 }
 
 impl State {
@@ -509,6 +515,28 @@ impl Node {
         let _ = std::thread::Builder::new()
             .name("keyboard-mouse".into())
             .spawn(move || node.watch(rx));
+    }
+
+    /// Before quitting: tells every linked device. One whose keyboard and
+    /// mouse are on this computer gets them back at once (as if touched),
+    /// and if this computer's are on another, that one lets go of
+    /// everything held and they come back here. Waits briefly for that to
+    /// go out. (A crash or lost network can't say so: the other side
+    /// notices the silence instead.)
+    pub fn stop_keyboard_mouse(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.kvm.started.load(SeqCst) {
+            return;
+        }
+        self.kvm.quit.send_replace(true);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline
+            && (self.kvm.receiving.load(SeqCst) > 0 || !self.kvm.released.load(SeqCst))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Let the last messages leave before the process does.
+        std::thread::sleep(Duration::from_millis(100));
     }
 
     /// Uses `desktop` for keyboard and mouse sharing instead of this
@@ -810,6 +838,9 @@ impl Node {
     /// beyond the edge it reaches, and follows it from device to device.
     fn watch(self: Arc<Self>, events: std_mpsc::Receiver<(String, ToSource)>) {
         let Ok(desktop) = self.kvm.desktop() else {
+            self.kvm
+                .released
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return;
         };
         // Where the capture sends input: the device it's on now.
@@ -818,6 +849,20 @@ impl Node {
         let mut warned = false;
         let mut last_exits = Instant::now() - EXITS_EVERY;
         loop {
+            // Quitting: input comes back here, and stays.
+            if *self.kvm.quit.borrow() {
+                if let Where::Away { device, home, .. } = &now {
+                    self.send_to(device, ToTarget::Leave);
+                    let home = *home;
+                    come_back(&desktop, &mut now, home);
+                    self.set_controlling(None);
+                }
+                self.kvm
+                    .released
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(POLL);
+                continue;
+            }
             // Messages from the device input is on.
             while let Ok((device, m)) = events.try_recv() {
                 if !matches!(&now, Where::Away { device: d, .. } if *d == device) {
@@ -1111,8 +1156,25 @@ impl Node {
         let mut reported: Option<Edge> = None;
         let mut placed: Option<((i32, i32), Instant)> = None;
         let mut last_alive = Instant::now();
+        let mut quit = self.kvm.quit.subscribe();
+        self.kvm
+            .receiving
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let result = loop {
+            if *quit.borrow_and_update() {
+                // Quitting: input on this computer goes back to its owner.
+                if let Some(brought) = here.take() {
+                    let d = desktop.clone();
+                    let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
+                    self.set_controlled_by(None);
+                    log::info!("keyboard and mouse: quitting, input back to {device}");
+                    let clipboard = clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
+                    let _ = write_frame(&mut wr, &ToSource::TakenBack { clipboard }).await;
+                }
+                break Ok(());
+            }
             let m = tokio::select! {
+                _ = quit.changed() => continue,
                 m = frames.recv() => match m {
                     Some(m) => m,
                     None => break Ok(()),
@@ -1248,6 +1310,9 @@ impl Node {
             }
         };
         reader.abort();
+        self.kvm
+            .receiving
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         // Gone: let go of anything held.
         let d = desktop.clone();
         let _ = tokio::task::spawn_blocking(move || d.release_all()).await;

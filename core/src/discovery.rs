@@ -170,7 +170,11 @@ pub const HOST_TTL_SECS: u32 = 30;
 /// Stops discovery, first telling peers this device is leaving (mDNS
 /// goodbye packets) so they show it offline at once. Waits briefly for
 /// those to go out: the process usually exits right after.
+///
+/// Keyboard and mouse sharing goes first: input on another computer comes
+/// back, and other computers' input here goes back to them.
 pub fn shutdown(node: &Node) {
+    node.stop_keyboard_mouse();
     if let Some(d) = node.mdns.locked().take()
         && let Ok(done) = d.shutdown()
     {
