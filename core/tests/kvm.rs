@@ -363,4 +363,26 @@ async fn run() {
     // And the sharer's edge works again.
     step(5000, 0).await;
     until("input on the receiver once more", on_receiver).await;
+
+    // The receiver quits while input is on it: it says so, and input is
+    // back on the sharer well before the heartbeat would have noticed.
+    let quitting = receiver.clone();
+    let started = std::time::Instant::now();
+    tokio::task::spawn_blocking(move || quitting.stop_keyboard_mouse())
+        .await
+        .unwrap();
+    until("input back when the receiver quits", || {
+        sharer.keyboard_mouse_status().controlling.is_none()
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "back after {:?}: told, not timed out",
+        started.elapsed()
+    );
+    let (bx, _) = mouse.pointer().unwrap();
+    assert!(
+        (1280 - 100..1280 - 10).contains(&bx),
+        "back just inside the right edge: x {bx}"
+    );
 }
