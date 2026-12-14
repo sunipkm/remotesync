@@ -2,7 +2,7 @@
 // in CLI devices (NAS boxes, servers, instruments). A device opens its page.
 
 import { useEffect, useState } from "react";
-import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, PaperPlaneTiltIcon, PulseIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, MouseIcon, PaperPlaneTiltIcon, PulseIcon, StopIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Role } from "../types";
@@ -149,6 +149,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
           <div className="pill-acts">
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
             <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
+            <ControlButton shell={shell} p={p} />
             <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>
               {test.running ? <span className="spinner" /> : <PulseIcon size={18} />}{test.left > 0 && !test.running ? `${test.left} s` : "Test"}
             </button>
@@ -169,6 +170,25 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
       {test.result && <ConnTestSheet t={test.result} again={null} close={test.clear} />}
       {actions && <DeviceActions shell={shell} p={p} close={() => setActions(false)} />}
     </div>
+  );
+}
+
+/** Starts or stops a keyboard and mouse control session with `p`: its
+ *  shared edge leads there only while one is on. Needs it arranged next to
+ *  this screen, and its link up. */
+function ControlButton({ shell, p }: { shell: Shell; p: Peer }) {
+  const km = shell.snap.keyboardMouse;
+  if (p.contact || km.status.unavailable) return null;
+  const on = km.status.sessions.includes(p.id);
+  const placed = km.screens.some((s) => s.device === p.id);
+  const linked = km.status.links[p.id]?.state === "connected";
+  if (on) {
+    return <button className="pill-act on" onClick={() => api.stopControl(p.id).catch(shell.fail)}><StopIcon size={18} />Stop</button>;
+  }
+  return (
+    <button className="pill-act" disabled={!placed || !linked} onClick={() => api.startControl(p.id).catch(shell.fail)}>
+      <MouseIcon size={18} />Control
+    </button>
   );
 }
 

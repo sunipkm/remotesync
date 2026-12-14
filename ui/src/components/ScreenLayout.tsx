@@ -172,7 +172,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
           ))}
         </div>
       )}
-      {groups.length > 0 && !compact && <div className="hint" style={{ marginTop: 8 }}>Push the pointer past an edge where two screens touch.</div>}
+      {groups.length > 0 && !compact && <div className="hint" style={{ marginTop: 8 }}>Press Control on a device's page, then move across where the screens touch.</div>}
       {mine.length === 0 && <div className="hint">Your other devices appear here once they're signed in.</div>}
     </div>
   );

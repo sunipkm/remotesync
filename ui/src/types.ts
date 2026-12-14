@@ -40,6 +40,9 @@ export interface KeyboardMouse {
     controlling: string | null;
     /** The device whose keyboard and mouse are on this computer now. */
     controlledBy: string | null;
+    /** Arranged devices with a control session on (Control): the edges
+     *  lead to these only. */
+    sessions: string[];
   };
 }
 
