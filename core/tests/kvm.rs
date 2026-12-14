@@ -271,7 +271,7 @@ async fn run() {
         )
     })
     .await;
-    let s = sharer.config.locked().keyboard_mouse.screens[0].clone();
+    let s = sharer.arranged_screens()[0].clone();
     assert_eq!(s.displays.len(), 2, "the receiver's monitors were learned");
 
     // The arrangement is shared: the receiver sees the sharer to its left,
@@ -279,12 +279,11 @@ async fn run() {
     // listening, rather than waiting for the minutely exchange.)
     sharer.place_screen(&rid, Some((1280, 0))).unwrap();
     until("the receiver has the arrangement", || {
-        receiver
-            .config
-            .locked()
-            .keyboard_mouse
-            .screens
+        let cfg = receiver.config.locked();
+        cfg.keyboard_mouse
+            .desks
             .first()
+            .and_then(|d| d.screens.first())
             .is_some_and(|s| {
                 s.device == sid
                     && (s.x, s.y) == (-1280, 0)
@@ -304,6 +303,23 @@ async fn run() {
             receiver.keyboard_mouse_status().links.get(&sid),
             Some(LinkStatus::Connected { .. })
         )
+    })
+    .await;
+    // The same desk on both, in use on both.
+    let desk = |n: &Arc<Node>| {
+        n.config
+            .locked()
+            .keyboard_mouse
+            .desks
+            .first()
+            .map(|d| d.id.clone())
+    };
+    assert_eq!(desk(&sharer), desk(&receiver));
+    until("the receiver uses the desk", || {
+        receiver
+            .arranged_screens()
+            .first()
+            .is_some_and(|s| s.device == sid)
     })
     .await;
 

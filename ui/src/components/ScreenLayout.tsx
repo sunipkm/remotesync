@@ -52,7 +52,9 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   const mine = state.peers.filter((p) => !p.contact);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
   const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));
-  const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id));
+  // Only devices here (on this network, or linked directly) join this desk.
+  const here = (p: Peer) => p.lan || ["connected", "refused"].includes(km.status.links[p.id]?.state ?? "");
+  const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id) && here(p));
 
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(520);
@@ -174,6 +176,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
       )}
       {groups.length > 0 && !compact && <div className="hint" style={{ marginTop: 8 }}>Move across where the screens touch.</div>}
       {mine.length === 0 && <div className="hint">Your other devices appear here once they're signed in.</div>}
+      {mine.length > 0 && groups.length === 0 && unplaced.length === 0 && <div className="hint">Your devices on this network appear here.</div>}
     </div>
   );
 }
