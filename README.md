@@ -150,7 +150,9 @@ it can shrink to 380 px. Drag the list's edge to resize it, or all the way in fo
 (the tabs then fold into one button). The window remembers its size and place.
 
 The theme follows the system's light or dark appearance, or the one chosen in *Settings →
-General*, with an accent colour of your choice. People are
+General*, with an accent colour of your choice. The app's icon takes the accent too: the
+tray and window everywhere, the Start menu, desktop and taskbar shortcuts on Windows, and the
+Dock while the app runs on macOS. People are
 shown with their GitHub profile pictures, which the app loads straight from GitHub
 (`avatars.githubusercontent.com`, by account ID); GitHub sees those requests. Service accounts,
 and anyone whose picture can't be loaded, get their initial instead.
