@@ -16,6 +16,31 @@ export interface Snapshot {
   integrationInstalled: boolean;
   autostart: boolean;
   account: AccountState;
+  keyboardMouse: KeyboardMouse;
+}
+
+/** A side of this screen, for keyboard and mouse sharing. */
+export type Edge = "left" | "right" | "top" | "bottom";
+
+/** A neighbour's link: `path` as transfers report it (QUIC, TCP, direct). */
+export type KmLink = { state: "offline" } | { state: "connected"; path: string } | { state: "relayOnly" } | { state: "refused"; why: string };
+
+/** Keyboard and mouse sharing: settings and what's going on. */
+export interface KeyboardMouse {
+  allowControl: boolean;
+  naturalScrolling: boolean;
+  neighbours: { device: string; edge: Edge }[];
+  status: {
+    /** Why this computer can't take part at all (e.g. a Wayland session). */
+    unavailable: string | null;
+    canInject: boolean;
+    canCapture: boolean;
+    links: Record<string, KmLink>;
+    /** The device this computer's keyboard and mouse are on now. */
+    controlling: string | null;
+    /** The device whose keyboard and mouse are on this computer now. */
+    controlledBy: string | null;
+  };
 }
 
 export type AccountStatus = "signedOut" | "connecting" | "signIn" | "online" | "offline" | "denied";

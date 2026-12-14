@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -15,7 +15,7 @@ import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "general" | "chat" | "network" | "folders" | "about";
+export type SettingsPage = "account" | "general" | "chat" | "network" | "input" | "folders" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -27,6 +27,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["account", "Account", "Sign out, server admins", <UserIcon size={18} />],
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
+    ["input", "Keyboard and mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ["about", "About", "Version, server", <InfoIcon size={18} />],
   ];
@@ -116,6 +117,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "account": return <Account shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
+    case "input": return <KeyboardMouse shell={shell} />;
     case "folders": return <Folders shell={shell} />;
     case "about": return <About shell={shell} />;
   }
@@ -254,6 +256,31 @@ function Chat({ shell }: { shell: Shell }) {
         </select>
       </Row>
       <ChatStorage />
+    </Page>
+  );
+}
+
+/** Keyboard and mouse sharing: whether others may use this computer, and
+ *  how scrolling goes to them. Where each device is: on its own page. */
+function KeyboardMouse({ shell }: { shell: Shell }) {
+  const km = shell.snap.keyboardMouse;
+  const st = km.status;
+  const set = (allow: boolean, natural: boolean) => api.setKeyboardMouse(allow, natural).catch(shell.fail);
+  return (
+    <Page shell={shell} title="Keyboard and mouse">
+      {st.unavailable && <div className="hint">{st.unavailable}</div>}
+      <Row label="Let my other devices use this computer">
+        <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrolling)} label="Let my other devices use this computer" />
+      </Row>
+      <Row label="Natural scrolling on other devices">
+        <Switch on={km.naturalScrolling} set={(v) => set(km.allowControl, v)} label="Natural scrolling on other devices" />
+      </Row>
+      {!st.unavailable && (!st.canInject || !st.canCapture) && (
+        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring, in System Settings." : undefined}>
+          <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
+        </Row>
+      )}
+      <div className="hint">Put a device next to this screen from its page in Devices.</div>
     </Page>
   );
 }

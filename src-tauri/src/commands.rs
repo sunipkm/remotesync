@@ -767,3 +767,43 @@ pub fn set_app_icons(
 ) -> Res<()> {
     crate::appicon::set(&app, &accent, tray, window, app_icon)
 }
+
+// ─────────────────────────── keyboard and mouse ───────────────────────────
+
+/// Puts `device` on `edge` ("left", "right", "top", "bottom") of this
+/// screen for keyboard and mouse sharing, or takes it off (None).
+#[tauri::command]
+pub fn set_neighbour(state: State<AppState>, device: String, edge: Option<String>) -> Res<()> {
+    use remotesync_core::kvm::Edge;
+    let edge = match edge.as_deref() {
+        None => None,
+        Some("left") => Some(Edge::Left),
+        Some("right") => Some(Edge::Right),
+        Some("top") => Some(Edge::Top),
+        Some("bottom") => Some(Edge::Bottom),
+        Some(other) => return Err(format!("no edge {other}")),
+    };
+    state
+        .node
+        .set_neighbour(&device, edge)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_keyboard_mouse(
+    state: State<AppState>,
+    allow_control: bool,
+    natural_scrolling: bool,
+) -> Res<()> {
+    state
+        .node
+        .set_keyboard_mouse_options(allow_control, natural_scrolling)
+        .map_err(|e| e.to_string())
+}
+
+/// Asks the system for the permissions sharing needs (macOS).
+#[tauri::command]
+pub fn request_input_access(state: State<AppState>) {
+    state.node.request_keyboard_mouse_access();
+    state.node.notify();
+}

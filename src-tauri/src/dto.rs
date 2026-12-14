@@ -33,6 +33,24 @@ pub struct Snapshot {
     /// Starts at login (see `autostart.rs`).
     pub autostart: bool,
     pub account: AccountDto,
+    pub keyboard_mouse: KeyboardMouseDto,
+}
+
+/// Keyboard and mouse sharing: the settings and what's going on.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardMouseDto {
+    pub allow_control: bool,
+    pub natural_scrolling: bool,
+    pub neighbours: Vec<NeighbourDto>,
+    pub status: remotesync_core::kvm::Status,
+}
+
+#[derive(Serialize, Clone)]
+pub struct NeighbourDto {
+    pub device: String,
+    /// "left" | "right" | "top" | "bottom"
+    pub edge: remotesync_core::kvm::Edge,
 }
 
 #[derive(Serialize, Clone)]
@@ -612,6 +630,20 @@ pub fn snapshot(node: &Node) -> Snapshot {
         integration_installed: remotesync_core::integration::is_installed(),
         autostart: remotesync_core::autostart::is_enabled(),
         account: account(node),
+        keyboard_mouse: KeyboardMouseDto {
+            allow_control: cfg.keyboard_mouse.allow_control,
+            natural_scrolling: cfg.keyboard_mouse.natural_scrolling,
+            neighbours: cfg
+                .keyboard_mouse
+                .neighbours
+                .iter()
+                .map(|n| NeighbourDto {
+                    device: n.device.clone(),
+                    edge: n.edge,
+                })
+                .collect(),
+            status: node.keyboard_mouse_status(),
+        },
     }
 }
 

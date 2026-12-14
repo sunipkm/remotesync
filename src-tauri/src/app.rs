@@ -105,6 +105,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::update_check,
             commands::update_install,
             commands::set_app_icons,
+            commands::set_neighbour,
+            commands::set_keyboard_mouse,
+            commands::request_input_access,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let node = media_node.clone();
