@@ -35,9 +35,10 @@ impl Xvfb {
                 .spawn()
                 .expect("Xvfb (needed for this test)"),
         );
-        let socket = format!("/tmp/.X11-unix/X{}", &display[1..]);
+        // Ready once it takes connections (a socket left by an earlier run
+        // doesn't count).
         for _ in 0..100 {
-            if std::path::Path::new(&socket).exists() {
+            if open_x11(display).is_ok() {
                 return x;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -48,7 +49,11 @@ impl Xvfb {
 
 impl Drop for Xvfb {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        // SIGTERM, so it removes its socket and lock file (SIGKILL leaves
+        // them for the next run to trip on).
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status();
         let _ = self.0.wait();
     }
 }
