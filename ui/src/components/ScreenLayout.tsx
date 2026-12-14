@@ -127,7 +127,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
     if (!link || link.state === "offline") return "Waiting";
     if (link.state === "connected") return CONNECTION[link.path] ?? link.path;
     if (link.state === "relayOnly") return "Relay only";
-    return "Not allowed there";
+    return link.why;
   };
 
   const big = largest(meDisplays);

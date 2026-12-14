@@ -31,7 +31,7 @@ export function ArrangeWindow() {
     <div className="arrange-window">
       {snap ? <ScreenLayout snap={snap} fail={(e) => setError(String(e))} height={Math.max(240, height - 112)} /> : <div className="placeholder">{error ?? "Loading…"}</div>}
       {error && snap && <div className="hint" style={{ padding: "0 16px" }}>{error}</div>}
-      <div className="foot"><button className="btn primary" onClick={close}>Done</button></div>
+      <div className="foot"><button className="btn primary" onClick={() => close().catch((e) => setError(String(e)))}>Done</button></div>
     </div>
   );
 }

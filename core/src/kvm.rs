@@ -535,8 +535,19 @@ impl Node {
         let stream = match self.open_service(&device, SERVICE, Flow::Both).await {
             Ok(s) => s,
             Err(e) => {
-                log::debug!("keyboard and mouse link to {device}: {e:#}");
-                self.set_link_status(&device, LinkStatus::Offline);
+                let status = match e.downcast_ref::<crate::service::Rejected>() {
+                    // An older RemoteSync, without keyboard and mouse sharing.
+                    Some(r) if r.0.starts_with("no service") => LinkStatus::Refused {
+                        why: "Its RemoteSync is too old for this: update it".into(),
+                    },
+                    Some(r) => LinkStatus::Refused { why: r.0.clone() },
+                    None => LinkStatus::Offline,
+                };
+                // Once per change, not every few seconds.
+                if self.kvm.status.locked().links.get(&device) != Some(&status) {
+                    log::info!("keyboard and mouse link to {device}: {e:#}");
+                }
+                self.set_link_status(&device, status);
                 return;
             }
         };
@@ -549,6 +560,11 @@ impl Node {
         match read_frame::<_, ToSource>(&mut rd).await {
             Ok(ToSource::Ready { displays }) => self.learn_displays(&device, displays),
             Ok(ToSource::Refused(why)) => {
+                if self.kvm.status.locked().links.get(&device)
+                    != Some(&LinkStatus::Refused { why: why.clone() })
+                {
+                    log::info!("keyboard and mouse link to {device}: refused: {why}");
+                }
                 self.set_link_status(&device, LinkStatus::Refused { why });
                 return;
             }
