@@ -93,6 +93,13 @@ export default function App() {
   const columns = columnsFor(width);
   useTrayAccent();
 
+  // The window's title says who's signed in: "RemoteSync @ <login>".
+  const account = snap?.account;
+  const titleLogin = account?.login && account.status !== "signedOut" && account.status !== "denied" ? account.login : null;
+  useEffect(() => {
+    api.setWindowTitle(titleLogin ? `RemoteSync @ ${titleLogin}` : "RemoteSync").catch(() => {});
+  }, [titleLogin]);
+
   // Listeners are registered once; they read current state through refs.
   const routeRef = useRef(route);
   const snapRef = useRef(snap);
