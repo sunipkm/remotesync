@@ -65,13 +65,23 @@ pub enum Edge {
 const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
 
 impl Edge {
-    /// Whether the local point (x, y) is on this edge of a `w`×`h` screen.
-    fn holds(self, (w, h): (i32, i32), (x, y): (i32, i32)) -> bool {
+    /// Whether (x, y) is on this edge of the display `r`.
+    fn holds(self, r: &Rect, (x, y): (i32, i32)) -> bool {
         match self {
-            Edge::Left => x <= 0,
-            Edge::Right => x >= w - 1,
-            Edge::Top => y <= 0,
-            Edge::Bottom => y >= h - 1,
+            Edge::Left => x <= r.x,
+            Edge::Right => x >= r.x + r.width - 1,
+            Edge::Top => y <= r.y,
+            Edge::Bottom => y >= r.y + r.height - 1,
+        }
+    }
+
+    /// One step out through this edge from (x, y).
+    fn beyond(self, (x, y): (i32, i32)) -> (i32, i32) {
+        match self {
+            Edge::Left => (x - 1, y),
+            Edge::Right => (x + 1, y),
+            Edge::Top => (x, y - 1),
+            Edge::Bottom => (x, y + 1),
         }
     }
 
@@ -86,9 +96,9 @@ impl Edge {
     }
 }
 
-/// A screen in the arrangement: where its top-left corner is, in layout
-/// units (this computer's screen is at 0, 0), and its size, in its own
-/// pointer units.
+/// A display (monitor): its top-left corner and size, in pointer units.
+/// Relative to its computer's desktop box (the box around its displays) in
+/// [`Screen::displays`], or placed in the arrangement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
@@ -98,6 +108,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
+        self.contains_x(x) && self.contains_y(y)
+    }
+    fn at(&self, (dx, dy): (i32, i32)) -> Rect {
+        Rect {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..*self
+        }
+    }
     fn contains_y(&self, y: i32) -> bool {
         (self.y..self.y + self.height).contains(&y)
     }
@@ -106,30 +126,29 @@ impl Rect {
     }
 }
 
-/// Where the pointer goes from `from` when it leaves through `edge` at the
-/// local point `at`: the screen beyond (its key in `screens`) and the
-/// local point it enters at, just inside its facing edge. None if no screen
-/// touches that edge there.
+/// Where the pointer goes when it leaves the display `from` through `edge`
+/// at `at` (all in the arrangement's coordinates): the display beyond (its
+/// key in `displays`) and the point it enters at, just inside that
+/// display's facing edge. None if no display touches that edge there.
 fn crossing<K: Clone>(
     from: &Rect,
     edge: Edge,
-    at: (i32, i32),
-    screens: &[(K, Rect)],
+    (gx, gy): (i32, i32),
+    displays: &[(K, Rect)],
 ) -> Option<(K, (i32, i32))> {
-    let (gx, gy) = (from.x + at.0, from.y + at.1);
-    screens.iter().find_map(|(k, r)| {
+    displays.iter().find_map(|(k, r)| {
         let entry = match edge {
             Edge::Right if (r.x - (from.x + from.width)).abs() <= TOUCH && r.contains_y(gy) => {
-                (1, gy - r.y)
+                (r.x + 1, gy)
             }
             Edge::Left if (r.x + r.width - from.x).abs() <= TOUCH && r.contains_y(gy) => {
-                (r.width - 2, gy - r.y)
+                (r.x + r.width - 2, gy)
             }
             Edge::Bottom if (r.y - (from.y + from.height)).abs() <= TOUCH && r.contains_x(gx) => {
-                (gx - r.x, 1)
+                (gx, r.y + 1)
             }
             Edge::Top if (r.y + r.height - from.y).abs() <= TOUCH && r.contains_x(gx) => {
-                (gx - r.x, r.height - 2)
+                (gx, r.y + r.height - 2)
             }
             _ => return None,
         };
@@ -137,11 +156,36 @@ fn crossing<K: Clone>(
     })
 }
 
+/// A computer's displays relative to the box around them, and that box.
+fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
+    let displays = desktop.displays().ok()?;
+    let b = remotesync_input::around(&displays)?;
+    let local = displays
+        .iter()
+        .map(|d| Rect {
+            x: d.x - b.x,
+            y: d.y - b.y,
+            width: d.width,
+            height: d.height,
+        })
+        .collect();
+    Some((b, local))
+}
+
+fn default_displays() -> Vec<Rect> {
+    vec![Rect {
+        x: 0,
+        y: 0,
+        width: DEFAULT_SIZE.0,
+        height: DEFAULT_SIZE.1,
+    }]
+}
+
 /// The settings, in `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyboardMouse {
-    /// The account's other devices arranged around this screen (which is at
-    /// 0, 0, its own size): this computer's keyboard and mouse go to them.
+    /// The account's other devices arranged around this computer's screens
+    /// (whose desktop box is at 0, 0): its keyboard and mouse go to them.
     #[serde(default)]
     pub screens: Vec<Screen>,
     /// Let the account's other devices use this computer with their
@@ -159,30 +203,20 @@ pub struct KeyboardMouse {
 pub struct Screen {
     /// The device's ID.
     pub device: String,
+    /// Where its desktop box's top-left corner is in the arrangement.
     pub x: i32,
     pub y: i32,
-    /// Its screen's size, as it last said ([`DEFAULT_SIZE`] until then).
-    pub width: i32,
-    pub height: i32,
-}
-
-impl Screen {
-    fn rect(&self) -> Rect {
-        Rect {
-            x: self.x,
-            y: self.y,
-            width: self.width,
-            height: self.height,
-        }
-    }
+    /// Its displays, relative to its desktop box, as it last said (one
+    /// [`DEFAULT_SIZE`] display until then).
+    #[serde(default = "default_displays")]
+    pub displays: Vec<Rect>,
 }
 
 /// From the sharing side to the receiving one.
 #[derive(Debug, Serialize, Deserialize)]
 enum ToTarget {
-    /// Input is now on the receiver, entering at the local point (x, y)
-    /// (from its screen's top-left). The sharer's clipboard text comes
-    /// along.
+    /// Input is now on the receiver, entering at (x, y) from its desktop
+    /// box's top-left. The sharer's clipboard text comes along.
     Enter {
         x: i32,
         y: i32,
@@ -196,15 +230,15 @@ enum ToTarget {
 /// From the receiving side to the sharing one.
 #[derive(Debug, Serialize, Deserialize)]
 enum ToSource {
-    /// Ready, with the size of the receiver's screen.
+    /// Ready, with the receiver's displays (relative to its desktop box).
     Ready {
-        width: i32,
-        height: i32,
+        displays: Vec<Rect>,
     },
     Refused(String),
-    /// The pointer is pushing out through `edge`, at the local point
-    /// (x, y); the receiver's clipboard text, if it changed since input
-    /// came. Input stays until a [`ToTarget::Leave`].
+    /// The pointer is pushing out through `edge` of a display with nothing
+    /// of the receiver's beyond, at (x, y) from its desktop box's top-left;
+    /// the receiver's clipboard text, if it changed since input came. Input
+    /// stays until a [`ToTarget::Leave`].
     AtEdge {
         edge: Edge,
         x: i32,
@@ -244,8 +278,8 @@ pub struct Status {
     /// macOS permissions (true elsewhere).
     pub can_inject: bool,
     pub can_capture: bool,
-    /// This computer's screen size.
-    pub size: Option<(i32, i32)>,
+    /// This computer's displays, relative to its desktop box.
+    pub displays: Vec<Rect>,
     pub links: HashMap<String, LinkStatus>,
     /// The device this computer's keyboard and mouse are on now.
     pub controlling: Option<String>,
@@ -340,7 +374,7 @@ impl Node {
                     let a = d.access();
                     st.can_inject = a.inject;
                     st.can_capture = a.capture;
-                    st.size = d.bounds().ok().map(|b| (b.width, b.height));
+                    st.displays = local_displays(d.as_ref()).map(|l| l.1).unwrap_or_default();
                 }
                 Err(e) => st.unavailable = Some(e),
             }
@@ -368,8 +402,8 @@ impl Node {
             let a = d.access();
             st.can_inject = a.inject;
             st.can_capture = a.capture;
-            if let Ok(b) = d.bounds() {
-                st.size = Some((b.width, b.height));
+            if let Some((_, displays)) = local_displays(d.as_ref()) {
+                st.displays = displays;
             }
         }
         st
@@ -382,7 +416,7 @@ impl Node {
         }
     }
 
-    /// Places `device`'s screen with its top-left at (x, y) in the
+    /// Places `device`'s desktop box with its top-left at (x, y) in the
     /// arrangement, or takes it out (None).
     pub fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
         {
@@ -400,8 +434,7 @@ impl Node {
                     device: device.to_string(),
                     x,
                     y,
-                    width: DEFAULT_SIZE.0,
-                    height: DEFAULT_SIZE.1,
+                    displays: default_displays(),
                 }),
                 (None, _) => screens.retain(|s| s.device != device),
             }
@@ -443,8 +476,11 @@ impl Node {
         }
     }
 
-    /// Remembers an arranged device's screen size (it said so).
-    fn learn_size(&self, device: &str, (width, height): (i32, i32)) {
+    /// Remembers an arranged device's displays (it said so).
+    fn learn_displays(&self, device: &str, displays: Vec<Rect>) {
+        if displays.is_empty() {
+            return;
+        }
         let changed = {
             let mut cfg = self.config.locked();
             match cfg
@@ -453,9 +489,8 @@ impl Node {
                 .iter_mut()
                 .find(|s| s.device == device)
             {
-                Some(s) if (s.width, s.height) != (width, height) => {
-                    s.width = width;
-                    s.height = height;
+                Some(s) if s.displays != displays => {
+                    s.displays = displays;
                     true
                 }
                 _ => false,
@@ -512,7 +547,7 @@ impl Node {
         }
         let (mut rd, mut wr) = tokio::io::split(stream);
         match read_frame::<_, ToSource>(&mut rd).await {
-            Ok(ToSource::Ready { width, height }) => self.learn_size(&device, (width, height)),
+            Ok(ToSource::Ready { displays }) => self.learn_displays(&device, displays),
             Ok(ToSource::Refused(why)) => {
                 self.set_link_status(&device, LinkStatus::Refused { why });
                 return;
@@ -574,27 +609,32 @@ impl Node {
             .is_some_and(|l| !l.tx.is_closed() && l.probe.kind() != Kind::Relay)
     }
 
-    /// The arrangement: this computer's screen (key [`ME`]) at 0, 0, and
-    /// the arranged devices.
-    fn arrangement(&self, me: (i32, i32)) -> Vec<(String, Rect)> {
-        let mut all = vec![(
-            ME.to_string(),
-            Rect {
-                x: 0,
-                y: 0,
-                width: me.0,
-                height: me.1,
-            },
-        )];
-        all.extend(
-            self.config
-                .locked()
-                .keyboard_mouse
-                .screens
-                .iter()
-                .map(|s| (s.device.clone(), s.rect())),
-        );
+    /// Every display in the arrangement, placed, with its computer's key:
+    /// this computer's ([`ME`], its desktop box at 0, 0) first, `mine`.
+    fn arrangement(&self, mine: &[Rect]) -> Vec<(String, Rect)> {
+        let mut all: Vec<(String, Rect)> = mine.iter().map(|d| (ME.to_string(), *d)).collect();
+        for s in &self.config.locked().keyboard_mouse.screens {
+            all.extend(
+                s.displays
+                    .iter()
+                    .map(|d| (s.device.clone(), d.at((s.x, s.y)))),
+            );
+        }
         all
+    }
+
+    /// Where `device`'s desktop box is in the arrangement ([`ME`]: 0, 0).
+    fn placement(&self, device: &str) -> Option<(i32, i32)> {
+        if device == ME {
+            return Some((0, 0));
+        }
+        self.config
+            .locked()
+            .keyboard_mouse
+            .screens
+            .iter()
+            .find(|s| s.device == device)
+            .map(|s| (s.x, s.y))
     }
 
     /// The sharing side: watches the pointer, moves input to the screen
@@ -622,18 +662,33 @@ impl Node {
                 if !matches!(&now, Where::Away { device: d, .. } if *d == device) {
                     continue;
                 }
-                let Ok(b) = desktop.bounds() else { continue };
-                let all = self.arrangement((b.width, b.height));
-                let Some(from) = all.iter().find(|(k, _)| *k == device).map(|e| e.1) else {
+                let Some((b, mine)) = local_displays(desktop.as_ref()) else {
+                    continue;
+                };
+                let Some(origin) = self.placement(&device) else {
+                    continue;
+                };
+                let at = (origin.0 + x, origin.1 + y);
+                let all = self.arrangement(&mine);
+                // The display it's pushing out of.
+                let Some(from) = all
+                    .iter()
+                    .find(|(k, r)| *k == device && r.contains(at))
+                    .map(|e| e.1)
+                else {
                     continue;
                 };
                 let beyond: Vec<(String, Rect)> = all
                     .into_iter()
                     .filter(|(k, _)| *k == ME || (*k != device && self.reachable(k)))
                     .collect();
-                let Some((next, (ex, ey))) = crossing(&from, edge, (x, y), &beyond) else {
+                let Some((next, entry)) = crossing(&from, edge, at, &beyond) else {
                     continue; // nothing beyond that point: input stays
                 };
+                let Some(o) = self.placement(&next) else {
+                    continue;
+                };
+                let (ex, ey) = (entry.0 - o.0, entry.1 - o.1);
                 self.send_to(&device, ToTarget::Leave);
                 if let Some(text) = &clipboard {
                     remotesync_input::set_clipboard_text(text);
@@ -664,8 +719,10 @@ impl Node {
                     // The device went away: input comes back here.
                     if !self.kvm.links.locked().contains_key(device) {
                         now = Where::Here;
-                        if let Ok(b) = desktop.bounds() {
-                            let _ = desktop.warp(b.x + b.width / 2, b.y + b.height / 2);
+                        if let Ok(d) = desktop.displays()
+                            && let Some(d) = d.first()
+                        {
+                            let _ = desktop.warp(d.x + d.width / 2, d.y + d.height / 2);
                         }
                         self.set_controlling(None);
                     }
@@ -694,20 +751,23 @@ impl Node {
             }
             cfg.keyboard_mouse.natural_scrolling
         };
-        let b: Bounds = desktop.bounds().ok()?;
+        let (b, mine) = local_displays(desktop.as_ref())?;
         let (px, py) = desktop.pointer().ok()?;
         let local = (px - b.x, py - b.y);
-        let all = self.arrangement((b.width, b.height));
-        let me = all.first()?.1;
+        // The display the pointer is on, and the edges of it the pointer is
+        // at with none of this computer's displays beyond.
+        let on = *mine.iter().find(|d| d.contains(local))?;
+        let all = self.arrangement(&mine);
         let others: Vec<(String, Rect)> = all
             .into_iter()
-            .skip(1)
-            .filter(|(k, _)| self.reachable(k))
+            .filter(|(k, _)| *k != ME && self.reachable(k))
             .collect();
-        let (device, (ex, ey)) = EDGES
+        let (device, entry) = EDGES
             .iter()
-            .filter(|e| e.holds((b.width, b.height), local))
-            .find_map(|&e| crossing(&me, e, local, &others))?;
+            .filter(|e| e.holds(&on, local) && !mine.iter().any(|d| d.contains(e.beyond(local))))
+            .find_map(|&e| crossing(&on, e, local, &others))?;
+        let o = self.placement(&device)?;
+        let (ex, ey) = (entry.0 - o.0, entry.1 - o.1);
         *target.locked() = device.clone();
         let capture = {
             let node = self.clone();
@@ -781,15 +841,10 @@ impl Node {
         let Ok(desktop) = desktop else {
             return Ok(());
         };
-        let b = desktop.bounds()?;
-        write_frame(
-            &mut wr,
-            &ToSource::Ready {
-                width: b.width,
-                height: b.height,
-            },
-        )
-        .await?;
+        let displays = local_displays(desktop.as_ref())
+            .map(|l| l.1)
+            .unwrap_or_default();
+        write_frame(&mut wr, &ToSource::Ready { displays }).await?;
 
         // While input is here: the clipboard text it brought (to tell
         // whether it changed here), and the edge already reported (once
@@ -805,9 +860,19 @@ impl Node {
                     }
                     let d = desktop.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(b) = d.bounds() {
-                            let (x, y) = b.clamp(b.x + x, b.y + y);
-                            let _ = d.warp(x, y);
+                        if let Ok(displays) = d.displays()
+                            && let Some(b) = remotesync_input::around(&displays)
+                        {
+                            // Onto a display, the nearest to the point.
+                            let to = (b.x + x, b.y + y);
+                            let near = displays.iter().min_by_key(|d| {
+                                let (cx, cy) = d.clamp(to.0, to.1);
+                                (cx - to.0).abs() + (cy - to.1).abs()
+                            });
+                            if let Some(n) = near {
+                                let (x, y) = n.clamp(to.0, to.1);
+                                let _ = d.warp(x, y);
+                            }
                         }
                     })
                     .await;
@@ -820,17 +885,25 @@ impl Node {
                         continue;
                     }
                     let d = desktop.clone();
-                    let (pos, bounds) =
-                        tokio::task::spawn_blocking(move || (d.inject(&e), d.bounds())).await?;
-                    let (Event::Motion { dx, dy }, Ok(pos), Ok(b)) = (e, pos, bounds) else {
+                    let (pos, layout) = tokio::task::spawn_blocking(move || {
+                        (d.inject(&e), local_displays(d.as_ref()))
+                    })
+                    .await?;
+                    let (Event::Motion { dx, dy }, Ok(pos), Some((b, mine))) = (e, pos, layout)
+                    else {
                         continue;
                     };
                     let local = (pos.0 - b.x, pos.1 - b.y);
-                    let size = (b.width, b.height);
+                    let Some(on) = mine.iter().find(|d| d.contains(local)).copied() else {
+                        continue;
+                    };
+                    // Out through an edge of the display it's on, with none
+                    // of this computer's displays beyond.
+                    let outer = |e: Edge| !mine.iter().any(|d| d.contains(e.beyond(local)));
                     let pushing = EDGES
                         .iter()
                         .copied()
-                        .find(|e| e.holds(size, local) && e.outward(dx, dy));
+                        .find(|&e| e.holds(&on, local) && e.outward(dx, dy) && outer(e));
                     match pushing {
                         Some(edge) if reported != Some(edge) => {
                             reported = Some(edge);
@@ -850,7 +923,7 @@ impl Node {
                         }
                         Some(_) => {}
                         None => {
-                            if reported.is_some_and(|e| !e.holds(size, local)) {
+                            if reported.is_some_and(|e| !e.holds(&on, local)) {
                                 reported = None;
                             }
                         }
@@ -889,32 +962,33 @@ mod tests {
 
     #[test]
     fn edges() {
-        let size = (1920, 1080);
-        assert!(Edge::Right.holds(size, (1919, 500)));
-        assert!(!Edge::Right.holds(size, (1918, 500)));
-        assert!(Edge::Top.holds(size, (10, 0)));
+        let d = r(0, 0, 1920, 1080);
+        assert!(Edge::Right.holds(&d, (1919, 500)));
+        assert!(!Edge::Right.holds(&d, (1918, 500)));
+        assert!(Edge::Top.holds(&d, (10, 0)));
         assert!(Edge::Left.outward(-3, 0));
         assert!(!Edge::Left.outward(3, 0));
+        assert_eq!(Edge::Bottom.beyond((5, 1079)), (5, 1080));
     }
 
     #[test]
-    fn crosses_where_screens_touch() {
+    fn crosses_where_displays_touch() {
         let me = r(0, 0, 1920, 1080);
-        // A smaller screen to the right, its top 300 down.
-        let screens = [("mac", r(1920, 300, 1440, 900))];
-        // Leaving at y 500: enters 200 down its left edge.
+        // A smaller display to the right, its top 300 down.
+        let mac = r(1920, 300, 1440, 900);
+        let others = [("mac", mac)];
+        // Leaving at y 500: enters at the same height, just inside.
         assert_eq!(
-            crossing(&me, Edge::Right, (1919, 500), &screens),
-            Some(("mac", (1, 200)))
+            crossing(&me, Edge::Right, (1919, 500), &others),
+            Some(("mac", (1921, 500)))
         );
         // Above its top: nothing beyond there.
-        assert_eq!(crossing(&me, Edge::Right, (1919, 100), &screens), None);
+        assert_eq!(crossing(&me, Edge::Right, (1919, 100), &others), None);
         // Nothing to the left.
-        assert_eq!(crossing(&me, Edge::Left, (0, 500), &screens), None);
-        // And back from it, at its left edge 650 down: 950 down here.
-        let back = [("", me)];
+        assert_eq!(crossing(&me, Edge::Left, (0, 500), &others), None);
+        // And back from it at y 950.
         assert_eq!(
-            crossing(&r(1920, 300, 1440, 900), Edge::Left, (0, 650), &back),
+            crossing(&mac, Edge::Left, (1920, 950), &[("", me)]),
             Some(("", (1918, 950)))
         );
     }
@@ -923,21 +997,42 @@ mod tests {
     fn crosses_above_and_below_and_on_to_a_third() {
         let me = r(0, 0, 1920, 1080);
         let laptop = r(400, -800, 1280, 800);
-        let screens = [("laptop", laptop), ("tablet", r(1680, -800, 1000, 700))];
+        let others = [("laptop", laptop), ("tablet", r(1680, -800, 1000, 700))];
         assert_eq!(
-            crossing(&me, Edge::Top, (500, 0), &screens),
-            Some(("laptop", (100, 798)))
+            crossing(&me, Edge::Top, (500, 0), &others),
+            Some(("laptop", (500, -2)))
         );
         // From the laptop's right edge on to the tablet beside it.
         assert_eq!(
-            crossing(&laptop, Edge::Right, (1279, 100), &screens),
-            Some(("tablet", (1, 100)))
+            crossing(&laptop, Edge::Right, (1679, -700), &others),
+            Some(("tablet", (1681, -700)))
         );
-        // Below the laptop is this screen again.
+        // Below the laptop is this computer again.
         assert_eq!(
-            crossing(&laptop, Edge::Bottom, (50, 799), &[("", me)]),
+            crossing(&laptop, Edge::Bottom, (450, -1), &[("", me)]),
             Some(("", (450, 1)))
         );
+    }
+
+    #[test]
+    fn crosses_from_each_monitor_of_several() {
+        // This computer: a 1920×1080 display and a taller one to its right.
+        // The laptop sits in the space below the first, so it's reached
+        // from the first's bottom and from the tall one's left edge.
+        let wide = r(0, 0, 1920, 1080);
+        let tall = r(1920, 0, 1440, 2560);
+        let laptop = [("laptop", r(0, 1080, 1920, 1080))];
+        assert_eq!(
+            crossing(&wide, Edge::Bottom, (500, 1079), &laptop),
+            Some(("laptop", (500, 1081)))
+        );
+        assert_eq!(
+            crossing(&tall, Edge::Left, (1920, 2000), &laptop),
+            Some(("laptop", (1918, 2000)))
+        );
+        // Higher up the tall one's left edge is the wide display (this
+        // computer's own): no device there.
+        assert_eq!(crossing(&tall, Edge::Left, (1920, 500), &laptop), None);
     }
 
     #[test]

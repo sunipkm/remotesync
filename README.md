@@ -202,6 +202,9 @@ or touch) to where it sits on your desk, and lands flush against another. Push t
 an edge where another screen touches and the keyboard and mouse move there, at the same point;
 on from there to any screen touching that one, and back. Text you copied comes along.
 
+- Computers with several monitors show them as their systems have them laid out, and move as
+  one piece. The pointer leaves through any monitor edge with nothing of its own computer
+  beyond, so a device can sit beside one monitor or in the gap below a shorter one.
 - Only between your own devices, never a collaborator's, and only over direct connections
   (*Local: UDP*, *Local: TCP*, *Internet: Direct*): never through the relay.
 - A device takes input from your others only with *Settings → Keyboard and mouse → Allow control

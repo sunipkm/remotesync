@@ -118,7 +118,9 @@ function snapshot(): Snapshot {
       naturalScrolling: km.naturalScrolling,
       screens: km.screens,
       status: {
-        unavailable: null, canInject: true, canCapture: !params.has("noaccess"), size: [2560, 1440],
+        unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
+        // A wide display and a portrait one to its right.
+        displays: [{ x: 0, y: 0, width: 2560, height: 1440 }, { x: 2560, y: 0, width: 1080, height: 1920 }],
         links: Object.fromEntries(km.screens.map((s) => [s.device, { state: "connected", path: "QUIC" } as const])),
         controlling: null, controlledBy: null,
       },
@@ -162,10 +164,11 @@ function listing(path: string): DirEntry[] {
   ];
 }
 
-/** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the right). */
-const km: { allowControl: boolean; naturalScrolling: boolean; screens: { device: string; x: number; y: number; width: number; height: number }[] } = {
+type MockRect = { x: number; y: number; width: number; height: number };
+/** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
+const km: { allowControl: boolean; naturalScrolling: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
   allowControl: false, naturalScrolling: false,
-  screens: params.has("km") ? [{ device: BRAVO, x: 2560, y: 400, width: 1512, height: 982 }] : [],
+  screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
 };
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
@@ -259,7 +262,7 @@ export const mock = {
         const s = km.screens.find((s) => s.device === device);
         if (x === null || y === null) km.screens = km.screens.filter((s) => s.device !== device);
         else if (s) { s.x = x; s.y = y; }
-        else km.screens.push({ device, x, y, width: 1920, height: 1080 });
+        else km.screens.push({ device, x, y, displays: [{ x: 0, y: 0, width: 1920, height: 1080 }] });
         push();
         return undefined as T;
       }

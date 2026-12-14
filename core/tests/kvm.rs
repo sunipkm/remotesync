@@ -1,6 +1,8 @@
 //! Keyboard and mouse sharing end to end: two devices of one account, each
 //! on its own virtual X display (Xvfb), against an in-process server. The
-//! "physical" mouse is XTest on the sharing device's display. Needs Xvfb:
+//! "physical" mouse is XTest on the sharing device's display. The receiver
+//! has two monitors of different heights (declared over its display, see
+//! [`Monitors`]: Xvfb can't make real ones). Needs Xvfb:
 //!
 //!     cargo test -p remotesync-core --test kvm -- --ignored
 
@@ -17,10 +19,69 @@ use remotesync_core::account::Status;
 use remotesync_core::config::Relation;
 use remotesync_core::kvm::LinkStatus;
 use remotesync_core::node::Node;
-use remotesync_input::{Event, open_x11};
+use remotesync_input::{Access, Bounds, Capture, Desktop, Event, around, confine, open_x11};
 use remotesync_server::{App, auth, config, db::Db};
 
 const SHARER: &str = ":97";
+/// The receiver's monitors: 1024×768, and a taller 896×1080 to its right,
+/// tops aligned. Below the first is no monitor.
+const LEFT: Bounds = Bounds {
+    x: 0,
+    y: 0,
+    width: 1024,
+    height: 768,
+};
+const RIGHT: Bounds = Bounds {
+    x: 1024,
+    y: 0,
+    width: 896,
+    height: 1080,
+};
+
+/// A display with declared monitors: the pointer kept on them as a desktop
+/// keeps it ([`confine`]); everything else is the real display's.
+struct Monitors {
+    inner: Box<dyn Desktop>,
+    displays: Vec<Bounds>,
+}
+
+impl Desktop for Monitors {
+    fn bounds(&self) -> anyhow::Result<Bounds> {
+        Ok(around(&self.displays).unwrap())
+    }
+    fn displays(&self) -> anyhow::Result<Vec<Bounds>> {
+        Ok(self.displays.clone())
+    }
+    fn pointer(&self) -> anyhow::Result<(i32, i32)> {
+        self.inner.pointer()
+    }
+    fn warp(&self, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.warp(x, y)
+    }
+    fn inject(&self, e: &Event) -> anyhow::Result<(i32, i32)> {
+        if let Event::Motion { dx, dy } = *e {
+            let p = self.inner.pointer()?;
+            let to = confine(&self.displays, p, (p.0 + dx, p.1 + dy));
+            return self.inner.inject(&Event::Motion {
+                dx: to.0 - p.0,
+                dy: to.1 - p.1,
+            });
+        }
+        self.inner.inject(e)
+    }
+    fn release_all(&self) {
+        self.inner.release_all()
+    }
+    fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> anyhow::Result<Box<dyn Capture>> {
+        self.inner.capture(sink)
+    }
+    fn access(&self) -> Access {
+        self.inner.access()
+    }
+    fn request_access(&self) {
+        self.inner.request_access()
+    }
+}
 const RECEIVER: &str = ":98";
 
 /// An Xvfb display, stopped when dropped.
@@ -151,7 +212,7 @@ async fn sign_in(node: &Arc<Node>, server: &str, who: &str) {
 #[ignore = "needs Xvfb: cargo test -p remotesync-core --test kvm -- --ignored"]
 fn pointer_crosses_to_the_other_device_and_back() {
     let _sharer_x = Xvfb::start(SHARER, "1280x800x24");
-    let _receiver_x = Xvfb::start(RECEIVER, "1024x768x24");
+    let _receiver_x = Xvfb::start(RECEIVER, "1920x1080x24");
     // The clipboard follows $DISPLAY: keep it off the user's own desktop.
     // Set before any thread starts.
     unsafe { std::env::set_var("DISPLAY", SHARER) };
@@ -171,7 +232,11 @@ async fn run() {
     let sharer = device("sharer", &da);
     let receiver = device("receiver", &db);
     assert!(sharer.use_input_desktop(Arc::from(open_x11(SHARER).unwrap())));
-    assert!(receiver.use_input_desktop(Arc::from(open_x11(RECEIVER).unwrap())));
+    let monitors = Monitors {
+        inner: open_x11(RECEIVER).unwrap(),
+        displays: vec![LEFT, RIGHT],
+    };
+    assert!(receiver.use_input_desktop(Arc::new(monitors)));
     sign_in(&sharer, &url, "1:ann").await;
     sign_in(&receiver, &url, "1:ann").await;
     let rid = receiver.id().to_string();
@@ -183,9 +248,9 @@ async fn run() {
     .await;
 
     receiver.set_keyboard_mouse_options(true, false).unwrap();
-    // Flush against the sharer's right edge (its screen is 1280 wide), its
-    // top 100 below the sharer's.
-    sharer.place_screen(&rid, Some((1280, 100))).unwrap();
+    // The receiver's desktop flush against the sharer's right edge (the
+    // sharer's screen is 1280×800), tops aligned.
+    sharer.place_screen(&rid, Some((1280, 0))).unwrap();
     sharer.start_keyboard_mouse();
     receiver.start_keyboard_mouse();
     until("a direct link to the receiver", || {
@@ -195,59 +260,73 @@ async fn run() {
         )
     })
     .await;
+    let s = sharer.config.locked().keyboard_mouse.screens[0].clone();
+    assert_eq!(s.displays.len(), 2, "the receiver's monitors were learned");
 
-    // The user pushes the mouse into the right edge at y 300: input moves
-    // to the receiver, entering its left edge at the same height (200
-    // down its screen).
     let mouse = open_x11(SHARER).unwrap();
-    let receiver_screen = open_x11(RECEIVER).unwrap();
+    let screen = open_x11(RECEIVER).unwrap();
+    let on_receiver =
+        || sharer.keyboard_mouse_status().controlling.as_deref() == Some(rid.as_str());
+    // The simulated mouse moves from where the pointer is: between moves,
+    // let the capture put it back in the middle (a real mouse sends only
+    // movement).
+    let step = |dx: i32, dy: i32| {
+        mouse.inject(&Event::Motion { dx, dy }).unwrap();
+        tokio::time::sleep(Duration::from_millis(300))
+    };
+
+    // Into the sharer's right edge at y 300: onto the receiver's left
+    // monitor at the same height.
     mouse.warp(600, 300).unwrap();
-    mouse.inject(&Event::Motion { dx: 5000, dy: 0 }).unwrap();
+    step(5000, 0).await;
     until("input on the receiver", || {
-        sharer.keyboard_mouse_status().controlling.as_deref() == Some(rid.as_str())
+        on_receiver()
             && receiver.keyboard_mouse_status().controlled_by.as_deref() == Some(sid.as_str())
     })
     .await;
-    let (x, y) = receiver_screen.pointer().unwrap();
-    assert!(x <= 2, "entered at x {x}");
-    assert!((y - 200).abs() <= 1, "entered at y {y}");
-    // The receiver's size was learned from it.
-    let s = sharer.config.locked().keyboard_mouse.screens[0].clone();
-    assert_eq!((s.width, s.height), (1024, 768));
+    let (x, y) = screen.pointer().unwrap();
+    assert!(x <= 2 && (y - 300).abs() <= 1, "entered at {x}, {y}");
 
-    // Pushing into the receiver's top edge: nothing is above it, so input
-    // stays there.
-    mouse.inject(&Event::Motion { dx: 0, dy: -5000 }).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        sharer.keyboard_mouse_status().controlling.as_deref(),
-        Some(rid.as_str())
+    // Down off the left monitor's bottom: nothing there (no monitor, no
+    // device), so the pointer stops at its edge and input stays.
+    step(0, 399).await;
+    step(0, 399).await;
+    assert_eq!(screen.pointer().unwrap(), (1, 767));
+    assert!(on_receiver());
+
+    // Right, onto the taller monitor, and down past the other's bottom.
+    step(600, 0).await;
+    step(600, 0).await;
+    step(0, 200).await;
+    let (x, y) = screen.pointer().unwrap();
+    assert!(x >= 1024 && y > 768, "on the tall monitor, low: {x}, {y}");
+
+    // Left from down there: the short monitor isn't beside it, and the
+    // sharer's screen (800 tall) doesn't reach that low. The pointer stops
+    // at the tall monitor's edge and input stays.
+    step(-400, 0).await;
+    let (x, y) = screen.pointer().unwrap();
+    assert!(
+        x == 1024 && y > 768,
+        "stopped at the tall monitor's left edge: {x}, {y}"
     );
-    mouse.inject(&Event::Motion { dx: 0, dy: 200 }).unwrap();
-    // The simulated mouse moves from where the pointer is: let the capture
-    // put it back in the middle first (a real mouse sends only movement).
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(on_receiver());
 
-    // Moving the mouse now moves the receiver's pointer.
-    mouse.inject(&Event::Motion { dx: 300, dy: 40 }).unwrap();
-    until("the receiver's pointer moved", || {
-        receiver_screen.pointer().is_ok_and(|(x, _)| x > 100)
-    })
-    .await;
-
-    // Back out through the receiver's left edge, 240 down it (200, then
-    // 40 more): input returns at the sharer's right edge, 340 down (the
-    // receiver's top is 100 below the sharer's).
-    mouse.inject(&Event::Motion { dx: -5000, dy: 0 }).unwrap();
+    // Up, then left across the short monitor and out of its left edge:
+    // back on the sharer at the same height.
+    step(0, -400).await;
+    let (_, y) = screen.pointer().unwrap();
+    step(-640, 0).await;
+    step(-640, 0).await;
     until("input back on the sharer", || {
         sharer.keyboard_mouse_status().controlling.is_none()
             && receiver.keyboard_mouse_status().controlled_by.is_none()
     })
     .await;
-    let (x, y) = mouse.pointer().unwrap();
-    assert!(x >= 1270, "returned at x {x}");
-    assert!((y - 340).abs() <= 2, "returned at y {y}");
-
-    // Turned off on the receiver: the link is refused.
-    receiver.set_keyboard_mouse_options(false, false).unwrap();
+    let (bx, by) = mouse.pointer().unwrap();
+    assert!(bx >= 1270, "returned at x {bx}");
+    assert!(
+        (by - y).abs() <= 2,
+        "returned at y {by}, left the receiver at {y}"
+    );
 }

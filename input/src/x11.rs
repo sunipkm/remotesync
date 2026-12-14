@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as XEvent;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, EventMask, GrabMode, GrabStatus,
@@ -20,7 +21,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-use crate::{Access, Bounds, Button, Capture, Desktop, Event, keymap};
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, confine, keymap};
 
 /// X11 keycodes are evdev codes plus 8.
 const KEYCODE_OFFSET: u16 = 8;
@@ -94,6 +95,29 @@ impl Desktop for X11Desktop {
         })
     }
 
+    fn displays(&self) -> Result<Vec<Bounds>> {
+        // RandR's monitors; the whole root window without them.
+        let monitors = self
+            .conn
+            .randr_get_monitors(self.root, true)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.monitors)
+            .unwrap_or_default();
+        if monitors.is_empty() {
+            return Ok(vec![self.bounds()?]);
+        }
+        Ok(monitors
+            .iter()
+            .map(|m| Bounds {
+                x: m.x as i32,
+                y: m.y as i32,
+                width: m.width as i32,
+                height: m.height as i32,
+            })
+            .collect())
+    }
+
     fn pointer(&self) -> Result<(i32, i32)> {
         let p = self.conn.query_pointer(self.root)?.reply()?;
         Ok((p.root_x as i32, p.root_y as i32))
@@ -110,7 +134,7 @@ impl Desktop for X11Desktop {
         match *event {
             Event::Motion { dx, dy } => {
                 let (x, y) = self.pointer()?;
-                let (x, y) = self.bounds()?.clamp(x + dx, y + dy);
+                let (x, y) = confine(&self.displays()?, (x, y), (x + dx, y + dy));
                 self.fake(MOTION_NOTIFY_EVENT, 0, to_i16(x), to_i16(y))?;
                 self.conn.flush()?;
                 return Ok((x, y));
