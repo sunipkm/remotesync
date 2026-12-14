@@ -21,12 +21,15 @@ use core_foundation_sys::number::CFBooleanGetTypeID;
 use core_foundation_sys::preferences::{CFPreferencesCopyAppValue, kCFPreferencesAnyApplication};
 use core_foundation_sys::string::CFStringRef;
 use core_graphics::display::CGDisplay;
+use std::ffi::c_void;
+
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventType, CGMouseButton, CallbackResult, EventField, ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CGMouseButton, CallbackResult, EventField, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
+use foreign_types::ForeignType;
 
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, around, confine, keymap};
 
@@ -461,6 +464,117 @@ fn system_natural_scrolling() -> bool {
     }
 }
 
+/// Trackpad gestures (swipes, pinches, rotations; Mission Control and
+/// switching spaces): event types the core-graphics crate has no names
+/// for. Dropped while capturing.
+const GESTURES: &[u32] = &[18, 19, 20, 29, 30, 31, 32, 33, 34, 37];
+
+/// The event types the core-graphics crate names (its callback mustn't see
+/// any other: they'd be invalid values of its enum).
+fn known(t: u32) -> Option<CGEventType> {
+    use CGEventType::*;
+    Some(match t {
+        0 => Null,
+        1 => LeftMouseDown,
+        2 => LeftMouseUp,
+        3 => RightMouseDown,
+        4 => RightMouseUp,
+        5 => MouseMoved,
+        6 => LeftMouseDragged,
+        7 => RightMouseDragged,
+        10 => KeyDown,
+        11 => KeyUp,
+        12 => FlagsChanged,
+        22 => ScrollWheel,
+        23 => TabletPointer,
+        24 => TabletProximity,
+        25 => OtherMouseDown,
+        26 => OtherMouseUp,
+        27 => OtherMouseDragged,
+        0xFFFF_FFFE => TapDisabledByTimeout,
+        0xFFFF_FFFF => TapDisabledByUserInput,
+        _ => return None,
+    })
+}
+
+type RawCallback = Box<dyn Fn(u32, &CGEvent) -> CallbackResult + Send>;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    #[link_name = "CGEventTapCreate"]
+    fn CGEventTapCreateRaw(
+        tap: u32,
+        place: u32,
+        options: u32,
+        mask: u64,
+        callback: unsafe extern "C" fn(
+            *const c_void,
+            u32,
+            core_graphics::sys::CGEventRef,
+            *const c_void,
+        ) -> core_graphics::sys::CGEventRef,
+        user: *const c_void,
+    ) -> CFMachPortRef;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFMachPortInvalidate(port: CFMachPortRef);
+}
+
+/// An event tap taking event types by number (the crate's takes only the
+/// ones it names, and gestures aren't among them).
+struct RawTap {
+    port: core_foundation::mach_port::CFMachPort,
+    _callback: Box<RawCallback>,
+}
+
+unsafe extern "C" fn raw_tap_callback(
+    _proxy: *const c_void,
+    kind: u32,
+    event: core_graphics::sys::CGEventRef,
+    user: *const c_void,
+) -> core_graphics::sys::CGEventRef {
+    let callback = unsafe { &*(user as *const RawCallback) };
+    let e = std::mem::ManuallyDrop::new(unsafe { CGEvent::from_ptr(event) });
+    match callback(kind, &e) {
+        CallbackResult::Keep => event,
+        CallbackResult::Drop => std::ptr::null_mut(),
+        CallbackResult::Replace(n) => std::mem::ManuallyDrop::new(n).as_ptr(),
+    }
+}
+
+impl RawTap {
+    /// At the HID level, first in line, able to drop events.
+    fn new(mask: u64, callback: RawCallback) -> Option<RawTap> {
+        let callback = Box::new(callback);
+        let user = &*callback as *const RawCallback as *const c_void;
+        let port = unsafe {
+            CGEventTapCreateRaw(
+                CGEventTapLocation::HID as u32,
+                CGEventTapPlacement::HeadInsertEventTap as u32,
+                CGEventTapOptions::Default as u32,
+                mask,
+                raw_tap_callback,
+                user,
+            )
+        };
+        if port.is_null() {
+            return None;
+        }
+        Some(RawTap {
+            port: unsafe { core_foundation::mach_port::CFMachPort::wrap_under_create_rule(port) },
+            _callback: callback,
+        })
+    }
+}
+
+impl Drop for RawTap {
+    fn drop(&mut self) {
+        unsafe { CFMachPortInvalidate(self.port.as_concrete_TypeRef()) };
+    }
+}
+
 /// The event tap, on its own run loop, until `stop`.
 fn capture_loop(
     sink: Box<dyn FnMut(Event) + Send>,
@@ -476,7 +590,7 @@ fn capture_loop(
 
     let callback = {
         let port = port.clone();
-        move |_proxy, kind: CGEventType, event: &CGEvent| -> CallbackResult {
+        move |kind: CGEventType, event: &CGEvent| -> CallbackResult {
             let field = |f| event.get_integer_value_field(f);
             match kind {
                 CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
@@ -594,36 +708,40 @@ fn capture_loop(
         CGEventType::KeyUp,
         CGEventType::FlagsChanged,
     ];
+    let mask = kinds.iter().fold(0u64, |m, &k| m | (1u64 << k as u64))
+        | GESTURES.iter().fold(0u64, |m, &t| m | (1u64 << t));
+    let dispatch: RawCallback = Box::new(move |t: u32, event: &CGEvent| match known(t) {
+        Some(kind) => callback(kind, event),
+        // A gesture: this Mac mustn't act on it (switch spaces, go back).
+        None if GESTURES.contains(&t) => CallbackResult::Drop,
+        None => CallbackResult::Keep,
+    });
+    // Where the pointer stays meanwhile.
+    let hold = source()
+        .ok()
+        .and_then(|s| CGEvent::new(s).ok())
+        .map(|e| e.location());
     // At the HID level, before the window server: dropped there, the
     // pointer doesn't move and nothing here sees a click (a session tap
     // only keeps events from apps).
-    let tap = match CGEventTap::new(
-        CGEventTapLocation::HID,
-        CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::Default,
-        kinds,
-        callback,
-    ) {
-        Ok(t) => t,
-        Err(()) => {
+    let tap = match RawTap::new(mask, dispatch) {
+        Some(t) => t,
+        None => {
             let _ = ready.send(Err(anyhow!(
                 "sharing this Mac's keyboard and mouse needs Input Monitoring (macOS applies it once RemoteSync restarts)"
             )));
             return;
         }
     };
-    port.store(
-        tap.mach_port().as_concrete_TypeRef() as usize,
-        Ordering::SeqCst,
-    );
-    let Ok(source) = tap.mach_port().create_runloop_source(0) else {
+    port.store(tap.port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
+    let Ok(loop_source) = tap.port.create_runloop_source(0) else {
         let _ = ready.send(Err(anyhow!(
             "couldn't start watching the keyboard and mouse"
         )));
         return;
     };
-    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
-    tap.enable();
+    CFRunLoop::get_current().add_source(&loop_source, unsafe { kCFRunLoopCommonModes });
+    unsafe { CGEventTapEnable(tap.port.as_concrete_TypeRef(), true) };
     // The pointer stays put and out of sight while input goes elsewhere.
     unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
     hide_cursor_in_background();
@@ -633,9 +751,21 @@ fn capture_loop(
     while !stop.load(Ordering::SeqCst) {
         CFRunLoop::run_in_mode(
             unsafe { kCFRunLoopDefaultMode },
-            Duration::from_millis(100),
+            Duration::from_millis(50),
             false,
         );
+        // macOS ties the pointer to the mouse again on its own (switching
+        // spaces or apps): untie it, and put the pointer back if it moved.
+        unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
+        if let Some(hold) = hold {
+            let now = source()
+                .ok()
+                .and_then(|s| CGEvent::new(s).ok())
+                .map(|e| e.location());
+            if now.is_some_and(|p| (p.x - hold.x).abs() > 1.0 || (p.y - hold.y).abs() > 1.0) {
+                let _ = CGDisplay::warp_mouse_cursor_position(hold);
+            }
+        }
     }
     drop(tap);
     unsafe { CGAssociateMouseAndMouseCursorPosition(1) };
