@@ -831,16 +831,3 @@ pub fn open_arrange_window(app: tauri::AppHandle) -> Res<()> {
     .map_err(|e| e.to_string())?;
     Ok(())
 }
-
-/// Starts a keyboard and mouse control session with `device` (its shared
-/// edge leads there while it's on).
-#[tauri::command]
-pub fn start_control(state: State<AppState>, device: String) -> Res<()> {
-    state.node.start_control(&device).map_err(|e| e.to_string())
-}
-
-/// Ends the control session with `device` (input there comes back).
-#[tauri::command]
-pub fn stop_control(state: State<AppState>, device: String) {
-    state.node.stop_control(&device);
-}

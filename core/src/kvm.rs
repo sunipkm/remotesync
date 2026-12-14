@@ -7,9 +7,13 @@
 //! protocol of its own).
 //!
 //! The account's own devices only, never collaborators', and only over
-//! direct paths (LAN, or hole-punched): never through the relay. And only to
-//! a device with a session on ([`Node::start_control`]): without one, its
-//! edge does nothing.
+//! direct paths (LAN, or hole-punched): never through the relay.
+//!
+//! The computer last touched is in charge. One whose keyboard and mouse are
+//! elsewhere doesn't share its own: its edges lead nowhere. And touching
+//! its own mouse while another's input is on it takes it back
+//! ([`ToSource::TakenBack`]): the other lets go, and this computer is in
+//! charge again.
 //!
 //! - The sharing side owns the arrangement ([`KeyboardMouse::screens`]):
 //!   a watcher thread polls the pointer; at an edge with a screen beyond it
@@ -27,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use remotesync_input::{Bounds, Desktop, Event};
@@ -51,6 +55,16 @@ const CLIPBOARD_MAX: usize = 1 << 20;
 const FRAME_MAX: usize = 2 << 20;
 /// Screens this close count as touching (layout units).
 const TOUCH: i32 = 2;
+/// How often the receiving side looks for its own mouse being used.
+const TOUCH_CHECK: Duration = Duration::from_millis(25);
+/// How long after injecting the pointer has to stay put to tell a touch
+/// here from input still arriving (macOS posts asynchronously).
+const SETTLE: Duration = Duration::from_millis(60);
+/// Moved this far from where input left it: touched here (pixels).
+const TOUCH_MOVE: i32 = 3;
+/// How far inside the edge the pointer comes back when input is taken
+/// back over there.
+const HOME_INSET: i32 = 48;
 /// A screen whose size isn't known yet.
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 
@@ -250,6 +264,12 @@ enum ToSource {
         y: i32,
         clipboard: Option<String>,
     },
+    /// The receiver's own mouse was used: it let go of everything, and
+    /// input belongs there now. Its clipboard text, if it changed since
+    /// input came.
+    TakenBack {
+        clipboard: Option<String>,
+    },
 }
 
 /// A link to an arranged device (the sharing side).
@@ -290,9 +310,6 @@ pub struct Status {
     pub controlling: Option<String>,
     /// The device whose keyboard and mouse are on this computer now.
     pub controlled_by: Option<String>,
-    /// The arranged devices with a control session on: the edges lead to
-    /// these only.
-    pub sessions: Vec<String>,
 }
 
 /// Runtime state, on the node.
@@ -307,8 +324,6 @@ pub struct State {
     /// Messages from arranged devices for the watcher: (device, message).
     events: Mutex<Option<std_mpsc::Sender<(String, ToSource)>>>,
     started: std::sync::atomic::AtomicBool,
-    /// Devices with a control session on (until stopped, or the app quits).
-    sessions: Mutex<std::collections::HashSet<String>>,
 }
 
 impl State {
@@ -348,9 +363,12 @@ fn clipboard_to_send() -> Option<String> {
 /// Where input is, on the sharing side.
 enum Where {
     Here,
-    /// On `device`, with the capture that keeps it from this desktop.
+    /// On `device`, with the capture that keeps it from this desktop;
+    /// `home`: where the pointer comes back if input is taken back over
+    /// there (just inside the edge it left by, desktop coordinates).
     Away {
         device: String,
+        home: (i32, i32),
         _capture: Box<dyn remotesync_input::Capture>,
     },
 }
@@ -411,7 +429,6 @@ impl Node {
 
     pub fn keyboard_mouse_status(&self) -> Status {
         let mut st = self.kvm.status.locked().clone();
-        st.sessions = self.kvm.sessions.locked().iter().cloned().collect();
         if let Ok(d) = self.kvm.desktop() {
             let a = d.access();
             st.can_inject = a.inject;
@@ -421,35 +438,6 @@ impl Node {
             }
         }
         st
-    }
-
-    /// Starts a control session with `device`: its shared edge now leads
-    /// there (and back). It has to be arranged.
-    pub fn start_control(&self, device: &str) -> Result<()> {
-        let arranged = self
-            .config
-            .locked()
-            .keyboard_mouse
-            .screens
-            .iter()
-            .any(|s| s.device == device);
-        if !arranged {
-            bail!("Arrange it first (Settings → Keyboard and mouse)");
-        }
-        self.kvm.sessions.locked().insert(device.to_string());
-        self.notify();
-        Ok(())
-    }
-
-    /// Ends the control session with `device`; if the keyboard and mouse
-    /// are there, they come back.
-    pub fn stop_control(&self, device: &str) {
-        self.kvm.sessions.locked().remove(device);
-        self.notify();
-    }
-
-    fn in_session(&self, device: &str) -> bool {
-        self.kvm.sessions.locked().contains(device)
     }
 
     /// Asks the system for the permissions sharing needs (macOS).
@@ -484,7 +472,6 @@ impl Node {
         }
         self.save_config()?;
         if at.is_none() {
-            self.kvm.sessions.locked().remove(device);
             self.kvm.links.locked().remove(device);
             self.kvm.status.locked().links.remove(device);
         }
@@ -737,18 +724,31 @@ impl Node {
         loop {
             // Messages from the device input is on.
             while let Ok((device, m)) = events.try_recv() {
-                let ToSource::AtEdge {
-                    edge,
-                    x,
-                    y,
-                    clipboard,
-                } = m
-                else {
-                    continue;
-                };
                 if !matches!(&now, Where::Away { device: d, .. } if *d == device) {
                     continue;
                 }
+                let (edge, x, y, clipboard) = match m {
+                    ToSource::AtEdge {
+                        edge,
+                        x,
+                        y,
+                        clipboard,
+                    } => (edge, x, y, clipboard),
+                    // Touched over there: it's in charge now. Input comes
+                    // back here, without taking the pointer over.
+                    ToSource::TakenBack { clipboard } => {
+                        if let Some(text) = &clipboard {
+                            remotesync_input::set_clipboard_text(text);
+                        }
+                        if let Where::Away { home, .. } = std::mem::replace(&mut now, Where::Here) {
+                            // The capture is gone: the pointer is free again.
+                            let _ = desktop.warp(home.0, home.1);
+                        }
+                        self.set_controlling(None);
+                        continue;
+                    }
+                    _ => continue,
+                };
                 let Some((b, mine)) = local_displays(desktop.as_ref()) else {
                     continue;
                 };
@@ -767,9 +767,7 @@ impl Node {
                 };
                 let beyond: Vec<(String, Rect)> = all
                     .into_iter()
-                    .filter(|(k, _)| {
-                        *k == ME || (*k != device && self.reachable(k) && self.in_session(k))
-                    })
+                    .filter(|(k, _)| *k == ME || (*k != device && self.reachable(k)))
                     .collect();
                 let Some((next, entry)) = crossing(&from, edge, at, &beyond) else {
                     continue; // nothing beyond that point: input stays
@@ -804,23 +802,19 @@ impl Node {
                 }
             }
             match &now {
-                Where::Away { device, .. } => {
-                    // The device went away, or its session was stopped:
-                    // input comes back here.
-                    let gone = !self.kvm.links.locked().contains_key(device);
-                    if gone || !self.in_session(device) {
-                        if !gone {
-                            self.send_to(device, ToTarget::Leave);
-                        }
+                Where::Away { device, home, .. } => {
+                    // The device went away: input comes back here.
+                    if !self.kvm.links.locked().contains_key(device) {
+                        let home = *home;
                         now = Where::Here;
-                        if let Ok(d) = desktop.displays()
-                            && let Some(d) = d.first()
-                        {
-                            let _ = desktop.warp(d.x + d.width / 2, d.y + d.height / 2);
-                        }
+                        let _ = desktop.warp(home.0, home.1);
                         self.set_controlling(None);
                     }
                 }
+                // Another computer's keyboard and mouse are on this one:
+                // it doesn't share its own until they leave or it's
+                // touched (the receiving side tells which).
+                Where::Here if self.kvm.status.locked().controlled_by.is_some() => {}
                 Where::Here => {
                     if let Some(w) = self.try_leave(&desktop, &target, &mut warned) {
                         now = w;
@@ -840,7 +834,7 @@ impl Node {
     ) -> Option<Where> {
         let (natural_mouse, natural_trackpad) = {
             let cfg = self.config.locked();
-            if cfg.keyboard_mouse.screens.is_empty() || self.kvm.sessions.locked().is_empty() {
+            if cfg.keyboard_mouse.screens.is_empty() {
                 return None;
             }
             (
@@ -857,12 +851,24 @@ impl Node {
         let all = self.arrangement(&mine);
         let others: Vec<(String, Rect)> = all
             .into_iter()
-            .filter(|(k, _)| *k != ME && self.reachable(k) && self.in_session(k))
+            .filter(|(k, _)| *k != ME && self.reachable(k))
             .collect();
-        let (device, entry) = EDGES
+        let (edge, (device, entry)) = EDGES
             .iter()
             .filter(|e| e.holds(&on, local) && !mine.iter().any(|d| d.contains(e.beyond(local))))
-            .find_map(|&e| crossing(&on, e, local, &others))?;
+            .find_map(|&e| crossing(&on, e, local, &others).map(|c| (e, c)))?;
+        // Just inside the edge it leaves by, on the same display.
+        let home = {
+            let out = edge.beyond(local);
+            let (ix, iy) = (
+                local.0 - (out.0 - local.0) * HOME_INSET,
+                local.1 - (out.1 - local.1) * HOME_INSET,
+            );
+            (
+                b.x + ix.clamp(on.x, on.x + on.width - 1),
+                b.y + iy.clamp(on.y, on.y + on.height - 1),
+            )
+        };
         let o = self.placement(&device)?;
         let (ex, ey) = (entry.0 - o.0, entry.1 - o.1);
         *target.locked() = device.clone();
@@ -911,6 +917,7 @@ impl Node {
         self.set_controlling(Some(device.clone()));
         Some(Where::Away {
             device,
+            home,
             _capture: capture,
         })
     }
@@ -955,20 +962,66 @@ impl Node {
             .unwrap_or_default();
         write_frame(&mut wr, &ToSource::Ready { displays }).await?;
 
+        // Frames from the sharer, read on their own (reading isn't safe to
+        // interrupt); the stream ends when the sharer goes away.
+        let (ftx, mut frames) = mpsc::unbounded_channel::<ToTarget>();
+        let reader = tokio::spawn(async move {
+            while let Ok(m) = read_frame::<_, ToTarget>(&mut rd).await {
+                if ftx.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut tick = tokio::time::interval(TOUCH_CHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
         // While input is here: the clipboard text it brought (to tell
-        // whether it changed here), and the edge already reported (once
-        // per push).
+        // whether it changed here), the edge already reported (once per
+        // push), and where input last put the pointer, and when (a move
+        // from there is this computer's own mouse).
         let mut here: Option<Option<String>> = None;
         let mut reported: Option<Edge> = None;
-        // The stream ends when the sharer goes away.
-        while let Ok(m) = read_frame::<_, ToTarget>(&mut rd).await {
+        let mut placed: Option<((i32, i32), Instant)> = None;
+        let result = loop {
+            let m = tokio::select! {
+                m = frames.recv() => match m {
+                    Some(m) => m,
+                    None => break Ok(()),
+                },
+                _ = tick.tick() => {
+                    let Some((at, when)) = placed else { continue };
+                    if here.is_none() || when.elapsed() < SETTLE {
+                        continue;
+                    }
+                    let d = desktop.clone();
+                    let Ok(Ok(p)) = tokio::task::spawn_blocking(move || d.pointer()).await else {
+                        continue;
+                    };
+                    if (p.0 - at.0).abs() + (p.1 - at.1).abs() <= TOUCH_MOVE {
+                        continue;
+                    }
+                    // Touched here: this computer is in charge again.
+                    let brought = here.take().flatten();
+                    reported = None;
+                    placed = None;
+                    let d = desktop.clone();
+                    let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
+                    self.set_controlled_by(None);
+                    log::info!("keyboard and mouse: taken back from {device}");
+                    let clipboard = clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
+                    if let Err(e) = write_frame(&mut wr, &ToSource::TakenBack { clipboard }).await {
+                        break Err(e);
+                    }
+                    continue;
+                }
+            };
             match m {
                 ToTarget::Enter { x, y, clipboard } => {
                     if let Some(text) = &clipboard {
                         remotesync_input::set_clipboard_text(text);
                     }
                     let d = desktop.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let at = tokio::task::spawn_blocking(move || {
                         if let Ok(displays) = d.displays()
                             && let Some(b) = remotesync_input::around(&displays)
                         {
@@ -983,10 +1036,14 @@ impl Node {
                                 let _ = d.warp(x, y);
                             }
                         }
+                        d.pointer().ok()
                     })
-                    .await;
+                    .await
+                    .ok()
+                    .flatten();
                     here = Some(clipboard);
                     reported = None;
+                    placed = at.map(|p| (p, Instant::now()));
                     self.set_controlled_by(Some(device.clone()));
                 }
                 ToTarget::Input(e) => {
@@ -994,10 +1051,19 @@ impl Node {
                         continue;
                     }
                     let d = desktop.clone();
-                    let (pos, layout) = tokio::task::spawn_blocking(move || {
+                    let (pos, layout) = match tokio::task::spawn_blocking(move || {
                         (d.inject(&e), local_displays(d.as_ref()))
                     })
-                    .await?;
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => break Err(e.into()),
+                    };
+                    match (&pos, &mut placed) {
+                        (Ok(p), _) => placed = Some((*p, Instant::now())),
+                        (Err(_), Some(pl)) => pl.1 = Instant::now(),
+                        (Err(_), None) => {}
+                    }
                     let (Event::Motion { dx, dy }, Ok(pos), Some((b, mine))) = (e, pos, layout)
                     else {
                         continue;
@@ -1019,16 +1085,15 @@ impl Node {
                             let brought = here.clone().flatten();
                             let clipboard =
                                 clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
-                            write_frame(
-                                &mut wr,
-                                &ToSource::AtEdge {
-                                    edge,
-                                    x: local.0,
-                                    y: local.1,
-                                    clipboard,
-                                },
-                            )
-                            .await?;
+                            let m = ToSource::AtEdge {
+                                edge,
+                                x: local.0,
+                                y: local.1,
+                                clipboard,
+                            };
+                            if let Err(e) = write_frame(&mut wr, &m).await {
+                                break Err(e);
+                            }
                         }
                         Some(_) => {}
                         None => {
@@ -1040,19 +1105,21 @@ impl Node {
                 }
                 ToTarget::Leave => {
                     here = None;
+                    placed = None;
                     let d = desktop.clone();
                     let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
                     self.set_controlled_by(None);
                 }
             }
-        }
+        };
+        reader.abort();
         // Gone: let go of anything held.
         let d = desktop.clone();
         let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
         if self.kvm.status.locked().controlled_by.as_deref() == Some(device.as_str()) {
             self.set_controlled_by(None);
         }
-        Ok(())
+        result
     }
 }
 

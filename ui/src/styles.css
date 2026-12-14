@@ -431,4 +431,3 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .arrange-window { height: 100vh; display: flex; flex-direction: column; background: var(--base); }
 .arrange-window .screen-layout { flex: 1; padding: 16px; min-height: 0; }
 .arrange-window .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 16px; }
-.pill-act.on { background: var(--accent-soft); color: var(--accent); }
