@@ -49,6 +49,20 @@ pub enum Who {
     Known,
 }
 
+/// The other device answered [`Node::open_service`] with no (it doesn't have
+/// the service, or doesn't allow it): why, in its words. Find it with
+/// `error.downcast_ref::<Rejected>()`.
+#[derive(Debug)]
+pub struct Rejected(pub String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
 /// An accepted stream, handed to the service's handler.
 pub struct ServiceConn {
     pub service: String,
@@ -121,6 +135,7 @@ impl Node {
         .await?;
         match expect_msg(&mut s).await? {
             Msg::Accepted => Ok(s),
+            Msg::Rejected(why) => Err(Rejected(why).into()),
             other => bail!("unexpected reply {other:?}"),
         }
     }
