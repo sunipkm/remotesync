@@ -163,6 +163,12 @@ export const api = {
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
+  async setWindowTitle(title: string): Promise<void> {
+    document.title = title;
+    if (!inTauri) return;
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().setTitle(title);
+  },
   async onDragDrop(cb: (e: { type: "over" | "drop" | "leave"; paths: string[] }) => void): Promise<Unlisten> {
     if (!inTauri) return () => {};
     const { getCurrentWebview } = await import("@tauri-apps/api/webview");
