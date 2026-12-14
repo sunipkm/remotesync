@@ -13,13 +13,14 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1040, height: 700 }, deviceScaleFactor: 2 });
 
 const shots = {
-  devices: "?view=devices",
-  chat: "?view=chat",
-  browse: "?view=browse",
-  transfers: "?view=transfers",
-  settings: "?view=settings",
-  "send-dialog": "?view=devices&dialog=send",
-  "offer-prompt": "?view=devices&prompt=offer",
+  chats: "?tab=chats",
+  "chat-info": "?tab=chats&info=1",
+  people: "?tab=people",
+  devices: "?tab=devices",
+  transfers: "?tab=transfers",
+  settings: "?tab=settings",
+  "send-dialog": "?tab=chats&dialog=send",
+  "offer-prompt": "?tab=chats&prompt=offer",
   "sign-in": "?account=signedOut",
 };
 for (const [name, query] of Object.entries(shots)) {
@@ -28,15 +29,19 @@ for (const [name, query] of Object.entries(shots)) {
   await page.screenshot({ path: `${out}/${name}.png` });
   console.log(`${out}/${name}.png`);
 }
-// Interactions: group Browse by kind; select the first device in Send.
-await page.goto("http://localhost:1421/?view=browse");
+// Interactions: browse a device and group by kind; select the first device in Send.
+await page.goto("http://localhost:1421/?tab=devices");
+await page.waitForTimeout(500);
+await page.locator(".item", { hasText: "bravo" }).click();
+await page.waitForTimeout(300);
+await page.locator(".pill-act", { hasText: "Browse" }).click();
 await page.waitForTimeout(500);
 await page.locator(".trow .name", { hasText: "Home" }).click();
 await page.waitForTimeout(400);
-await page.selectOption("select >> nth=1", "kind");
+await page.locator("select").last().selectOption("kind");
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${out}/browse-grouped.png` });
-await page.goto("http://localhost:1421/?view=devices&dialog=send");
+await page.goto("http://localhost:1421/?tab=chats&dialog=send");
 await page.waitForTimeout(500);
 await page.locator(".modal .row", { hasText: "bravo" }).click();
 await page.waitForTimeout(300);

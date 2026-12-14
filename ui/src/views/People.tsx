@@ -1,0 +1,111 @@
+// The People tab: collaborators, who's waiting for an answer, and who's
+// blocked. Opening someone opens your chat with them.
+
+import { useState } from "react";
+import { DotsThreeIcon, UserPlusIcon } from "@phosphor-icons/react";
+import { api } from "../api";
+import type { Shell } from "../App";
+import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { Avatar } from "../components/Avatar";
+import { SearchBox, matches } from "../components/Bits";
+import { Menu } from "../components/Menu";
+import { bytes, plural } from "../lib/format";
+
+export function People({ shell, current }: { shell: Shell; current: string | null }) {
+  const { snap } = shell;
+  const a = snap.account;
+  const [q, setQ] = useState("");
+  const collaborators = snap.people.filter((p) => p.id !== a.id && matches(q, p.name));
+  const devicesOf = (ids: string[]) => snap.peers.filter((d) => ids.includes(d.id));
+  const putOff = snap.prompts.filter((p) => shell.later.has(p.id));
+  const invitesIn = a.invitesIn.filter((i) => matches(q, i.login));
+  const invitesOut = a.invitesOut.filter((i) => matches(q, i.login));
+  const blocked = a.blocked.filter((b) => matches(q, b.login));
+  const run = async (f: () => Promise<unknown>, done?: string) => {
+    try { await f(); if (done) shell.toast(done); } catch (e) { shell.fail(e); }
+  };
+  const waiting = invitesIn.length + invitesOut.length + putOff.length;
+
+  return (
+    <>
+      <div className="list-top" data-tauri-drag-region>
+        <SearchBox value={q} set={setQ} placeholder="Search people" />
+      </div>
+      <div className="list-scroll">
+        <button className="add-row" onClick={shell.addCollaborator}><UserPlusIcon size={16} />Add a Collaborator</button>
+
+        {waiting > 0 && <div className="sect">Waiting for you</div>}
+        {putOff.map((p) => (
+          <div key={`p${p.id}`} className="prow">
+            <Avatar id={null} login={p.peerName} size={38} />
+            <div className="body">
+              <div className="t"><span className="nm">{p.peerName}</span></div>
+              <div className="s">Wants to send you {plural(p.totalFiles, "file")} · {bytes(p.totalBytes)}</div>
+            </div>
+            <div className="acts-r"><button className="btn small primary" onClick={() => shell.reviewPrompt(p.id)}>Review</button></div>
+          </div>
+        ))}
+        {invitesIn.map((i) => (
+          <div key={`in${i.accountId}`} className="prow">
+            <Avatar id={String(i.accountId)} login={i.login} size={38} />
+            <div className="body">
+              <div className="t"><span className="nm">@{i.login}</span>{isAdmin(a, i.accountId) && <AdminBadge />}</div>
+              <div className="s">Wants to collaborate</div>
+            </div>
+            <div className="acts-r">
+              <button className="btn small primary" onClick={() => run(() => api.account.answer(i.accountId, true), `You're now collaborating with @${i.login}`)}>Accept</button>
+              <Menu label={`More for @${i.login}`} button={<DotsThreeIcon size={18} />} items={[
+                { label: "Decline", onClick: () => run(() => api.account.answer(i.accountId, false)) },
+                ...(isAdmin(a, i.accountId) ? [] : [{
+                  label: "Block", danger: true,
+                  onClick: async () => {
+                    if (await api.confirm(`Invitations from @${i.login} will be ignored from now on. They won't be told.`, `Block @${i.login}?`, "Block"))
+                      run(() => api.account.block(i.accountId), `Blocked @${i.login}`);
+                  },
+                }]),
+              ]} />
+            </div>
+          </div>
+        ))}
+        {invitesOut.map((i) => (
+          <div key={`out${i.accountId}`} className="prow">
+            <Avatar id={String(i.accountId)} login={i.login} size={38} />
+            <div className="body">
+              <div className="t"><span className="nm">@{i.login}</span>{isAdmin(a, i.accountId) && <AdminBadge />}</div>
+              <div className="s">You invited them · waiting</div>
+            </div>
+          </div>
+        ))}
+
+        <div className="sect">Collaborators · {collaborators.length}</div>
+        {collaborators.length === 0 && (
+          <div className="empty">{q ? `No one called “${q.trim()}”.` : "Invite people by their GitHub username to chat and share files with them."}</div>
+        )}
+        {collaborators.map((person) => {
+          const devices = devicesOf(person.devices);
+          const online = devices.filter((d) => d.online);
+          const key = `person:${person.id}`;
+          return (
+            <div key={person.id} className={`item ${current === key ? "sel" : ""}`} onClick={() => shell.openChat(key)}>
+              <Avatar id={person.id} login={person.name} online={online.length > 0} size={42} />
+              <div className="body">
+                <div className="l1"><span className="nm">@{person.name}</span>{isAdmin(a, Number(person.id)) && <AdminBadge />}</div>
+                <div className="l2">{online.length ? `Online on ${online.map((d) => d.name).join(", ")}` : "Offline"} · {plural(devices.length, "device")}</div>
+              </div>
+            </div>
+          );
+        })}
+
+        {blocked.length > 0 && <>
+          <div className="sect">Blocked · {blocked.length}</div>
+          {blocked.map((b) => (
+            <div key={`b${b.accountId}`} className="prow">
+              <div className="body"><div className="s">@{b.login}</div></div>
+              <div className="acts-r"><button className="btn small" onClick={() => run(() => api.account.unblock(b.accountId), `Unblocked @${b.login}`)}>Unblock</button></div>
+            </div>
+          ))}
+        </>}
+      </div>
+    </>
+  );
+}

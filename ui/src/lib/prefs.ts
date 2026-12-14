@@ -38,3 +38,27 @@ export function setTheme(theme: Theme) {
 }
 
 dark?.addEventListener("change", () => applyTheme());
+
+/** The accent colour (Settings → General): one of these, or any colour.
+ *  The stylesheet derives the rest (text, selection, gradients) from it,
+ *  lighter in the dark theme and deeper in the light one. */
+export const ACCENTS: [string, string][] = [
+  ["Blue", "#2f7ce6"], ["Violet", "#7c3aed"], ["Pink", "#db2777"], ["Rose", "#e11d48"], ["Orange", "#ea580c"],
+  ["Amber", "#ca8a04"], ["Green", "#16a34a"], ["Teal", "#0d9488"], ["Slate", "#475569"],
+];
+const ACCENT_KEY = "ui.accent";
+const DEFAULT_ACCENT = "#7c3aed";
+
+export function storedAccent(): string {
+  const v = read<string>(ACCENT_KEY, DEFAULT_ACCENT);
+  return /^#[0-9a-f]{6}$/i.test(v) ? v : DEFAULT_ACCENT;
+}
+
+export function applyAccent(color: string = storedAccent()) {
+  document.documentElement.style.setProperty("--accent-base", color);
+}
+
+export function setAccent(color: string) {
+  localStorage.setItem(ACCENT_KEY, JSON.stringify(color));
+  applyAccent(color);
+}

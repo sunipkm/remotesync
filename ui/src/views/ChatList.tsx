@@ -1,0 +1,155 @@
+// The Chats tab: My devices first, then pinned chats, then the rest by the
+// latest message. Snapped narrow, only the pictures show.
+
+import { useState } from "react";
+import { ArrowsDownUpIcon, MagnifyingGlassIcon, PushPinIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
+import { api } from "../api";
+import type { Shell } from "../App";
+import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { Avatar } from "../components/Avatar";
+import { DevIcon, RoleBadge, SearchBox, matches } from "../components/Bits";
+import { ContextMenu, type MenuItem } from "../components/Menu";
+import { conversations, summary, type Convo } from "../lib/convos";
+import { time } from "../lib/format";
+
+/** A conversation's picture: the person's, or the device's. */
+export function ConvoMark({ convo, size }: { convo: Convo; size: number }) {
+  return convo.person
+    ? <Avatar id={convo.person.id} login={convo.person.name} online={convo.online} size={size} />
+    : <DevIcon p={convo.devices[0]} size={size} server />;
+}
+
+/** "7:05 PM" today, "Tue" this week, else "Dec 2". */
+function when(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return time(ts);
+  if (now.getTime() - ts < 6 * 86400e3) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+export function useConvoOrder(shell: Shell) {
+  const { snap } = shell;
+  const all = conversations(snap);
+  const mine = `person:${snap.account.id}`;
+  const lastTs = (c: Convo) => summary(snap, c).last?.ts ?? null;
+  const top = all.filter((c) => c.key === mine);
+  const pins = shell.pinned.flatMap((k) => all.filter((c) => c.key === k && c.key !== mine));
+  const rest = all
+    .filter((c) => c.key !== mine && !shell.pinned.includes(c.key) && lastTs(c) !== null)
+    .sort((a, b) => (lastTs(b) ?? 0) - (lastTs(a) ?? 0));
+  return { all, mine, top, pins, rest };
+}
+
+export function ChatList({ shell, current, narrow }: { shell: Shell; current: string | null; narrow: boolean }) {
+  const { snap } = shell;
+  const a = snap.account;
+  const [q, setQ] = useState("");
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; key: string } | null>(null);
+  const { all, mine, top, pins, rest } = useConvoOrder(shell);
+  // Searching also finds people without a chat yet.
+  const found = q.trim() ? all.filter((c) => matches(q, c.name, ...c.devices.map((d) => d.name))) : null;
+  const active = snap.transfers.filter((t) => t.state === "waiting" || t.state === "running");
+  const request = a.invitesIn[0];
+
+  const remove = async (key: string) => {
+    const name = all.find((x) => x.key === key)?.name ?? "them";
+    const own = key === mine;
+    const ok = await api.confirm(
+      own
+        ? "All messages and attachments in My devices will be deleted from all your devices."
+        : `All messages and attachments in this chat will be deleted here and on your other devices. ${name} keeps their copy.`,
+      own ? "Delete all messages in My devices?" : `Delete chat with ${name}?`,
+      "Delete",
+    );
+    if (ok) api.deleteChat(key).catch(shell.fail);
+  };
+  const menuFor = (key: string): MenuItem[] => [
+    ...(key === mine ? [] : [{ label: shell.isPinned(key) ? "Unpin" : "Pin to Top", onClick: () => shell.togglePin(key) }]),
+    { label: key === mine ? "Delete All Messages…" : "Delete Chat…", danger: true, onClick: () => { remove(key); } },
+  ];
+
+  const row = (c: Convo) => {
+    const { unread, last } = summary(snap, c);
+    const preview = last ? (last.outgoing ? `You: ${last.preview}` : last.preview)
+      : c.key === mine ? "Notes and files to yourself" : "No messages yet";
+    const admin = c.person && c.key !== mine && isAdmin(a, Number(c.person.id));
+    return (
+      <div key={c.key} className={`item ${current === c.key ? "sel" : ""}`} title={narrow ? c.name : undefined}
+        onClick={() => shell.openChat(c.key)}
+        onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, key: c.key }); }}>
+        <ConvoMark convo={c} size={42} />
+        <div className="body">
+          <div className="l1"><span className="nm">{c.name}</span>{admin && <AdminBadge />}{!c.person && <RoleBadge role={c.devices[0].role} />}</div>
+          <div className="l2">{preview}</div>
+        </div>
+        <div className="meta">
+          <span>{last ? when(last.ts) : ""}</span>
+          {unread > 0 ? <span className="count" aria-label={`${unread} unread`}>{unread}</span>
+            : shell.isPinned(c.key) || c.key === mine ? <PushPinIcon size={13} className="pin" aria-label="Pinned" /> : null}
+        </div>
+        {unread > 0 && <span className="count rail-badge">{unread}</span>}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="list-top" data-tauri-drag-region>
+        <SearchBox value={q} set={setQ} placeholder="Search" />
+        <button className="btn round narrow-search" title="Search" aria-label="Search" onClick={() => shell.setNarrow(false)}>
+          <MagnifyingGlassIcon size={17} />
+        </button>
+      </div>
+      <div className="list-scroll">
+        {active.length > 0 && !q && (
+          <div className="banner accent" title="Transfers" onClick={() => shell.go("transfers")}>
+            <ArrowsDownUpIcon size={16} />
+            <div className="grow">
+              <div className="hstack" style={{ justifyContent: "space-between" }}>
+                <span className="truncate"><b style={{ fontWeight: 500 }}>{active.length === 1 ? "1 transfer" : `${active.length} transfers`}</b> · {active[0].label}</span>
+                <span className="faint">{Math.round(active[0].fraction * 100)}%</span>
+              </div>
+              <div className="bar"><div style={{ width: `${active[0].fraction * 100}%` }} /></div>
+            </div>
+          </div>
+        )}
+        {request && !q && (
+          <div className="banner" title={`@${request.login} wants to collaborate`}>
+            <Avatar id={String(request.accountId)} login={request.login} size={26} />
+            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{request.login}</b> wants to collaborate</div>
+            <button className="btn small primary pill" onClick={() => api.account.answer(request.accountId, true)
+              .then(() => shell.toast(`You're now collaborating with @${request.login}`), shell.fail)}>Accept</button>
+            <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.answer(request.accountId, false).catch(shell.fail)}>
+              <XIcon size={14} />
+            </button>
+            <span className="count rail-badge">!</span>
+          </div>
+        )}
+        {found ? (
+          <>
+            <div className="sect">Results</div>
+            {found.length === 0 && <div className="empty">No one called “{q.trim()}”.</div>}
+            {found.map(row)}
+          </>
+        ) : all.length === 0 ? (
+          <div className="placeholder">
+            <div className="big"><UserPlusIcon size={30} /></div>
+            <h3>No one to chat with yet</h3>
+            <div>Sign in on another of your computers, or invite someone by their GitHub username.</div>
+            <button className="btn primary" onClick={() => { shell.go("people"); shell.addCollaborator(); }}>Add a Collaborator</button>
+          </div>
+        ) : (
+          <>
+            {(top.length > 0 || pins.length > 0) && <div className="sect">Pinned</div>}
+            {top.map(row)}
+            {pins.map(row)}
+            {rest.length > 0 && <div className="sect">Chats</div>}
+            {rest.map(row)}
+          </>
+        )}
+      </div>
+      {menu && <ContextMenu at={menu.at} close={() => setMenu(null)} items={menuFor(menu.key)} />}
+    </>
+  );
+}

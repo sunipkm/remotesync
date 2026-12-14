@@ -17,10 +17,10 @@
       {
         "label": "main",
         "title": "RemoteSync",
-        "width": 880,
+        "width": 800,
         "height": 600,
-        "minWidth": 680,
-        "minHeight": 440,
+        "minWidth": 380,
+        "minHeight": 480,
         "center": true,
         "backgroundColor": "#15171c",
         "titleBarStyle": "Overlay",
