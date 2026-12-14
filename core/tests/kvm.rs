@@ -15,7 +15,7 @@ use std::time::Duration;
 use remotesync_core::Locked;
 use remotesync_core::account::Status;
 use remotesync_core::config::Relation;
-use remotesync_core::kvm::{Edge, LinkStatus};
+use remotesync_core::kvm::LinkStatus;
 use remotesync_core::node::Node;
 use remotesync_input::{Event, open_x11};
 use remotesync_server::{App, auth, config, db::Db};
@@ -183,7 +183,9 @@ async fn run() {
     .await;
 
     receiver.set_keyboard_mouse_options(true, false).unwrap();
-    sharer.set_neighbour(&rid, Some(Edge::Right)).unwrap();
+    // Flush against the sharer's right edge (its screen is 1280 wide), its
+    // top 100 below the sharer's.
+    sharer.place_screen(&rid, Some((1280, 100))).unwrap();
     sharer.start_keyboard_mouse();
     receiver.start_keyboard_mouse();
     until("a direct link to the receiver", || {
@@ -194,11 +196,12 @@ async fn run() {
     })
     .await;
 
-    // The user pushes the mouse into the right edge, a quarter of the way
-    // down: input moves to the receiver, entering at its left edge.
+    // The user pushes the mouse into the right edge at y 300: input moves
+    // to the receiver, entering its left edge at the same height (200
+    // down its screen).
     let mouse = open_x11(SHARER).unwrap();
     let receiver_screen = open_x11(RECEIVER).unwrap();
-    mouse.warp(600, 200).unwrap();
+    mouse.warp(600, 300).unwrap();
     mouse.inject(&Event::Motion { dx: 5000, dy: 0 }).unwrap();
     until("input on the receiver", || {
         sharer.keyboard_mouse_status().controlling.as_deref() == Some(rid.as_str())
@@ -207,7 +210,23 @@ async fn run() {
     .await;
     let (x, y) = receiver_screen.pointer().unwrap();
     assert!(x <= 2, "entered at x {x}");
-    assert!((y - 192).abs() <= 3, "entered at y {y} (a quarter of 768)");
+    assert!((y - 200).abs() <= 1, "entered at y {y}");
+    // The receiver's size was learned from it.
+    let s = sharer.config.locked().keyboard_mouse.screens[0].clone();
+    assert_eq!((s.width, s.height), (1024, 768));
+
+    // Pushing into the receiver's top edge: nothing is above it, so input
+    // stays there.
+    mouse.inject(&Event::Motion { dx: 0, dy: -5000 }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        sharer.keyboard_mouse_status().controlling.as_deref(),
+        Some(rid.as_str())
+    );
+    mouse.inject(&Event::Motion { dx: 0, dy: 200 }).unwrap();
+    // The simulated mouse moves from where the pointer is: let the capture
+    // put it back in the middle first (a real mouse sends only movement).
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
     // Moving the mouse now moves the receiver's pointer.
     mouse.inject(&Event::Motion { dx: 300, dy: 40 }).unwrap();
@@ -216,16 +235,18 @@ async fn run() {
     })
     .await;
 
-    // Back out through the receiver's left edge: input returns, at the
-    // sharer's right edge.
+    // Back out through the receiver's left edge, 240 down it (200, then
+    // 40 more): input returns at the sharer's right edge, 340 down (the
+    // receiver's top is 100 below the sharer's).
     mouse.inject(&Event::Motion { dx: -5000, dy: 0 }).unwrap();
     until("input back on the sharer", || {
         sharer.keyboard_mouse_status().controlling.is_none()
             && receiver.keyboard_mouse_status().controlled_by.is_none()
     })
     .await;
-    let (x, _) = mouse.pointer().unwrap();
+    let (x, y) = mouse.pointer().unwrap();
     assert!(x >= 1270, "returned at x {x}");
+    assert!((y - 340).abs() <= 2, "returned at y {y}");
 
     // Turned off on the receiver: the link is refused.
     receiver.set_keyboard_mouse_options(false, false).unwrap();

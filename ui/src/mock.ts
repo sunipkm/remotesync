@@ -116,10 +116,10 @@ function snapshot(): Snapshot {
     keyboardMouse: {
       allowControl: km.allowControl,
       naturalScrolling: km.naturalScrolling,
-      neighbours: km.neighbours,
+      screens: km.screens,
       status: {
-        unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
-        links: Object.fromEntries(km.neighbours.map((n) => [n.device, { state: "connected", path: "QUIC" } as const])),
+        unavailable: null, canInject: true, canCapture: !params.has("noaccess"), size: [2560, 1440],
+        links: Object.fromEntries(km.screens.map((s) => [s.device, { state: "connected", path: "QUIC" } as const])),
         controlling: null, controlledBy: null,
       },
     },
@@ -162,9 +162,10 @@ function listing(path: string): DirEntry[] {
   ];
 }
 
-/** Keyboard and mouse sharing (`?km`: bravo already on the right). */
-const km: { allowControl: boolean; naturalScrolling: boolean; neighbours: { device: string; edge: "left" | "right" | "top" | "bottom" }[] } = {
-  allowControl: false, naturalScrolling: false, neighbours: params.has("km") ? [{ device: BRAVO, edge: "right" }] : [],
+/** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the right). */
+const km: { allowControl: boolean; naturalScrolling: boolean; screens: { device: string; x: number; y: number; width: number; height: number }[] } = {
+  allowControl: false, naturalScrolling: false,
+  screens: params.has("km") ? [{ device: BRAVO, x: 2560, y: 400, width: 1512, height: 982 }] : [],
 };
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
@@ -253,10 +254,12 @@ export const mock = {
         notes: cmd === "update_check" ? "Self-update, and an .rpm for Fedora." : null,
         busy: null, progress: null, error: null, checkedMs: cmd === "update_check" ? Date.now() : null,
       } as T;
-      case "set_neighbour": {
-        const { device, edge } = args as { device: string; edge: "left" | "right" | "top" | "bottom" | null };
-        km.neighbours = km.neighbours.filter((n) => n.device !== device && n.edge !== edge);
-        if (edge) km.neighbours.push({ device, edge });
+      case "place_screen": {
+        const { device, x, y } = args as { device: string; x: number | null; y: number | null };
+        const s = km.screens.find((s) => s.device === device);
+        if (x === null || y === null) km.screens = km.screens.filter((s) => s.device !== device);
+        else if (s) { s.x = x; s.y = y; }
+        else km.screens.push({ device, x, y, width: 1920, height: 1080 });
         push();
         return undefined as T;
       }

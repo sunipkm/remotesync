@@ -770,22 +770,20 @@ pub fn set_app_icons(
 
 // ─────────────────────────── keyboard and mouse ───────────────────────────
 
-/// Puts `device` on `edge` ("left", "right", "top", "bottom") of this
-/// screen for keyboard and mouse sharing, or takes it off (None).
+/// Places `device`'s screen with its top-left at (x, y) in the keyboard
+/// and mouse arrangement (this computer's screen at 0, 0), or takes it out
+/// (no position).
 #[tauri::command]
-pub fn set_neighbour(state: State<AppState>, device: String, edge: Option<String>) -> Res<()> {
-    use remotesync_core::kvm::Edge;
-    let edge = match edge.as_deref() {
-        None => None,
-        Some("left") => Some(Edge::Left),
-        Some("right") => Some(Edge::Right),
-        Some("top") => Some(Edge::Top),
-        Some("bottom") => Some(Edge::Bottom),
-        Some(other) => return Err(format!("no edge {other}")),
-    };
+pub fn place_screen(
+    state: State<AppState>,
+    device: String,
+    x: Option<i32>,
+    y: Option<i32>,
+) -> Res<()> {
+    let at = x.zip(y);
     state
         .node
-        .set_neighbour(&device, edge)
+        .place_screen(&device, at)
         .map_err(|e| e.to_string())
 }
 

@@ -11,6 +11,7 @@ import type { Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
+import { ScreenLayout } from "../components/ScreenLayout";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
@@ -269,8 +270,9 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Keyboard and mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
-      <Row label="Let my other devices use this computer">
-        <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrolling)} label="Let my other devices use this computer" />
+      {!st.unavailable && <ScreenLayout shell={shell} />}
+      <Row label="Allow control from my devices">
+        <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrolling)} label="Allow control from my devices" />
       </Row>
       <Row label="Natural scrolling on other devices">
         <Switch on={km.naturalScrolling} set={(v) => set(km.allowControl, v)} label="Natural scrolling on other devices" />
@@ -280,7 +282,6 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
-      <div className="hint">Put a device next to this screen from its page in Devices.</div>
     </Page>
   );
 }

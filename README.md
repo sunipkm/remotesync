@@ -196,14 +196,16 @@ attach them. Enter sends; Shift+Enter starts a new line.
 ## Keyboard and mouse
 
 One computer's keyboard and mouse can work your other devices, as with Deskflow (formerly
-Synergy). On a device's page in *Devices*, choose which side of this screen it's on; push the
-pointer past that edge and the keyboard and mouse move to it, entering at the same point along
-its facing edge. Push back out through that edge and they return. Text you copied comes along.
+Synergy). In *Settings → Keyboard and mouse*, arrange your devices' screens around this one the
+way your system's display settings arrange monitors: each is its screen's size, dragged (mouse
+or touch) to where it sits on your desk, and lands flush against another. Push the pointer past
+an edge where another screen touches and the keyboard and mouse move there, at the same point;
+on from there to any screen touching that one, and back. Text you copied comes along.
 
 - Only between your own devices, never a collaborator's, and only over direct connections
   (*Local: UDP*, *Local: TCP*, *Internet: Direct*): never through the relay.
-- A device takes input from your others only with *Settings → Keyboard and mouse → Let my other
-  devices use this computer* turned on.
+- A device takes input from your others only with *Settings → Keyboard and mouse → Allow control
+  from my devices* turned on.
 - Keys go as physical keys, so each computer types with its own keyboard layout.
 - *Natural scrolling on other devices* sets the scroll direction for the devices this keyboard
   and mouse are working, whatever this computer uses for itself.

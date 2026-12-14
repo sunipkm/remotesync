@@ -19,9 +19,6 @@ export interface Snapshot {
   keyboardMouse: KeyboardMouse;
 }
 
-/** A side of this screen, for keyboard and mouse sharing. */
-export type Edge = "left" | "right" | "top" | "bottom";
-
 /** A neighbour's link: `path` as transfers report it (QUIC, TCP, direct). */
 export type KmLink = { state: "offline" } | { state: "connected"; path: string } | { state: "relayOnly" } | { state: "refused"; why: string };
 
@@ -29,12 +26,16 @@ export type KmLink = { state: "offline" } | { state: "connected"; path: string }
 export interface KeyboardMouse {
   allowControl: boolean;
   naturalScrolling: boolean;
-  neighbours: { device: string; edge: Edge }[];
+  /** The arranged devices: their screens' top-left corners (this
+   *  computer's screen is at 0, 0) and sizes. */
+  screens: Screen[];
   status: {
     /** Why this computer can't take part at all (e.g. a Wayland session). */
     unavailable: string | null;
     canInject: boolean;
     canCapture: boolean;
+    /** This computer's screen size. */
+    size: [number, number] | null;
     links: Record<string, KmLink>;
     /** The device this computer's keyboard and mouse are on now. */
     controlling: string | null;
@@ -275,3 +276,6 @@ export interface UpdateInfo {
   error: string | null;
   checkedMs: number | null;
 }
+
+/** A screen in the keyboard and mouse arrangement. */
+export interface Screen { device: string; x: number; y: number; width: number; height: number }

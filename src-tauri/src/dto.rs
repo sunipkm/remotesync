@@ -42,15 +42,10 @@ pub struct Snapshot {
 pub struct KeyboardMouseDto {
     pub allow_control: bool,
     pub natural_scrolling: bool,
-    pub neighbours: Vec<NeighbourDto>,
+    /// The arranged devices: their screens' top-left corners (this
+    /// computer's screen at 0, 0) and sizes.
+    pub screens: Vec<remotesync_core::kvm::Screen>,
     pub status: remotesync_core::kvm::Status,
-}
-
-#[derive(Serialize, Clone)]
-pub struct NeighbourDto {
-    pub device: String,
-    /// "left" | "right" | "top" | "bottom"
-    pub edge: remotesync_core::kvm::Edge,
 }
 
 #[derive(Serialize, Clone)]
@@ -633,15 +628,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
         keyboard_mouse: KeyboardMouseDto {
             allow_control: cfg.keyboard_mouse.allow_control,
             natural_scrolling: cfg.keyboard_mouse.natural_scrolling,
-            neighbours: cfg
-                .keyboard_mouse
-                .neighbours
-                .iter()
-                .map(|n| NeighbourDto {
-                    device: n.device.clone(),
-                    edge: n.edge,
-                })
-                .collect(),
+            screens: cfg.keyboard_mouse.screens.clone(),
             status: node.keyboard_mouse_status(),
         },
     }

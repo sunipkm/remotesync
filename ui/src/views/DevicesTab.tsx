@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, PaperPlaneTiltIcon, PulseIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Edge, Peer, Role } from "../types";
+import type { Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
 import { ConnTestSheet, statusOf, useConnTest } from "../components/ConnTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
@@ -172,16 +172,13 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
   );
 }
 
-const EDGES: [Edge | "off", string][] = [["off", "Off"], ["left", "Left"], ["right", "Right"], ["top", "Above"], ["bottom", "Below"]];
-
 /** Keyboard and mouse sharing with one of the account's other devices:
- *  which side of this screen it's on, and how its link is. */
+ *  its link, and the way to the arrangement (Settings → Keyboard and mouse). */
 function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
   const km = shell.snap.keyboardMouse;
   const st = km.status;
-  const n = km.neighbours.find((x) => x.device === p.id);
+  const placed = km.screens.some((s) => s.device === p.id);
   const link = st.links[p.id];
-  const set = (v: Edge | "off") => api.setNeighbour(p.id, v === "off" ? null : v).catch(shell.fail);
   const status =
     st.controlling === p.id ? "In use"
     : st.controlledBy === p.id ? "Using this computer"
@@ -194,17 +191,11 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
       <div className="sect">Keyboard and mouse</div>
       {st.unavailable ? <div className="hint">{st.unavailable}</div> : (
         <>
-          <div className="set col">
-            <div className="lbl">Where it is</div>
-            <Seg value={n?.edge ?? "off"} options={EDGES} set={set} label={`Where ${p.name} is`} />
+          {placed && <div className="set"><div className="lbl">Connection</div><div className="val">{status}</div></div>}
+          <div className="set">
+            <div className="lbl">{placed ? "Arranged next to this screen" : "Not arranged"}</div>
+            <button className="btn" onClick={() => shell.open({ kind: "settings", page: "input" })}>Arrange…</button>
           </div>
-          {n && <div className="set"><div className="lbl">Connection</div><div className="val">{status}</div></div>}
-          {n && !st.canCapture && (
-            <div className="set">
-              <div className="lbl">Needs permission to use this keyboard and mouse</div>
-              <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
-            </div>
-          )}
         </>
       )}
     </>
