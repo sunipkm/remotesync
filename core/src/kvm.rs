@@ -293,6 +293,9 @@ pub struct State {
     desktop: OnceLock<std::result::Result<Arc<dyn Desktop>, String>>,
     links: Mutex<HashMap<String, Link>>,
     status: Mutex<Status>,
+    /// The last failure logged for each arranged device (each is logged
+    /// once, not every few seconds).
+    failures: Mutex<HashMap<String, String>>,
     /// Messages from arranged devices for the watcher: (device, message).
     events: Mutex<Option<std_mpsc::Sender<(String, ToSource)>>>,
     started: std::sync::atomic::AtomicBool,
@@ -463,6 +466,20 @@ impl Node {
         Ok(())
     }
 
+    /// A link attempt failed: shows `status`, and logs `why` the first time.
+    fn link_failed(&self, device: &str, status: LinkStatus, why: String) {
+        if self
+            .kvm
+            .failures
+            .locked()
+            .insert(device.to_string(), why.clone())
+            != Some(why.clone())
+        {
+            log::info!("keyboard and mouse link to {device}: {why}");
+        }
+        self.set_link_status(device, status);
+    }
+
     fn set_link_status(&self, device: &str, s: LinkStatus) {
         let changed = self
             .kvm
@@ -538,46 +555,57 @@ impl Node {
                 let status = match e.downcast_ref::<crate::service::Rejected>() {
                     // An older RemoteSync, without keyboard and mouse sharing.
                     Some(r) if r.0.starts_with("no service") => LinkStatus::Refused {
-                        why: "Its RemoteSync is too old for this: update it".into(),
+                        why: "Too old: update RemoteSync there".into(),
                     },
                     Some(r) => LinkStatus::Refused { why: r.0.clone() },
                     None => LinkStatus::Offline,
                 };
-                // Once per change, not every few seconds.
-                if self.kvm.status.locked().links.get(&device) != Some(&status) {
-                    log::info!("keyboard and mouse link to {device}: {e:#}");
-                }
-                self.set_link_status(&device, status);
+                self.link_failed(&device, status, format!("{e:#}"));
                 return;
             }
         };
         let probe = stream.probe();
         if probe.kind() == Kind::Relay {
-            self.set_link_status(&device, LinkStatus::RelayOnly);
+            self.link_failed(
+                &device,
+                LinkStatus::RelayOnly,
+                "only through the relay".into(),
+            );
             return;
         }
         let (mut rd, mut wr) = tokio::io::split(stream);
         match read_frame::<_, ToSource>(&mut rd).await {
             Ok(ToSource::Ready { displays }) => self.learn_displays(&device, displays),
             Ok(ToSource::Refused(why)) => {
-                if self.kvm.status.locked().links.get(&device)
-                    != Some(&LinkStatus::Refused { why: why.clone() })
-                {
-                    log::info!("keyboard and mouse link to {device}: refused: {why}");
-                }
-                self.set_link_status(&device, LinkStatus::Refused { why });
+                self.link_failed(
+                    &device,
+                    LinkStatus::Refused { why: why.clone() },
+                    format!("refused: {why}"),
+                );
                 return;
             }
             Ok(other) => {
-                log::debug!("keyboard and mouse: unexpected {other:?}");
+                self.link_failed(
+                    &device,
+                    LinkStatus::Offline,
+                    format!("unexpected {other:?}"),
+                );
                 return;
             }
-            Err(_) => {
-                self.set_link_status(&device, LinkStatus::Offline);
+            // It answered, but not in this version's words.
+            Err(e) if e.downcast_ref::<postcard::Error>().is_some() => {
+                let why = "Different version: update RemoteSync on both".to_string();
+                self.link_failed(&device, LinkStatus::Refused { why }, format!("{e:#}"));
+                return;
+            }
+            Err(e) => {
+                self.link_failed(&device, LinkStatus::Offline, format!("{e:#}"));
                 return;
             }
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<ToTarget>();
+        self.kvm.failures.locked().remove(&device);
+        log::info!("keyboard and mouse link to {device}: {}", probe.kind());
         self.kvm.links.locked().insert(
             device.clone(),
             Link {
@@ -844,9 +872,9 @@ impl Node {
         let desktop = self.kvm.desktop();
         let refusal = match (&desktop, allowed) {
             (Err(e), _) => Some(e.clone()),
-            (Ok(_), false) => Some("sharing a keyboard and mouse isn't turned on there".into()),
+            (Ok(_), false) => Some("Not allowed there".into()),
             (Ok(d), true) if !d.access().inject => {
-                Some("RemoteSync isn't allowed to control that computer (Accessibility)".into())
+                Some("Needs Accessibility permission there".into())
             }
             _ => None,
         };
