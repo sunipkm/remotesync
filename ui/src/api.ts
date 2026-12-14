@@ -6,7 +6,7 @@ import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isMac = /Mac/.test(navigator.platform) || /Mac OS X/.test(navigator.userAgent);
-const isWindows = /Win/.test(navigator.platform);
+export const isWindows = /Win/.test(navigator.platform);
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!inTauri) return mock.call<T>(cmd, args ?? {});
@@ -99,7 +99,8 @@ export const api = {
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   /** The tray icon (Windows, Linux), as PNG bytes. */
-  setAppIcons: (tray: number[], window: number[]) => call<void>("set_app_icons", { tray, window }),
+  setAppIcons: (accent: string, tray: number[], window: number[], appIcon: number[][]) =>
+    call<void>("set_app_icons", { accent, tray, window, appIcon }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
   setAutostart: (enabled: boolean) => call<string>("set_autostart", { enabled }),
 
