@@ -2,7 +2,7 @@
 // release (signed; see src-tauri/src/update.rs).
 
 import { useEffect, useState } from "react";
-import { PaperPlaneTiltIcon } from "@phosphor-icons/react";
+import { AppMark } from "./AppMark";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { UpdateInfo } from "../types";
@@ -34,9 +34,7 @@ export function UpdatesSection({ shell }: { shell: Shell }) {
 
   return (
     <div className="hero" style={{ borderBottom: 0 }}>
-      <div className="logo" style={{ width: 56, height: 56, borderRadius: 17, background: "var(--grad)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <PaperPlaneTiltIcon size={26} weight="bold" />
-      </div>
+      <AppMark size={60} />
       <div className="nm">RemoteSync {u?.current ?? ""}</div>
       {u && <div className="faint selectable">{u.commit} · devices {u.deviceProtocol} · server {u.serverProtocol}</div>}
       {!u && error && <div className="faint">Couldn't check for updates: {error}</div>}

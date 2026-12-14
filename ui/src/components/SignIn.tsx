@@ -2,7 +2,7 @@
 // through an account (every device signed in to it is one of yours).
 
 import { useState } from "react";
-import { PaperPlaneTiltIcon } from "@phosphor-icons/react";
+import { AppMark } from "./AppMark";
 import { api } from "../api";
 import type { Shell } from "../App";
 
@@ -26,7 +26,7 @@ export function SignIn({ shell }: { shell: Shell }) {
   return (
     <div className="signin">
       <div className="signin-card">
-        <div className="logo"><PaperPlaneTiltIcon size={34} weight="bold" /></div>
+        <div className="logo-mark"><AppMark size={76} /></div>
         <h1>RemoteSync</h1>
         <div className="dim">
           Sign in to reach your other devices from anywhere and share files with the people you work with.

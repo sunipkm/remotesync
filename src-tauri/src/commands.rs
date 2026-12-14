@@ -755,3 +755,17 @@ pub fn chat_storage(state: State<AppState>) -> ChatStorageDto {
         attachments,
     }
 }
+
+/// The tray icon, drawn by the UI in the chosen accent (a PNG). On macOS
+/// the menu bar keeps its template image, which macOS tints itself.
+#[tauri::command]
+pub fn set_tray_icon(app: tauri::AppHandle, png: Vec<u8>) -> Res<()> {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(tray) = app.tray_by_id("main") {
+        let icon = tauri::image::Image::from_bytes(&png).map_err(|e| e.to_string())?;
+        tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    let _ = (app, png);
+    Ok(())
+}

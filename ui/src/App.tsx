@@ -19,6 +19,7 @@ import { SignIn } from "./components/SignIn";
 import { TabBubble } from "./components/TabBubble";
 import { InfoPanel } from "./components/InfoPanel";
 import { Modal, TextDialog } from "./components/Modal";
+import { useTrayAccent } from "./components/AppMark";
 
 export type Tab = "chats" | "people" | "devices" | "transfers" | "settings";
 
@@ -90,6 +91,7 @@ export default function App() {
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
   const width = useWindowWidth();
   const columns = columnsFor(width);
+  useTrayAccent();
 
   // Listeners are registered once; they read current state through refs.
   const routeRef = useRef(route);

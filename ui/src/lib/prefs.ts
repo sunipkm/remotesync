@@ -1,7 +1,7 @@
 // Preferences of this window, remembered between launches (localStorage):
 // view choices, the sidebar, pinned chats, the theme.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 function read<T>(key: string, initial: T): T {
   try {
@@ -61,4 +61,16 @@ export function applyAccent(color: string = storedAccent()) {
 export function setAccent(color: string) {
   localStorage.setItem(ACCENT_KEY, JSON.stringify(color));
   applyAccent(color);
+  window.dispatchEvent(new CustomEvent("accent", { detail: color }));
+}
+
+/** The accent, as it changes. */
+export function useAccent(): string {
+  const [a, setA] = useState(storedAccent);
+  useEffect(() => {
+    const on = (e: Event) => setA((e as CustomEvent<string>).detail);
+    window.addEventListener("accent", on);
+    return () => window.removeEventListener("accent", on);
+  }, []);
+  return a;
 }
