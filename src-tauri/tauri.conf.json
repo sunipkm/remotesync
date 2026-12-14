@@ -23,8 +23,6 @@
         "minHeight": 480,
         "center": true,
         "backgroundColor": "#15171c",
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
         "dragDropEnabled": true,
         "visible": false
       }

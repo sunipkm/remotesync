@@ -90,7 +90,6 @@ a:hover { text-decoration: underline; }
 
 /* ── the window: list column, main column, info column ─────────── */
 .app { display: flex; height: 100%; position: relative; }
-.drag-strip { position: fixed; top: 0; left: 0; right: 0; height: 28px; z-index: 5; }
 .list-col {
   position: relative; flex: none; display: flex; flex-direction: column; min-width: 0;
   background: var(--tint); border-right: 1px solid var(--border);
@@ -98,7 +97,6 @@ a:hover { text-decoration: underline; }
 .list-col.full { width: 100%; border-right: 0; }
 .list-top { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; flex: none; }
 .list-top h1 { font-size: 20px; font-weight: 600; margin: 4px 4px 2px; flex: 1; }
-.mac .list-top { padding-top: 34px; }
 .search { flex: 1; min-width: 0; height: 34px; border-radius: 10px; background: var(--input-bg); border: 1px solid var(--input-border);
   display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--faint); }
 .search input { flex: 1; min-width: 0; height: 100%; border: 0 !important; background: none; padding: 0; outline: none; }
@@ -112,9 +110,6 @@ a:hover { text-decoration: underline; }
 .pane-head .name { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pane-head .name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-head h2 { font-size: 16px; font-weight: 600; margin: 0; flex: 1; }
-/* One column: the page header is under the window buttons. (.mac is on .app itself.) */
-.app.mac.one .pane-head { padding-left: 84px; }
-.mac .pane-head { padding-top: 0; }
 .pane-body { flex: 1; overflow-y: auto; min-height: 0; padding: 10px 16px 18px; }
 .placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--dim); text-align: center; padding: 30px; }
 .placeholder .big { width: 64px; height: 64px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
@@ -125,7 +120,6 @@ a:hover { text-decoration: underline; }
 
 /* The list snapped to avatars (dragging its edge in). */
 .list-col.narrow { width: 64px !important; }
-.mac .list-col.narrow { width: 76px !important; }
 .list-col.narrow .search, .list-col.narrow .sect, .list-col.narrow .item .body, .list-col.narrow .item .meta,
 .list-col.narrow .banner .grow, .list-col.narrow .banner .pill, .list-col.narrow .banner .banner-x { display: none; }
 .list-col.narrow .list-top { justify-content: center; padding-left: 0; padding-right: 0; }
