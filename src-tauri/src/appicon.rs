@@ -59,7 +59,8 @@ fn set_dock_icon(app: &AppHandle, png: Option<Vec<u8>>) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let image = png.and_then(|p| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&p)));
+        let image =
+            png.and_then(|p| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&p)));
         let ns = NSApplication::sharedApplication(mtm);
         unsafe { ns.setApplicationIconImage(image.as_deref()) };
     });
@@ -78,8 +79,8 @@ mod windows_icons {
         use std::sync::atomic::{AtomicIsize, Ordering};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateIconFromResourceEx, DestroyIcon, HICON, ICON_BIG, LR_DEFAULTCOLOR,
-            SendMessageW, WM_SETICON,
+            CreateIconFromResourceEx, DestroyIcon, HICON, ICON_BIG, LR_DEFAULTCOLOR, SendMessageW,
+            WM_SETICON,
         };
         // The icon set last, to free when it's replaced.
         static LAST: AtomicIsize = AtomicIsize::new(0);
@@ -110,10 +111,7 @@ mod windows_icons {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let dir = app
-            .path()
-            .app_local_data_dir()
-            .map(|d| d.join("icons"));
+        let dir = app.path().app_local_data_dir().map(|d| d.join("icons"));
         let accent = accent.trim_start_matches('#').to_ascii_lowercase();
         std::thread::spawn(move || {
             let res = (|| -> Res<()> {
@@ -240,11 +238,12 @@ mod windows_icons {
         };
         let same = |a: &str, b: &Path| a.eq_ignore_ascii_case(&b.to_string_lossy());
         unsafe {
-            let link: IShellLinkW =
-                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())?;
             let file: IPersistFile = link.cast().map_err(|e| e.to_string())?;
             let lnk_w = HSTRING::from(lnk.as_os_str());
-            file.Load(&lnk_w, STGM_READWRITE).map_err(|e| e.to_string())?;
+            file.Load(&lnk_w, STGM_READWRITE)
+                .map_err(|e| e.to_string())?;
             let mut target = [0u16; 1024];
             link.GetPath(&mut target, std::ptr::null_mut(), 0)
                 .map_err(|e| e.to_string())?;
@@ -264,7 +263,12 @@ mod windows_icons {
                 .map_err(|e| e.to_string())?;
             file.Save(PCWSTR::null(), true).map_err(|e| e.to_string())?;
             // Tells Explorer (Start menu, taskbar) to redraw it.
-            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(lnk_w.as_ptr().cast()), None);
+            SHChangeNotify(
+                SHCNE_UPDATEITEM,
+                SHCNF_PATHW,
+                Some(lnk_w.as_ptr().cast()),
+                None,
+            );
         }
         Ok(true)
     }
