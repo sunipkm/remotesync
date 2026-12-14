@@ -43,6 +43,33 @@ if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -f "$signing/signing.p12" ] && [ -f "$si
   export APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
   echo "Signing with \"$APPLE_SIGNING_IDENTITY\" from $signing"
 fi
+# A certificate that isn't one of Apple's kinds (a self-signed one): Tauri
+# only takes "Developer ID Application:" and the like from
+# APPLE_CERTIFICATE, so it goes in a keychain of the build's own and Tauri
+# signs by name (codesign finds it on the keychain search list).
+build_keychain="$HOME/Library/Keychains/remotesync-build.keychain-db"
+security delete-keychain "$build_keychain" 2>/dev/null || true
+case "${APPLE_SIGNING_IDENTITY:-}" in
+  "" | "Developer ID Application:"* | "Apple Development:"* | "Apple Distribution:"* | \
+  "Mac Developer:"* | "3rd Party Mac Developer Application:"*) ;;
+  *)
+    if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+      kcpass=$(head -c 18 /dev/urandom | base64)
+      security create-keychain -p "$kcpass" "$build_keychain"
+      security set-keychain-settings -t 3600 -u "$build_keychain"
+      security unlock-keychain -p "$kcpass" "$build_keychain"
+      p12=$(mktemp)
+      printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$p12"
+      security import "$p12" -f pkcs12 -k "$build_keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+      rm -f "$p12"
+      security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$build_keychain" >/dev/null
+      # On the search list, after the user's own keychains.
+      read -r -a keychains <<< "$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+      security list-keychains -d user -s "${keychains[@]}" "$build_keychain"
+      unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+    fi
+    ;;
+esac
 # The macOS every step builds for: `tauri build` sets this from the bundle's
 # minimumSystemVersion, so the cargo steps set it too. Otherwise the crates
 # that compile C rebuild (with everything above them) each time it changes
@@ -109,6 +136,7 @@ else
 fi
 hdiutil detach -quiet "$mnt"
 trap - EXIT
+security delete-keychain "$build_keychain" 2>/dev/null || true
 cp "$dmg" dist/
 
 # The update file: the app itself, gzipped (the updater swaps it in place).
