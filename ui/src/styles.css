@@ -388,3 +388,14 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .row .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scroll { overflow-y: auto; min-height: 0; flex: 1; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+
+/* A row's label keeps its line; a long value wraps instead of squeezing it. */
+.set > .lbl { flex: 1 0 auto; white-space: nowrap; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.set > .val { flex: 0 1 auto; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+.set.col > .lbl { max-width: none; white-space: normal; }
+.set > .val { margin-left: auto; text-align: right; }
+/* A control that doesn't fit beside its label goes under it, at the right. */
+.set { flex-wrap: wrap; row-gap: 8px; }
+.set > :not(.lbl):last-child { margin-left: auto; }
+.set.col > * { margin-left: 0 !important; }
+.set.col > input, .set.col > .hstack { width: 100%; }
