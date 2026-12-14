@@ -163,7 +163,9 @@ export const api = {
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
-  setNeighbour: (device: string, edge: import("./types").Edge | null) => call<void>("set_neighbour", { device, edge }),
+  /** Places a device's screen with its top-left at (x, y), or takes it out (null). */
+  placeScreen: (device: string, at: { x: number; y: number } | null) =>
+    call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null }),
   setKeyboardMouse: (allowControl: boolean, naturalScrolling: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalScrolling }),
   requestInputAccess: () => call<void>("request_input_access"),

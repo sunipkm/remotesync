@@ -409,3 +409,21 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .app-mark svg { width: 100%; height: 100%; display: block; }
 .logo-mark { align-self: center; display: flex; }
 .signin-card { width: 100%; max-width: 380px; }
+
+/* Keyboard and mouse: the screens' arrangement (ScreenLayout). */
+.screen-layout { padding: 6px 16px 4px; }
+.layout-canvas { position: relative; border-radius: 12px; background: var(--raised); overflow: hidden; touch-action: none; user-select: none; }
+.layout-screen { position: absolute; border-radius: 6px; background: var(--surface); border: 1.5px solid var(--border);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 4px 22px;
+  font-size: 12px; font-weight: 600; color: var(--text); cursor: grab; touch-action: none; min-width: 0; overflow: hidden; }
+.layout-screen > .truncate { max-width: 100%; }
+.layout-screen .sub { font-size: 10.5px; font-weight: 400; color: var(--faint); max-width: 100%; }
+.layout-screen.me { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); cursor: default; }
+.layout-screen.dragging { cursor: grabbing; border-color: var(--accent); box-shadow: 0 6px 18px var(--shadow); z-index: 2; }
+.layout-x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 9px; border: 0; padding: 0;
+  display: flex; align-items: center; justify-content: center; background: var(--raised); color: var(--dim); cursor: pointer; }
+.layout-x:hover { background: var(--raised-hover); }
+.layout-pool { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.layout-chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; border: 0;
+  background: var(--raised); font-size: 13px; cursor: pointer; color: var(--text); }
+.layout-chip:hover { background: var(--raised-hover); }
