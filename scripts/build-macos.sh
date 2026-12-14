@@ -30,6 +30,12 @@ done
 
 step() { printf '\n==> %s\n' "$*"; }
 target=aarch64-apple-darwin
+# The macOS every step builds for: `tauri build` sets this from the bundle's
+# minimumSystemVersion, so the cargo steps set it too. Otherwise the crates
+# that compile C rebuild (with everything above them) each time it changes
+# between steps, and the CLI would target a different macOS than the app.
+MACOSX_DEPLOYMENT_TARGET=$(node -p 'require("./src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
+export MACOSX_DEPLOYMENT_TARGET
 out="target/$target/release"
 
 step "Frontend"

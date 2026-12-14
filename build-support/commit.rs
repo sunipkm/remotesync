@@ -21,8 +21,15 @@ fn stamp_commit() {
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| match git(&["rev-parse", "--short=7", "HEAD"]) {
             Some(id) => {
-                let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
-                    .is_some_and(|s| !s.is_empty());
+                // --no-optional-locks: status mustn't refresh .git/index,
+                // which would rerun this script on the next build.
+                let dirty = git(&[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                ])
+                .is_some_and(|s| !s.is_empty());
                 if dirty { format!("{id}-dirty") } else { id }
             }
             None => "unknown".into(),
