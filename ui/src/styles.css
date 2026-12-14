@@ -408,3 +408,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--faint) 55%, transparent); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; min-height: 32px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip: padding-box; border: 2px solid transparent; }
 ::-webkit-scrollbar-corner { background: transparent; }
+
+/* The app's mark (sign-in, About), in the accent. */
+.app-mark { display: inline-flex; flex: none; filter: drop-shadow(0 8px 22px var(--glow)); }
+.app-mark svg { width: 100%; height: 100%; display: block; }
+.logo-mark { align-self: center; display: flex; }
+.signin-card { width: 100%; max-width: 380px; }

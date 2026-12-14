@@ -98,6 +98,8 @@ export const api = {
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+  /** The tray icon (Windows, Linux), as PNG bytes. */
+  setTrayIcon: (png: number[]) => call<void>("set_tray_icon", { png }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
   setAutostart: (enabled: boolean) => call<string>("set_autostart", { enabled }),
 
