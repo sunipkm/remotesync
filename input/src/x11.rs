@@ -152,7 +152,7 @@ impl Desktop for X11Desktop {
                 drop(held);
                 self.fake(kind, code, 0, 0)?;
             }
-            Event::Wheel { dx, dy } => {
+            Event::Wheel { dx, dy, .. } => {
                 let clicks = {
                     let mut held = self.held();
                     held.wheel.0 += dx;
@@ -372,7 +372,11 @@ fn capture_loop(
                             _ => (0, 0),
                         };
                         if (wx, wy) != (0, 0) {
-                            sink(Event::Wheel { dx: wx, dy: wy });
+                            sink(Event::Wheel {
+                                dx: wx,
+                                dy: wy,
+                                trackpad: false,
+                            });
                         }
                     }
                 }

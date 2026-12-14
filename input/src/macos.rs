@@ -264,7 +264,7 @@ impl Desktop for MacDesktop {
                 return Ok(to);
             }
             Event::Button { button, down } => self.post_button(button, down, here)?,
-            Event::Wheel { dx, dy } => {
+            Event::Wheel { dx, dy, .. } => {
                 let (lines_x, lines_y) = {
                     let mut held = self.held();
                     held.wheel.0 += dx;
@@ -517,7 +517,11 @@ fn capture_loop(
                     let sign = if natural { -1 } else { 1 };
                     let (dx, dy) = ((-x * sign) as i32, (y * sign) as i32);
                     if (dx, dy) != (0, 0) {
-                        emit(Event::Wheel { dx, dy });
+                        emit(Event::Wheel {
+                            dx,
+                            dy,
+                            trackpad: continuous,
+                        });
                     }
                 }
                 CGEventType::KeyDown | CGEventType::KeyUp => {

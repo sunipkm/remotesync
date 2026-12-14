@@ -261,7 +261,9 @@ async fn run() {
             })
     })
     .await;
-    receiver.set_keyboard_mouse_options(true, false).unwrap();
+    receiver
+        .set_keyboard_mouse_options(true, false, false)
+        .unwrap();
     until("a direct link to the receiver", || {
         matches!(
             sharer.keyboard_mouse_status().links.get(&rid),

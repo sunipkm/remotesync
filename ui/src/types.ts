@@ -25,7 +25,8 @@ export type KmLink = { state: "offline" } | { state: "connected"; path: string }
 /** Keyboard and mouse sharing: settings and what's going on. */
 export interface KeyboardMouse {
   allowControl: boolean;
-  naturalScrolling: boolean;
+  naturalScrollingMouse: boolean;
+  naturalScrollingTrackpad: boolean;
   /** The arranged devices (this computer's desktop box is at 0, 0). */
   screens: Screen[];
   status: {

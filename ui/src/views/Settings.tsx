@@ -266,16 +266,20 @@ function Chat({ shell }: { shell: Shell }) {
 function KeyboardMouse({ shell }: { shell: Shell }) {
   const km = shell.snap.keyboardMouse;
   const st = km.status;
-  const set = (allow: boolean, natural: boolean) => api.setKeyboardMouse(allow, natural).catch(shell.fail);
+  const set = (allow: boolean, mouse: boolean, trackpad: boolean) => api.setKeyboardMouse(allow, mouse, trackpad).catch(shell.fail);
   return (
     <Page shell={shell} title="Keyboard and mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
       <Row label="Allow control from my devices">
-        <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrolling)} label="Allow control from my devices" />
+        <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad)} label="Allow control from my devices" />
       </Row>
-      <Row label="Natural scrolling on other devices">
-        <Switch on={km.naturalScrolling} set={(v) => set(km.allowControl, v)} label="Natural scrolling on other devices" />
+      <div className="sect">Natural scrolling on other devices</div>
+      <Row label="Mouse">
+        <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />
+      </Row>
+      <Row label="Trackpad" hint={isMac ? undefined : "Counts as mouse on Linux for now."}>
+        <Switch on={km.naturalScrollingTrackpad} set={(v) => set(km.allowControl, km.naturalScrollingMouse, v)} label="Natural scrolling, trackpad" />
       </Row>
       {!st.unavailable && (!st.canInject || !st.canCapture) && (
         <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : undefined}>
