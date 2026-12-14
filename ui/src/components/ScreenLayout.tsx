@@ -6,16 +6,17 @@
 // wherever two displays of different computers touch.
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowsOutIcon, DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
-import type { Shell } from "../App";
-import type { Peer, Rect, Screen } from "../types";
+import type { Peer, Rect, Screen, Snapshot } from "../types";
 import { nextTo, placed as placedRects, reconnect, snapGroup } from "../lib/screens";
 import { CONNECTION } from "../views/Transfers";
 
 /** A display whose size isn't known yet (as the engine assumes). */
 const DEFAULT: Rect[] = [{ x: 0, y: 0, width: 1920, height: 1080 }];
-const HEIGHT = 260;
+/** Narrower than this, the arrangement is only shown, and arranged in a
+ *  window of its own (`popOut`). */
+const COMPACT_BELOW = 460;
 const PAD = 16;
 /** Edges within this many pixels on screen line up. */
 const ALIGN_PX = 10;
@@ -39,9 +40,16 @@ interface View { scale: number; ox: number; oy: number }
 /** The display a computer's name goes on: its largest. */
 const largest = (ds: Rect[]) => ds.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
 
-export function ScreenLayout({ shell }: { shell: Shell }) {
-  const km = shell.snap.keyboardMouse;
-  const mine = shell.snap.peers.filter((p) => !p.contact);
+export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
+  snap: Snapshot;
+  fail: (e: unknown) => void;
+  height?: number;
+  /** Opens the arrangement in a window of its own (when this one is too
+   *  narrow to drag in). */
+  popOut?: () => void;
+}) {
+  const km = state.keyboardMouse;
+  const mine = state.peers.filter((p) => !p.contact);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
   const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));
   const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id));
@@ -57,6 +65,8 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
     return () => ro.disconnect();
   }, []);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const compact = !!popOut && width < COMPACT_BELOW;
+  const HEIGHT = compact ? 170 : height;
   useEffect(() => { if (drag && !groups.some((s) => s.device === drag.device)) setDrag(null); }, [groups, drag]);
 
   // A group where it's drawn now (its dragged position while dragging).
@@ -79,7 +89,7 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
   const at = (r: Rect) => ({ left: view.ox + r.x * view.scale, top: view.oy + r.y * view.scale, width: r.width * view.scale, height: r.height * view.scale });
 
   const start = (e: PointerEvent, g: Screen) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if (compact || (e.target as HTMLElement).closest("button")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({ device: g.device, px: e.clientX, py: e.clientY, x0: g.x, y0: g.y, x: g.x, y: g.y, view: fit() });
   };
@@ -95,7 +105,7 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
   /** Saves the groups that changed, and moves any left unreachable. */
   const save = (now: Screen[], changed: Screen[]) => {
     const all = [...changed, ...reconnect(meDisplays, now)];
-    Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }))).catch(shell.fail);
+    Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }))).catch(fail);
   };
   const end = () => {
     if (!drag) return;
@@ -107,9 +117,9 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
     setDrag(null);
   };
 
-  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects())).catch(shell.fail);
+  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects())).catch(fail);
   const remove = (device: string) =>
-    api.placeScreen(device, null).then(() => save(groups.filter((g) => g.device !== device), [])).catch(shell.fail);
+    api.placeScreen(device, null).then(() => save(groups.filter((g) => g.device !== device), [])).catch(fail);
 
   const linkText = (id: string) => {
     const link = km.status.links[id];
@@ -126,7 +136,7 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
       <div className="layout-canvas" ref={box} style={{ height: HEIGHT }} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
         {meDisplays.map((d, i) => (
           <div key={`me${i}`} className="layout-screen me" style={at(d)}>
-            {d === big && <><div className="truncate">{shell.snap.me.name}</div><div className="sub">This computer</div></>}
+            {d === big && <><div className="truncate">{state.me.name}</div><div className="sub">This computer</div></>}
           </div>
         ))}
         {groups.map((g) => {
@@ -135,13 +145,13 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
           const main = largest(g.displays);
           const dragging = drag?.device === g.device;
           return g.displays.map((d, i) => (
-            <div key={`${g.device}${i}`} className={`layout-screen ${dragging ? "dragging" : ""}`} style={at({ ...d, x: d.x + s.x, y: d.y + s.y })}
+            <div key={`${g.device}${i}`} className={`layout-screen ${dragging ? "dragging" : ""} ${compact ? "still" : ""}`} style={at({ ...d, x: d.x + s.x, y: d.y + s.y })}
               onPointerDown={(e) => start(e, g)}>
               {d === main && (
                 <>
-                  <button className="layout-x" title={`Take ${p.name} out`} aria-label={`Take ${p.name} out`} onClick={() => remove(g.device)}>
+                  {!compact && <button className="layout-x" title={`Take ${p.name} out`} aria-label={`Take ${p.name} out`} onClick={() => remove(g.device)}>
                     <XIcon size={11} />
-                  </button>
+                  </button>}
                   <div className="truncate">{p.name}</div>
                   <div className="sub truncate">{linkText(g.device)}</div>
                 </>
@@ -150,7 +160,10 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
           ));
         })}
       </div>
-      {unplaced.length > 0 && (
+      {compact && (
+        <button className="btn" style={{ marginTop: 10 }} onClick={popOut}><ArrowsOutIcon size={15} />Arrange…</button>
+      )}
+      {!compact && unplaced.length > 0 && (
         <div className="layout-pool">
           {unplaced.map((p) => (
             <button key={p.id} className="layout-chip" onClick={() => add(p)}>

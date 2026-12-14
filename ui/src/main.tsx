@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { ArrangeWindow } from "./views/ArrangeWindow";
 import "./styles.css";
 import { applyAccent, applyTheme } from "./lib/prefs";
 
@@ -28,6 +29,7 @@ if (!import.meta.env.DEV) {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {/* The screen arrangement's own window (Settings → Keyboard and mouse). */}
+    {new URLSearchParams(location.search).get("window") === "arrange" ? <ArrangeWindow /> : <App />}
   </React.StrictMode>,
 );

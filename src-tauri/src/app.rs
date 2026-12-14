@@ -108,6 +108,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::place_screen,
             commands::set_keyboard_mouse,
             commands::request_input_access,
+            commands::open_arrange_window,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let node = media_node.clone();
@@ -146,6 +147,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
                 && window_node.config.locked().close_to_tray
             {
                 // Keep running (and receiving) in the tray.

@@ -270,7 +270,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Keyboard and mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
-      {!st.unavailable && <ScreenLayout shell={shell} />}
+      {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
       <Row label="Allow control from my devices">
         <Switch on={km.allowControl} set={(v) => set(v, km.naturalScrolling)} label="Allow control from my devices" />
       </Row>

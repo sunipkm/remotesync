@@ -169,6 +169,14 @@ export const api = {
   setKeyboardMouse: (allowControl: boolean, naturalScrolling: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalScrolling }),
   requestInputAccess: () => call<void>("request_input_access"),
+  /** The screen arrangement in a window of its own (a browser window here). */
+  openArrangeWindow: () => {
+    if (inTauri) return call<void>("open_arrange_window");
+    const q = new URLSearchParams(location.search);
+    q.set("window", "arrange");
+    window.open(`${location.pathname}?${q}`, "arrange", "width=760,height=520");
+    return Promise.resolve();
+  },
   async setWindowTitle(title: string): Promise<void> {
     document.title = title;
     if (!inTauri) return;
