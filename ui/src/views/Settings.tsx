@@ -333,7 +333,7 @@ function About({ shell }: { shell: Shell }) {
       <div className="set"><div className="lbl">Address</div><div className="val selectable">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</div></div>
       <div className="set"><div className="lbl">Version</div><div className="val selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</div></div>
       <div className="sect">This device</div>
-      <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable" style={{ fontSize: 11 }}>{snap.me.id}</div></div>
+      <div className="set col"><div className="lbl">Device ID</div><div className="mono selectable wrap-anywhere dim" style={{ fontSize: 11.5 }}>{snap.me.id}</div></div>
       <div className="set"><div className="lbl">Source code</div><div className="val"><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div></div>
       <div className="set"><div className="lbl">License</div><div className="val">MIT</div></div>
     </Page>
