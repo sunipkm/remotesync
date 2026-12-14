@@ -22,10 +22,13 @@ name: ci
 on:
   push:
     tags:
+      # Releases and pre-releases only: vX.Y.Z, vX.Y.Z-preN (and the same
+      # with server-). Other tags (a dev build's, say) start nothing; the
+      # release jobs check again.
       - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+      - "v[0-9]+.[0-9]+.[0-9]+-pre[0-9]+"
       - "server-v[0-9]+.[0-9]+.[0-9]+"
-      - "server-v[0-9]+.[0-9]+.[0-9]+-*"
+      - "server-v[0-9]+.[0-9]+.[0-9]+-pre[0-9]+"
   workflow_dispatch:
 
 jobs:
@@ -210,6 +213,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Only from a release tag
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]] ||
+            { echo "::error::not releasing from $GITHUB_REF_TYPE $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/checkout@v4
       - name: Verify the tag's signature
         env:
@@ -252,8 +259,9 @@ jobs:
       - name: Determine prerelease
         id: prerelease
         run: |
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
-      # A pre-release (v1.2.0-rc1) is never GitHub's "latest", so its
+          # Only -preN is a pre-release (server-v tags contain a dash too).
+          if [[ "$GITHUB_REF_NAME" =~ -pre[0-9]+$ ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+      # A pre-release (v1.2.0-pre1) is never GitHub's "latest", so its
       # latest.json reaches no one's updater.
       - uses: softprops/action-gh-release@v2
         with:
@@ -274,6 +282,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Only from a release tag
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]] ||
+            { echo "::error::not releasing from $GITHUB_REF_TYPE $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/checkout@v4
       - name: Verify the tag's signature
         env:
@@ -308,7 +320,8 @@ jobs:
       - name: Determine prerelease
         id: prerelease
         run: |
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+          # Only -preN is a pre-release (server-v tags contain a dash too).
+          if [[ "$GITHUB_REF_NAME" =~ -pre[0-9]+$ ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
       - uses: softprops/action-gh-release@v2
         with:
           name: Server ${{ github.ref_name }}
