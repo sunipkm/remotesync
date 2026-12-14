@@ -791,11 +791,12 @@ pub fn place_screen(
 pub fn set_keyboard_mouse(
     state: State<AppState>,
     allow_control: bool,
-    natural_scrolling: bool,
+    natural_mouse: bool,
+    natural_trackpad: bool,
 ) -> Res<()> {
     state
         .node
-        .set_keyboard_mouse_options(allow_control, natural_scrolling)
+        .set_keyboard_mouse_options(allow_control, natural_mouse, natural_trackpad)
         .map_err(|e| e.to_string())
 }
 

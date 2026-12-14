@@ -196,8 +196,11 @@ pub struct KeyboardMouse {
     pub allow_control: bool,
     /// Scroll other devices in the "natural" direction (content follows
     /// the fingers), whatever this computer does for itself.
+    #[serde(default, alias = "natural_scrolling")]
+    pub natural_scrolling_mouse: bool,
+    /// The same for a trackpad's scrolling.
     #[serde(default)]
-    pub natural_scrolling: bool,
+    pub natural_scrolling_trackpad: bool,
 }
 
 /// An arranged device.
@@ -492,12 +495,14 @@ impl Node {
     pub fn set_keyboard_mouse_options(
         &self,
         allow_control: bool,
-        natural_scrolling: bool,
+        natural_mouse: bool,
+        natural_trackpad: bool,
     ) -> Result<()> {
         {
             let mut cfg = self.config.locked();
             cfg.keyboard_mouse.allow_control = allow_control;
-            cfg.keyboard_mouse.natural_scrolling = natural_scrolling;
+            cfg.keyboard_mouse.natural_scrolling_mouse = natural_mouse;
+            cfg.keyboard_mouse.natural_scrolling_trackpad = natural_trackpad;
         }
         self.save_config()?;
         self.notify();
@@ -833,12 +838,15 @@ impl Node {
         target: &Arc<Mutex<String>>,
         warned: &mut bool,
     ) -> Option<Where> {
-        let natural = {
+        let (natural_mouse, natural_trackpad) = {
             let cfg = self.config.locked();
             if cfg.keyboard_mouse.screens.is_empty() || self.kvm.sessions.locked().is_empty() {
                 return None;
             }
-            cfg.keyboard_mouse.natural_scrolling
+            (
+                cfg.keyboard_mouse.natural_scrolling_mouse,
+                cfg.keyboard_mouse.natural_scrolling_trackpad,
+            )
         };
         let (b, mine) = local_displays(desktop.as_ref())?;
         let (px, py) = desktop.pointer().ok()?;
@@ -863,7 +871,15 @@ impl Node {
             let target = target.clone();
             desktop.capture(Box::new(move |e| {
                 let e = match e {
-                    Event::Wheel { dx, dy } if natural => Event::Wheel { dx: -dx, dy: -dy },
+                    Event::Wheel { dx, dy, trackpad }
+                        if (trackpad && natural_trackpad) || (!trackpad && natural_mouse) =>
+                    {
+                        Event::Wheel {
+                            dx: -dx,
+                            dy: -dy,
+                            trackpad,
+                        }
+                    }
                     e => e,
                 };
                 let device = target.locked().clone();
@@ -1126,6 +1142,13 @@ mod tests {
         // Higher up the tall one's left edge is the wide display (this
         // computer's own): no device there.
         assert_eq!(crossing(&tall, Edge::Left, (1920, 500), &laptop), None);
+    }
+
+    #[test]
+    fn natural_scrolling_setting_carries_over_to_the_mouse() {
+        let km: KeyboardMouse = toml::from_str("natural_scrolling = true").unwrap_or_default();
+        assert!(km.natural_scrolling_mouse);
+        assert!(!km.natural_scrolling_trackpad);
     }
 
     #[test]

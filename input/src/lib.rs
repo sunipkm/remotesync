@@ -46,9 +46,12 @@ pub enum Event {
     /// Scrolling, in 120ths of a wheel notch, in the device's own direction:
     /// positive `dy` is the wheel turned away from the user (content scrolls
     /// up, as without "natural scrolling"); positive `dx`, to the right.
+    /// `trackpad`: from a trackpad (smooth scrolling), not a mouse wheel
+    /// (X11 can't tell: always false there).
     Wheel {
         dx: i32,
         dy: i32,
+        trackpad: bool,
     },
     /// A key, as a USB HID usage (keyboard page).
     Key {

@@ -41,7 +41,8 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardMouseDto {
     pub allow_control: bool,
-    pub natural_scrolling: bool,
+    pub natural_scrolling_mouse: bool,
+    pub natural_scrolling_trackpad: bool,
     /// The arranged devices: their screens' top-left corners (this
     /// computer's screen at 0, 0) and sizes.
     pub screens: Vec<remotesync_core::kvm::Screen>,
@@ -627,7 +628,8 @@ pub fn snapshot(node: &Node) -> Snapshot {
         account: account(node),
         keyboard_mouse: KeyboardMouseDto {
             allow_control: cfg.keyboard_mouse.allow_control,
-            natural_scrolling: cfg.keyboard_mouse.natural_scrolling,
+            natural_scrolling_mouse: cfg.keyboard_mouse.natural_scrolling_mouse,
+            natural_scrolling_trackpad: cfg.keyboard_mouse.natural_scrolling_trackpad,
             screens: cfg.keyboard_mouse.screens.clone(),
             status: node.keyboard_mouse_status(),
         },

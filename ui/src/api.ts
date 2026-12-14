@@ -166,8 +166,8 @@ export const api = {
   /** Places a device's screen with its top-left at (x, y), or takes it out (null). */
   placeScreen: (device: string, at: { x: number; y: number } | null) =>
     call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null }),
-  setKeyboardMouse: (allowControl: boolean, naturalScrolling: boolean) =>
-    call<void>("set_keyboard_mouse", { allowControl, naturalScrolling }),
+  setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>
+    call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),
   startControl: (device: string) => call<void>("start_control", { device }),
   stopControl: (device: string) => call<void>("stop_control", { device }),

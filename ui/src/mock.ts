@@ -115,7 +115,8 @@ function snapshot(): Snapshot {
     autostart: false,
     keyboardMouse: {
       allowControl: km.allowControl,
-      naturalScrolling: km.naturalScrolling,
+      naturalScrollingMouse: km.naturalMouse,
+      naturalScrollingTrackpad: km.naturalTrackpad,
       screens: km.screens,
       status: {
         unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
@@ -166,8 +167,8 @@ function listing(path: string): DirEntry[] {
 
 type MockRect = { x: number; y: number; width: number; height: number };
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
-const km: { allowControl: boolean; naturalScrolling: boolean; sessions: Set<string>; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
-  allowControl: false, naturalScrolling: false, sessions: new Set(),
+const km: { allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; sessions: Set<string>; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
+  allowControl: false, naturalMouse: false, naturalTrackpad: true, sessions: new Set(),
   screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
 };
 
@@ -270,7 +271,8 @@ export const mock = {
       case "stop_control": km.sessions.delete(args.device as string); push(); return undefined as T;
       case "set_keyboard_mouse":
         km.allowControl = args.allowControl as boolean;
-        km.naturalScrolling = args.naturalScrolling as boolean;
+        km.naturalMouse = args.naturalMouse as boolean;
+        km.naturalTrackpad = args.naturalTrackpad as boolean;
         push();
         return undefined as T;
       default: return undefined as T;

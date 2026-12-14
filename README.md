@@ -213,7 +213,8 @@ its edge does nothing; *Stop* brings the keyboard and mouse back. Text you copie
   from my devices* turned on.
 - Keys go as physical keys, so each computer types with its own keyboard layout.
 - *Natural scrolling on other devices* sets the scroll direction for the devices this keyboard
-  and mouse are working, whatever this computer uses for itself.
+  and mouse are working, separately for a mouse and a trackpad, whatever this computer uses for
+  itself. (On Linux, trackpad scrolling counts as mouse for now: X11 doesn't say which it is.)
 - macOS asks for *Accessibility* (to type and move the pointer) and *Input Monitoring* (to lend
   its keyboard and mouse): *Settings → Keyboard and mouse → Allow…*.
 - Linux needs an X11 session for now (Wayland comes later); Windows comes later.
