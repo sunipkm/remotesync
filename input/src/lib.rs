@@ -80,6 +80,46 @@ impl Bounds {
             y.clamp(self.y, self.bottom()),
         )
     }
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x..=self.right()).contains(&x) && (self.y..=self.bottom()).contains(&y)
+    }
+}
+
+/// The box around `displays`.
+pub fn around(displays: &[Bounds]) -> Option<Bounds> {
+    let x0 = displays.iter().map(|d| d.x).min()?;
+    let y0 = displays.iter().map(|d| d.y).min()?;
+    let x1 = displays.iter().map(|d| d.x + d.width).max()?;
+    let y1 = displays.iter().map(|d| d.y + d.height).max()?;
+    Some(Bounds {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// Where a pointer at `from` moving to `to` ends up, kept on the displays
+/// as a desktop keeps it: `to` if it's on one, else as far as it gets on the
+/// display it's on (stopped at that display's edge).
+pub fn confine(displays: &[Bounds], from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+    if displays.iter().any(|d| d.contains(to.0, to.1)) {
+        return to;
+    }
+    let on = displays
+        .iter()
+        .find(|d| d.contains(from.0, from.1))
+        .or_else(|| {
+            // Off every display (it was moved meanwhile): the nearest.
+            displays.iter().min_by_key(|d| {
+                let (cx, cy) = d.clamp(from.0, from.1);
+                (cx - from.0).abs() + (cy - from.1).abs()
+            })
+        });
+    match on {
+        Some(d) => d.clamp(to.0, to.1),
+        None => to,
+    }
 }
 
 /// What this computer lets RemoteSync do with input.
@@ -94,13 +134,16 @@ pub struct Access {
 
 /// The pointer and synthetic input on this computer.
 pub trait Desktop: Send + Sync {
+    /// The box around all displays.
     fn bounds(&self) -> anyhow::Result<Bounds>;
+    /// Each display (monitor), in pointer coordinates.
+    fn displays(&self) -> anyhow::Result<Vec<Bounds>>;
     fn pointer(&self) -> anyhow::Result<(i32, i32)>;
     /// Moves the pointer without a motion event.
     fn warp(&self, x: i32, y: i32) -> anyhow::Result<()>;
     /// Injects `event` as if it came from this computer's own devices.
-    /// Motion is applied to the current pointer, kept within the desktop;
-    /// returns where the pointer is after it.
+    /// Motion is applied to the current pointer, kept on the displays
+    /// ([`confine`]); returns where the pointer is after it.
     fn inject(&self, event: &Event) -> anyhow::Result<(i32, i32)>;
     /// Lets go of every key and button this injected (leaving, or when the
     /// other side went away).
@@ -176,4 +219,34 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> T) -> Option<T> 
     });
     let mut c = c.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
     Some(f(&mut c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b(x: i32, y: i32, width: i32, height: i32) -> Bounds {
+        Bounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn confined_to_the_displays() {
+        // A 1920×1080 screen and a taller 1440×2560 one to its right, tops
+        // aligned: below the first is no display.
+        let d = [b(0, 0, 1920, 1080), b(1920, 0, 1440, 2560)];
+        // Into the neighbour: free.
+        assert_eq!(confine(&d, (1900, 500), (1950, 500)), (1950, 500));
+        // Down off the first display's bottom: stopped at its edge.
+        assert_eq!(confine(&d, (500, 1000), (500, 1300)), (500, 1079));
+        // Down the second: free, then stopped at its own bottom.
+        assert_eq!(confine(&d, (2000, 2000), (2000, 2600)), (2000, 2559));
+        // Out past the right of everything.
+        assert_eq!(confine(&d, (3300, 100), (3500, 100)), (3359, 100));
+        assert_eq!(around(&d), Some(b(0, 0, 3360, 2560)));
+    }
 }

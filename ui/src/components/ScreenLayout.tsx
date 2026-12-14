@@ -1,19 +1,20 @@
 // The keyboard and mouse arrangement, as a system's display settings show
-// monitors: this computer's screen and the account's other devices as
-// rectangles their screens' size, dragged (mouse or touch) to where they
-// are on the desk. A dropped screen lands flush against another; the
-// pointer crosses wherever two touch.
+// monitors: this computer and the account's other devices, each drawn as
+// its displays (monitors) laid out as its system has them, dragged as one
+// piece (mouse or touch) to where it is on the desk. A dropped device lands
+// with one of its displays flush against another's; the pointer crosses
+// wherever two displays of different computers touch.
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Peer } from "../types";
-import { nextTo, reconnect, snap, type Rect } from "../lib/screens";
+import type { Peer, Rect, Screen } from "../types";
+import { nextTo, placed as placedRects, reconnect, snapGroup } from "../lib/screens";
 import { CONNECTION } from "../views/Transfers";
 
-/** A screen whose size isn't known yet (as the engine assumes). */
-const DEFAULT: [number, number] = [1920, 1080];
+/** A display whose size isn't known yet (as the engine assumes). */
+const DEFAULT: Rect[] = [{ x: 0, y: 0, width: 1920, height: 1080 }];
 const HEIGHT = 260;
 const PAD = 16;
 /** Edges within this many pixels on screen line up. */
@@ -21,7 +22,7 @@ const ALIGN_PX = 10;
 
 interface Drag {
   device: string;
-  /** The pointer and the screen's position when the drag began. */
+  /** The pointer and the device's position when the drag began. */
   px: number;
   py: number;
   x0: number;
@@ -35,13 +36,15 @@ interface Drag {
 
 interface View { scale: number; ox: number; oy: number }
 
+/** The display a computer's name goes on: its largest. */
+const largest = (ds: Rect[]) => ds.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
+
 export function ScreenLayout({ shell }: { shell: Shell }) {
   const km = shell.snap.keyboardMouse;
   const mine = shell.snap.peers.filter((p) => !p.contact);
-  const size = km.status.size ?? DEFAULT;
-  const me: Rect = { x: 0, y: 0, width: size[0], height: size[1] };
-  const placed = km.screens.filter((s) => mine.some((p) => p.id === s.device));
-  const unplaced = mine.filter((p) => !placed.some((s) => s.device === p.id));
+  const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
+  const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));
+  const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id));
 
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(520);
@@ -54,11 +57,18 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
     return () => ro.disconnect();
   }, []);
   const [drag, setDrag] = useState<Drag | null>(null);
-  useEffect(() => { if (drag && !placed.some((s) => s.device === drag.device)) setDrag(null); }, [placed, drag]);
+  useEffect(() => { if (drag && !groups.some((s) => s.device === drag.device)) setDrag(null); }, [groups, drag]);
+
+  // A group where it's drawn now (its dragged position while dragging).
+  const shown = (g: Screen): Screen => (drag?.device === g.device ? { ...g, x: drag.x, y: drag.y } : g);
+  const allRects = (except?: string) => [
+    ...meDisplays,
+    ...groups.filter((g) => g.device !== except).flatMap((g) => placedRects(g)),
+  ];
 
   // Everything fits, with room around to drag into.
   const fit = (): View => {
-    const all = [me, ...placed];
+    const all = allRects();
     const x0 = Math.min(...all.map((r) => r.x)), y0 = Math.min(...all.map((r) => r.y));
     const x1 = Math.max(...all.map((r) => r.x + r.width)), y1 = Math.max(...all.map((r) => r.y + r.height));
     const margin = Math.max(x1 - x0, y1 - y0) * 0.12;
@@ -66,41 +76,40 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
     return { scale, ox: width / 2 - ((x0 + x1) / 2) * scale, oy: HEIGHT / 2 - ((y0 + y1) / 2) * scale };
   };
   const view = drag?.view ?? fit();
-  const at = (r: Rect, v: View) => ({ left: v.ox + r.x * v.scale, top: v.oy + r.y * v.scale, width: r.width * v.scale, height: r.height * v.scale });
+  const at = (r: Rect) => ({ left: view.ox + r.x * view.scale, top: view.oy + r.y * view.scale, width: r.width * view.scale, height: r.height * view.scale });
 
-  const start = (e: PointerEvent, device: string, r: Rect) => {
+  const start = (e: PointerEvent, g: Screen) => {
     if ((e.target as HTMLElement).closest("button")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDrag({ device, px: e.clientX, py: e.clientY, x0: r.x, y0: r.y, x: r.x, y: r.y, view: fit() });
+    setDrag({ device: g.device, px: e.clientX, py: e.clientY, x0: g.x, y0: g.y, x: g.x, y: g.y, view: fit() });
   };
   const move = (e: PointerEvent) => {
     if (!drag) return;
-    const s = placed.find((p) => p.device === drag.device);
-    if (!s) return;
+    const g = groups.find((s) => s.device === drag.device);
+    if (!g) return;
     const x = drag.x0 + (e.clientX - drag.px) / drag.view.scale;
     const y = drag.y0 + (e.clientY - drag.py) / drag.view.scale;
-    const others = [me, ...placed.filter((p) => p.device !== drag.device)];
-    const to = snap(x, y, s.width, s.height, others, ALIGN_PX / drag.view.scale) ?? { x: drag.x, y: drag.y };
+    const to = snapGroup(x, y, g.displays, allRects(g.device), ALIGN_PX / drag.view.scale) ?? { x: drag.x, y: drag.y };
     setDrag({ ...drag, ...to });
   };
-  /** Saves `screens` as placed, and moves any left unreachable. */
-  const save = (screens: typeof placed, changed: typeof placed) => {
-    const all = [...changed, ...reconnect(me, screens)];
+  /** Saves the groups that changed, and moves any left unreachable. */
+  const save = (now: Screen[], changed: Screen[]) => {
+    const all = [...changed, ...reconnect(meDisplays, now)];
     Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }))).catch(shell.fail);
   };
   const end = () => {
     if (!drag) return;
-    const was = placed.find((p) => p.device === drag.device);
+    const was = groups.find((g) => g.device === drag.device);
     if (was && (was.x !== drag.x || was.y !== drag.y)) {
       const now = { ...was, x: drag.x, y: drag.y };
-      save(placed.map((p) => (p.device === drag.device ? now : p)), [now]);
+      save(groups.map((g) => (g.device === drag.device ? now : g)), [now]);
     }
     setDrag(null);
   };
 
-  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT[0], DEFAULT[1], [me, ...placed])).catch(shell.fail);
+  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects())).catch(shell.fail);
   const remove = (device: string) =>
-    api.placeScreen(device, null).then(() => save(placed.filter((p) => p.device !== device), [])).catch(shell.fail);
+    api.placeScreen(device, null).then(() => save(groups.filter((g) => g.device !== device), [])).catch(shell.fail);
 
   const linkText = (id: string) => {
     const link = km.status.links[id];
@@ -111,26 +120,34 @@ export function ScreenLayout({ shell }: { shell: Shell }) {
     return "Not allowed there";
   };
 
+  const big = largest(meDisplays);
   return (
     <div className="screen-layout">
       <div className="layout-canvas" ref={box} style={{ height: HEIGHT }} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
-        <div className="layout-screen me" style={at(me, view)}>
-          <div className="truncate">{shell.snap.me.name}</div>
-          <div className="sub">This computer</div>
-        </div>
-        {placed.map((s) => {
-          const p = mine.find((x) => x.id === s.device)!;
-          const r = drag?.device === s.device ? { ...s, x: drag.x, y: drag.y } : s;
-          return (
-            <div key={s.device} className={`layout-screen ${drag?.device === s.device ? "dragging" : ""}`} style={at(r, view)}
-              onPointerDown={(e) => start(e, s.device, s)}>
-              <button className="layout-x" title={`Take ${p.name} out`} aria-label={`Take ${p.name} out`} onClick={() => remove(s.device)}>
-                <XIcon size={11} />
-              </button>
-              <div className="truncate">{p.name}</div>
-              <div className="sub truncate">{linkText(s.device)}</div>
+        {meDisplays.map((d, i) => (
+          <div key={`me${i}`} className="layout-screen me" style={at(d)}>
+            {d === big && <><div className="truncate">{shell.snap.me.name}</div><div className="sub">This computer</div></>}
+          </div>
+        ))}
+        {groups.map((g) => {
+          const p = mine.find((x) => x.id === g.device)!;
+          const s = shown(g);
+          const main = largest(g.displays);
+          const dragging = drag?.device === g.device;
+          return g.displays.map((d, i) => (
+            <div key={`${g.device}${i}`} className={`layout-screen ${dragging ? "dragging" : ""}`} style={at({ ...d, x: d.x + s.x, y: d.y + s.y })}
+              onPointerDown={(e) => start(e, g)}>
+              {d === main && (
+                <>
+                  <button className="layout-x" title={`Take ${p.name} out`} aria-label={`Take ${p.name} out`} onClick={() => remove(g.device)}>
+                    <XIcon size={11} />
+                  </button>
+                  <div className="truncate">{p.name}</div>
+                  <div className="sub truncate">{linkText(g.device)}</div>
+                </>
+              )}
             </div>
-          );
+          ));
         })}
       </div>
       {unplaced.length > 0 && (

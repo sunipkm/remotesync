@@ -26,16 +26,15 @@ export type KmLink = { state: "offline" } | { state: "connected"; path: string }
 export interface KeyboardMouse {
   allowControl: boolean;
   naturalScrolling: boolean;
-  /** The arranged devices: their screens' top-left corners (this
-   *  computer's screen is at 0, 0) and sizes. */
+  /** The arranged devices (this computer's desktop box is at 0, 0). */
   screens: Screen[];
   status: {
     /** Why this computer can't take part at all (e.g. a Wayland session). */
     unavailable: string | null;
     canInject: boolean;
     canCapture: boolean;
-    /** This computer's screen size. */
-    size: [number, number] | null;
+    /** This computer's displays (monitors), relative to its desktop box. */
+    displays: Rect[];
     links: Record<string, KmLink>;
     /** The device this computer's keyboard and mouse are on now. */
     controlling: string | null;
@@ -277,5 +276,9 @@ export interface UpdateInfo {
   checkedMs: number | null;
 }
 
-/** A screen in the keyboard and mouse arrangement. */
-export interface Screen { device: string; x: number; y: number; width: number; height: number }
+/** A display's top-left corner and size, in pointer units. */
+export interface Rect { x: number; y: number; width: number; height: number }
+
+/** A device in the keyboard and mouse arrangement: where its desktop box
+ *  (the box around its displays) is, and its displays relative to it. */
+export interface Screen { device: string; x: number; y: number; displays: Rect[] }

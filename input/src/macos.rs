@@ -28,7 +28,7 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
-use crate::{Access, Bounds, Button, Capture, Desktop, Event, keymap};
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, around, confine, keymap};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -203,24 +203,27 @@ fn other_number(b: Button) -> i64 {
 
 impl Desktop for MacDesktop {
     fn bounds(&self) -> Result<Bounds> {
+        around(&self.displays()?).ok_or_else(|| anyhow!("no displays"))
+    }
+
+    fn displays(&self) -> Result<Vec<Bounds>> {
         let ids = CGDisplay::active_displays().map_err(|e| anyhow!("listing displays: {e}"))?;
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for id in ids {
-            let b = CGDisplay::new(id).bounds();
-            x0 = x0.min(b.origin.x);
-            y0 = y0.min(b.origin.y);
-            x1 = x1.max(b.origin.x + b.size.width);
-            y1 = y1.max(b.origin.y + b.size.height);
-        }
-        if x0 > x1 {
+        let displays: Vec<Bounds> = ids
+            .into_iter()
+            .map(|id| {
+                let b = CGDisplay::new(id).bounds();
+                Bounds {
+                    x: b.origin.x as i32,
+                    y: b.origin.y as i32,
+                    width: b.size.width as i32,
+                    height: b.size.height as i32,
+                }
+            })
+            .collect();
+        if displays.is_empty() {
             bail!("no displays");
         }
-        Ok(Bounds {
-            x: x0 as i32,
-            y: y0 as i32,
-            width: (x1 - x0) as i32,
-            height: (y1 - y0) as i32,
-        })
+        Ok(displays)
     }
 
     fn pointer(&self) -> Result<(i32, i32)> {
@@ -241,7 +244,7 @@ impl Desktop for MacDesktop {
         let here = self.pointer()?;
         match *event {
             Event::Motion { dx, dy } => {
-                let to = self.bounds()?.clamp(here.0 + dx, here.1 + dy);
+                let to = confine(&self.displays()?, here, (here.0 + dx, here.1 + dy));
                 let (kind, button) = {
                     let held = self.held();
                     if held.buttons.contains(&Button::Left) {

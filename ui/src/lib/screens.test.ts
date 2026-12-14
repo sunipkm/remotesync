@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextTo, reconnect, snap } from "./screens";
+import { nextTo, reconnect, snap, snapGroup } from "./screens";
 
 const me = { x: 0, y: 0, width: 2560, height: 1440 };
 
@@ -30,25 +30,39 @@ describe("snap", () => {
   });
 });
 
+describe("snapGroup", () => {
+  it("lands a two-monitor computer by whichever monitor is nearest", () => {
+    // A 1920×1080 display and a taller 1440×2560 one to its right.
+    const two = [{ x: 0, y: 0, width: 1920, height: 1080 }, { x: 1920, y: 0, width: 1440, height: 2560 }];
+    // Dropped just left of this screen: its tall right monitor lands flush
+    // against this screen's left edge.
+    expect(snapGroup(-3400, 100, two, [me])).toEqual({ x: -3360, y: 100 });
+    // Dropped below: its wide monitor's top meets this screen's bottom.
+    expect(snapGroup(200, 1500, two, [me])).toEqual({ x: 200, y: 1440 });
+  });
+});
+
 describe("nextTo", () => {
-  it("goes right of the rightmost screen", () => {
-    expect(nextTo(1920, 1080, [me])).toEqual({ x: 2560, y: 0 });
-    expect(nextTo(1920, 1080, [me, { x: 2560, y: 0, width: 1512, height: 982 }])).toEqual({ x: 4072, y: 0 });
+  it("goes right of the rightmost display", () => {
+    const one = [{ x: 0, y: 0, width: 1920, height: 1080 }];
+    expect(nextTo(one, [me])).toEqual({ x: 2560, y: 0 });
+    expect(nextTo(one, [me, { x: 2560, y: 0, width: 1512, height: 982 }])).toEqual({ x: 4072, y: 0 });
   });
 });
 
 describe("reconnect", () => {
-  it("pulls in a screen left stranded", () => {
+  const d = (width: number, height: number) => [{ x: 0, y: 0, width, height }];
+  it("pulls in a computer left stranded", () => {
     // atlas was against bravo; bravo moved to the left side.
-    const bravo = { device: "bravo", x: -1512, y: 0, width: 1512, height: 982 };
-    const atlas = { device: "atlas", x: 4072, y: 0, width: 1920, height: 1080 };
-    const moved = reconnect(me, [bravo, atlas]);
+    const bravo = { device: "bravo", x: -1512, y: 0, displays: d(1512, 982) };
+    const atlas = { device: "atlas", x: 4072, y: 0, displays: d(1920, 1080) };
+    const moved = reconnect([me], [bravo, atlas]);
     expect(moved.map((m) => m.device)).toEqual(["atlas"]);
     expect(moved[0].x).toBe(2560);
   });
   it("leaves a linked chain alone", () => {
-    const bravo = { device: "bravo", x: 2560, y: 0, width: 1512, height: 982 };
-    const atlas = { device: "atlas", x: 4072, y: 0, width: 1920, height: 1080 };
-    expect(reconnect(me, [bravo, atlas])).toEqual([]);
+    const bravo = { device: "bravo", x: 2560, y: 0, displays: d(1512, 982) };
+    const atlas = { device: "atlas", x: 4072, y: 0, displays: d(1920, 1080) };
+    expect(reconnect([me], [bravo, atlas])).toEqual([]);
   });
 });
