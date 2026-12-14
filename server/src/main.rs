@@ -8,8 +8,12 @@ use clap::{Parser, Subcommand};
 use remotesync_coord::proto::Role;
 use remotesync_server::{App, auth, config::Config, db::Db};
 
+/// `--version`: release, commit and protocol.
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(remotesync_server::version_text);
+
 #[derive(Parser)]
-#[command(version, about = "RemoteSync coordination server and relay")]
+#[command(version = VERSION.as_str(), about = "RemoteSync coordination server and relay")]
 struct Cli {
     /// Configuration file.
     #[arg(short, long, default_value = "/etc/remotesync/server.toml")]

@@ -38,6 +38,14 @@ function ChatStorage() {
   );
 }
 
+/** The server's version line, as it said when this device last connected. */
+function serverVersion(b: { version: string; commit: string; protocol: string } | null, online: boolean): string {
+  if (!b) return online ? "Unknown" : "Not connected";
+  // Servers before protocol 1.1 don't say their version.
+  const release = b.version ? `${b.version}${b.commit ? ` (${b.commit})` : ""} · ` : "";
+  return `${release}protocol ${b.protocol}${online ? "" : " (when last connected)"}`;
+}
+
 export function SettingsView({ shell }: { shell: Shell }) {
   const { snap } = shell;
   const [s, setS] = useState<Settings>(snap.settings);
@@ -233,6 +241,11 @@ export function SettingsView({ shell }: { shell: Shell }) {
         </>}
         {tab === "about" && <>
           <UpdatesSection shell={shell} />
+          <div className="section">Server</div>
+          <div className="form-row"><span>Address</span>
+            <span className="selectable wrap-anywhere">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</span></div>
+          <div className="form-row"><span>Version</span>
+            <span className="selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</span></div>
           <div className="section">This device</div>
           <div className="form-row"><span>Device ID</span><span className="mono dim selectable wrap-anywhere">{snap.me.id}</span></div>
           <div className="section">RemoteSync</div>

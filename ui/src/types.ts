@@ -25,6 +25,9 @@ export interface AccountState {
   /** The sign-in URL, or why it's offline / denied. */
   detail: string | null;
   server: string | null;
+  /** What the server said about itself when this device last connected
+   *  (version and commit are empty from servers older than protocol 1.1). */
+  serverBuild: { version: string; commit: string; protocol: string } | null;
   /** Known once signed in (also while the server is unreachable). */
   login: string | null;
   /** The account's ID: the person in `people` that is "My devices". */
@@ -235,6 +238,9 @@ export interface UpdateInfo {
   current: string;
   /** The commit this build is from (short ID; "-dirty" with local changes). */
   commit: string;
+  /** The protocols this build speaks: with other devices, with the server. */
+  deviceProtocol: string;
+  serverProtocol: string;
   /** A newer release on offer. */
   available: string | null;
   notes: string | null;

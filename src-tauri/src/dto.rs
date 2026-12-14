@@ -43,6 +43,10 @@ pub struct AccountDto {
     /// The sign-in URL, or why it's offline / denied.
     pub detail: Option<String>,
     pub server: Option<String>,
+    /// What the server said about itself when this device last connected:
+    /// its release, commit and protocol (version and commit are empty
+    /// from servers older than protocol 1.1).
+    pub server_build: Option<ServerBuildDto>,
     pub login: Option<String>,
     /// The account's ID: the person in `people` that is "My devices".
     pub id: Option<String>,
@@ -113,6 +117,14 @@ pub struct NewKeyDto {
     pub name: String,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerBuildDto {
+    pub version: String,
+    pub commit: String,
+    pub protocol: String,
+}
+
 pub fn account(node: &Node) -> AccountDto {
     use remotesync_coord::ids;
     use remotesync_core::account::Status;
@@ -144,6 +156,11 @@ pub fn account(node: &Node) -> AccountDto {
             .server
             .clone()
             .or(saved.as_ref().map(|a| a.server.clone())),
+        server_build: st.info.as_ref().map(|i| ServerBuildDto {
+            version: i.version.clone(),
+            commit: i.commit.clone(),
+            protocol: i.protocol.to_string(),
+        }),
         login: st
             .account
             .as_ref()

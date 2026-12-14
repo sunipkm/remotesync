@@ -28,6 +28,9 @@ pub struct UpdateDto {
     pub current: String,
     /// The commit this build is from (short ID, "-dirty" with local changes).
     pub commit: String,
+    /// The protocols this build speaks: with other devices, with the server.
+    pub device_protocol: String,
+    pub server_protocol: String,
     /// A newer version on offer.
     pub available: Option<String>,
     /// Its release notes.
@@ -52,6 +55,8 @@ impl Updates {
             state: Mutex::new(UpdateDto {
                 current,
                 commit: env!("REMOTESYNC_COMMIT").to_string(),
+                device_protocol: remotesync_core::protocol::PROTOCOL.current.to_string(),
+                server_protocol: remotesync_coord::proto::PROTOCOL.current.to_string(),
                 ..Default::default()
             }),
             pending: Mutex::new(None),

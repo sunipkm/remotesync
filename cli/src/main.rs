@@ -4,5 +4,5 @@
 //! printed link on any device.
 
 fn main() {
-    remotesync_core::cli::main_terminal();
+    remotesync_core::cli::main_terminal(env!("REMOTESYNC_COMMIT"));
 }

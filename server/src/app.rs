@@ -216,6 +216,8 @@ impl App {
                 .and_then(|r| r.quic_listen)
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
+            version: env!("CARGO_PKG_VERSION").into(),
+            commit: crate::COMMIT.into(),
         };
         let stats = crate::stats::Stats::new(db.stats_hours().unwrap_or_else(|e| {
             log::warn!("reading statistics: {e:#}");
@@ -1073,7 +1075,7 @@ impl App {
             })
             .collect();
         Ok(Snapshot {
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::version_text(),
             public_url: self.cfg.public_url.clone(),
             relay_url: self.info.relay_url.clone(),
             org: self.info.github_org.clone(),

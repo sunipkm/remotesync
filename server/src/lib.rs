@@ -31,6 +31,19 @@ use serde::Deserialize;
 
 pub use app::App;
 
+/// The commit this server was built from (see build-support/commit.rs).
+pub const COMMIT: &str = env!("REMOTESYNC_COMMIT");
+
+/// What `--version`, the log and the admin screen say: the release version,
+/// the commit and the protocol, e.g. `0.1.1 (e149b2b) · protocol 1.1`.
+pub fn version_text() -> String {
+    format!(
+        "{} ({COMMIT}) · protocol {}",
+        env!("CARGO_PKG_VERSION"),
+        remotesync_coord::proto::PROTOCOL.current
+    )
+}
+
 pub struct Running {
     pub app: Arc<App>,
     pub api_addr: SocketAddr,
@@ -94,6 +107,7 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
     if let Some(path) = &app.cfg.admin_socket {
         admin::listen(&app, path).await?;
     }
+    log::info!("remotesync-server {}", version_text());
     log::info!("API on {api_addr} ({})", app.cfg.public_url);
     Ok(Running {
         app,

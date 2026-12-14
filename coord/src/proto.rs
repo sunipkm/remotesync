@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 0),
+    current: Version::new(1, 1),
     min_major: 1,
 };
 /// Largest frame either side accepts.
@@ -167,6 +167,12 @@ pub struct ServerInfo {
     /// Sign-in is limited to members of this GitHub organisation.
     #[serde(default)]
     pub github_org: Option<String>,
+    /// The server's release version (since 1.1; empty from older servers).
+    #[serde(default)]
+    pub version: String,
+    /// The commit the server was built from (since 1.1).
+    #[serde(default)]
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
