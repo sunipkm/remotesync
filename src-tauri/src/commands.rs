@@ -409,6 +409,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
     node.save_config().map_err(|e| format!("{e:#}"))?;
     if old_name != settings.name.trim() {
         discovery::readvertise(node, &old_name);
+        node.rename_self_on_account(settings.name.trim());
     }
     node.notify();
     Ok(())
