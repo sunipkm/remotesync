@@ -102,6 +102,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             }
             if !remotesync_core::cli::started_in_background() && !at_login {
                 show_window(app.handle());
+            } else {
+                set_in_dock(app.handle(), false);
             }
             // Native notifications: registered on the main thread.
             if let Some(permission) = notify::init(&setup_node) {
@@ -133,6 +135,15 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
                 // Keep running (and receiving) in the tray.
                 api.prevent_close();
                 let _ = window.hide();
+                if !other_window_open(window.app_handle(), "main") {
+                    set_in_dock(window.app_handle(), false);
+                }
+            }
+            if let WindowEvent::Destroyed = event
+                && window.label() != "main"
+                && !other_window_open(window.app_handle(), window.label())
+            {
+                set_in_dock(window.app_handle(), false);
             }
         })
         .build(tauri::generate_context!())?;
@@ -182,7 +193,30 @@ fn check_service(node: &Node) {
     }
 }
 
+/// Whether a window other than `label` is showing.
+fn other_window_open(app: &AppHandle, label: &str) -> bool {
+    app.webview_windows()
+        .iter()
+        .any(|(l, w)| l != label && w.is_visible().unwrap_or(false))
+}
+
+/// macOS: in the Dock (and Cmd+Tab) while a window is open; with none,
+/// RemoteSync keeps running in the menu bar alone.
+fn set_in_dock(app: &AppHandle, show: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if show {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+    let _ = (app, show);
+}
+
 pub fn show_window(app: &AppHandle) {
+    set_in_dock(app, true);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
