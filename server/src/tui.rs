@@ -5,13 +5,17 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use futures_util::StreamExt;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Sparkline, Table, TableState};
+use std::cell::RefCell;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -39,6 +43,18 @@ enum Ask {
     Admin(u64, String, bool),
 }
 
+/// Where the last frame put what a click can hit: each tab's columns on
+/// the top line, and the table's rows (first line, end, first row shown,
+/// how many).
+#[derive(Debug, Default)]
+struct Hits {
+    tabs: Vec<(u16, u16, usize)>,
+    rows: Option<(u16, u16, usize, usize)>,
+}
+
+/// Two clicks on a row within this: open it.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 struct Ui {
     snap: Snapshot,
     tab: Tab,
@@ -51,6 +67,9 @@ struct Ui {
     scroll: usize,
     ask: Option<Ask>,
     note: Option<(bool, String, Instant)>,
+    hits: RefCell<Hits>,
+    /// The row last clicked, and when (for double clicks).
+    clicked: Option<(Tab, usize, Instant)>,
 }
 
 enum Act {
@@ -69,6 +88,8 @@ impl Ui {
             scroll: 0,
             ask: None,
             note: None,
+            hits: RefCell::new(Hits::default()),
+            clicked: None,
         }
     }
 
@@ -203,6 +224,59 @@ impl Ui {
         None
     }
 
+    /// Clicks: a tab switches to it, a row selects it, twice opens it (an
+    /// account's devices); the wheel moves (scrolls the log); the right
+    /// button goes back from an account's devices. Questions stay with the
+    /// keyboard.
+    fn on_mouse(&mut self, m: MouseEvent) -> Option<Act> {
+        if self.ask.is_some() {
+            return None;
+        }
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        match m.kind {
+            MouseEventKind::ScrollUp => self.on_key(press(KeyCode::Up)),
+            MouseEventKind::ScrollDown => self.on_key(press(KeyCode::Down)),
+            MouseEventKind::Down(MouseButton::Right) if self.open.is_some() => {
+                self.on_key(press(KeyCode::Esc))
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (tab, rows) = {
+                    let hits = self.hits.borrow();
+                    let tab = hits
+                        .tabs
+                        .iter()
+                        .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
+                        .map(|(_, _, i)| *i);
+                    (tab, hits.rows)
+                };
+                if let Some(i) = tab {
+                    self.clicked = None;
+                    let digit = char::from(b'1' + i as u8);
+                    return self.on_key(press(KeyCode::Char(digit)));
+                }
+                let (top, end, offset, len) = rows?;
+                if !(top..end).contains(&m.row) {
+                    return None;
+                }
+                let i = offset + usize::from(m.row - top);
+                if i >= len {
+                    return None;
+                }
+                self.sel = i;
+                let double = self.clicked.is_some_and(|(t, j, at)| {
+                    t == self.tab && j == i && at.elapsed() < DOUBLE_CLICK
+                });
+                self.clicked = Some((self.tab, i, Instant::now()));
+                if double {
+                    self.clicked = None;
+                    return self.on_key(press(KeyCode::Enter));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// The account the selection is in.
     fn target_account(&self) -> Option<(u64, String)> {
         match self.tab {
@@ -273,8 +347,10 @@ fn draw(f: &mut Frame, ui: &Ui) {
     .areas(f.area());
     let s = &ui.snap;
 
+    *ui.hits.borrow_mut() = Hits::default();
     // Tabs, and the server's numbers on the right.
     let mut spans = Vec::new();
+    let mut x = top.x;
     for (t, name) in [
         (Tab::Accounts, "Accounts"),
         (Tab::Online, "Online"),
@@ -287,7 +363,12 @@ fn draw(f: &mut Frame, ui: &Ui) {
         } else {
             Style::default().fg(DIM)
         };
-        spans.push(Span::styled(format!(" {name} "), style));
+        let label = format!(" {name} ");
+        let w = label.chars().count() as u16;
+        let n = ui.hits.borrow().tabs.len();
+        ui.hits.borrow_mut().tabs.push((x, x + w, n));
+        x += w;
+        spans.push(Span::styled(label, style));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), top);
     let stats = if s.now_ms == 0 {
@@ -580,6 +661,11 @@ fn draw(f: &mut Frame, ui: &Ui) {
             )));
         }
     }
+    // The table's rows, below its title and header line.
+    if matches!(ui.tab, Tab::Accounts | Tab::Online | Tab::Bans) {
+        ui.hits.borrow_mut().rows =
+            Some((main.y + 2, main.y + main.height, state.offset(), ui.rows()));
+    }
     f.render_widget(
         Paragraph::new(info).block(
             Block::default()
@@ -678,6 +764,7 @@ pub async fn run(socket: &Path) -> Result<()> {
     let mut lines = BufReader::new(read).lines();
 
     let mut term = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
     let res = async {
         let mut ui = Ui::new();
         let mut keys = EventStream::new();
@@ -697,6 +784,11 @@ pub async fn run(socket: &Path) -> Result<()> {
                             None => {}
                         }
                     }
+                    Some(Ok(Event::Mouse(m))) => {
+                        if let Some(Act::Send(r)) = ui.on_mouse(m) {
+                            write.write_all(&encode(&r)?).await?;
+                        }
+                    }
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
                     _ => {}
@@ -706,6 +798,7 @@ pub async fn run(socket: &Path) -> Result<()> {
         }
     }
     .await;
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     ratatui::restore();
     res
 }
@@ -767,6 +860,46 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect()
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_mouse_picks_tabs_and_rows() {
+        let left = MouseEventKind::Down(MouseButton::Left);
+        let mut ui = Ui::new();
+        ui.on_response(Response::Snapshot(snap()));
+        screen(&ui);
+        // The first account: below the tabs, the title and the header.
+        assert!(ui.on_mouse(mouse(left, 3, 3)).is_none());
+        assert_eq!((ui.sel, ui.open), (0, None));
+        // Below the last row: nothing.
+        ui.on_mouse(mouse(left, 3, 9));
+        assert!(ui.open.is_none());
+        // Twice: its devices; the right button: back.
+        ui.on_mouse(mouse(left, 3, 3));
+        ui.on_mouse(mouse(left, 3, 3));
+        assert!(ui.open.is_some());
+        assert!(screen(&ui).contains("laptop"));
+        ui.on_mouse(mouse(MouseEventKind::Down(MouseButton::Right), 3, 3));
+        assert!(ui.open.is_none());
+        // A tab, by its label.
+        let (x, _, _) = ui.hits.borrow().tabs[1];
+        ui.on_mouse(mouse(left, x + 1, 0));
+        assert_eq!(ui.tab, Tab::Online);
+        // Questions stay with the keyboard.
+        ui.tab = Tab::Accounts;
+        screen(&ui);
+        ui.on_key(key(KeyCode::Char('D')));
+        assert!(ui.on_mouse(mouse(left, 3, 3)).is_none());
+        assert!(ui.ask.is_some());
     }
 
     #[test]
