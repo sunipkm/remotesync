@@ -167,6 +167,24 @@ pub fn connect_console() -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)
     Ok((Box::new(Shared(conn.clone())), Box::new(Shared(conn))))
 }
 
+/// Asks this user's daemon to quit (over their own control socket: no
+/// administrator needed), and waits for it to be gone.
+fn stop_node() {
+    let home = crate::config::home_dir();
+    if crate::api::client::running(&home).as_deref() != Some("daemon") {
+        return;
+    }
+    let _ = crate::ipc::request(&home, &crate::ipc::IpcRequest::Quit);
+    for _ in 0..50 {
+        if crate::api::client::running(&home).is_none() {
+            // And its file let go of.
+            std::thread::sleep(Duration::from_millis(500));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 // ───────────────────────────── the agent ─────────────────────────────
 
 /// `remotesync agent`: the console's desktop, for the service's line on
@@ -196,6 +214,10 @@ pub fn command(cmd: ServiceCmd) -> Result<()> {
                 log::error!("enrolling {user}: {e:#}");
             }
             r
+        }
+        ServiceCmd::Stop => {
+            stop_node();
+            Ok(())
         }
         ServiceCmd::Leave => match current_user() {
             Some(user) if enrolled(&user) => elevated(&format!("unenroll --user \"{user}\"")),

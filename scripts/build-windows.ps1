@@ -77,7 +77,11 @@ foreach ($f in @($cli, $zip, $exe)) {
 
 if ($Install) {
   Step "Installing"
-  Get-Process remotesync -ErrorAction SilentlyContinue | Stop-Process -Force
+  # RemoteSync running from startup (as a service) can't be stopped from
+  # here: ask it to quit (it comes back from the new file).
+  $installed = Join-Path $env:LOCALAPPDATA "RemoteSync\remotesync.exe"
+  if (Test-Path $installed) { & $installed service stop | Out-Null }
+  Get-Process remotesync -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
   Write-Host "Installed" -ForegroundColor Green
 }

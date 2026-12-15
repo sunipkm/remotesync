@@ -249,6 +249,9 @@ pub enum UiEvent {
         title: String,
         body: String,
     },
+    /// The user's service started while this app runs RemoteSync itself:
+    /// restart as the service's window.
+    HandOver,
 }
 
 type Hook<T> = Mutex<Option<Arc<dyn Fn(T) + Send + Sync>>>;

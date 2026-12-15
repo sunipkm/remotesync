@@ -56,6 +56,11 @@ pub enum IpcRequest {
     },
     /// What's running: the answer's message is `daemon` or `app`.
     Hello,
+    /// The daemon: quit now (an installer is replacing the program; the
+    /// service starts it again).
+    Quit,
+    /// The app: the user's service is starting, hand RemoteSync over to it.
+    HandOver,
     /// A front end's command (see `api::call`): answered with an
     /// [`EngineResponse`].
     Engine {
@@ -282,6 +287,26 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                             .spawn(move || crate::cli::serve_cli(node, conn, args, cwd));
                         continue;
                     }
+                    Ok(IpcRequest::Quit) if hub.is_some() => {
+                        let resp = IpcResponse {
+                            ok: true,
+                            message: "quitting".into(),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap_or_default();
+                        out.push('\n');
+                        let _ = reader.get_mut().write_all(out.as_bytes());
+                        log::info!("quitting: the program is being replaced");
+                        crate::discovery::shutdown(&node);
+                        // Not a clean exit: the service starts it again.
+                        std::process::exit(3);
+                    }
+                    Ok(IpcRequest::HandOver) if hub.is_none() => {
+                        node.push_ui_event(UiEvent::HandOver);
+                        IpcResponse {
+                            ok: true,
+                            message: "ok".into(),
+                        }
+                    }
                     Ok(IpcRequest::Hello) => IpcResponse {
                         ok: true,
                         message: if hub.is_some() { "daemon" } else { "app" }.into(),
@@ -385,7 +410,9 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
         | IpcRequest::Hello
         | IpcRequest::Engine { .. }
         | IpcRequest::Subscribe
-        | IpcRequest::Cli { .. } => IpcResponse {
+        | IpcRequest::Cli { .. }
+        | IpcRequest::Quit
+        | IpcRequest::HandOver => IpcResponse {
             ok: false,
             message: "not here".into(),
         },

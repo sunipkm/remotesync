@@ -453,7 +453,7 @@ fn alert(
     }
 }
 
-fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
+fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
     log::debug!("ui event: {ev:?}");
     match ev {
         UiEvent::Show => show_window(app),
@@ -526,6 +526,12 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
             );
             if !in_front(app) {
                 alert(app, node, &title, &body, Action::Show, None);
+            }
+        }
+        UiEvent::HandOver => {
+            if remotesync_core::enroll::state().enabled {
+                log::info!("RemoteSync's service is starting: handing over to it");
+                crate::update::restart(app, node);
             }
         }
         UiEvent::TransferFinished { title, body } => {
