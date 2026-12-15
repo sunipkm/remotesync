@@ -72,6 +72,13 @@ enum RssCmd {
     },
     /// Your devices, and whether each is reachable.
     List,
+    /// Speed and latency to a device (idle, and while transferring).
+    Speedtest {
+        device: String,
+        /// Megabytes each way.
+        #[arg(long, default_value_t = crate::speed::DEFAULT_MB)]
+        mb: u64,
+    },
     /// Put your ssh public key in your authorized_keys on a device, as
     /// ssh-copy-id does (on Windows too): logs in with ssh first.
     CopyId {
@@ -234,6 +241,12 @@ fn run(rss: Rss) -> Result<i32> {
             Ok(2)
         }
         Some(RssCmd::List) => remotesync(vec!["devices".into()]),
+        Some(RssCmd::Speedtest { device, mb }) => remotesync(vec![
+            "speedtest".into(),
+            device,
+            "--mb".into(),
+            mb.to_string(),
+        ]),
         Some(RssCmd::Auth { cmd }) => match cmd {
             AuthCmd::Login {
                 server,

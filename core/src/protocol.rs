@@ -20,7 +20,7 @@ pub use remotesync_coord::version::{Version, Window};
 /// [`Msg::Unsupported`]. Anything else is a new major. The test
 /// `wire_format_is_pinned` fails when existing messages change.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 0),
+    current: Version::new(1, 1),
     min_major: 1,
 };
 
@@ -127,6 +127,12 @@ pub enum Request {
     /// e.g. `nasd.ingest/1`: answered `Accepted` (the stream is the
     /// service's from then on) or `Rejected`.
     Service { name: String },
+    /// Latency (1.1): answered `Accepted`, then every 8 bytes the asker
+    /// sends come straight back, until it closes. Own devices only.
+    Echo,
+    /// Download speed (1.1): answered `Accepted`, then `bytes` raw bytes.
+    /// Own devices only.
+    Fill { bytes: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -451,6 +457,8 @@ mod tests {
             r("req.chat_fetch", Request::ChatFetch { id: s("i") }),
             r("req.chat_decline", Request::ChatDecline { id: s("i") }),
             r("req.probe", Request::Probe { bytes: 5 }),
+            r("req.echo", Request::Echo),
+            r("req.fill", Request::Fill { bytes: 5 }),
             r(
                 "req.chat_copy",
                 Request::ChatCopy {

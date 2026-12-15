@@ -77,6 +77,9 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
 - **1.0**: the first versioned protocol (development builds counted up to 6, unnegotiated).
   Includes `Request::Service`, streams for a host program's own services.
 
+- **1.1**: `Request::Echo` (8-byte pings echoed, for latency) and `Request::Fill { bytes }`
+  (download speed), for speed tests. Own devices only; a 1.0 device answers `Unsupported`.
+
 ### Device-to-server
 
 - **1.0**: the first versioned protocol.

@@ -74,6 +74,9 @@ For each operation RemoteSync tries, in order:
 
 Every transfer shows its path (*QUIC*, *TCP*, *punched*, *direct* or *relay*) in Transfers, live; the log
 records each change (`connection to 3FA9-1C07: relay → direct (203.0.113.7:41641) after 1.8 s`).
+**Speed** (on each of your devices' page), or `remotesync speedtest <device> [--mb N]` (`rss
+speedtest`), measures latency with nothing going on, then upload and download speed (10 MB each way
+unless changed) with the latency while each runs, over the path transfers take.
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 

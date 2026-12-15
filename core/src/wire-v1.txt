@@ -43,3 +43,5 @@ cancelled 18
 search_results 1901017001640101040001
 unsupported 1a03312e30
 req.service 001003782f31
+req.echo 0011
+req.fill 001205

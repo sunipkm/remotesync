@@ -219,6 +219,11 @@ export const mock = {
       case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
       case "account_remove": case "account_approve": case "account_rename": case "account_invite": case "account_answer":
         return undefined as T;
+      case "speed_test": {
+        await new Promise((r) => setTimeout(r, 1500));
+        const l = (m: number) => ({ minMs: m * 0.8, medianMs: m, samples: 10 });
+        return { device: "bravo", path: "punched", bytes: 10 << 20, idle: l(12.4), upMbps: 231.4, upLoaded: l(38), downMbps: 198.7, downLoaded: l(44) } as T;
+      }
       case "test_connection": {
         // After a while, like the real test: bravo on this network, atlas
         // (away) through the relay only.

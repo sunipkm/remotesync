@@ -193,6 +193,15 @@ enum Cmd {
     },
     /// Sign this device out of its account.
     Logout,
+    /// Test the speed to one of your devices: latency with nothing going
+    /// on, then upload and download speed, and the latency while each
+    /// runs (over the path transfers take).
+    Speedtest {
+        device: String,
+        /// Megabytes each way.
+        #[arg(long, default_value_t = crate::speed::DEFAULT_MB)]
+        mb: u64,
+    },
     /// Measure the connection to one of your devices through the account
     /// (not the LAN): time to connect, path (direct or relay), time until
     /// a direct path forms, and throughput second by second. Set
@@ -1208,6 +1217,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     let needs_discovery = matches!(
         cmd,
         Cmd::Devices { .. }
+            | Cmd::Speedtest { .. }
             | Cmd::Ls { .. }
             | Cmd::Push { .. }
             | Cmd::Pull { .. }
@@ -1270,6 +1280,7 @@ fn in_session(cmd: &Cmd) -> bool {
             | Cmd::Login { .. }
             | Cmd::Logout
             | Cmd::Probe { .. }
+            | Cmd::Speedtest { .. }
             | Cmd::Account { .. }
             | Cmd::SshConfig { .. }
             | Cmd::Devices { .. }
@@ -1373,6 +1384,16 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
         Cmd::Probe { device, mb } => crate::account_cli::probe(node, &device, mb).await?,
+        Cmd::Speedtest { device, mb } => {
+            let id = paired_id(node, &device)?;
+            wait_for(node, &id, 1.0).await;
+            outln!(
+                "Testing {}…",
+                node.target_label(&Target::Device(id.clone()))
+            );
+            let t = node.speed_test(&id, mb.max(1) << 20).await?;
+            outln!("{}", crate::speed::report(&t));
+        }
         Cmd::Id => {
             let cfg = node.config.locked();
             outln!("name:  {}", cfg.name);

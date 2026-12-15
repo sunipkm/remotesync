@@ -711,4 +711,11 @@ async fn devices_punch_a_path_of_their_own() {
     a.node.list(&b_id, "").await.unwrap();
     until("B keeps it too", || b.node.has_punched(&a_id)).await;
     b.node.list(&a_id, "").await.unwrap();
+
+    // A speed test over it: both ways, with latency idle and under load.
+    let t = a.node.speed_test(&b_id, 2 << 20).await.unwrap();
+    assert_eq!(t.path, "punched");
+    assert!(t.up_mbps > 0.0 && t.down_mbps > 0.0, "{t:?}");
+    assert_eq!(t.idle.samples, 10);
+    assert!(t.idle.median_ms > 0.0);
 }

@@ -51,6 +51,13 @@ async fn test_connection(node: &Arc<Node>, device_id: String) -> Res<crate::conn
     node.test_connection(&device_id).await.map_err(plain)
 }
 
+/// Speed and latency to one of the account's devices, `mb` each way.
+async fn speed_test(node: &Arc<Node>, device_id: String, mb: u64) -> Res<crate::speed::SpeedTest> {
+    node.speed_test(&device_id, mb.clamp(1, 4096) << 20)
+        .await
+        .map_err(plain)
+}
+
 /// Checks every known device now; (reachable, known).
 async fn sync_now(node: &Arc<Node>) -> Res<(usize, usize)> {
     let n = node.clone();
@@ -567,6 +574,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
     commands! { node, cmd, args;
         "get_state" => get_state();
         "test_connection" => test_connection(device_id: String).await;
+        "speed_test" => speed_test(device_id: String, mb: u64).await;
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);
         "pull" => pull(peer: String, paths: Vec<String>, dest: String, delete: bool, include_ignored: bool);
