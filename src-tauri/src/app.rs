@@ -83,6 +83,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::service_state,
             commands::set_service,
             commands::update_service,
+            commands::cli_tool_state,
+            commands::set_cli_tool,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let engine = media_engine.clone();
@@ -107,6 +109,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             }
             crate::update::spawn_checks(app.handle().clone());
             check_service(&setup_node);
+            // The command line's pages and completions follow the app.
+            std::thread::spawn(remotesync_core::cli_tool::refresh);
             start_pump(
                 app.handle().clone(),
                 setup_node.clone(),

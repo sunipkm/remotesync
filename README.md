@@ -440,6 +440,11 @@ mouse works too: click a tab or a row, double-click to open, scroll to move, rig
 back. If
 RemoteSync isn't running, it offers to start `remotesync daemon` in the background.
 
+**macOS**: the command line lives inside the app; Settings → General → *Command line* (or
+`/Applications/RemoteSync.app/Contents/MacOS/remotesync integrate cli`) puts `remotesync` on the
+PATH with its zsh/bash/fish completions and man pages (links under `/usr/local`, one
+administrator prompt; the app keeps the pages and completions up to date).
+
 **Man pages and shell completions**: the `.deb` and `.rpm` (and `install.sh --cli`) install a
 page per command (`man remotesync`, `man remotesync-push`, …) and completions for bash, zsh and
 fish. Elsewhere, load them from the program itself: `source <(remotesync completions zsh)` (or

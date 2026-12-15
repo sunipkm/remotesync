@@ -177,6 +177,30 @@ pub async fn set_service(
     Ok(done)
 }
 
+/// macOS: whether the `remotesync` command is set up in Terminal.
+#[tauri::command]
+pub async fn cli_tool_state() -> Res<remotesync_core::cli_tool::State> {
+    tauri::async_runtime::spawn_blocking(remotesync_core::cli_tool::state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Sets up (or brings up to date) the `remotesync` command, or takes it
+/// away (asks for an administrator).
+#[tauri::command]
+pub async fn set_cli_tool(on: bool) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if on {
+            remotesync_core::cli_tool::install()
+        } else {
+            remotesync_core::cli_tool::remove()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
 /// Brings RemoteSync's service up to this version (asks for an
 /// administrator).
 #[tauri::command]

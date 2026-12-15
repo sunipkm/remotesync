@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
+import type { CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -29,6 +29,8 @@ const APP_COMMANDS = new Set([
   "service_state",
   "set_service",
   "update_service",
+  "cli_tool_state",
+  "set_cli_tool",
 ]);
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -131,6 +133,9 @@ export const api = {
   serviceState: () => call<ServiceState>("service_state"),
   setService: (enabled: boolean) => call<string>("set_service", { enabled }),
   updateService: () => call<string>("update_service"),
+  /** macOS: the `remotesync` command in Terminal, with completions and man pages. */
+  cliToolState: () => call<CliToolState>("cli_tool_state"),
+  setCliTool: (on: boolean) => call<string>("set_cli_tool", { on }),
 
   /** URL the webview loads a chat attachment from (images, video, audio). */
   mediaUrl(peer: string, id: string): string {
