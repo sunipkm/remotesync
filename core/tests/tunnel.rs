@@ -245,7 +245,7 @@ async fn run() {
         let (mine, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let node = laptop.clone();
         std::thread::spawn(move || {
-            remotesync_core::tunnel::relay::serve_tunnel(node, theirs, "box".into(), echo)
+            remotesync_core::tunnel::relay::serve_tunnel(node, Arc::new(theirs), "box".into(), echo)
         });
         let reply = tokio::task::spawn_blocking(move || {
             let mut line = String::new();

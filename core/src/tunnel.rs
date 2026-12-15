@@ -972,19 +972,73 @@ pub mod relay {
         Ok(buf)
     }
 
+    /// A local connection read and written from two threads at once: the
+    /// control socket, or (tests) a socket pair. Concrete impls only: a
+    /// generic bound over `&C: Read + Write` sends the macOS compiler into
+    /// Core Foundation's impls until it gives up.
+    pub trait Conn: Send + Sync {
+        fn read_some(&self, buf: &mut [u8]) -> std::io::Result<usize>;
+        fn write_some(&self, buf: &[u8]) -> std::io::Result<usize>;
+        fn flush_out(&self) -> std::io::Result<()>;
+    }
+
+    impl Conn for interprocess::local_socket::Stream {
+        fn read_some(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut r: &interprocess::local_socket::Stream = self;
+            r.read(buf)
+        }
+        fn write_some(&self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut w: &interprocess::local_socket::Stream = self;
+            w.write(buf)
+        }
+        fn flush_out(&self) -> std::io::Result<()> {
+            let mut w: &interprocess::local_socket::Stream = self;
+            w.flush()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Conn for std::os::unix::net::UnixStream {
+        fn read_some(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut r: &std::os::unix::net::UnixStream = self;
+            r.read(buf)
+        }
+        fn write_some(&self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut w: &std::os::unix::net::UnixStream = self;
+            w.write(buf)
+        }
+        fn flush_out(&self) -> std::io::Result<()> {
+            let mut w: &std::os::unix::net::UnixStream = self;
+            w.flush()
+        }
+    }
+
+    /// A [`Conn`] as `Read` and `Write`.
+    struct Io<'a>(&'a dyn Conn);
+
+    impl Read for Io<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read_some(buf)
+        }
+    }
+
+    impl Write for Io<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write_some(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush_out()
+        }
+    }
+
     /// The running instance's side of `remotesync tunnel`: opens the tunnel,
     /// answers, then relays chunks until either side ends.
-    pub fn serve_tunnel<C>(node: Arc<Node>, conn: C, device: String, port: u16)
-    where
-        C: Read + Write + Send + Sync + 'static,
-        for<'a> &'a C: Read + Write,
-    {
+    pub fn serve_tunnel(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, port: u16) {
         let rt = node.rt.clone();
-        let conn = Arc::new(conn);
         let answer = |ok: bool, msg: String| {
             let line = serde_json::to_string(&crate::ipc::IpcResponse { ok, message: msg })
                 .unwrap_or_default();
-            let mut c = &*conn;
+            let mut c = Io(&*conn);
             c.write_all(format!("{line}\n").as_bytes())
         };
         let Some(device) = node.find_device(&device) else {
@@ -1006,7 +1060,7 @@ pub mod relay {
             let conn = conn.clone();
             let rt = rt.clone();
             std::thread::spawn(move || {
-                let mut c = &*conn;
+                let mut c = Io(&*conn);
                 loop {
                     match read_chunk(&mut c) {
                         Ok(d) if !d.is_empty() => {
@@ -1021,7 +1075,7 @@ pub mod relay {
             })
         };
         let mut buf = vec![0u8; 64 * 1024];
-        let mut c = &*conn;
+        let mut c = Io(&*conn);
         loop {
             match rt.block_on(rd.read(&mut buf)) {
                 Ok(n) if n > 0 => {
@@ -1038,13 +1092,8 @@ pub mod relay {
 
     /// The running instance's side of `remotesync forward`: runs the rules,
     /// sending what they say as lines, until the command goes away.
-    pub fn serve_forward<C>(node: Arc<Node>, conn: C, rules: Vec<Rule>)
-    where
-        C: Read + Write + Send + Sync + 'static,
-        for<'a> &'a C: Read + Write,
-    {
+    pub fn serve_forward(node: Arc<Node>, conn: Arc<dyn Conn>, rules: Vec<Rule>) {
         let rt = node.rt.clone();
-        let conn = Arc::new(conn);
         let rules = match rules
             .into_iter()
             .map(|r| node.resolve_rule(r))
@@ -1057,7 +1106,7 @@ pub mod relay {
                     message: format!("{e:#}"),
                 })
                 .unwrap_or_default();
-                let mut c = &*conn;
+                let mut c = Io(&*conn);
                 let _ = c.write_all(format!("{line}\n").as_bytes());
                 return;
             }
@@ -1068,7 +1117,7 @@ pub mod relay {
                 message: "ok".into(),
             })
             .unwrap_or_default();
-            let mut c = &*conn;
+            let mut c = Io(&*conn);
             if c.write_all(format!("{line}\n").as_bytes()).is_err() {
                 return;
             }
@@ -1092,7 +1141,7 @@ pub mod relay {
             let conn = conn.clone();
             let rt = rt.clone();
             std::thread::spawn(move || {
-                let mut c = &*conn;
+                let mut c = Io(&*conn);
                 while let Some(line) = rt.block_on(rx.recv()) {
                     if write_chunk(&mut c, line.as_bytes()).is_err() {
                         break;
@@ -1101,7 +1150,7 @@ pub mod relay {
             })
         };
         // Until the command ends (its connection closes).
-        let mut c = &*conn;
+        let mut c = Io(&*conn);
         while matches!(read_chunk(&mut c), Ok(d) if !d.is_empty()) {}
         for t in tasks {
             t.abort();
