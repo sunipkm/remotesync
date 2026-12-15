@@ -128,6 +128,23 @@ fn is_name_collision(err: &io::Error) -> bool {
         || (cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied)
 }
 
+/// The control socket admits only this user. Unix: its file is in their
+/// `0700` home. Windows: the pipe's ACL names their account (and SYSTEM),
+/// not this logon's session: the user's app reaches their RemoteSync that
+/// runs from startup under a logon of its own.
+fn options(name: Name<'static>) -> ListenerOptions<'static> {
+    let opts = ListenerOptions::new().name(name);
+    #[cfg(windows)]
+    {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        match crate::winservice::own_pipe_security() {
+            Ok(sd) => return opts.security_descriptor(sd),
+            Err(e) => log::warn!("control socket: no ACL for this user ({e:#})"),
+        }
+    }
+    opts
+}
+
 pub fn claim(home: &Path) -> Claim {
     let _ = std::fs::create_dir_all(home);
     #[cfg(unix)]
@@ -139,18 +156,14 @@ pub fn claim(home: &Path) -> Claim {
         Ok(n) => n,
         Err(e) => return Claim::Unavailable(e),
     };
-    match ListenerOptions::new().name(name.clone()).create_sync() {
+    match options(name.clone()).create_sync() {
         Ok(l) => Claim::Primary(l),
         Err(err) if is_name_collision(&err) => {
             if Stream::connect(name.clone()).is_ok() {
                 Claim::Secondary
             } else {
                 // Stale socket file from a run that didn't exit cleanly.
-                match ListenerOptions::new()
-                    .name(name)
-                    .try_overwrite(true)
-                    .create_sync()
-                {
+                match options(name).try_overwrite(true).create_sync() {
                     Ok(l) => Claim::Primary(l),
                     Err(e) => Claim::Unavailable(e),
                 }

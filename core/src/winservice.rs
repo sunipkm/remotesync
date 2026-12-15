@@ -357,6 +357,23 @@ fn process_user(pid: u32) -> Result<String> {
     token_user(token.0)
 }
 
+/// The SID of the user this process runs as.
+fn own_sid() -> Result<String> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        bail!("can't read this process's user");
+    }
+    let token = Owned(token);
+    token_user(token.0)
+}
+
+/// A pipe only this user (any logon of theirs) and SYSTEM may use.
+pub fn own_pipe_security() -> Result<SecurityDescriptor> {
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", own_sid()?);
+    let sddl = widestring::U16CString::from_str(sddl)?;
+    Ok(SecurityDescriptor::deserialize(&sddl)?)
+}
+
 /// The console session and its user (SID), if someone's signed in there.
 fn console() -> Option<(u32, String)> {
     let session = unsafe { WTSGetActiveConsoleSessionId() };
