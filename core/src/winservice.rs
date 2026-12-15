@@ -417,9 +417,68 @@ fn own_sid() -> Result<String> {
 
 /// A pipe only this user (any logon of theirs) and SYSTEM may use.
 pub fn own_pipe_security() -> Result<SecurityDescriptor> {
-    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", own_sid()?);
+    // Owned by this user (clients check: see [`owned_by_me`]).
+    let me = own_sid()?;
+    let sddl = format!("O:{me}D:P(A;;GA;;;SY)(A;;GA;;;{me})");
     let sddl = widestring::U16CString::from_str(sddl)?;
     Ok(SecurityDescriptor::deserialize(&sddl)?)
+}
+
+/// Whether process `pid` is a node the console agent serves: in session 0
+/// (started by the service's task, not from a desktop), running the
+/// service's copy of the program.
+fn trusted_node(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let mut session = NO_SESSION;
+    if unsafe { ProcessIdToSessionId(pid, &mut session) } == 0 || session != 0 {
+        return false;
+    }
+    let process = Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
+    if process.0.is_null() {
+        return false;
+    }
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(process.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+        return false;
+    }
+    let image = String::from_utf16_lossy(&buf[..len as usize]);
+    image.eq_ignore_ascii_case(&service_exe().display().to_string())
+}
+
+/// Whether the kernel object behind `handle` (a pipe) is owned by this
+/// process's user: one this user's RemoteSync made (see
+/// [`own_pipe_security`]), not one another user put up under its name.
+pub fn owned_by_me(handle: std::os::windows::io::RawHandle) -> bool {
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let err = unsafe {
+        GetSecurityInfo(
+            handle as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if err != 0 || owner.is_null() {
+        return false;
+    }
+    let mut s: *mut u16 = std::ptr::null_mut();
+    let sid = if unsafe { ConvertSidToStringSidW(owner, &mut s) } != 0 {
+        let v = unsafe { widestring::U16CStr::from_ptr_str(s) }.to_string_lossy();
+        unsafe { LocalFree(s.cast()) };
+        Some(v)
+    } else {
+        None
+    };
+    unsafe { LocalFree(sd.cast()) };
+    sid.is_some_and(|sid| own_sid().is_ok_and(|me| me == sid))
 }
 
 /// The console session and its user (SID), if someone's signed in there.
@@ -447,6 +506,18 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
         read_frame(&mut r)?
     };
     match &first {
+        // The console agent drives administrator windows and UAC prompts:
+        // only for the user's RemoteSync that runs from startup (session
+        // 0, the service's copy, which only administrators can change),
+        // not any program of theirs.
+        Call::Hello { .. } if !trusted_node(pid) => {
+            log::warn!("console agent: refused process {pid} of {user}: not RemoteSync's");
+            write_frame(
+                &mut conn,
+                &Msg::Failed("only RemoteSync running from startup gets the console".into()),
+            )?;
+            return Ok(());
+        }
         Call::Hello { .. } => {}
         Call::StartNode { user: name } | Call::HoldNode { user: name } => {
             let hold = matches!(first, Call::HoldNode { .. });
@@ -537,19 +608,24 @@ fn node_request(name: &str, sid: &str, hold: bool) -> Result<()> {
     schtasks(&["/Run", "/TN", &task_name(name)])
 }
 
+/// Everyone enrolled (`DOMAIN\\name` each).
+fn enrolled_users() -> Vec<String> {
+    std::fs::read_dir(users_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// Keeps each enrolled user's RemoteSync running: starts their task again
 /// now and then (running it while it runs does nothing), unless held.
 fn keep_nodes() {
     loop {
         std::thread::sleep(Duration::from_secs(60));
-        let users: Vec<String> = std::fs::read_dir(users_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let users = enrolled_users();
         let now = std::time::Instant::now();
         HELD.locked().retain(|(_, until)| *until > now);
         for user in users {
@@ -783,6 +859,10 @@ fn enroll(user: &str) -> Result<()> {
         stop(s);
     }
     std::fs::create_dir_all(users_dir())?;
+    // Users' RemoteSync runs this copy too: ended while it's replaced.
+    for u in enrolled_users() {
+        let _ = schtasks(&["/End", "/TN", &task_name(&u)]);
+    }
     // The stopped service's agents let go of the file as they end.
     let exe = std::env::current_exe()?;
     let mut copied = std::fs::copy(&exe, service_exe());
@@ -823,28 +903,36 @@ fn enroll(user: &str) -> Result<()> {
     };
     service.start(&[] as &[&std::ffi::OsStr])?;
 
-    let exe = std::env::current_exe()?;
-    let xml = task_xml(user, &exe.display().to_string());
+    std::fs::write(user_file(user), format!("{user}\n"))?;
+    // Every enrolled user's task runs the service's copy (which only
+    // administrators can change: the console agent trusts it, see
+    // `relay`), and starts again now.
+    for u in enrolled_users() {
+        make_task(&u)?;
+        schtasks(&["/Run", "/TN", &task_name(&u)])?;
+    }
+    log::info!("enrolled {user}");
+    Ok(())
+}
+
+/// `user`'s task, running the service's copy of the program.
+fn make_task(user: &str) -> Result<()> {
+    let xml = task_xml(user, &service_exe().display().to_string());
     let file = std::env::temp_dir().join(format!("remotesync-task-{}.xml", std::process::id()));
     // Task Scheduler reads UTF-16 with a byte order mark.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
     std::fs::write(&file, bytes)?;
-    let name = task_name(user);
     let made = schtasks(&[
         "/Create",
         "/TN",
-        &name,
+        &task_name(user),
         "/XML",
         &file.display().to_string(),
         "/F",
     ]);
     let _ = std::fs::remove_file(&file);
-    made?;
-    std::fs::write(user_file(user), format!("{user}\n"))?;
-    schtasks(&["/Run", "/TN", &name])?;
-    log::info!("enrolled {user}");
-    Ok(())
+    made
 }
 
 /// As an administrator: `user`'s RemoteSync no longer runs from startup;

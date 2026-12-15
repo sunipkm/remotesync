@@ -159,14 +159,19 @@ pub fn claim(home: &Path) -> Claim {
     match options(name.clone()).create_sync() {
         Ok(l) => Claim::Primary(l),
         Err(err) if is_name_collision(&err) => {
-            if Stream::connect(name.clone()).is_ok() {
-                Claim::Secondary
-            } else {
+            match Stream::connect(name.clone()) {
+                Ok(s) if ours(&s) => Claim::Secondary,
+                // Someone else's (another user put it up first): not one to
+                // talk to, nor to run a second RemoteSync beside.
+                Ok(_) => Claim::Unavailable(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the control socket's name is taken by another user's program",
+                )),
                 // Stale socket file from a run that didn't exit cleanly.
-                match options(name).try_overwrite(true).create_sync() {
+                Err(_) => match options(name).try_overwrite(true).create_sync() {
                     Ok(l) => Claim::Primary(l),
                     Err(e) => Claim::Unavailable(e),
-                }
+                },
             }
         }
         Err(err) => Claim::Unavailable(err),
@@ -177,7 +182,7 @@ pub fn claim(home: &Path) -> Claim {
 /// running.
 pub fn request(home: &Path, req: &IpcRequest) -> Result<Option<IpcResponse>> {
     let name = socket_name(home)?;
-    let Ok(stream) = Stream::connect(name) else {
+    let Some(stream) = Stream::connect(name).ok().filter(ours) else {
         return Ok(None);
     };
     let mut reader = BufReader::new(stream);
@@ -195,7 +200,50 @@ pub fn request(home: &Path, req: &IpcRequest) -> Result<Option<IpcResponse>> {
 
 /// A connection to the running instance, if one is running.
 pub fn connect(home: &Path) -> Option<Stream> {
-    Stream::connect(socket_name(home).ok()?).ok()
+    Stream::connect(socket_name(home).ok()?).ok().filter(ours)
+}
+
+/// Whether the other end of `conn` is this user's: on Windows, a pipe
+/// made by this user's RemoteSync, not one another user put up under its
+/// name first (its owner says; ours name this user, see `options`). Unix:
+/// the socket is in this user's 0700 folder, which nobody else can reach.
+fn ours(conn: &Stream) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        let Stream::NamedPipe(pipe) = conn;
+        let ok = crate::winservice::owned_by_me(pipe.as_handle().as_raw_handle());
+        if !ok {
+            log::warn!("the control pipe isn't this user's: not using it");
+        }
+        ok
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = conn;
+        true
+    }
+}
+
+/// Whether a connection came from this user (Unix: the socket's folder
+/// keeps others out; this checks anyway). Windows: the pipe's ACL admits
+/// only this user and SYSTEM.
+fn from_me(conn: &Stream) -> bool {
+    #[cfg(unix)]
+    {
+        let me = unsafe { libc::geteuid() };
+        let peer = conn.peer_creds().ok().and_then(|c| c.euid());
+        if peer != Some(me) {
+            log::warn!("control socket: refused a connection from user {peer:?}");
+            return false;
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = conn;
+        true
+    }
 }
 
 /// Answers the control socket. `hub`: this is the daemon, and front ends
@@ -206,6 +254,9 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
+                if !from_me(&conn) {
+                    continue;
+                }
                 let mut reader = BufReader::new(conn);
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {
@@ -350,6 +401,9 @@ pub fn serve_app(listener: Listener, node: Arc<Node>) {
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
+                if !from_me(&conn) {
+                    continue;
+                }
                 let mut reader = BufReader::new(conn);
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {

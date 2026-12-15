@@ -118,18 +118,36 @@ administrator windows.
 ### Security
 
 - **The local socket is full control of that user's RemoteSync**: sending files, accepting
-  offers, tunnels, settings. It admits only that user: on Linux a socket in their `0700` home;
-  on Windows a named pipe whose ACL admits only their SID (and SYSTEM). The node never acts for
-  another user, and there's no login to the node itself: the OS says who's asking.
+  offers, tunnels, settings. It admits only that user, and its clients check they reached that
+  user's RemoteSync:
+  - Unix: a socket in their `0700` home (other users can't reach it, nor put another in its
+    place); the server also checks each connection's user (peer credentials).
+  - Windows: a named pipe whose ACL admits their SID and SYSTEM, owned by their SID. Its name
+    is predictable, so another user could put up a pipe of that name first: clients check the
+    owner and won't talk to (or run beside) one that isn't theirs.
+- **Trust boundary: the user.** Any program running as the user can use the socket, as it can
+  read the user's keys from their RemoteSync folder: the socket doesn't widen what it can do
+  (the usual model for a per-user agent, like ssh-agent). Root, administrators and SYSTEM can do
+  anything anyway.
 - **Nothing runs privileged that doesn't need to.** Files, tunnels, ssh entries and the
   account are the user's node's, with the user's rights, as now. A tunnel reaches the device's
   localhost services as today; the service doesn't widen that. The supervisor holds no keys and
   doesn't parse anything from the network.
-- **The console agent is the most sensitive part**: it can type into a UAC prompt. Hence: no
-  network, no user-openable socket, input only for the console user's node and only under that
-  user's settings, logged in the user's node. A small, separately reviewed program.
+- **The console agent is the most sensitive part**: it can type into administrator windows and
+  UAC prompts, which Windows keeps a user's own programs away from. So it must not become a way
+  for a program of the user's to approve its own elevation:
+  - the service gives an agent only to the user's node that runs from startup: a process in
+    session 0 (started by the service's task, not from a desktop) whose image is the service's
+    copy of the program in `Program Files`, which only administrators can change; and only
+    while that user is on the console;
+  - the users' tasks run that copy too (not the one in their AppData, which they can change);
+  - the agent listens to nothing; nodes check the console pipe's server is the service.
+  What remains: a program running as the user could still tamper with that user's running
+  node process (Windows lets a user's processes open each other) or use the user's device key
+  from their folder. Closing that needs the service to start nodes as protected processes it
+  owns (`LsaLogonUser`, a process security descriptor the user can't change), later.
 - **Compromise of one user's node** gives that user's RemoteSync (as today), not another
-  user's, and not the machine: it can't ask the agent for input outside its own console session.
+  user's: it can't ask the agent for input outside its own console session.
 
 ### Enrolling
 
