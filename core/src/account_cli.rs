@@ -151,6 +151,7 @@ fn print_status(node: &Node) {
     for d in &st.devices {
         let id = ids::device_id(d).unwrap_or_default();
         let trust = match (d.key == my_key, d.role) {
+            _ if d.status == DeviceStatus::Pending => "waiting for approval",
             (true, _) => "this device",
             (false, Role::Sender) => "sends only",
             (false, Role::Receiver) => "receives only",

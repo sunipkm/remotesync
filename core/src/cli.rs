@@ -1356,6 +1356,34 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             if cfg.account.is_none() {
                 outln!("Not signed in (see `remotesync login`).");
             }
+            let (waiting_here, waiting) = {
+                use remotesync_coord::proto::DeviceStatus;
+                let st = node.account.locked();
+                (
+                    st.me
+                        .as_ref()
+                        .is_some_and(|m| m.status == DeviceStatus::Pending),
+                    st.devices
+                        .iter()
+                        .filter(|d| d.status == DeviceStatus::Pending)
+                        .map(|d| d.name.clone())
+                        .collect::<Vec<_>>(),
+                )
+            };
+            if waiting_here {
+                outln!(
+                    "This device waits for approval: on one of your devices, approve it under \
+                     Devices, or run `remotesync account approve \"{}\"`.",
+                    node.name()
+                );
+                return Ok(());
+            }
+            for name in &waiting {
+                outln!(
+                    "{name} wants to join your account: `remotesync account approve \"{name}\"` \
+                     if it's yours."
+                );
+            }
             for person in &cfg.people {
                 let own = me.as_deref() == Some(person.id.as_str());
                 outln!(
