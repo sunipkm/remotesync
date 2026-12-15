@@ -45,6 +45,9 @@ pub(crate) struct State {
     /// Asks waiting for their answer, by session.
     waiting: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Offer>>>,
     reaping: std::sync::atomic::AtomicBool,
+    /// One attempt per device at a time: operations starting together
+    /// wait for it and share its connection.
+    attempts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Node {
@@ -113,6 +116,18 @@ impl Node {
     /// A stream to device `id` (key `key`) on a punched path of our own:
     /// the kept connection, or a new one.
     pub(crate) async fn connect_punched(self: &Arc<Self>, id: &str, key: &str) -> Result<Stream> {
+        if let Some(conn) = self.kept_punched(id) {
+            return Stream::shared(&conn, conn.remote_address()).await;
+        }
+        let attempt = self
+            .punched
+            .attempts
+            .locked()
+            .entry(id.to_string())
+            .or_default()
+            .clone();
+        let _one = attempt.lock().await;
+        // Made meanwhile, by the attempt this one waited for.
         if let Some(conn) = self.kept_punched(id) {
             return Stream::shared(&conn, conn.remote_address()).await;
         }

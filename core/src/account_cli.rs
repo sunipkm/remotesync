@@ -368,7 +368,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         let dt = tick.elapsed().as_secs_f64();
         if dt >= 1.0 || sent == total {
             let kind = probe.kind().to_string();
-            if kind == "direct" && first_direct.is_none() {
+            if (kind == "direct" || kind == "punched") && first_direct.is_none() {
                 first_direct = Some(t0.elapsed().as_secs_f64());
             }
             let e = per_path.entry(kind.clone()).or_default();
