@@ -23,11 +23,11 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, SetFocus, VIRTUAL_KEY, VK_LSHIFT,
-    VK_NUMLOCK, VK_PAUSE, VK_RSHIFT, VK_SNAPSHOT,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    SendInput, SetFocus, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE, VK_RSHIFT, VK_SNAPSHOT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -129,14 +129,47 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
     }
 }
 
-/// Windows hides ("suppresses") the pointer after some changes, coming back
-/// from the lock screen among them, until mouse input arrives; moving it
-/// with SetCursorPos isn't that, a mouse move of nothing is.
-fn show_pointer() {
+/// The pointer's state (`CURSOR_SHOWING`, `CURSOR_SUPPRESSED`).
+fn cursor_flags() -> Option<u32> {
     let mut info: CURSORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
-    if unsafe { GetCursorInfo(&mut info) } != 0 && info.flags & CURSOR_SHOWING == 0 {
-        let _ = send(&[mouse(MOUSEEVENTF_MOVE, 0, 0, 0)]);
+    (unsafe { GetCursorInfo(&mut info) } != 0).then_some(info.flags)
+}
+
+/// Windows hides ("suppresses") the pointer after some changes, coming back
+/// from the lock screen among them, until mouse input arrives; moving it
+/// with SetCursorPos isn't that. When it's hidden: a mouse move to where it
+/// is, and if that's not enough, a pixel there and back.
+fn show_pointer() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let Some(flags) = cursor_flags() else { return };
+    if flags & CURSOR_SHOWING != 0 {
+        SAID.store(false, Ordering::Relaxed);
+        return;
+    }
+    if let Ok((x, y)) = cursor() {
+        let vs = virtual_screen();
+        let nx = ((x - vs.x) as i64 * 65535 / (vs.width - 1).max(1) as i64) as i32;
+        let ny = ((y - vs.y) as i64 * 65535 / (vs.height - 1).max(1) as i64) as i32;
+        let _ = send(&[mouse(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            nx,
+            ny,
+            0,
+        )]);
+    }
+    let after = cursor_flags().unwrap_or(0);
+    if after & CURSOR_SHOWING == 0 {
+        let _ = send(&[
+            mouse(MOUSEEVENTF_MOVE, 1, 0, 0),
+            mouse(MOUSEEVENTF_MOVE, -1, 0, 0),
+        ]);
+    }
+    if !SAID.swap(true, Ordering::Relaxed) {
+        log::info!(
+            "windows: the pointer was hidden (flags {flags:#x}); after a move {after:#x}, now {:#x}",
+            cursor_flags().unwrap_or(0)
+        );
     }
 }
 
