@@ -435,7 +435,9 @@ runs on its own, as this device, for as long as it takes.
 for a computer without a desktop or over SSH: **Devices** (browse one, pick files with Space and
 get them with `p`, send with `s`, message with `m`), **Transfers** (cancel, resume, clear),
 **Offers** (accept, accept into another folder, or turn down) and **Chats** (type to send;
-`/file PATH`, `/accept`, `/decline`). Tabs are `1`–`4`; arrows or `j`/`k` move; `q` quits. If
+`/file PATH`, `/accept`, `/decline`). Tabs are `1`–`4`; arrows or `j`/`k` move; `q` quits. The
+mouse works too: click a tab or a row, double-click to open, scroll to move, right-click to go
+back. If
 RemoteSync isn't running, it offers to start `remotesync daemon` in the background.
 
 For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
