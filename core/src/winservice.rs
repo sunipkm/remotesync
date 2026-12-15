@@ -61,10 +61,11 @@ use crate::console::{Msg, write_frame};
 pub const SERVICE: &str = "RemoteSync";
 /// Where nodes reach the console agent.
 const PIPE: &str = r"\\.\pipe\remotesync-console";
-/// Only SYSTEM may create the pipe or do anything else with it; signed-in
-/// users may connect, read and write (not create instances of it). Who
-/// gets the agent is checked per connection.
-const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x12018b;;;AU)";
+/// SYSTEM may do anything with the pipe; signed-in users may open it to
+/// read and write. Who gets the agent is checked per connection. (Write
+/// access to a pipe also lets one add instances of it: nodes check that
+/// the server is the service, see [`connect_console`].)
+const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;AU)";
 /// No console session.
 const NO_SESSION: u32 = 0xFFFF_FFFF;
 
@@ -163,6 +164,16 @@ impl Write for Shared {
 pub fn connect_console() -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
     let conn = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(PIPE)
         .context("RemoteSync's service isn't running")?;
+    // The service's own pipe, not one another program put up under its
+    // name.
+    let server = conn.server_process_id()?;
+    let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?
+        .open_service(SERVICE, ServiceAccess::QUERY_STATUS)?
+        .query_status()?
+        .process_id;
+    if service != Some(server) {
+        bail!("the console pipe isn't RemoteSync's service's (process {server})");
+    }
     let conn = Arc::new(conn);
     Ok((Box::new(Shared(conn.clone())), Box::new(Shared(conn))))
 }

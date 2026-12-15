@@ -271,10 +271,20 @@ impl AgentDesktop {
                 bail!("{e}");
             }
             match self.open() {
-                Ok(link) => *guard = Some(link),
+                Ok(link) => {
+                    if self.0.retry.locked().take().is_some() {
+                        log::info!("keyboard and mouse: the console agent is back");
+                    }
+                    *guard = Some(link);
+                }
                 Err(e) => {
-                    *self.0.retry.locked() =
-                        Some((std::time::Instant::now() + RETRY, format!("{e:#}")));
+                    let msg = format!("{e:#}");
+                    let mut retry = self.0.retry.locked();
+                    // Said once, until it changes.
+                    if retry.as_ref().is_none_or(|(_, m)| *m != msg) {
+                        log::warn!("keyboard and mouse: the console agent: {msg}");
+                    }
+                    *retry = Some((std::time::Instant::now() + RETRY, msg));
                     return Err(e);
                 }
             }
