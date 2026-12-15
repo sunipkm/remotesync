@@ -38,6 +38,8 @@ pub mod term;
 pub mod tui;
 pub mod tunnel;
 #[cfg(windows)]
+pub mod wincli;
+#[cfg(windows)]
 pub mod winservice;
 pub use remotesync_net::Locked;
 pub use remotesync_net::transport;

@@ -297,8 +297,11 @@ lost packet delays the ones after it.
 ### rss, the RemoteSync shell
 
 `rss` is the same program under a short name, for working in a terminal: the packages,
-`install.sh --cli` and the macOS command-line install add it (`remotesync rss …` works too, e.g.
-on Windows). It needs no ssh config entries.
+`install.sh --cli` and the macOS command-line install add it, with completions and man pages
+(`remotesync rss …` works too). On Windows the installer adds `rss.exe` (the terminal build: the
+app itself is a GUI program, which terminals don't wait for) and puts it on your PATH, with
+completions in PowerShell when it runs scripts (`Get-ExecutionPolicy` is RemoteSigned; Windows'
+default, Restricted, runs none). It needs no ssh config entries.
 
 ```sh
 rss                                   # your devices
