@@ -147,6 +147,27 @@ and the clipboard use. Switching on: the app enables the unit and restarts; the 
 for the app to let go of the socket, and the app waits for the service. Switching off (or the
 daemon stopping for good): the app runs RemoteSync itself again.
 
+On Windows (`winservice.rs`, `console.rs`):
+
+- **Each user's node** runs from startup as a scheduled task, `\RemoteSync\<user>`, with an
+  S4U logon: as the user, with no password stored (and no network credentials, which it doesn't
+  need), restarted if it fails. It runs in session 0, with no desktop.
+- **The service** (`RemoteSync`, LocalSystem) runs a copy of the program in
+  `Program Files\RemoteSync`, made when enrolling, so SYSTEM never runs a file the user could
+  replace. It listens on `\\.\pipe\remotesync-console` (signed-in users may connect; only
+  SYSTEM may create it) and, for a node whose user is the console's, starts the agent in the
+  console session (SYSTEM's token, moved to that session) and relays. Anyone else's node is
+  turned away. The console changing hands ends the agent; the node connects again.
+- **The agent** serves the input layer's `Desktop` over its stdin and stdout (`console.rs`):
+  the node's keyboard and mouse sharing uses it like the local one. Injecting follows the input
+  desktop, onto UAC prompts and the lock screen. Taking this computer's keyboard and mouse
+  (sharing it) works on the normal desktop, administrator windows included, not on the secure
+  desktop.
+- The node and the agent check they speak the same protocol version: after an update that
+  changes it, turning the setting off and on again updates the service's copy.
+- Uninstalling the app takes the user out (it asks for an administrator); the last user out
+  removes the service.
+
 ### Installing on headless devices
 
 The desktop app keeps its `.deb` and `.rpm` (`install.sh` installs them with apt, dnf or
@@ -175,7 +196,7 @@ again (or `remotesync update`, later).
    `api::dto::snapshot`, its events `api::events`; over the control socket they are the
    `engine` and `subscribe` requests. An app that finds a daemon runs as its window: its own
    node isn't started, and it holds a socket of its own (`<home>/app`) for second launches.
-2. **Windows service and console agent**: per-user nodes in a LocalSystem service, pipe ACLs,
+2. **Windows service and console agent** (built; to be tried on Windows): per-user nodes in a LocalSystem service, pipe ACLs,
    enrollment with one admin prompt; keyboard and mouse sharing with administrator windows and
    UAC prompts.
 3. **Linux service** (done): template unit, enrollment from the app, `.deb`/`.rpm` packaging, and

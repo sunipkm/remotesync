@@ -13,6 +13,7 @@ pub mod chat;
 pub mod cli;
 pub mod config;
 pub mod conntest;
+pub mod console;
 pub mod desktop;
 pub mod discovery;
 pub mod enroll;
@@ -30,6 +31,8 @@ pub mod service;
 pub mod sync;
 pub mod term;
 pub mod tunnel;
+#[cfg(windows)]
+pub mod winservice;
 pub use remotesync_net::Locked;
 pub use remotesync_net::transport;
 

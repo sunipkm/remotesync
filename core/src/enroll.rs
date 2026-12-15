@@ -5,7 +5,11 @@
 //!   packages, or `install.sh --cli`) runs `remotesync daemon` as the user
 //!   (`User=%i`). Enrolling enables `remotesync@<user>`; it asks for an
 //!   administrator through polkit (`pkexec`).
-//! - Elsewhere: not yet.
+//! - **Windows**: each user's node runs from startup as a scheduled task,
+//!   and the `RemoteSync` service gives it the keyboard and mouse through
+//!   the console agent (see `winservice.rs`). Enrolling asks for an
+//!   administrator (UAC) once.
+//! - Elsewhere (macOS): not yet.
 
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -83,7 +87,29 @@ pub fn set(on: bool) -> Result<String> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn state() -> ServiceState {
+    ServiceState {
+        available: true,
+        enabled: crate::winservice::current_user().is_some_and(|u| crate::winservice::enrolled(&u)),
+    }
+}
+
+#[cfg(windows)]
+pub fn set(on: bool) -> Result<String> {
+    let Some(user) = crate::winservice::current_user() else {
+        bail!("can't tell which user this is");
+    };
+    let verb = if on { "enroll" } else { "unenroll" };
+    crate::winservice::elevated(&format!("{verb} --user \"{user}\""))?;
+    Ok(if on {
+        "RemoteSync now keeps running when you sign out".into()
+    } else {
+        "RemoteSync now runs only while you're signed in".into()
+    })
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn state() -> ServiceState {
     ServiceState {
         available: false,
@@ -91,7 +117,7 @@ pub fn state() -> ServiceState {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn set(_on: bool) -> Result<String> {
     bail!("not available on this system yet")
 }
