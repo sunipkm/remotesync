@@ -70,11 +70,8 @@ pub fn adopt(node: &Arc<Node>, env: BTreeMap<String, String>) -> bool {
 fn restart(env: &BTreeMap<String, String>) {
     use std::os::unix::process::CommandExt;
     // A package upgrade replaced the binary: run the new one.
-    let exe = match std::env::current_exe() {
-        Ok(p) => match p.to_string_lossy().strip_suffix(" (deleted)") {
-            Some(path) => std::path::PathBuf::from(path),
-            None => p,
-        },
+    let exe = match crate::fsutil::current_exe() {
+        Ok(p) => p,
         Err(e) => {
             log::error!("can't restart for the desktop session: {e}");
             return;

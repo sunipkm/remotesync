@@ -1643,7 +1643,7 @@ fn start_daemon(home: &Path) -> Result<()> {
     if answer.trim().to_lowercase().starts_with('n') {
         bail!("RemoteSync isn't running");
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::fsutil::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
         .stdin(std::process::Stdio::null())

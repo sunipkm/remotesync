@@ -26,7 +26,7 @@ fn launch_target() -> Result<PathBuf> {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return Ok(PathBuf::from(appimage));
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::fsutil::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     // Windows canonical paths are `\\?\C:\…`, which the login launcher
     // may not accept: keep the plain drive form.
@@ -147,7 +147,7 @@ mod mainapp {
     /// from an app bundle (a login item must be an app).
     pub fn service() -> Option<Retained<SMAppService>> {
         objc2::runtime::AnyClass::get(c"SMAppService")?;
-        let exe = std::env::current_exe().ok()?;
+        let exe = crate::fsutil::current_exe().ok()?;
         // …/RemoteSync.app/Contents/MacOS/remotesync
         let bundle = exe.parent()?.parent()?.parent()?;
         if bundle.extension()? != "app" {

@@ -108,7 +108,7 @@ mod windows_icons {
     /// app itself for the default accent (`pngs` empty). On a thread of its
     /// own: COM, and file work the UI needn't wait for.
     pub fn recolour_shortcuts(app: &AppHandle, accent: &str, pngs: Vec<Vec<u8>>) {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = remotesync_core::fsutil::current_exe() else {
             return;
         };
         let dir = app.path().app_local_data_dir().map(|d| d.join("icons"));
