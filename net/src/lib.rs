@@ -6,11 +6,15 @@
 //!   `host:port`; works with no server at all.
 //! - [`remote`]: an iroh endpoint for devices anywhere: hole-punched QUIC,
 //!   or a relay when no direct path forms. Uses only the relays it's given.
+//! - [`punch`]: direct paths of our own where iroh's can't form (networks
+//!   that drop QUIC, or change ports per destination): scrambled UDP,
+//!   punched with the account server's help, carrying our QUIC.
 //!
 //! Every connection yields a [`transport::Stream`] that says which
 //! [`transport::PathKind`] it went over.
 
 pub mod identity;
+pub mod punch;
 pub mod remote;
 pub mod transport;
 

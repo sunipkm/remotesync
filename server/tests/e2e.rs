@@ -63,6 +63,7 @@ async fn server_full(
             key: None,
             quic_listen: None,
             client_rate: None,
+            punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),
         }),
         limits: Default::default(),
         admin_socket,

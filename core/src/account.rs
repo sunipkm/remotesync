@@ -352,7 +352,7 @@ impl Node {
         self.notify();
     }
 
-    fn send_server(&self, msg: ClientMsg) -> Result<()> {
+    pub(crate) fn send_server(&self, msg: ClientMsg) -> Result<()> {
         let st = self.account.locked();
         let c = st.client.as_ref().ok_or_else(|| anyhow!("not signed in"))?;
         c.send(msg);
@@ -507,6 +507,7 @@ impl Node {
             }
             ServerMsg::Devices { devices } => self.account_devices(devices),
             ServerMsg::Contacts { contacts } => self.account_contacts(contacts),
+            ServerMsg::Punch { from, offer } => self.punch_offer(from, offer),
             ServerMsg::Introduce { addr, .. } => {
                 if let Some(r) = self.account.locked().remote.clone() {
                     r.add_peer(&addr)?;

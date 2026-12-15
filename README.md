@@ -57,21 +57,29 @@ For each operation RemoteSync tries, in order:
 
 1. **LAN**: a device seen over mDNS, over RemoteSync's own QUIC (TCP fallback). This works
    without the server, for devices this one already knows.
-2. **Direct**: hole-punched QUIC between the two devices, through [iroh](https://iroh.computer).
+2. **Punched**: a direct path of RemoteSync's own, for networks iroh's can't cross: some drop
+   QUIC on every port (campus networks do), and some routers change the public port for every
+   destination. Its packets are scrambled so nothing looks like QUIC. Each device learns its
+   public address, and whether its router keeps ports, from the server's address responder;
+   both swap offers through the server and punch at once. When one router changes ports, that
+   side opens 256 sockets towards the other, which sends to random ports until one meets (as
+   Tailscale does). The connection is kept for the device's next operations. Only when both
+   routers change ports does this fail.
+3. **Direct**: hole-punched QUIC between the two devices, through [iroh](https://iroh.computer).
    Each device learns its public address from the server's address discovery, the server
    introduces both sides at the same moment, and iroh punches through the NATs.
-3. **Relay**: when no direct path forms (e.g. both sides behind carrier-grade NAT, or UDP
+4. **Relay**: when no direct path forms (e.g. both sides behind carrier-grade NAT, or UDP
    blocked), traffic goes through your relay over HTTPS. A relayed connection moves to a
    direct path by itself if one forms later.
 
-Every transfer shows its path (*QUIC*, *TCP*, *direct* or *relay*) in Transfers, live; the log
+Every transfer shows its path (*QUIC*, *TCP*, *punched*, *direct* or *relay*) in Transfers, live; the log
 records each change (`connection to 3FA9-1C07: relay → direct (203.0.113.7:41641) after 1.8 s`).
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 
 **Test** (on each of your devices) shows which of these works between this device and that one,
-so which one transfers will use: **Local: UDP**, **Local: TCP**, **Internet: Direct** or
-**Internet: Relay**. It tries them in that order and shows the first that works. The internet ways are tried only when the device is
+so which one transfers will use: **Local: UDP**, **Local: TCP**, **Internet: Punched**,
+**Internet: Direct** or **Internet: Relay**. It tries them in that order and shows the first that works. The internet ways are tried only when the device is
 online (green dot: connected to the server). It takes at most 20 seconds, the app stays usable
 meanwhile, and a device can be tested once a minute.
 
@@ -577,7 +585,7 @@ sudo remotesync-server setup    # asks a few questions, gets the certificate, st
 ```
 
 Before `setup`, by hand: the hostname's DNS record, the cloud firewall (TCP 80, 443, UDP
-7842) and a GitHub OAuth app; `setup` lists them. Devices then sign in with
+7842, 3478, 3479) and a GitHub OAuth app; `setup` lists them. Devices then sign in with
 `https://<hostname>`: the API and the relay share it.
 `[github] org` limits sign-in to an organisation's members.
 

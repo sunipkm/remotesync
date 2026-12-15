@@ -12,7 +12,7 @@ import { bytes, duration, plural, rate } from "../lib/format";
 
 /** A transfer's connection, as the app names them. */
 /** How a connection is labelled (transfers, keyboard and mouse). */
-export const CONNECTION: Record<string, string> = { QUIC: "Local: UDP", TCP: "Local: TCP", direct: "Internet: Direct", relay: "Internet: Relay" };
+export const CONNECTION: Record<string, string> = { QUIC: "Local: UDP", TCP: "Local: TCP", punched: "Internet: Punched", direct: "Internet: Direct", relay: "Internet: Relay" };
 
 /** "14:05" today, else "Dec 11, 14:05". */
 function started(ms: number): string {

@@ -39,6 +39,8 @@ const LAN_ATTEMPT: Duration = Duration::from_secs(3);
 pub enum Way {
     LanUdp,
     LanTcp,
+    /// A direct path of our own (see `punched.rs`).
+    Punched,
     Direct,
     Relay,
 }
@@ -81,7 +83,7 @@ fn ms(t: Instant) -> u64 {
     u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn step(way: Way, outcome: Outcome, ms: Option<u64>, detail: impl Into<String>) -> Step {
+pub(crate) fn step(way: Way, outcome: Outcome, ms: Option<u64>, detail: impl Into<String>) -> Step {
     Step {
         way,
         outcome,
@@ -130,6 +132,25 @@ impl Node {
             }
             steps.push(s);
         }
+
+        // A path of our own, through the account server.
+        let online_key = self.remote_key(id).filter(|_| self.online_via_account(id));
+        let s = match (&best, &online_key, self.me.upgrade()) {
+            (Some(_), _, _) => step(Way::Punched, Outcome::NotNeeded, None, ""),
+            (None, None, _) | (None, _, None) => step(
+                Way::Punched,
+                Outcome::Unavailable,
+                None,
+                "not online through the server",
+            ),
+            (None, Some(key), Some(node)) => capped(deadline, node.test_punched(id, key))
+                .await
+                .unwrap_or_else(|| step(Way::Punched, Outcome::Failed, None, "no answer in time")),
+        };
+        if s.outcome == Outcome::Works {
+            best = Some(Way::Punched);
+        }
+        steps.push(s);
 
         let internet = if best.is_some() {
             [

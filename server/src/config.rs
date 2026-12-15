@@ -73,7 +73,27 @@ pub struct Relay {
     pub quic_listen: Option<SocketAddr>,
     #[serde(default)]
     pub client_rate: Option<u32>,
+    /// The address responder for devices' own punched paths (see
+    /// `remotesync_net::punch`): two UDP addresses, so a device can tell
+    /// whether its router changes ports per destination. Unset: UDP 3478
+    /// and 3479; `[]` turns it off.
+    #[serde(default)]
+    pub punch_listen: Option<Vec<SocketAddr>>,
 }
+
+impl Relay {
+    pub fn punch_addrs(&self) -> Vec<SocketAddr> {
+        self.punch_listen.clone().unwrap_or_else(|| {
+            PUNCH_PORTS
+                .iter()
+                .map(|&p| SocketAddr::from(([0, 0, 0, 0], p)))
+                .collect()
+        })
+    }
+}
+
+/// The address responder's default UDP ports.
+pub const PUNCH_PORTS: [u16; 2] = [3478, 3479];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]

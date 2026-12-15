@@ -264,7 +264,7 @@ type Hook<T> = Mutex<Option<Arc<dyn Fn(T) + Send + Sync>>>;
 
 pub struct Node {
     /// This node itself, for work spawned from `&self` methods.
-    me: std::sync::Weak<Node>,
+    pub(crate) me: std::sync::Weak<Node>,
     pub home: PathBuf,
     pub identity: Identity,
     pub config: Mutex<Config>,
@@ -302,6 +302,8 @@ pub struct Node {
     /// Keyboard and mouse sharing (see `kvm.rs`).
     pub(crate) kvm: crate::kvm::State,
     pub(crate) tunnel: crate::tunnel::State,
+    /// Direct paths of our own (see `punched.rs`).
+    pub(crate) punched: crate::punched::State,
 }
 
 impl Node {
@@ -318,6 +320,7 @@ impl Node {
             chat_swept: Mutex::new(None),
             kvm: Default::default(),
             tunnel: Default::default(),
+            punched: Default::default(),
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
@@ -1146,8 +1149,9 @@ impl Node {
         let label = self.target_label(target);
         let mut failure = ConnectFailure::Other;
         // Seen on the LAN: our own QUIC/TCP first. Otherwise, a device the
-        // account server says is online: iroh first (direct or relayed),
-        // then any remembered LAN address.
+        // account server says is online: a punched path of our own (see
+        // `punched.rs`), then iroh (direct or relayed), then any
+        // remembered LAN address.
         let Target::Device(id) = target else {
             bail!("connect to one device at a time");
         };
@@ -1158,7 +1162,15 @@ impl Node {
             Err(e) if remote_key.is_none() => return Err(e),
             Err(_) => Vec::new(),
         };
+        let punched = async |key: &str| match self.me.upgrade() {
+            Some(node) => node.connect_punched(id, key).await,
+            None => Err(anyhow!("shutting down")),
+        };
         if !lan_seen && let Some(key) = &remote_key {
+            match punched(key).await {
+                Ok(s) => return self.check_identity(target, s),
+                Err(e) => log::debug!("no punched path to {label}: {e:#}"),
+            }
             match self.connect_remote(key).await {
                 Ok(s) => return self.check_identity(target, s),
                 Err(e) => {
@@ -1182,6 +1194,10 @@ impl Node {
             }
         }
         if lan_seen && let Some(key) = &remote_key {
+            match punched(key).await {
+                Ok(s) => return self.check_identity(target, s),
+                Err(e) => log::debug!("no punched path to {label}: {e:#}"),
+            }
             match self.connect_remote(key).await {
                 Ok(s) => return self.check_identity(target, s),
                 Err(e) => {

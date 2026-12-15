@@ -57,6 +57,22 @@ pub struct Running {
 /// Starts the API, the relay (if configured) and the periodic membership
 /// check. Returns once everything listens.
 pub async fn start(app: Arc<App>) -> Result<Running> {
+    for sock in std::mem::take(&mut *remotesync_net::Locked::locked(&app.punch)) {
+        let at = sock.local_addr().ok();
+        let served = sock
+            .set_nonblocking(true)
+            .and_then(|()| tokio::net::UdpSocket::from_std(sock));
+        match served {
+            Ok(s) => {
+                log::info!(
+                    "address responder on UDP {}",
+                    at.map(|a| a.to_string()).unwrap_or_default()
+                );
+                tokio::spawn(remotesync_net::punch::serve_whoami(s));
+            }
+            Err(e) => log::warn!("address responder: {e}"),
+        }
+    }
     let api_tls = match (&app.cfg.cert, &app.cfg.key) {
         (Some(cert), Some(key)) => Some(tls::server_config(cert, key)?),
         _ => None,

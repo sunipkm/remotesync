@@ -166,6 +166,11 @@ pub struct ServerInfo {
     /// UDP port of the relay's QUIC address discovery, if it runs one.
     #[serde(default)]
     pub relay_quic_port: Option<u16>,
+    /// UDP ports of the server's address responder, for punching paths of
+    /// our own (see `remotesync_net::punch`; protocol 1.2): two, so a
+    /// device can tell whether its router changes ports per destination.
+    #[serde(default)]
+    pub punch_ports: Vec<u16>,
     /// Sign-in is limited to members of this GitHub organisation.
     #[serde(default)]
     pub github_org: Option<String>,
@@ -242,6 +247,14 @@ pub enum ClientMsg {
     /// Approve one of the account's pending devices (protocol 1.2).
     Approve {
         key: String,
+    },
+    /// Punch a direct path of our own to device `key` (see
+    /// `remotesync_net::punch`): this side's half, for the server to hand
+    /// over (protocol 1.2). The asker's offer starts it; the answer
+    /// repeats its session.
+    Punch {
+        key: String,
+        offer: remotesync_net::punch::Offer,
     },
     /// Invite a GitHub user (by login) to be a contact.
     Invite {
@@ -340,6 +353,11 @@ pub enum ServerMsg {
         addr: PeerAddr,
         /// Same account (`true`) or a contact's device.
         own: bool,
+    },
+    /// Device `from`'s half of a punch (see [`ClientMsg::Punch`]).
+    Punch {
+        from: String,
+        offer: remotesync_net::punch::Offer,
     },
     /// The account's enrollment keys.
     Keys {
