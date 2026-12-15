@@ -440,6 +440,12 @@ mouse works too: click a tab or a row, double-click to open, scroll to move, rig
 back. If
 RemoteSync isn't running, it offers to start `remotesync daemon` in the background.
 
+**Man pages and shell completions**: the `.deb` and `.rpm` (and `install.sh --cli`) install a
+page per command (`man remotesync`, `man remotesync-push`, …) and completions for bash, zsh and
+fish. Elsewhere, load them from the program itself: `source <(remotesync completions zsh)` (or
+`bash`; fish: `remotesync completions fish | source`; PowerShell: `remotesync completions
+powershell | Out-String | Invoke-Expression`). `remotesync-server` has the same.
+
 For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
 from collaborators are printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.

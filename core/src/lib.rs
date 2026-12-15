@@ -16,6 +16,7 @@ pub mod conntest;
 pub mod console;
 pub mod desktop;
 pub mod discovery;
+pub mod docs;
 pub mod enroll;
 pub mod fsutil;
 pub use remotesync_net::identity;

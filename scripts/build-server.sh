@@ -77,6 +77,15 @@ glibc=$(objdump -T "dist/$name" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV
 echo "needs ${glibc:-glibc ?} (the .deb declares libc6 >= 2.31)"
 files=("$name")
 if $deb; then
+  step "Man pages and completions"
+  # From the commands' definitions: the built binary if it runs here, else
+  # a build for this machine (the definitions are the same).
+  rm -rf target/gen-server
+  if [ "$host" = "$arch" ]; then
+    "./dist/$name" gen-docs target/gen-server
+  else
+    env -u CARGO_TARGET_DIR cargo run -q --release --locked -p remotesync-server -- gen-docs target/gen-server
+  fi
   step "Package"
   # Already built (and stripped) above.
   pkg=$(cargo deb -p remotesync-server --no-build --no-strip "${deb_target[@]}" --output dist/ | tail -1)
