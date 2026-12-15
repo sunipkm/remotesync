@@ -506,6 +506,10 @@ pub struct State {
     layout_changed: tokio::sync::Notify,
     /// The desk in use (its ID), if any.
     active: Mutex<Option<String>>,
+    /// Keys pressed while this computer's input is elsewhere (logged when
+    /// it comes back: with the other side's count, it shows where typing
+    /// went).
+    keys_sent: std::sync::atomic::AtomicU32,
     /// Set when RemoteSync quits: input goes back where it belongs first.
     quit: tokio::sync::watch::Sender<bool>,
     /// Receiving links still open, and whether the watcher has given this
@@ -1243,6 +1247,11 @@ impl Node {
                     }
                     e => e,
                 };
+                if matches!(e, Event::Key { down: true, .. }) {
+                    node.kvm
+                        .keys_sent
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let device = target.locked().clone();
                 node.send_to(&device, ToTarget::Input(e));
             }))
@@ -1286,7 +1295,19 @@ impl Node {
     }
 
     fn set_controlling(&self, device: Option<String>) {
-        self.kvm.status.locked().controlling = device;
+        let was = std::mem::replace(&mut self.kvm.status.locked().controlling, device.clone());
+        let keys = self
+            .kvm
+            .keys_sent
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        if let Some(was) = was
+            && device.as_deref() != Some(&was)
+        {
+            log::info!(
+                "keyboard and mouse: {keys} keys sent to {}",
+                crate::identity::short_id(&was)
+            );
+        }
         self.notify();
     }
 
@@ -1346,6 +1367,7 @@ impl Node {
         // Where the pointer was seen away from `placed`, last check: moving
         // on from there is a hand on the mouse; staying, the system settling.
         let mut drift: Option<(i32, i32)> = None;
+        let mut keys_typed: u32 = 0;
         let mut last_alive = Instant::now();
         let mut quit = self.kvm.quit.subscribe();
         self.kvm
@@ -1413,7 +1435,10 @@ impl Node {
                     let d = desktop.clone();
                     let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
                     self.set_controlled_by(None);
-                    log::info!("keyboard and mouse: taken back from {device}");
+                    log::info!(
+                        "keyboard and mouse: taken back from {device} ({keys_typed} keys typed here)"
+                    );
+                    keys_typed = 0;
                     let clipboard = clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
                     if let Err(e) = write_frame(&mut wr, &ToSource::TakenBack { clipboard }).await {
                         break Err(e);
@@ -1456,6 +1481,9 @@ impl Node {
                 ToTarget::Input(e) => {
                     if here.is_none() {
                         continue;
+                    }
+                    if matches!(e, Event::Key { down: true, .. }) {
+                        keys_typed += 1;
                     }
                     let d = desktop.clone();
                     let (pos, layout) = match tokio::task::spawn_blocking(move || {
@@ -1514,6 +1542,11 @@ impl Node {
                     }
                 }
                 ToTarget::Leave => {
+                    log::info!(
+                        "keyboard and mouse: {keys_typed} keys typed here from {}",
+                        crate::identity::short_id(&device)
+                    );
+                    keys_typed = 0;
                     here = None;
                     placed = None;
                     let d = desktop.clone();
