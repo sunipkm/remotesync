@@ -18,7 +18,7 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -424,103 +424,6 @@ pub fn own_pipe_security() -> Result<SecurityDescriptor> {
     Ok(SecurityDescriptor::deserialize(&sddl)?)
 }
 
-/// Whether a token's user is in the Administrators group (also when the
-/// group is only for denying, as in a filtered token under UAC).
-fn token_is_admin(token: HANDLE) -> bool {
-    use windows_sys::Win32::Security::{TOKEN_GROUPS, TokenGroups};
-    let mut len = 0u32;
-    unsafe { GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut len) };
-    let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
-    if unsafe { GetTokenInformation(token, TokenGroups, buf.as_mut_ptr().cast(), len, &mut len) }
-        == 0
-    {
-        return false;
-    }
-    let groups = unsafe { &*(buf.as_ptr() as *const TOKEN_GROUPS) };
-    let list =
-        unsafe { std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize) };
-    list.iter().any(|g| {
-        let mut s: *mut u16 = std::ptr::null_mut();
-        if unsafe { ConvertSidToStringSidW(g.Sid, &mut s) } == 0 {
-            return false;
-        }
-        let sid = unsafe { widestring::U16CStr::from_ptr_str(s) }.to_string_lossy();
-        unsafe { LocalFree(s.cast()) };
-        sid == "S-1-5-32-544"
-    })
-}
-
-/// Whether this process's user is an administrator.
-pub fn i_am_admin() -> bool {
-    let mut token: HANDLE = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    let token = Owned(token);
-    token_is_admin(token.0)
-}
-
-fn process_is_admin(pid: u32) -> bool {
-    let process = Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
-    if process.0.is_null() {
-        return false;
-    }
-    let mut token: HANDLE = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    let token = Owned(token);
-    token_is_admin(token.0)
-}
-
-/// As SYSTEM: the key in Windows' administrators' file, which its ssh server
-/// reads only if just SYSTEM and Administrators may change it.
-fn add_admin_key(file: &Path, key: &str) -> Result<String> {
-    use std::os::windows::process::CommandExt;
-    if !file.parent().is_some_and(Path::is_dir) {
-        bail!("no OpenSSH server here ({} is missing)", file.display());
-    }
-    let done = crate::sshkey::add_key(file, key)?;
-    let out = std::process::Command::new("icacls.exe")
-        .arg(file)
-        .args([
-            "/inheritance:r",
-            "/grant",
-            "*S-1-5-18:F",
-            "/grant",
-            "*S-1-5-32-544:F",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if !out.status.success() {
-        bail!(
-            "setting its permissions: {}",
-            String::from_utf8_lossy(&out.stdout).trim()
-        );
-    }
-    Ok(done.replace("Added the key to", "to"))
-}
-
-/// From an administrator's node: asks the service to add `key` to Windows'
-/// administrators' file.
-pub fn add_admin_key_via_service(key: &str) -> Result<String> {
-    let user = current_user().context("can't tell which user this is")?;
-    let conn = open_pipe()?;
-    let mut w: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
-    write_frame(
-        &mut w,
-        &Call::AdminKey {
-            user,
-            key: key.to_string(),
-        },
-    )?;
-    match read_frame::<Msg>(&mut w)? {
-        Msg::Text(Some(done)) => Ok(done),
-        Msg::Failed(e) => bail!("{e}"),
-        other => bail!("the service answered {other:?}"),
-    }
-}
-
 /// Whether process `pid` is a node the console agent serves: in session 0
 /// (started by the service's task, not from a desktop), running the
 /// service's copy of the program.
@@ -616,28 +519,6 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             return Ok(());
         }
         Call::Hello { .. } => {}
-        // Windows' ssh server reads administrators' keys from one file,
-        // for every administrator: only an administrator's own node may add
-        // to it (the user's RemoteSync from startup, for their account).
-        Call::AdminKey { user: name, key } => {
-            let answer = if !trusted_node(pid) {
-                Msg::Failed("only RemoteSync running from startup may".into())
-            } else if account_sid(name).ok().as_deref() != Some(user.as_str()) {
-                Msg::Failed("not your account".into())
-            } else if !process_is_admin(pid) {
-                Msg::Failed(format!("{name} isn't an administrator"))
-            } else {
-                match add_admin_key(Path::new(crate::sshkey::ADMIN_FILE), key) {
-                    Ok(done) => {
-                        log::info!("ssh: added a key for {name} to the administrators' file");
-                        Msg::Text(Some(done))
-                    }
-                    Err(e) => Msg::Failed(format!("{e:#}")),
-                }
-            };
-            write_frame(&mut conn, &answer)?;
-            return Ok(());
-        }
         Call::StartNode { user: name } | Call::HoldNode { user: name } => {
             let hold = matches!(first, Call::HoldNode { .. });
             let answer = match node_request(name, &user, hold) {

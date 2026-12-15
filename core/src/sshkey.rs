@@ -1,23 +1,25 @@
-//! `rss copy-id DEVICE`: puts an ssh public key in your `authorized_keys`
-//! on one of your own devices, over RemoteSync (ssh-copy-id needs a way in
-//! first, and doesn't work towards Windows).
+//! `rss copy-id`: what it runs on the other device, over ssh.
 //!
-//! Only the account's own devices may (as for tunnels), and only while that
-//! device allows tunnels (without them, ssh through RemoteSync can't reach
-//! it anyway). The key must be one plain public key line: no options such
-//! as `command=`, which would change what the key may do.
+//! Like ssh-copy-id, it logs in with ssh first (the other device's sshd
+//! decides: a password, or a key it already takes), and only then adds the
+//! key. RemoteSync carries the connection; it never adds a key by itself.
+//! The key goes on ssh's stdin.
+//!
+//! - macOS and Linux: `sh` appends it to `~/.ssh/authorized_keys`, once,
+//!   with `~/.ssh` 0700 and the file 0600.
+//! - Windows: PowerShell. An administrator's keys go where Windows' sshd
+//!   reads them, `C:\ProgramData\ssh\administrators_authorized_keys`, with
+//!   the permissions it requires (an administrator's ssh session is
+//!   elevated); anyone else's to `~\.ssh\authorized_keys`.
+//!
+//! The key must be one plain public key line: no options such as
+//! `command=`, which would change what the key may do.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use anyhow::{Result, bail};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use anyhow::{Context, Result, bail};
+use base64::Engine;
 
-use crate::Locked;
-use crate::node::Node;
-use crate::service::{Flow, Who};
-
-pub const SERVICE: &str = "remotesync.sshkey/1";
 /// Longest key line accepted (RSA 16384 is about 2.8 KB).
 const MAX: usize = 8 << 10;
 
@@ -31,11 +33,10 @@ const TYPES: &[&str] = &[
     "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
 
-/// The key's type and data (what identifies it), if `line` is one plain
-/// public key: `TYPE BASE64 [comment]`.
-pub fn parse_key(line: &str) -> Result<(String, String)> {
+/// `line` as one plain public key, `TYPE BASE64 [comment]`, trimmed.
+pub fn parse_key(line: &str) -> Result<String> {
     let line = line.trim();
-    if line.contains('\n') || line.contains('\r') || line.len() > MAX {
+    if line.contains(['\n', '\r']) || line.len() > MAX {
         bail!("not a single public key line");
     }
     let mut parts = line.split_whitespace();
@@ -52,150 +53,74 @@ pub fn parse_key(line: &str) -> Result<(String, String)> {
     {
         bail!("the key's data isn't base64");
     }
-    Ok((kind.to_string(), data.to_string()))
+    Ok(line.to_string())
 }
 
-/// This user's `authorized_keys`.
-fn authorized_keys() -> Result<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
-        bail!("no home folder");
+/// The public key to send: `file`, or the first of `~/.ssh/id_ed25519.pub`,
+/// `id_ecdsa.pub` and `id_rsa.pub`.
+pub fn read_key(file: Option<&Path>) -> Result<String> {
+    let file: PathBuf = match file {
+        Some(f) => f.to_path_buf(),
+        None => {
+            let ssh = dirs::home_dir().context("no home folder")?.join(".ssh");
+            ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"]
+                .iter()
+                .map(|f| ssh.join(f))
+                .find(|p| p.is_file())
+                .context(
+                    "no ~/.ssh/id_ed25519.pub (make one: ssh-keygen -t ed25519), or give -i FILE",
+                )?
+        }
     };
-    Ok(home.join(".ssh").join("authorized_keys"))
+    let text =
+        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    parse_key(&text).with_context(|| file.display().to_string())
 }
 
-/// Adds `line` to `file` unless that key is there already. What happened.
-pub fn add_key(file: &Path, line: &str) -> Result<String> {
-    let (kind, data) = parse_key(line)?;
-    let existing = std::fs::read_to_string(file).unwrap_or_default();
-    let present = existing.lines().any(|l| {
-        let mut p = l.split_whitespace();
-        // Options may come first in lines others wrote: look for the pair.
-        let words: Vec<&str> = p.by_ref().collect();
-        words.windows(2).any(|w| w[0] == kind && w[1] == data)
-    });
-    if present {
-        return Ok(format!("The key is already in {}", file.display()));
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    let mut text = existing;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(line.trim());
-    text.push('\n');
-    std::fs::write(file, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(format!("Added the key to {}", file.display()))
+/// For macOS and Linux. Run by the user's login shell, so only `exec sh
+/// -c '…'` there (and no `!`, for csh).
+pub const UNIX: &str = r#"exec sh -c 'umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" && chmod 700 "$d" && touch "$f" && chmod 600 "$f" || exit 1; read -r k || exit 1; id=$(printf "%s" "$k" | cut -d" " -f1,2); if grep -qF "$id" "$f"; then echo "The key is already in $f"; exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then echo >> "$f"; fi; printf "%s\n" "$k" >> "$f" || exit 1; command -v restorecon >/dev/null 2>&1 && restorecon -F "$d" "$f" >/dev/null 2>&1; echo "Added the key to $f"'"#;
+
+/// For Windows: a command for cmd.exe or PowerShell (whichever is sshd's
+/// shell).
+pub fn windows() -> String {
+    let utf16: Vec<u8> = WINDOWS.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(
+        "powershell -NoProfile -NonInteractive -EncodedCommand {}",
+        base64::engine::general_purpose::STANDARD.encode(utf16)
+    )
 }
 
-/// Windows' ssh server reads administrators' keys from one shared file.
-#[cfg(windows)]
-pub const ADMIN_FILE: &str = r"C:\ProgramData\ssh\administrators_authorized_keys";
-
-/// Whether Windows' ssh server reads administrators' keys from
-/// [`ADMIN_FILE`] (its default `Match Group administrators` block).
-#[cfg(windows)]
-fn sshd_uses_admin_file() -> bool {
-    match std::fs::read_to_string(r"C:\ProgramData\ssh\sshd_config") {
-        Ok(cfg) => cfg.lines().any(|l| {
-            l.trim()
-                .to_lowercase()
-                .starts_with("match group administrators")
-        }),
-        // Unreadable: assume the default.
-        Err(_) => true,
-    }
+const WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$k = [Console]::In.ReadLine()
+if (-not $k) { 'No key came'; exit 1 }
+$k = $k.Trim()
+$id = (($k -split ' ')[0..1]) -join ' '
+$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+$elevated = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$inAdmins = [bool]((whoami /groups) -match 'S-1-5-32-544')
+$conf = Join-Path $env:ProgramData 'ssh\sshd_config'
+$adminFile = (Test-Path $conf) -and (Select-String -Path $conf -Pattern '^\s*Match\s+Group\s+administrators' -Quiet)
+if ($inAdmins -and $adminFile) {
+  $f = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+  if (-not $elevated) { "You're an administrator: Windows' sshd reads your keys from $f, which this ssh session (not elevated) can't change"; exit 1 }
+} else {
+  $d = Join-Path $HOME '.ssh'
+  New-Item -ItemType Directory -Force -Path $d | Out-Null
+  $f = Join-Path $d 'authorized_keys'
 }
-
-/// The key, for this user's logins by ssh: their `authorized_keys`, and on
-/// Windows, for an administrator, the shared file the ssh server reads for
-/// them instead (which the RemoteSync service writes, if it's there).
-fn add_for_ssh(line: &str) -> Result<String> {
-    let done = add_key(&authorized_keys()?, line)?;
-    #[cfg(windows)]
-    if crate::winservice::i_am_admin() && sshd_uses_admin_file() {
-        return Ok(match crate::winservice::add_admin_key_via_service(line) {
-            Ok(more) => format!("{done}, and {more}"),
-            Err(e) => format!(
-                "{done}. But this account is an administrator, and Windows' ssh server reads \
-                 their keys from {ADMIN_FILE}, which only an administrator can change ({e:#}): \
-                 turn on Keep running when signed out there (RemoteSync then adds it), or add the \
-                 key to that file as an administrator"
-            ),
-        });
-    }
-    Ok(done)
+$text = if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' }
+if ($text.Contains($id)) { "The key is already in $f"; exit 0 }
+$add = $k + "`n"
+if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $add = "`n" + $add }
+[IO.File]::AppendAllText($f, $add)
+if ($inAdmins -and $adminFile) {
+  icacls.exe $f /inheritance:r /grant '*S-1-5-18:F' /grant '*S-1-5-32-544:F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { "Added the key, but couldn't set the permissions sshd needs on $f"; exit 1 }
 }
-
-impl Node {
-    /// Takes keys from the account's other devices (see the module).
-    pub fn start_ssh_keys(self: &Arc<Self>) {
-        let me = Arc::downgrade(self);
-        self.register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
-            let me = me.clone();
-            async move {
-                let Some(node) = me.upgrade() else { return };
-                let mut stream = conn.stream;
-                let mut line = String::new();
-                let read = BufReader::new((&mut stream).take(MAX as u64 + 2))
-                    .read_line(&mut line)
-                    .await;
-                let answer = match read {
-                    Err(e) => format!("error: {e}"),
-                    Ok(_) if !node.config.locked().tunnel.allow => {
-                        "error: Tunnels are off there, so ssh through RemoteSync can't reach it: turn them on first".to_string()
-                    }
-                    Ok(_) => match add_for_ssh(&line) {
-                        Ok(done) => {
-                            node.log(format!("ssh: {} added a key ({})", conn.peer_name, line.split_whitespace().nth(2).unwrap_or("no comment")));
-                            format!("ok: {done}")
-                        }
-                        Err(e) => format!("error: {e:#}"),
-                    },
-                };
-                let _ = stream.write_all(format!("{answer}\n").as_bytes()).await;
-                stream.finish().await;
-            }
-        });
-    }
-
-    /// Puts the public key `line` in `device`'s `authorized_keys`.
-    pub async fn copy_ssh_key(&self, device: &str, line: &str) -> Result<String> {
-        parse_key(line)?;
-        let mut stream = match self.open_service(device, SERVICE, Flow::Any).await {
-            Ok(s) => s,
-            Err(e) => {
-                if let Some(r) = e.downcast_ref::<crate::service::Rejected>()
-                    && r.0.starts_with("no service")
-                {
-                    bail!("Too old: update RemoteSync there");
-                }
-                return Err(e);
-            }
-        };
-        stream
-            .write_all(format!("{}\n", line.trim()).as_bytes())
-            .await?;
-        let mut answer = String::new();
-        BufReader::new(&mut stream).read_line(&mut answer).await?;
-        match answer.trim().split_once(": ") {
-            Some(("ok", done)) => Ok(done.to_string()),
-            Some(("error", e)) => bail!("{e}"),
-            _ => bail!("no answer (is RemoteSync there up to date?)"),
-        }
-    }
-}
+"Added the key to $f"
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -206,34 +131,55 @@ mod tests {
 
     #[test]
     fn only_plain_keys() {
-        assert!(parse_key(KEY).is_ok());
+        assert_eq!(parse_key(&format!("{KEY}\n")).unwrap(), KEY);
         assert!(parse_key(&format!("command=\"rm -rf /\" {KEY}")).is_err());
         assert!(parse_key("ssh-ed25519 not*base64*at*all").is_err());
         assert!(parse_key(&format!("{KEY}\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ")).is_err());
         assert!(parse_key("").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn adds_once_with_tight_permissions() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".ssh").join("authorized_keys");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB other").unwrap();
-        assert!(add_key(&file, KEY).unwrap().starts_with("Added"));
-        assert!(
-            add_key(&file, &format!("{KEY} again"))
-                .unwrap()
-                .contains("already")
+    fn the_unix_command_adds_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        std::fs::create_dir(&ssh).unwrap();
+        // An existing file without its last newline.
+        std::fs::write(
+            ssh.join("authorized_keys"),
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB old",
+        )
+        .unwrap();
+        let run = |key: &str| {
+            use std::io::Write;
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", UNIX])
+                .env("HOME", home.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{key}").unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(run(KEY).starts_with("Added"));
+        assert!(run(&KEY.replace("me@laptop", "other comment")).starts_with("The key is already"));
+        let text = std::fs::read_to_string(ssh.join("authorized_keys")).unwrap();
+        assert_eq!(
+            text,
+            format!("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB old\n{KEY}\n")
         );
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(text.lines().count(), 2, "{text}");
-        assert!(text.starts_with("ssh-rsa") && text.ends_with("me@laptop\n"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&file), 0o600);
-            assert_eq!(mode(file.parent().unwrap()), 0o700);
-        }
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&ssh), 0o700);
+        assert_eq!(mode(&ssh.join("authorized_keys")), 0o600);
+    }
+
+    #[test]
+    fn the_windows_command_fits_cmd() {
+        // cmd.exe takes 8191 characters.
+        assert!(windows().len() < 8191, "{}", windows().len());
     }
 }

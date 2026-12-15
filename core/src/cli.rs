@@ -234,15 +234,6 @@ enum Cmd {
         #[arg(long)]
         print: bool,
     },
-    /// Put your ssh public key (`-i FILE`; else ~/.ssh/id_ed25519.pub, or
-    /// id_ecdsa.pub, or id_rsa.pub) in your authorized_keys on one of your
-    /// devices (`rss copy-id`).
-    #[command(hide = true)]
-    CopyId {
-        device: String,
-        #[arg(short = 'i')]
-        key: Option<PathBuf>,
-    },
     /// List your devices and your collaborators'.
     Devices {
         /// Seconds to listen for devices on the LAN first.
@@ -620,6 +611,44 @@ fn attach_console() {
     }
 }
 
+/// The account's devices, as (name, short ID, platform): from the running
+/// RemoteSync, or else from the account server (a second).
+pub(crate) fn account_devices() -> Result<Vec<(String, String, String)>> {
+    let home = config::home_dir();
+    let from_list = |devices: &serde_json::Value| -> Vec<(String, String, String)> {
+        devices
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| {
+                let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+                (s("name"), s("shortId"), s("platform"))
+            })
+            .collect()
+    };
+    if let Ok(state) =
+        crate::api::client::Remote::new(&home).call("get_state", serde_json::json!({}))
+    {
+        return Ok(from_list(&state["account"]["devices"]));
+    }
+    let rt = runtime()?;
+    let node = Node::new(home, rt.handle().clone())?;
+    if node.config.locked().account.is_none() {
+        bail!("not signed in (rss auth login)");
+    }
+    node.account.locked().passive = true;
+    rt.block_on(async {
+        node.start_account();
+        node.account_ready(Duration::from_secs(10)).await;
+        let devices = crate::api::dto::account(&node).devices;
+        node.close_account().await;
+        Ok(devices
+            .into_iter()
+            .map(|d| (d.name, d.short_id, d.platform))
+            .collect())
+    })
+}
+
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -862,7 +891,6 @@ fn run_primary(
     node.start_account();
     node.start_keyboard_mouse();
     node.start_tunnels();
-    node.start_ssh_keys();
     node.start_renames();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
@@ -1122,7 +1150,6 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     let needs_discovery = matches!(
         cmd,
         Cmd::Devices { .. }
-            | Cmd::CopyId { .. }
             | Cmd::Ls { .. }
             | Cmd::Push { .. }
             | Cmd::Pull { .. }
@@ -1187,7 +1214,6 @@ fn in_session(cmd: &Cmd) -> bool {
             | Cmd::Probe { .. }
             | Cmd::Account { .. }
             | Cmd::SshConfig { .. }
-            | Cmd::CopyId { .. }
             | Cmd::Devices { .. }
             | Cmd::Ls { .. }
             | Cmd::Find { .. }
@@ -1350,26 +1376,6 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             crate::tunnel::client::forward_here(node, rules).await?;
         }
         Cmd::SshConfig { print } => outln!("{}", node.ssh_config(print)?),
-        Cmd::CopyId { device, key } => {
-            let file = match key {
-                Some(k) => crate::term::absolute(k)?,
-                None => {
-                    let ssh = dirs::home_dir().context("no home folder")?.join(".ssh");
-                    ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"]
-                        .iter()
-                        .map(|f| ssh.join(f))
-                        .find(|p| p.is_file())
-                        .context(
-                            "no ~/.ssh/id_ed25519.pub (make one: ssh-keygen -t ed25519), or give -i FILE",
-                        )?
-                }
-            };
-            let line = std::fs::read_to_string(&file)
-                .with_context(|| format!("reading {}", file.display()))?;
-            let id = paired_id(node, &device)?;
-            wait_for(node, &id, 1.0).await;
-            outln!("{}", node.copy_ssh_key(&id, &line).await?);
-        }
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
                 .config
