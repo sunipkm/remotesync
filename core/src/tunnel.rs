@@ -330,7 +330,28 @@ async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
 }
 
 impl Node {
-    /// Starts answering tunnels (whether they're allowed is checked for each).
+    /// Keeps the ssh entries in step with the account's devices, once
+    /// they're set up (the app or daemon only: other processes may not
+    /// know all the devices).
+    pub fn keep_ssh_entries(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(node) = me.upgrade() else {
+                    return;
+                };
+                if ssh_entries_set_up()
+                    && let Err(e) = node.write_ssh_entries(false)
+                {
+                    log::info!("ssh entries: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// Starts answering tunnels (whether they're allowed is checked for
+    /// each).
     pub fn start_tunnels(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         self.register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
@@ -701,6 +722,36 @@ impl Node {
     /// device, through `remotesync tunnel`) and includes it from
     /// `~/.ssh/config`; or, `print`ing, returns the entries.
     pub fn ssh_config(&self, print: bool) -> Result<String> {
+        let (text, hosts, file, config) = self.write_ssh_entries(print)?;
+        if print {
+            return Ok(text);
+        }
+        Ok(if hosts.is_empty() {
+            "No devices yet: run it again once your other devices are signed in.".into()
+        } else {
+            format!(
+                "Wrote {} and included it from {}.\nYour devices: {}\nTry: ssh {}",
+                file.display(),
+                config.display(),
+                hosts.join(", "),
+                hosts[0]
+            )
+        })
+    }
+
+    /// The ssh entries' host names after writing them (see
+    /// [`Node::ssh_config`]).
+    pub fn ssh_hosts(&self) -> Result<Vec<String>> {
+        Ok(self.write_ssh_entries(false)?.1)
+    }
+
+    /// The entries' text and host names; written unless `print`, with the
+    /// file's path and ssh's config's.
+    #[allow(clippy::type_complexity)]
+    fn write_ssh_entries(
+        &self,
+        print: bool,
+    ) -> Result<(String, Vec<String>, std::path::PathBuf, std::path::PathBuf)> {
         let exe = std::env::current_exe().context("finding this program")?;
         #[cfg(unix)]
         let exe = exe.canonicalize().unwrap_or(exe);
@@ -732,7 +783,7 @@ impl Node {
             hosts.push(alias);
         }
         if print {
-            return Ok(text);
+            return Ok((text, hosts, Default::default(), Default::default()));
         }
         let ssh = dirs::home_dir().context("no home directory")?.join(".ssh");
         std::fs::create_dir_all(&ssh)?;
@@ -741,7 +792,11 @@ impl Node {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
         }
-        std::fs::write(ssh.join("remotesync.conf"), text)?;
+        let file = ssh.join("remotesync.conf");
+        // Unchanged: left alone (it's checked every minute).
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&file, &text)?;
+        }
         // Included first: an Include after a Host line only applies inside it.
         let config = ssh.join("config");
         let current = std::fs::read_to_string(&config).unwrap_or_default();
@@ -754,18 +809,17 @@ impl Node {
                 let _ = std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600));
             }
         }
-        Ok(if hosts.is_empty() {
-            "No devices yet: run it again once your other devices are signed in.".into()
-        } else {
-            format!(
-                "Wrote {} and included it from {}.\nYour devices: {}\nTry: ssh {}",
-                ssh.join("remotesync.conf").display(),
-                config.display(),
-                hosts.join(", "),
-                hosts[0]
-            )
-        })
+        Ok((text, hosts, file, config))
     }
+}
+
+/// Whether `~/.ssh/remotesync.conf` is ours (written by `ssh-config`):
+/// only then is it kept up to date.
+fn ssh_entries_set_up() -> bool {
+    dirs::home_dir()
+        .map(|h| h.join(".ssh").join("remotesync.conf"))
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .is_some_and(|t| t.starts_with("# Written by `remotesync ssh-config`"))
 }
 
 /// A device's name as an ssh host name: lowercase letters, digits and

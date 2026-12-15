@@ -605,6 +605,7 @@ fn run_primary(
     node.start_account();
     node.start_keyboard_mouse();
     node.start_tunnels();
+    node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
         node.log(format!("mDNS discovery unavailable: {e:#}"));
     }

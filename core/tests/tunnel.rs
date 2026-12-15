@@ -210,12 +210,20 @@ async fn run() {
     let echo = tcp_echo("box:").await;
 
     // Off until turned on there.
-    let e = laptop.tunnel_to(&bid, echo).await.map(|_| ()).expect_err("refused");
+    let e = laptop
+        .tunnel_to(&bid, echo)
+        .await
+        .map(|_| ())
+        .expect_err("refused");
     assert!(e.to_string().contains("aren't allowed"), "{e:#}");
 
     // On, but only 22 by default.
     box_.tunnel_settings(&["on".into()], true).unwrap();
-    let e = laptop.tunnel_to(&bid, echo).await.map(|_| ()).expect_err("refused");
+    let e = laptop
+        .tunnel_to(&bid, echo)
+        .await
+        .map(|_| ())
+        .expect_err("refused");
     assert!(e.to_string().contains("isn't allowed"), "{e:#}");
 
     // Allowed: a tunnel to it carries bytes both ways (what ssh's
@@ -259,7 +267,11 @@ async fn run() {
     // Nothing listening there: said so.
     let dead = free_port();
     box_.tunnel_settings(&[dead.to_string()], true).unwrap();
-    let e = laptop.tunnel_to(&bid, dead).await.map(|_| ()).expect_err("refused");
+    let e = laptop
+        .tunnel_to(&bid, dead)
+        .await
+        .map(|_| ())
+        .expect_err("refused");
     assert!(e.to_string().contains("Nothing is listening"), "{e:#}");
 
     let resolve = |d: &str| {
