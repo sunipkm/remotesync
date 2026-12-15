@@ -539,14 +539,15 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     if !gui_mode && !system {
         attach_console();
     }
-    // ssh shows a ProxyCommand's stderr: only what matters there.
+    // ssh shows a ProxyCommand's stderr: only what matters there. And
+    // rss (which runs its commands through `run_args`) is a plain tool.
     let quiet = matches!(
         cli.cmd,
         Some(Cmd::Tunnel {
             device: Some(_),
             ..
-        })
-    );
+        }) | Some(Cmd::Rss { .. })
+    ) || crate::term::ARGS.get().is_some();
     let mut logger =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if quiet {
             "warn"
