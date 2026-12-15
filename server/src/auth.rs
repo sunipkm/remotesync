@@ -277,6 +277,38 @@ impl GitHub {
         })
     }
 
+    /// A pasted token that's kept may only read: a classic token (GitHub
+    /// says its scopes) with no scope beyond reading the user and their
+    /// organisations. A fine-grained token doesn't say what it may do.
+    async fn only_reading(&self, token: &str) -> Result<()> {
+        const READING: &[&str] = &["read:user", "user:email", "read:org"];
+        let r = self.api(token, &format!("{}/user", self.api)).await?;
+        if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+            bail!("GitHub doesn't take that token");
+        }
+        let Some(scopes) = r.headers().get("x-oauth-scopes") else {
+            bail!(
+                "use a classic token with only the read:user and read:org scopes: this server \
+                 keeps it to recheck your organisation membership"
+            );
+        };
+        let more: Vec<&str> = scopes
+            .to_str()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !READING.contains(s))
+            .collect();
+        if !more.is_empty() {
+            bail!(
+                "that token can do more than RemoteSync needs ({}): this server keeps it, so make \
+                 one with only read:user and read:org",
+                more.join(", ")
+            );
+        }
+        Ok(())
+    }
+
     async fn api(&self, token: &str, url: &str) -> Result<reqwest::Response> {
         Ok(self
             .http
@@ -449,6 +481,11 @@ impl Provider for GitHub {
 
     fn with_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Identity>> {
         Box::pin(async move {
+            // With an organisation, the token is kept (membership is
+            // rechecked hourly): only one that can do no more than that.
+            if self.org.is_some() {
+                self.only_reading(token.trim()).await?;
+            }
             let token = GhToken::lasting(token.trim());
             self.identify(token).await.map_err(|e| {
                 if self.org.is_some() {
@@ -594,16 +631,19 @@ mod tests {
                 "expires_in": 900, "interval": 5
             }))
         }
-        async fn user(h: HeaderMap) -> (StatusCode, String) {
+        async fn user(h: HeaderMap) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let ann = r#"{"id":7,"login":"ann","name":null}"#;
+            // What GitHub says a classic token may do (a fine-grained one,
+            // "fine", says nothing).
+            let scopes = |s: &'static str| (StatusCode::OK, [("x-oauth-scopes", s)], ann);
             match h.get("authorization").and_then(|v| v.to_str().ok()) {
-                Some("Bearer good" | "Bearer gone") => (
-                    StatusCode::OK,
-                    r#"{"id":7,"login":"ann","name":null}"#.into(),
-                ),
-                _ => (
-                    StatusCode::UNAUTHORIZED,
-                    r#"{"message":"Bad credentials"}"#.into(),
-                ),
+                Some("Bearer good" | "Bearer gone") => {
+                    scopes("read:org, read:user").into_response()
+                }
+                Some("Bearer broad") => scopes("repo, read:org").into_response(),
+                Some("Bearer fine") => (StatusCode::OK, ann).into_response(),
+                _ => (StatusCode::UNAUTHORIZED, r#"{"message":"Bad credentials"}"#).into_response(),
             }
         }
         let router = axum::Router::new()
@@ -664,6 +704,10 @@ mod tests {
         assert!(format!("{e:#}").contains("not a member of lab"), "{e:#}");
         assert!(format!("{e:#}").contains("read:org"), "{e:#}");
         assert!(gh.with_token("nonsense").await.is_err());
+        // Kept (an organisation is set): only a token that can just read.
+        let e = gh.with_token("broad").await.err().unwrap();
+        assert!(format!("{e:#}").contains("repo"), "{e:#}");
+        assert!(gh.with_token("fine").await.is_err());
     }
 
     #[tokio::test]
