@@ -20,6 +20,9 @@ use serde::Serialize;
 pub struct ServiceState {
     pub available: bool,
     pub enabled: bool,
+    /// The service runs another build than this app (Windows: its own copy
+    /// of the program, brought up to date by [`update`]).
+    pub stale: bool,
 }
 
 /// This user's unit.
@@ -55,7 +58,11 @@ pub fn state() -> ServiceState {
                 .status()
                 .is_ok_and(|s| s.success())
         });
-    ServiceState { available, enabled }
+    ServiceState {
+        available,
+        enabled,
+        stale: false,
+    }
 }
 
 /// Enrolls this user (starts their RemoteSync as a service, and from boot
@@ -89,10 +96,28 @@ pub fn set(on: bool) -> Result<String> {
 
 #[cfg(windows)]
 pub fn state() -> ServiceState {
+    let enabled =
+        crate::winservice::current_user().is_some_and(|u| crate::winservice::enrolled(&u));
     ServiceState {
         available: true,
-        enabled: crate::winservice::current_user().is_some_and(|u| crate::winservice::enrolled(&u)),
+        enabled,
+        stale: enabled && crate::winservice::stale(),
     }
+}
+
+/// Brings the service up to this version (asks for an administrator).
+#[cfg(windows)]
+pub fn update() -> Result<String> {
+    let Some(user) = crate::winservice::current_user() else {
+        bail!("can't tell which user this is");
+    };
+    crate::winservice::elevated(&format!("enroll --user \"{user}\""))?;
+    Ok("RemoteSync's service is up to date".into())
+}
+
+#[cfg(not(windows))]
+pub fn update() -> Result<String> {
+    bail!("nothing to update here")
 }
 
 #[cfg(windows)]
@@ -114,6 +139,7 @@ pub fn state() -> ServiceState {
     ServiceState {
         available: false,
         enabled: false,
+        stale: false,
     }
 }
 

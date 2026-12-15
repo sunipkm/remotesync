@@ -116,6 +116,17 @@ pub fn current_user() -> Option<String> {
     Some(format!(r"{domain}\{name}"))
 }
 
+/// The build the service's copy is (see [`stale`]).
+fn version_file() -> PathBuf {
+    data_dir().join("version")
+}
+
+/// Whether the service runs another build than this one (an update came
+/// since enrolling): enrolling again brings it up to date.
+pub fn stale() -> bool {
+    std::fs::read_to_string(version_file()).map_or(true, |v| v.trim() != crate::cli::build())
+}
+
 /// Whether `user` is enrolled (the service installed, and them in it).
 pub fn enrolled(user: &str) -> bool {
     user_file(user).is_file() && service_exe().is_file()
@@ -589,6 +600,7 @@ fn enroll(user: &str) -> Result<()> {
         copied = std::fs::copy(&exe, service_exe());
     }
     copied.context("copying RemoteSync for the service")?;
+    std::fs::write(version_file(), crate::cli::build())?;
     let info = ServiceInfo {
         name: SERVICE.into(),
         display_name: "RemoteSync".into(),
@@ -660,6 +672,7 @@ fn unenroll(user: &str) -> Result<()> {
         }
         // The running service's file goes once it has stopped.
         let _ = std::fs::remove_file(service_exe());
+        let _ = std::fs::remove_file(version_file());
         log::info!("removed the service");
     }
     Ok(())

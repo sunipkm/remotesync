@@ -290,4 +290,6 @@ export interface Screen { device: string; x: number; y: number; displays: Rect[]
 export interface ServiceState {
   available: boolean;
   enabled: boolean;
+  /** Runs an older build than this app (Windows): updating asks for an administrator. */
+  stale: boolean;
 }

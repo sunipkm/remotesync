@@ -392,10 +392,20 @@ pub fn main(gui: GuiRunner, build: &str) {
     main_with(Some(gui), build)
 }
 
+static BUILD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// This build's version, as `--version` shows it first.
+pub fn build() -> &'static str {
+    BUILD
+        .get()
+        .map_or(env!("CARGO_PKG_VERSION"), |b| b.as_str())
+}
+
 /// The terminal-only client (`remotesync-cli`): every command except the
 /// window ones. Without a command it prints help.
 pub fn main_terminal(build: &str) {
     use clap::{CommandFactory, FromArgMatches};
+    let _ = BUILD.set(build.to_string());
     let cmd = Cli::command()
         .version(version_text(build).leak() as &str)
         .name("remotesync-cli")
@@ -419,6 +429,7 @@ pub fn main_terminal(build: &str) {
 
 fn main_with(gui: Option<GuiRunner>, build: &str) {
     use clap::{CommandFactory, FromArgMatches};
+    let _ = BUILD.set(build.to_string());
     let matches = Cli::command()
         .version(version_text(build).leak() as &str)
         .get_matches();
