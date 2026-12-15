@@ -18,6 +18,16 @@ pub fn running(home: &Path) -> Option<String> {
     Some(r.message)
 }
 
+/// The build the running RemoteSync is (see `IpcRequest::Build`); an older
+/// one, without the request, answers with an error.
+pub fn build(home: &Path) -> Option<std::result::Result<String, String>> {
+    let mut conn = crate::ipc::connect(home)?;
+    Some(
+        ask(&mut conn, &IpcRequest::Build)
+            .and_then(|r| if r.ok { Ok(r.message) } else { Err(r.message) }),
+    )
+}
+
 fn ask(conn: &mut interprocess::local_socket::Stream, req: &IpcRequest) -> Res<IpcResponse> {
     serde_json::from_str(&ask_line(conn, req)?).map_err(|e| e.to_string())
 }

@@ -46,8 +46,11 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0",
+      "minimumSystemVersion": "13.0",
       "infoPlist": "Info.plist",
+      "files": {
+        "Library/LaunchAgents/com.sunipkm.remotesync.agent.plist": "../packaging/macos/com.sunipkm.remotesync.agent.plist"
+      },
       "signingIdentity": "-"
     },
     "linux": {

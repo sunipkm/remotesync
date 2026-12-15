@@ -292,6 +292,9 @@ export interface ServiceState {
   enabled: boolean;
   /** Runs an older build than this app (Windows): updating asks for an administrator. */
   stale: boolean;
+  /** The setting's name and hint, in this system's terms. */
+  label: string;
+  hint: string;
 }
 
 /** macOS: the `remotesync` command in Terminal (links under /usr/local). */

@@ -942,6 +942,10 @@ fn await_service(home: &std::path::Path) {
     // shows it). But not the app this one restarts from, still on its way
     // out as the service waits for it (turning the setting on).
     let restarting = std::env::var_os(RESTART_ENV).is_some();
+    #[cfg(target_os = "macos")]
+    if running.as_deref() == Some("daemon") {
+        restart_older_agent(home);
+    }
     if running.as_deref() == Some("daemon")
         || (running.is_some() && !restarting)
         || !crate::enroll::state().enabled
@@ -961,6 +965,28 @@ fn await_service(home: &std::path::Path) {
         std::thread::sleep(Duration::from_millis(500));
     }
     log::warn!("RemoteSync's service didn't start: running it here");
+}
+
+/// macOS: the background agent keeps running the program it started with
+/// when the app is updated (the bundle is replaced). An older build is
+/// asked to quit; launchd starts it again from the new bundle.
+#[cfg(target_os = "macos")]
+fn restart_older_agent(home: &std::path::Path) {
+    let ours = version_line();
+    let theirs = crate::api::client::build(home);
+    if matches!(&theirs, Some(Ok(b)) if *b == ours) || theirs.is_none() {
+        return;
+    }
+    log::info!("RemoteSync's background agent runs an older build: restarting it");
+    let _ = ipc::request(home, &ipc::IpcRequest::Quit);
+    // launchd may wait up to 10 s (its throttle) before starting it again.
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(500));
+        if matches!(crate::api::client::build(home), Some(Ok(b)) if b == ours) {
+            return;
+        }
+    }
+    log::warn!("RemoteSync's background agent didn't come back on this build");
 }
 
 /// The app as a window onto the user's daemon: engine commands and state
