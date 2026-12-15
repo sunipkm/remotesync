@@ -71,11 +71,22 @@ impl Pinger {
         let t = Instant::now();
         self.s.write_all(&self.seq.to_be_bytes()).await?;
         self.s.flush().await?;
-        let mut back = [0u8; 8];
-        tokio::time::timeout(Duration::from_secs(10), self.s.read_exact(&mut back)).await??;
-        if u64::from_be_bytes(back) != self.seq {
-            bail!("the echo came back out of order");
-        }
+        // A ping given up on (its transfer ended first) may still be on
+        // its way back: past it, to this one's.
+        let mine = async {
+            let mut back = [0u8; 8];
+            loop {
+                self.s.read_exact(&mut back).await?;
+                let seq = u64::from_be_bytes(back);
+                if seq == self.seq {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                if seq > self.seq {
+                    bail!("an echo of a ping not sent");
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), mine).await??;
         Ok(t.elapsed().as_secs_f64() * 1000.0)
     }
 
