@@ -211,6 +211,10 @@ fn set_in_dock(app: &AppHandle, show: bool) {
             tauri::ActivationPolicy::Accessory
         };
         let _ = app.set_activation_policy(policy);
+        // Back in the Dock, macOS shows the bundle's icon: the accent's again.
+        if show {
+            crate::appicon::restore_dock_icon(app);
+        }
     }
     let _ = (app, show);
 }
