@@ -83,3 +83,7 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
 - **1.1**: `ServerInfo` (in `Challenge` and `Welcome`) also carries the server's release
   `version` and the `commit` it was built from, for the app's *Settings → About*. Empty from
   1.0 servers; 1.0 apps ignore them.
+- **1.2**: `Hello.login_with` asks to sign in with a GitHub device code (the server answers
+  `LoginCode { url, code }` for the person to enter, then `LoggedIn`) or a GitHub token.
+  Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
+  app asking it for a code gets a link instead.

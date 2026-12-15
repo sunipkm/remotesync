@@ -30,6 +30,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 clap = { version = "4.6.10", features = ["derive", "string"] }
 clap_complete = "4"
 clap_mangen = "0.2"
+# Typing a token without showing it (`rss auth login`).
+rpassword = "7"
 dirs = "7.0.0"
 env_logger = "0.11.12"
 fast_rsync = "0.2.0"

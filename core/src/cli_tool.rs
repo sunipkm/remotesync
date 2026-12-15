@@ -21,8 +21,19 @@ use serde::Serialize;
 
 /// Where each link goes.
 const BIN: &str = "/usr/local/bin/remotesync";
+/// The RemoteSync shell: the same program, as `rss`.
+const RSS: &str = "/usr/local/bin/rss";
 const MAN: &str = "/usr/local/share/man/man1";
-const COMPLETIONS: [(&str, &str); 3] = [
+const COMPLETIONS: [(&str, &str); 6] = [
+    ("_rss", "/usr/local/share/zsh/site-functions/_rss"),
+    (
+        "rss.bash",
+        "/usr/local/share/bash-completion/completions/rss",
+    ),
+    (
+        "rss.fish",
+        "/usr/local/share/fish/vendor_completions.d/rss.fish",
+    ),
     (
         "_remotesync",
         "/usr/local/share/zsh/site-functions/_remotesync",
@@ -78,9 +89,10 @@ fn install_script(exe: &Path, docs: &Path, pages: &[String]) -> String {
     );
     // Pages of an earlier version (commands gone since).
     s += &format!(
-        "for f in {MAN}/remotesync.1 {MAN}/remotesync-*.1; do [ -L \"$f\" ] && rm -f \"$f\"; done; true\n"
+        "for f in {MAN}/remotesync.1 {MAN}/remotesync-*.1 {MAN}/rss.1 {MAN}/rss-*.1; do [ -L \"$f\" ] && rm -f \"$f\"; done; true\n"
     );
     s += &format!("ln -sfn {} {BIN}\n", quote(&exe.display().to_string()));
+    s += &format!("ln -sfn {} {RSS}\n", quote(&exe.display().to_string()));
     for (file, link) in COMPLETIONS {
         let target = docs.join("completions").join(file);
         s += &format!("ln -sfn {} {link}\n", quote(&target.display().to_string()));
@@ -98,12 +110,12 @@ fn install_script(exe: &Path, docs: &Path, pages: &[String]) -> String {
 /// The shell script taking the links away (only links: a file someone put
 /// there stays).
 fn remove_script() -> String {
-    let mut s = format!("[ -L {BIN} ] && rm -f {BIN}\n");
+    let mut s = format!("[ -L {BIN} ] && rm -f {BIN}\n[ -L {RSS} ] && rm -f {RSS}\n");
     for (_, link) in COMPLETIONS {
         s += &format!("[ -L {link} ] && rm -f {link}\n");
     }
     s += &format!(
-        "for f in {MAN}/remotesync.1 {MAN}/remotesync-*.1; do [ -L \"$f\" ] && rm -f \"$f\"; done\ntrue\n"
+        "for f in {MAN}/remotesync.1 {MAN}/remotesync-*.1 {MAN}/rss.1 {MAN}/rss-*.1; do [ -L \"$f\" ] && rm -f \"$f\"; done\ntrue\n"
     );
     s
 }
@@ -113,6 +125,7 @@ fn write_docs() -> Result<PathBuf> {
     let docs = docs_dir();
     let _ = std::fs::remove_dir_all(docs.join("man"));
     crate::docs::write_all(crate::cli::app_command(), &docs)?;
+    crate::docs::write_all(crate::rss::command(), &docs)?;
     Ok(docs)
 }
 
@@ -134,6 +147,7 @@ pub fn state() -> State {
         !pages(&docs)
             .iter()
             .all(|p| linked(&Path::new(MAN).join(p), &docs.join("man").join(p)))
+            || std::fs::read_link(RSS).is_err()
             || !COMPLETIONS
                 .iter()
                 .all(|(f, l)| linked(Path::new(l), &docs.join("completions").join(f)))

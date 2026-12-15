@@ -1,0 +1,453 @@
+//! `rss`, the RemoteSync shell: ssh, tunnels and copies to your devices,
+//! through RemoteSync, with short commands. The same program as
+//! `remotesync`, run under the name `rss` (a link the packages, `install.sh
+//! --cli` and the macOS command line install make), or as `remotesync rss
+//! …`.
+//!
+//! - `rss laptop [ssh arguments]`: ssh, through RemoteSync (your own ssh,
+//!   keys and options; no ssh config entries needed)
+//! - `rss cp ./photos laptop:Home/Pictures`, `rss cp laptop:Home/x.pdf .`
+//! - `rss tunnel here:8080 to laptop:80`
+//! - `rss ls laptop:Home`, `rss status`, `rss copy-id laptop`
+//! - `rss auth login | logout | status`
+//!
+//! Each maps to a `remotesync` command (which runs in the user's running
+//! RemoteSync when there is one), except ssh, which runs `ssh` itself.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "rss",
+    about = "RemoteSync shell: ssh, tunnels and copies to your devices, through RemoteSync",
+    after_help = "rss DEVICE [ssh arguments]: ssh to one of your devices (e.g. rss laptop, \
+                  rss me@laptop uptime, rss laptop -L 8080:localhost:80)",
+    allow_external_subcommands = true
+)]
+pub struct Rss {
+    #[command(subcommand)]
+    cmd: Option<RssCmd>,
+}
+
+#[derive(Subcommand)]
+enum RssCmd {
+    /// Sign in to your RemoteSync account, or out.
+    Auth {
+        #[command(subcommand)]
+        cmd: AuthCmd,
+    },
+    /// Copy to or from a device: SRC… DEVICE:PATH, or DEVICE:PATH… DEST
+    /// (only what changed moves; transfers resume).
+    Cp {
+        #[arg(required = true, num_args = 2..)]
+        paths: Vec<String>,
+        /// Make the destination match: delete what the source doesn't have.
+        #[arg(long)]
+        mirror: bool,
+        /// Copy files .gitignore excludes too.
+        #[arg(long)]
+        include_ignored: bool,
+    },
+    /// Forward ports: `here:8080 to laptop:80` (a port here reaches one
+    /// there), `laptop:9000 to here:3000` (the other way), `udp:` for UDP;
+    /// several at once. Runs until Ctrl+C.
+    Tunnel {
+        /// Reach `here:` services on this network too (not only this
+        /// computer).
+        #[arg(long)]
+        lan: bool,
+        #[arg(required = true, num_args = 1..)]
+        rule: Vec<String>,
+    },
+    /// List a device's folder: DEVICE[:PATH].
+    Ls {
+        target: String,
+        /// Hidden files too.
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Your devices, and whether each is reachable.
+    Status,
+    /// Put your ssh public key in your authorized_keys on a device (on
+    /// Windows too).
+    CopyId {
+        device: String,
+        /// The public key (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or
+        /// id_rsa.pub).
+        #[arg(short = 'i')]
+        key: Option<std::path::PathBuf>,
+    },
+    /// Completions for your shell: `source <(rss completions zsh)`.
+    Completions { shell: clap_complete::Shell },
+    #[command(external_subcommand)]
+    Ssh(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum AuthCmd {
+    /// Sign in: asks how (a code to enter on GitHub, a GitHub token, or an
+    /// enrollment key from one of your devices), unless told.
+    Login {
+        /// The account server, e.g. https://sync.example.org (asked if not
+        /// given and not signed in before).
+        server: Option<String>,
+        /// Sign in with a web browser, on any device (a code to enter).
+        #[arg(long, conflicts_with_all = ["with_token", "key"])]
+        web: bool,
+        /// Read a GitHub token from stdin (scripts: `rss auth login
+        /// --with-token < token.txt`).
+        #[arg(long, conflicts_with = "key")]
+        with_token: bool,
+        /// An enrollment key (`rsk_…`) made on one of your devices.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Sign out (this device leaves the account).
+    Logout,
+    /// Who's signed in, where.
+    Status,
+}
+
+/// The `rss` command line, for completions and man pages.
+pub fn command() -> clap::Command {
+    use clap::CommandFactory;
+    Rss::command().version(crate::cli::version_line())
+}
+
+/// A remote path: `DEVICE:PATH` (not a Windows drive like `C:\`, nor a
+/// path with a `/` before its first `:`).
+fn remote(arg: &str) -> Option<(&str, &str)> {
+    let (host, path) = arg.split_once(':')?;
+    if host.is_empty() || host.contains(['/', '\\']) {
+        return None;
+    }
+    if cfg!(windows) && host.len() == 1 {
+        return None;
+    }
+    Some((host, path))
+}
+
+/// What `remotesync` runs for `rss cp`.
+fn cp_args(paths: &[String], mirror: bool, ignored: bool) -> Result<Vec<String>> {
+    let Some((dst, srcs)) = paths.split_last() else {
+        bail!("give what to copy, and where");
+    };
+    let mut args: Vec<String> = Vec::new();
+    match remote(dst) {
+        Some((host, to)) => {
+            if srcs.iter().any(|s| remote(s).is_some()) {
+                bail!("from one device to another: copy through this one");
+            }
+            args.extend(["push".into(), host.into()]);
+            args.extend(srcs.iter().cloned());
+            if !to.is_empty() {
+                args.extend(["--to".into(), to.into()]);
+            }
+        }
+        None => {
+            let remotes: Vec<(&str, &str)> = srcs.iter().filter_map(|s| remote(s)).collect();
+            if remotes.len() != srcs.len() {
+                bail!("one side must be a device: DEVICE:PATH (e.g. laptop:Home/notes.txt)");
+            }
+            let host = remotes[0].0;
+            if remotes.iter().any(|(h, _)| *h != host) {
+                bail!("from one device at a time");
+            }
+            args.extend(["pull".into(), host.into()]);
+            args.extend(remotes.iter().map(|(_, p)| p.to_string()));
+            args.extend(["--to".into(), dst.clone()]);
+        }
+    }
+    if mirror {
+        args.push("--delete".into());
+    }
+    if ignored {
+        args.push("--include-ignored".into());
+    }
+    Ok(args)
+}
+
+/// `rss …`, as run: `args` without the program's name.
+pub fn main(args: Vec<OsString>) -> ! {
+    // ssh's options before the device (`rss -p 2222 laptop`): ssh's.
+    let first = args.first().and_then(|a| a.to_str()).unwrap_or_default();
+    if first.starts_with('-') && !matches!(first, "-h" | "--help" | "-V" | "--version") {
+        let code = ssh(args).unwrap_or_else(|e| {
+            eprintln!("rss: {e:#}");
+            1
+        });
+        std::process::exit(code);
+    }
+    use clap::FromArgMatches;
+    let parsed = command()
+        .try_get_matches_from(std::iter::once(OsString::from("rss")).chain(args))
+        .and_then(|m| Rss::from_arg_matches(&m));
+    let rss = parsed.unwrap_or_else(|e| e.exit());
+    let code = match run(rss) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("rss: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code)
+}
+
+fn run(rss: Rss) -> Result<i32> {
+    let remotesync = |args: Vec<String>| -> Result<i32> {
+        let mut argv = vec!["remotesync".to_string()];
+        argv.extend(args);
+        crate::cli::run_args(argv);
+        Ok(0)
+    };
+    match rss.cmd {
+        None | Some(RssCmd::Status) => remotesync(vec!["devices".into()]),
+        Some(RssCmd::Auth { cmd }) => match cmd {
+            AuthCmd::Login {
+                server,
+                web,
+                with_token,
+                key,
+            } => crate::account_cli::rss_login(server, web, with_token, key),
+            AuthCmd::Logout => remotesync(vec!["logout".into()]),
+            AuthCmd::Status => remotesync(vec!["account".into(), "status".into()]),
+        },
+        Some(RssCmd::Cp {
+            paths,
+            mirror,
+            include_ignored,
+        }) => remotesync(cp_args(&paths, mirror, include_ignored)?),
+        Some(RssCmd::Tunnel { lan, rule }) => {
+            let mut args = vec!["forward".to_string()];
+            if lan {
+                args.push("--lan".into());
+            }
+            args.extend(rule);
+            remotesync(args)
+        }
+        Some(RssCmd::Ls { target, all }) => {
+            let (host, path) = remote(&target).unwrap_or((target.as_str(), ""));
+            let mut args = vec!["ls".to_string(), host.into(), path.into()];
+            if all {
+                args.push("--all".into());
+            }
+            remotesync(args)
+        }
+        Some(RssCmd::CopyId { device, key }) => {
+            let mut args = vec!["copy-id".to_string(), device];
+            if let Some(k) = key {
+                args.extend(["-i".into(), k.display().to_string()]);
+            }
+            remotesync(args)
+        }
+        Some(RssCmd::Completions { shell }) => {
+            crate::docs::completions(command(), shell, &mut std::io::stdout());
+            Ok(0)
+        }
+        Some(RssCmd::Ssh(args)) => ssh(args),
+    }
+}
+
+/// The ssh options that take the RemoteSync way to `device`, under the host
+/// key name the ssh config entries use (one known_hosts entry for both).
+fn ssh_options(exe: &Path, device: &str) -> Vec<String> {
+    let alias = crate::tunnel::ssh_host(&crate::tunnel::host_alias(device));
+    vec![
+        "-o".into(),
+        format!("ProxyCommand=\"{}\" tunnel {device} %p", exe.display()),
+        "-o".into(),
+        format!("HostKeyAlias={alias}"),
+    ]
+}
+
+/// ssh's options that take a value (the next argument, or the rest of this
+/// one): to tell them from the destination.
+const SSH_VALUE_FLAGS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// Where ssh's destination is in `args` (options may come before it, as
+/// ssh allows), after checking none of them replaces RemoteSync's way there.
+fn ssh_destination(args: &[String]) -> Result<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            return if i + 1 < args.len() {
+                Ok(i + 1)
+            } else {
+                bail!("ssh to which device?")
+            };
+        }
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            return Ok(i);
+        };
+        for (j, c) in flags.char_indices() {
+            if !SSH_VALUE_FLAGS.contains(c) {
+                continue;
+            }
+            let attached = &flags[j + c.len_utf8()..];
+            let value = if attached.is_empty() {
+                i += 1;
+                args.get(i).map(String::as_str).unwrap_or_default()
+            } else {
+                attached
+            };
+            if c == 'J' {
+                bail!("-J (ProxyJump) isn't for rss: RemoteSync is the way to the device");
+            }
+            if c == 'o' {
+                let name = value
+                    .split(['=', ' '])
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if name == "proxycommand" || name == "proxyjump" {
+                    bail!("-o {name} isn't for rss: RemoteSync is the way to the device");
+                }
+            }
+            break;
+        }
+        i += 1;
+    }
+    bail!("ssh to which device?")
+}
+
+/// The ssh program on the PATH, or how to get one.
+fn find_ssh() -> Result<std::path::PathBuf> {
+    let name = if cfg!(windows) { "ssh.exe" } else { "ssh" };
+    let found = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file());
+    if let Some(p) = found {
+        return Ok(p);
+    }
+    let how = if cfg!(windows) {
+        "Settings → System → Optional features → Add a feature → OpenSSH Client \
+         (or, as an administrator: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0)"
+    } else if cfg!(target_os = "macos") {
+        "macOS comes with it: check that /usr/bin is on your PATH"
+    } else {
+        "sudo apt install openssh-client (Debian, Ubuntu), sudo dnf install openssh-clients \
+         (Fedora), or your system's OpenSSH client package"
+    };
+    bail!("ssh not found: install the OpenSSH client. {how}")
+}
+
+/// `rss [ssh options] [user@]DEVICE [ssh options] [command]`: ssh, through
+/// RemoteSync. Its own options go first: ssh takes the first value given.
+fn ssh(args: Vec<OsString>) -> Result<i32> {
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| anyhow::anyhow!("an argument isn't text"))
+        })
+        .collect::<Result<_>>()?;
+    let dest = &args[ssh_destination(&args)?];
+    let device = dest.rsplit_once('@').map_or(dest.as_str(), |(_, h)| h);
+    let program = find_ssh()?;
+    let exe = crate::fsutil::current_exe()?;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(ssh_options(&exe, device)).args(&args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        bail!("running ssh: {e}")
+    }
+    #[cfg(not(unix))]
+    {
+        let status = cmd
+            .status()
+            .map_err(|e| anyhow::anyhow!("running ssh: {e}"))?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn copies_map_to_push_and_pull() {
+        assert_eq!(
+            cp_args(&v(&["a.txt", "b", "laptop:Home/Docs"]), false, false).unwrap(),
+            v(&["push", "laptop", "a.txt", "b", "--to", "Home/Docs"])
+        );
+        assert_eq!(
+            cp_args(&v(&["photos", "laptop:"]), true, false).unwrap(),
+            v(&["push", "laptop", "photos", "--delete"])
+        );
+        assert_eq!(
+            cp_args(
+                &v(&["laptop:Home/x.pdf", "laptop:Home/y", "."]),
+                false,
+                true
+            )
+            .unwrap(),
+            v(&[
+                "pull",
+                "laptop",
+                "Home/x.pdf",
+                "Home/y",
+                "--to",
+                ".",
+                "--include-ignored"
+            ])
+        );
+        assert!(cp_args(&v(&["a", "b"]), false, false).is_err());
+        assert!(cp_args(&v(&["mac:x", "laptop:y"]), false, false).is_err());
+        assert!(cp_args(&v(&["mac:x", "laptop:y", "."]), false, false).is_err());
+        // A path with a slash before its colon is local.
+        assert_eq!(remote("./odd:name"), None);
+    }
+
+    #[test]
+    fn finds_the_device_among_ssh_options() {
+        let d = |a: &[&str]| ssh_destination(&v(a)).map(|i| a[i].to_string());
+        assert_eq!(d(&["laptop"]).unwrap(), "laptop");
+        assert_eq!(
+            d(&["-p", "2222", "me@laptop", "uptime"]).unwrap(),
+            "me@laptop"
+        );
+        assert_eq!(d(&["-p2222", "-A", "laptop"]).unwrap(), "laptop");
+        assert_eq!(
+            d(&["-At", "-L", "8080:localhost:80", "laptop"]).unwrap(),
+            "laptop"
+        );
+        assert_eq!(
+            d(&["-o", "ServerAliveInterval=30", "laptop"]).unwrap(),
+            "laptop"
+        );
+        assert_eq!(d(&["--", "laptop"]).unwrap(), "laptop");
+        assert!(d(&["-J", "jump", "laptop"]).is_err());
+        assert!(d(&["-oProxyCommand=nc x 22", "laptop"]).is_err());
+        assert!(d(&["-o", "ProxyJump jump", "laptop"]).is_err());
+        assert!(d(&["-p", "22"]).is_err());
+    }
+
+    #[test]
+    fn commands_and_ssh_parse() {
+        let r = Rss::try_parse_from(["rss", "laptop", "-L", "8080:localhost:80"]).unwrap();
+        assert!(matches!(r.cmd, Some(RssCmd::Ssh(a)) if a.len() == 3 && a[0] == "laptop"));
+        let r = Rss::try_parse_from(["rss", "tunnel", "here:8080", "to", "laptop:80"]).unwrap();
+        assert!(matches!(r.cmd, Some(RssCmd::Tunnel { rule, .. }) if rule.len() == 3));
+        assert!(Rss::try_parse_from(["rss"]).unwrap().cmd.is_none());
+        let o = ssh_options(Path::new("/usr/bin/remotesync"), "Sunip's Mac");
+        assert_eq!(
+            o[1],
+            "ProxyCommand=\"/usr/bin/remotesync\" tunnel Sunip's Mac %p"
+        );
+        assert_eq!(o[3], "HostKeyAlias=sunip-s-mac.rs.internal");
+    }
+}

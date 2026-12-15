@@ -32,9 +32,16 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
         };
         match status {
             Status::SignIn(url) if !shown => {
-                outln!(
-                    "Open this link in a browser, on this or any other device, to sign in:\n\n  {url}\n"
-                );
+                match node.account.locked().code.clone() {
+                    Some(code) => outln!(
+                        "Your one-time code: {code}\n\nOpen {url} (on this or any other device) \
+                         and enter it.\n"
+                    ),
+                    None => outln!(
+                        "Open this link in a browser, on this or any other device, to sign \
+                         in:\n\n  {url}\n"
+                    ),
+                }
                 outln!("Waiting…");
                 shown = true;
             }
@@ -378,4 +385,80 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         );
     }
     Ok(())
+}
+
+/// `rss auth login`: asks for the server (unless known or given) and how
+/// to sign in (unless told), then signs in through `remotesync login`.
+pub(crate) fn rss_login(
+    server: Option<String>,
+    web: bool,
+    with_token: bool,
+    key: Option<String>,
+) -> Result<i32> {
+    use std::io::{BufRead, IsTerminal, Read, Write};
+    let ask = |q: &str| -> Result<String> {
+        eprint!("{q}");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        Ok(line.trim().to_string())
+    };
+    let known = crate::config::Config::load(&crate::config::home_dir())
+        .ok()
+        .and_then(|c| c.account.map(|a| a.server));
+    let server = match server.or(known) {
+        Some(s) => s,
+        None => {
+            let s = ask("? Server (e.g. https://sync.example.org): ")?;
+            if s.is_empty() {
+                bail!("no server given");
+            }
+            if s.contains("://") {
+                s
+            } else {
+                format!("https://{s}")
+            }
+        }
+    };
+    let mut args = vec!["login".to_string(), server.clone()];
+    if let Some(k) = key {
+        args.extend(["--key".into(), k]);
+    } else if with_token {
+        let mut t = String::new();
+        std::io::stdin().read_to_string(&mut t)?;
+        args.extend(["--github-token".into(), t.trim().to_string()]);
+    } else if web {
+        args.push("--code".into());
+    } else {
+        if !std::io::stdin().is_terminal() {
+            bail!("say how to sign in: --web, --with-token (reading stdin) or --key KEY");
+        }
+        eprintln!("? How would you like to sign in to {server}?");
+        eprintln!("  1. With a web browser: a code to enter on GitHub, on any device");
+        eprintln!(
+            "  2. Paste a GitHub token (scopes read:user, and read:org if the server needs an organisation)"
+        );
+        eprintln!(
+            "  3. An enrollment key from one of your devices (Settings → Account, or `remotesync account key create`)"
+        );
+        match ask("  Choose [1]: ")?.as_str() {
+            "" | "1" => args.push("--code".into()),
+            "2" => {
+                let t = rpassword::prompt_password("? Paste your token (hidden): ")?;
+                if t.trim().is_empty() {
+                    bail!("no token given");
+                }
+                args.extend(["--github-token".into(), t.trim().to_string()]);
+            }
+            "3" => {
+                let k = ask("? Enrollment key (rsk_…): ")?;
+                args.extend(["--key".into(), k]);
+            }
+            other => bail!("no choice {other:?}"),
+        }
+    }
+    let mut argv = vec!["remotesync".to_string()];
+    argv.extend(args);
+    crate::cli::run_args(argv);
+    Ok(0)
 }

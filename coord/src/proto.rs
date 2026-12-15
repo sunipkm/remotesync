@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 1),
+    current: Version::new(1, 2),
     min_major: 1,
 };
 /// Largest frame either side accepts.
@@ -175,6 +175,26 @@ pub struct ServerInfo {
     pub commit: String,
 }
 
+/// A way to sign in other than the browser link.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginWith {
+    /// GitHub's device flow: a code to enter at a GitHub page, on any
+    /// device (`LoginCode`).
+    Code,
+    /// A GitHub token: the server asks GitHub whose it is.
+    Token(String),
+}
+
+impl std::fmt::Debug for LoginWith {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoginWith::Code => f.write_str("Code"),
+            LoginWith::Token(_) => f.write_str("Token(…)"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -196,6 +216,10 @@ pub enum ClientMsg {
         /// clients). Used when there's no valid session.
         #[serde(default)]
         enroll_key: Option<String>,
+        /// How to sign in when there's no valid session and no enrollment
+        /// key (protocol 1.2; servers before it send `LoginRequired`).
+        #[serde(default)]
+        login_with: Option<LoginWith>,
     },
     /// Where this device can be reached now (sent again when it changes).
     Presence {
@@ -280,6 +304,12 @@ pub enum ServerMsg {
     /// No valid session: the user should open `url` to sign in with GitHub.
     LoginRequired {
         url: String,
+    },
+    /// The device asked for a code (`LoginWith::Code`): the user enters
+    /// `code` at `url` (GitHub's page), on any device.
+    LoginCode {
+        url: String,
+        code: String,
     },
     /// Sign-in finished: keep `session` for next time.
     LoggedIn {

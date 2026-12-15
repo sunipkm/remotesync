@@ -54,13 +54,14 @@ pub enum Who {
 
 /// The other device answered [`Node::open_service`] with no (it doesn't have
 /// the service, or doesn't allow it): why, in its words. Find it with
-/// `error.downcast_ref::<Rejected>()`.
+/// `error.downcast_ref::<Rejected>()`. Any `Rejected` reply read with
+/// [`expect_msg`] is one; it reads "rejected: <why>".
 #[derive(Debug)]
 pub struct Rejected(pub String);
 
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        write!(f, "rejected: {}", self.0)
     }
 }
 
@@ -139,7 +140,6 @@ impl Node {
         .await?;
         match expect_msg(&mut s).await? {
             Msg::Accepted => Ok(s),
-            Msg::Rejected(why) => Err(Rejected(why).into()),
             other => bail!("unexpected reply {other:?}"),
         }
     }

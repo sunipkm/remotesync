@@ -118,14 +118,21 @@ macro_rules! errp {
 }
 pub(crate) use {errln, errp, outln};
 
+/// The invocation to run, when it isn't this process's own arguments (`rss`
+/// runs `remotesync` commands it made).
+pub(crate) static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// Runs this CLI invocation in the user's running RemoteSync (the app or
 /// the daemon), which has the live connections: its exit code, or `None`
 /// if there's none to run it (or it can't: an older version), to run it
 /// here instead.
 pub fn run_in_session(home: &Path) -> Option<i32> {
-    let args: Vec<String> = std::env::args_os()
-        .map(|a| a.into_string().ok())
-        .collect::<Option<_>>()?;
+    let args: Vec<String> = match ARGS.get() {
+        Some(a) => a.clone(),
+        None => std::env::args_os()
+            .map(|a| a.into_string().ok())
+            .collect::<Option<_>>()?,
+    };
     let cwd = std::env::current_dir().ok()?;
     let r = in_session(home, args, cwd, |line| match line {
         CliLine::Out(t) => {

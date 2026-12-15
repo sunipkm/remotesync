@@ -144,6 +144,12 @@ enum Cmd {
     /// session.
     #[command(hide = true)]
     Agent,
+    /// The RemoteSync shell, where there's no `rss` link: `remotesync rss
+    /// laptop`, `remotesync rss cp …` (see `rss --help`).
+    Rss {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Your RemoteSync in the terminal: devices (browse, get, send),
     /// transfers, offers and chats. Starts RemoteSync in the background if
     /// it isn't running.
@@ -172,6 +178,13 @@ enum Cmd {
         /// Enrollment key (`rsk_…`). Also read from REMOTESYNC_ENROLL_KEY.
         #[arg(long)]
         key: Option<String>,
+        /// Sign in with a code to enter on GitHub, on any device (servers
+        /// from 1.2; older ones give a link).
+        #[arg(long, conflicts_with = "key")]
+        code: bool,
+        /// A GitHub token (`rss auth login` passes it; it isn't logged).
+        #[arg(long, hide = true, conflicts_with_all = ["key", "code"])]
+        github_token: Option<String>,
     },
     /// Sign this device out of its account.
     Logout,
@@ -213,13 +226,22 @@ enum Cmd {
         #[arg(required = true, num_args = 1..)]
         rule: Vec<String>,
     },
-    /// Make `ssh <device>.rs` (and scp, sftp, rsync) reach your devices
+    /// Make `ssh <device>.rs.internal` (and scp, sftp, rsync, git, VS Code) reach your devices
     /// through RemoteSync: writes ~/.ssh/remotesync.conf and includes it
     /// from ~/.ssh/config.
     SshConfig {
         /// Only print the entries.
         #[arg(long)]
         print: bool,
+    },
+    /// Put your ssh public key (`-i FILE`; else ~/.ssh/id_ed25519.pub, or
+    /// id_ecdsa.pub, or id_rsa.pub) in your authorized_keys on one of your
+    /// devices (`rss copy-id`).
+    #[command(hide = true)]
+    CopyId {
+        device: String,
+        #[arg(short = 'i')]
+        key: Option<PathBuf>,
     },
     /// List your devices and your collaborators'.
     Devices {
@@ -435,6 +457,10 @@ pub fn build() -> &'static str {
 pub fn main_terminal(build: &str) {
     use clap::FromArgMatches;
     let _ = BUILD.set(build.to_string());
+    if as_rss() {
+        let _ = TERMINAL.set("remotesync".into());
+        crate::rss::main(std::env::args_os().skip(1).collect());
+    }
     // Named as it was run: `install.sh --cli` installs it as `remotesync`.
     let name = std::env::args_os()
         .next()
@@ -497,6 +523,9 @@ fn own_command() -> clap::Command {
 fn main_with(gui: Option<GuiRunner>, build: &str) {
     use clap::FromArgMatches;
     let _ = BUILD.set(build.to_string());
+    if as_rss() {
+        crate::rss::main(std::env::args_os().skip(1).collect());
+    }
     let matches = app_command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     run_main(cli, gui)
@@ -537,7 +566,8 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     if system && let Some(file) = open_log_file(&crate::winservice::data_dir()) {
         logger.target(env_logger::Target::Pipe(Box::new(file)));
     }
-    logger.init();
+    // Already set when `remotesync rss …` runs a command through here.
+    let _ = logger.try_init();
 
     if let Err(e) = run(cli, gui) {
         eprintln!("error: {e:#}");
@@ -623,13 +653,15 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
         #[cfg(windows)]
         Some(Cmd::Agent) => crate::winservice::run_agent(),
+        Some(Cmd::Rss { args }) => crate::rss::main(args),
         Some(Cmd::Completions { shell }) => {
             crate::docs::completions(own_command(), shell, &mut std::io::stdout());
             Ok(())
         }
         Some(Cmd::GenDocs { dir, app }) => {
             let cmd = if app { app_command() } else { own_command() };
-            crate::docs::write_all(cmd, &dir)
+            crate::docs::write_all(cmd, &dir)?;
+            crate::docs::write_all(crate::rss::command(), &dir)
         }
         #[cfg(feature = "tui")]
         Some(Cmd::Tui) => crate::tui::run(&home),
@@ -809,6 +841,7 @@ fn run_primary(
     node.start_account();
     node.start_keyboard_mouse();
     node.start_tunnels();
+    node.start_ssh_keys();
     node.start_renames();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
@@ -847,6 +880,33 @@ fn run_primary(
     });
     discovery::shutdown(&node);
     Ok(())
+}
+
+/// `rss`'s version line (the same program's).
+pub(crate) fn version_line() -> &'static str {
+    version()
+}
+
+/// Runs `remotesync ARGS…` (as `argv`, the program's name first) as if it
+/// had been typed: for `rss`.
+pub(crate) fn run_args(argv: Vec<String>) {
+    use clap::FromArgMatches;
+    let _ = crate::term::ARGS.set(argv.clone());
+    let matches = own_command()
+        .try_get_matches_from(argv)
+        .unwrap_or_else(|e| e.exit());
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    run_main(cli, None)
+}
+
+/// Whether this program was run as `rss` (a link to it): then it's the
+/// RemoteSync shell (see `rss.rs`).
+fn as_rss() -> bool {
+    std::env::args_os().next().is_some_and(|a| {
+        std::path::Path::new(&a)
+            .file_stem()
+            .is_some_and(|s| s.eq_ignore_ascii_case("rss"))
+    })
 }
 
 /// `daemon --service`: see [`Cmd::Daemon`].
@@ -1015,6 +1075,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     let needs_discovery = matches!(
         cmd,
         Cmd::Devices { .. }
+            | Cmd::CopyId { .. }
             | Cmd::Ls { .. }
             | Cmd::Push { .. }
             | Cmd::Pull { .. }
@@ -1079,6 +1140,7 @@ fn in_session(cmd: &Cmd) -> bool {
             | Cmd::Probe { .. }
             | Cmd::Account { .. }
             | Cmd::SshConfig { .. }
+            | Cmd::CopyId { .. }
             | Cmd::Devices { .. }
             | Cmd::Ls { .. }
             | Cmd::Find { .. }
@@ -1122,7 +1184,8 @@ pub(crate) fn serve_cli(
         }
         Err(e) => return fail(e.to_string(), 2),
     };
-    log::info!("CLI: {}", args.get(1..).unwrap_or_default().join(" "));
+    // The command's name only: its arguments may hold a token.
+    log::info!("CLI: {}", args.get(1).map_or("", String::as_str));
     let s = send.clone();
     let caller = Arc::new(crate::term::Caller::new(cwd, move |stream, text| {
         s(&match stream {
@@ -1143,9 +1206,21 @@ pub(crate) fn serve_cli(
 
 async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
     match cmd {
-        Cmd::Login { server, key } => {
+        Cmd::Login {
+            server,
+            key,
+            code,
+            github_token,
+        } => {
+            use crate::account::SignInHow;
             let key = key.or_else(|| std::env::var("REMOTESYNC_ENROLL_KEY").ok());
-            node.sign_in_with(&server, key)?;
+            let how = match (key, github_token) {
+                (Some(k), _) => SignInHow::Key(k),
+                (None, Some(t)) => SignInHow::Token(t),
+                (None, None) if code => SignInHow::Code,
+                (None, None) => SignInHow::Browser,
+            };
+            node.sign_in_how(&server, how)?;
             crate::account_cli::wait_signed_in(node).await?;
         }
         Cmd::Logout => {
@@ -1228,6 +1303,26 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             crate::tunnel::client::forward_here(node, rules).await?;
         }
         Cmd::SshConfig { print } => outln!("{}", node.ssh_config(print)?),
+        Cmd::CopyId { device, key } => {
+            let file = match key {
+                Some(k) => crate::term::absolute(k)?,
+                None => {
+                    let ssh = dirs::home_dir().context("no home folder")?.join(".ssh");
+                    ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"]
+                        .iter()
+                        .map(|f| ssh.join(f))
+                        .find(|p| p.is_file())
+                        .context(
+                            "no ~/.ssh/id_ed25519.pub (make one: ssh-keygen -t ed25519), or give -i FILE",
+                        )?
+                }
+            };
+            let line = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let id = paired_id(node, &device)?;
+            wait_for(node, &id, 1.0).await;
+            outln!("{}", node.copy_ssh_key(&id, &line).await?);
+        }
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
                 .config
@@ -1471,6 +1566,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Tui
         | Cmd::Completions { .. }
         | Cmd::GenDocs { .. }
+        | Cmd::Rss { .. }
         | Cmd::Prompts
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }

@@ -38,6 +38,8 @@ pay-as-you-go: Always Free resources stay free, and idle reclamation no longer a
 
    Then generate a client secret. To limit sign-in to an organisation, setup asks for it; if
    the organisation restricts third-party OAuth apps, approve this app in its settings.
+   Also tick **Enable Device Flow**, so people can sign in from a terminal with a code
+   (`rss auth login`); without it, only the browser link, tokens and enrollment keys work.
 
 ## 3. Install and set up
 

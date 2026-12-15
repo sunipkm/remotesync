@@ -30,6 +30,9 @@ pub struct Config {
     /// Enrollment key to sign in with when there's no session (terminal
     /// clients). Dropped once signed in.
     pub enroll_key: Option<String>,
+    /// How to sign in otherwise (a code, a GitHub token); the browser link
+    /// when none. Dropped once signed in.
+    pub login_with: Option<crate::proto::LoginWith>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +208,7 @@ async fn session(
                 proof: hex(&identity.sign(&signed)?),
                 session: cfg.session.clone(),
                 enroll_key: cfg.enroll_key.clone(),
+                login_with: cfg.login_with.clone(),
             },
         )
         .await?;
@@ -222,6 +226,7 @@ async fn session(
                         ServerMsg::LoggedIn { session } => {
                             cfg.session = Some(session.clone());
                             cfg.enroll_key = None;
+                            cfg.login_with = None;
                         }
                         ServerMsg::Denied { .. } => {
                             cfg.session = None;
