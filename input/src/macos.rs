@@ -105,7 +105,9 @@ fn source() -> Result<CGEventSource> {
 }
 
 pub struct MacDesktop {
-    held: Mutex<Held>,
+    held: Arc<Mutex<Held>>,
+    /// macOS doesn't repeat injected keys: this does.
+    repeat: crate::repeat::Repeater,
 }
 
 #[derive(Default)]
@@ -133,9 +135,30 @@ impl Held {
 
 impl MacDesktop {
     pub fn open() -> Result<MacDesktop> {
-        Ok(MacDesktop {
-            held: Mutex::new(Held::default()),
-        })
+        let held: Arc<Mutex<Held>> = Arc::default();
+        // The user's key repeat settings, in 15 ms ticks (macOS's
+        // defaults without them).
+        let tick = |key: &str, default: i64| {
+            Duration::from_millis(15 * pref_int(key).unwrap_or(default).clamp(1, 200) as u64)
+        };
+        let repeat = {
+            let held = held.clone();
+            crate::repeat::Repeater::new(
+                tick("InitialKeyRepeat", 25),
+                tick("KeyRepeat", 6),
+                move |code| {
+                    let flags = held.lock().unwrap_or_else(|p| p.into_inner()).flags();
+                    if let Ok(src) = source()
+                        && let Ok(e) = CGEvent::new_keyboard_event(src, code, true)
+                    {
+                        e.set_flags(flags);
+                        e.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, 1);
+                        e.post(CGEventTapLocation::HID);
+                    }
+                },
+            )
+        };
+        Ok(MacDesktop { held, repeat })
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -322,6 +345,13 @@ impl Desktop for MacDesktop {
             Event::Key { usage, down } => {
                 if let Some(code) = keymap::to_mac(usage) {
                     self.post_key(code, down)?;
+                    if modifier(code).is_none() && code != CAPS_LOCK {
+                        if down {
+                            self.repeat.press(code);
+                        } else {
+                            self.repeat.release(code);
+                        }
+                    }
                 }
             }
         }
@@ -329,6 +359,7 @@ impl Desktop for MacDesktop {
     }
 
     fn release_all(&self) {
+        self.repeat.stop();
         let (keys, buttons) = {
             let held = self.held();
             (held.keys.clone(), held.buttons.clone())
@@ -443,6 +474,25 @@ impl Drop for MacCapture {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// A number from the user's global preferences (e.g. key repeat).
+fn pref_int(key: &str) -> Option<i64> {
+    use core_foundation::number::CFNumber;
+    use core_foundation_sys::number::CFNumberGetTypeID;
+    unsafe {
+        let key = CFString::new(key);
+        let v: CFTypeRef =
+            CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesAnyApplication);
+        if v.is_null() {
+            return None;
+        }
+        if CFGetTypeID(v) != CFNumberGetTypeID() {
+            CFRelease(v);
+            return None;
+        }
+        CFNumber::wrap_under_create_rule(v as _).to_i64()
     }
 }
 

@@ -17,6 +17,8 @@ pub mod keymap;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", windows, test))]
+mod repeat;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]

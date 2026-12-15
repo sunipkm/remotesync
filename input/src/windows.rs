@@ -33,8 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetSystemMetrics, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
     LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
     RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_SHOWNOACTIVATE, SetCursor, SetCursorPos, SetLayeredWindowAttributes, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SW_SHOWNOACTIVATE, SetCursor, SetCursorPos,
+    SetLayeredWindowAttributes, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
@@ -49,6 +50,8 @@ const EVDEV_SYSRQ: u16 = 99;
 
 pub struct WindowsDesktop {
     held: Mutex<Held>,
+    /// Windows doesn't repeat injected keys: this does.
+    repeat: crate::repeat::Repeater,
 }
 
 #[derive(Default)]
@@ -62,8 +65,25 @@ impl WindowsDesktop {
         // Physical pixels on every monitor (fails harmlessly if the app's
         // manifest already said so).
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        // The user's key repeat settings: delay 0 to 3 (250 ms to 1 s),
+        // speed 0 to 31 (about 2.5 to 30 a second).
+        let setting = |what: u32, default: u32| {
+            let mut v: u32 = default;
+            let ok = unsafe { SystemParametersInfoW(what, 0, (&mut v as *mut u32).cast(), 0) };
+            if ok == 0 { default } else { v }
+        };
+        let delay =
+            Duration::from_millis(250 * (setting(SPI_GETKEYBOARDDELAY, 1).min(3) as u64 + 1));
+        let rate = 2.5 + setting(SPI_GETKEYBOARDSPEED, 31).min(31) as f64 * 27.5 / 31.0;
+        let every = Duration::from_secs_f64(1.0 / rate);
+        let repeat = crate::repeat::Repeater::new(delay, every, |usage| {
+            if let Some(input) = key_input(usage, true) {
+                let _ = send(&[input]);
+            }
+        });
         Ok(WindowsDesktop {
             held: Mutex::new(Held::default()),
+            repeat,
         })
     }
 
@@ -266,6 +286,13 @@ impl Desktop for WindowsDesktop {
                         }
                     }
                     send(&[input])?;
+                    if !keymap::is_modifier(usage) {
+                        if down {
+                            self.repeat.press(usage);
+                        } else {
+                            self.repeat.release(usage);
+                        }
+                    }
                 }
             }
         }
@@ -273,6 +300,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn release_all(&self) {
+        self.repeat.stop();
         let held = std::mem::take(&mut *self.held());
         for usage in held.keys {
             if let Some(input) = key_input(usage, false) {
