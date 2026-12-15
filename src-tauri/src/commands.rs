@@ -809,9 +809,11 @@ pub fn request_input_access(state: State<AppState>) {
 
 /// The keyboard and mouse arrangement in a window of its own, for when the
 /// app's window is too narrow to drag screens around in. Brought to the
-/// front if it's open already.
+/// front if it's open already. Async: on Windows, a window built from a
+/// synchronous command (run on the main thread, which WebView2 needs to set
+/// the window up) stays blank.
 #[tauri::command]
-pub fn open_arrange_window(app: tauri::AppHandle) -> Res<()> {
+pub async fn open_arrange_window(app: tauri::AppHandle) -> Res<()> {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("arrange") {
         let _ = w.unminimize();
