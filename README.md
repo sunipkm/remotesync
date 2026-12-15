@@ -304,7 +304,7 @@ completions in PowerShell when it runs scripts (`Get-ExecutionPolicy` is RemoteS
 default, Restricted, runs none). It needs no ssh config entries.
 
 ```sh
-rss                                   # your devices
+rss list                              # your devices
 rss dragonfly                         # ssh, with your own ssh, keys and options
 rss me@dragonfly -L 8080:localhost:80 uptime
 rss cp ./photos dragonfly:Home/Pictures   # copy there (only what changed moves)
