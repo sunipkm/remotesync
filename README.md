@@ -320,10 +320,12 @@ host key name, shared with `ssh-config`'s entries). Any ssh option works, before
 device, except `-J` and a `ProxyCommand`/`ProxyJump` of your own: RemoteSync is the route. If
 ssh isn't installed, rss says how to install it.
 
-`rss copy-id` works on Windows too: the key goes to your `authorized_keys` there, and if you're
-an administrator (whose keys Windows' sshd reads from
-`C:\ProgramData\ssh\administrators_authorized_keys`), to that file as well, through the
-RemoteSync service, with the permissions sshd requires. The device must allow tunnels.
+`rss copy-id DEVICE` is ssh-copy-id through RemoteSync, and works towards Windows too: ssh logs in
+first, as usual (your password, or a key the device already takes), then adds your public key
+(`-i FILE`, else `~/.ssh/id_ed25519.pub`). On Windows, an administrator's key goes to
+`C:\ProgramData\ssh\administrators_authorized_keys` (where Windows' sshd looks for it) with the
+permissions sshd requires; anyone else's to `.ssh\authorized_keys`. rss is a shortcut onto ssh: it
+never gets around ssh's own login.
 
 `rss auth login` asks how to sign in: a code to enter on GitHub (in a browser on any device), a
 GitHub token (needs `read:user`, and `read:org` if the server limits sign-in to an organization;

@@ -72,9 +72,10 @@ enum RssCmd {
     },
     /// Your devices, and whether each is reachable.
     List,
-    /// Put your ssh public key in your authorized_keys on a device (on
-    /// Windows too).
+    /// Put your ssh public key in your authorized_keys on a device, as
+    /// ssh-copy-id does (on Windows too): logs in with ssh first.
     CopyId {
+        /// [USER@]DEVICE
         device: String,
         /// The public key (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or
         /// id_rsa.pub).
@@ -264,13 +265,7 @@ fn run(rss: Rss) -> Result<i32> {
             }
             remotesync(args)
         }
-        Some(RssCmd::CopyId { device, key }) => {
-            let mut args = vec!["copy-id".to_string(), device];
-            if let Some(k) = key {
-                args.extend(["-i".into(), k.display().to_string()]);
-            }
-            remotesync(args)
-        }
+        Some(RssCmd::CopyId { device, key }) => copy_id(&device, key.as_deref()),
         Some(RssCmd::Completions { shell }) => {
             crate::docs::completions(command(), shell, &mut std::io::stdout());
             Ok(0)
@@ -395,6 +390,71 @@ fn ssh_target(user: Option<&str>, device: &str) -> String {
     user.map_or_else(|| host.clone(), |u| format!("{u}@{host}"))
 }
 
+/// Runs ssh, waiting for it. On Windows, Ctrl+C reaches every program on
+/// the console: ssh decides what it means, and rss waits for it (else the
+/// prompt comes back under a running ssh). A handler, unlike ignoring,
+/// isn't inherited.
+fn wait_for_ssh(mut cmd: std::process::Command) -> Result<std::process::Child> {
+    #[cfg(windows)]
+    unsafe {
+        unsafe extern "system" fn wait(_: u32) -> windows_sys::core::BOOL {
+            1
+        }
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(wait), 1);
+    }
+    cmd.spawn().map_err(|e| anyhow::anyhow!("running ssh: {e}"))
+}
+
+/// Whether `device` (a name, or its ID) runs Windows, as the account's
+/// device list says: from the running RemoteSync, or else from the account.
+fn runs_windows(device: &str) -> Result<bool> {
+    let devices = crate::cli::account_devices()?;
+    let alias = crate::tunnel::host_alias(device);
+    let q = device.to_lowercase().replace('-', "");
+    let found = devices.iter().find(|(name, id, _)| {
+        name.eq_ignore_ascii_case(device)
+            || crate::tunnel::host_alias(name) == alias
+            || (q.len() >= 4 && id.to_lowercase().replace('-', "").starts_with(&q))
+    });
+    match found {
+        Some((_, _, platform)) => Ok(platform.starts_with("windows")),
+        None => bail!("no device of yours is called {device:?} (see `rss list`)"),
+    }
+}
+
+/// `rss copy-id [-i KEY] [USER@]DEVICE`: ssh-copy-id, through RemoteSync.
+/// ssh logs in as usual (a password, or a key the device already takes);
+/// the key goes on its stdin to a command that adds it (see `sshkey.rs`).
+fn copy_id(dest: &str, key: Option<&Path>) -> Result<i32> {
+    use std::io::Write;
+    let key = crate::sshkey::read_key(key)?;
+    let (user, device) = match dest.rsplit_once('@') {
+        Some((u, d)) => (Some(u), d),
+        None => (None, dest),
+    };
+    let command = if runs_windows(device)? {
+        crate::sshkey::windows()
+    } else {
+        crate::sshkey::UNIX.to_string()
+    };
+    let exe = crate::fsutil::current_exe()?;
+    let mut cmd = std::process::Command::new(find_ssh()?);
+    cmd.args(ssh_options(&exe, device)?)
+        .arg(ssh_target(user, device))
+        .arg(command)
+        .stdin(std::process::Stdio::piped());
+    let mut child = wait_for_ssh(cmd)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // Gone if ssh failed to log in: it says why.
+        let _ = writeln!(stdin, "{key}");
+    }
+    let status = child.wait()?;
+    if status.success() {
+        eprintln!("Now try: rss {dest}");
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
 /// `rss [ssh options] [user@]DEVICE [ssh options] [command]`: ssh, through
 /// RemoteSync. Its own options go first: ssh takes the first value given.
 fn ssh(args: Vec<OsString>) -> Result<i32> {
@@ -425,19 +485,7 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
     }
     #[cfg(not(unix))]
     {
-        // Ctrl+C reaches every program on the console: ssh decides what it
-        // means, and rss waits for it (else the prompt comes back under a
-        // running ssh). A handler, unlike ignoring, isn't inherited.
-        #[cfg(windows)]
-        unsafe {
-            unsafe extern "system" fn wait(_: u32) -> windows_sys::core::BOOL {
-                1
-            }
-            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(wait), 1);
-        }
-        let status = cmd
-            .status()
-            .map_err(|e| anyhow::anyhow!("running ssh: {e}"))?;
+        let status = wait_for_ssh(cmd)?.wait()?;
         Ok(status.code().unwrap_or(1))
     }
 }
