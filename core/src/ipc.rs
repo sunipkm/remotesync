@@ -168,7 +168,14 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
                         let node = node.clone();
                         let conn = reader.into_inner();
                         let _ = std::thread::Builder::new().name("ipc-tunnel".into()).spawn(
-                            move || crate::tunnel::relay::serve_tunnel(node, conn, device, port),
+                            move || {
+                                crate::tunnel::relay::serve_tunnel(
+                                    node,
+                                    Arc::new(conn),
+                                    device,
+                                    port,
+                                )
+                            },
                         );
                         continue;
                     }
@@ -177,7 +184,9 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
                         let conn = reader.into_inner();
                         let _ = std::thread::Builder::new()
                             .name("ipc-forward".into())
-                            .spawn(move || crate::tunnel::relay::serve_forward(node, conn, rules));
+                            .spawn(move || {
+                                crate::tunnel::relay::serve_forward(node, Arc::new(conn), rules)
+                            });
                         continue;
                     }
                     Ok(req) => handle(&node, req),
