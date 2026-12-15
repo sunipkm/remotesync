@@ -34,6 +34,7 @@ pub mod protocol;
 pub mod punched;
 pub mod rss;
 pub mod service;
+pub mod speed;
 pub mod sshkey;
 pub mod sshport;
 pub mod sync;

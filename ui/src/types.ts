@@ -96,6 +96,14 @@ export interface ConnStep { way: ConnWay; outcome: ConnOutcome; ms: number | nul
 /** "Test": the ways tried in order, stopping at the first that works. */
 export interface ConnTest { device: string; steps: ConnStep[]; best: ConnWay | null }
 
+/** Round trips, in milliseconds. */
+export interface Latency { minMs: number; medianMs: number; samples: number }
+/** A speed test: `bytes` each way; latency idle, and while each direction runs. */
+export interface SpeedTest {
+  device: string; path: string; bytes: number;
+  idle: Latency; upMbps: number; upLoaded: Latency; downMbps: number; downLoaded: Latency;
+}
+
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";
 /** A live enrollment key (each signs in one device). `expiresMs` 0: never. */

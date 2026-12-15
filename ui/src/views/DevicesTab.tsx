@@ -8,6 +8,7 @@ import type { Shell } from "../App";
 import type { Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
 import { ConnTestSheet, statusOf, useConnTest } from "../components/ConnTest";
+import { SpeedButton } from "../components/SpeedTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
@@ -173,6 +174,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
             <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>
               {test.running ? <span className="spinner" /> : <PulseIcon size={18} />}{test.left > 0 && !test.running ? `${test.left} s` : "Test"}
             </button>
+            {!p.contact && <SpeedButton shell={shell} p={p} />}
           </div>
         </div>
         <div className="sect">Device</div>

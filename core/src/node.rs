@@ -738,6 +738,37 @@ impl Node {
                 }
                 stream
             }
+            Request::Echo => {
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                } else {
+                    use tokio::io::AsyncWriteExt;
+                    write_msg(&mut stream, &Msg::Accepted).await?;
+                    let mut ping = [0u8; 8];
+                    while stream.read_exact(&mut ping).await.is_ok() {
+                        stream.write_all(&ping).await?;
+                        stream.flush().await?;
+                    }
+                }
+                stream
+            }
+            Request::Fill { bytes } => {
+                if !own {
+                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                } else {
+                    use tokio::io::AsyncWriteExt;
+                    write_msg(&mut stream, &Msg::Accepted).await?;
+                    let chunk = vec![0xA5u8; 256 << 10];
+                    let mut left = bytes;
+                    while left > 0 {
+                        let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                        stream.write_all(&chunk[..n]).await?;
+                        left -= n as u64;
+                    }
+                    stream.flush().await?;
+                }
+                stream
+            }
             Request::Search {
                 path,
                 query,
