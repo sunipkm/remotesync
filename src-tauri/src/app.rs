@@ -82,6 +82,7 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::open_arrange_window,
             commands::service_state,
             commands::set_service,
+            commands::update_service,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let engine = media_engine.clone();
@@ -105,6 +106,7 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
                 drive_on_main_thread(app.handle().clone(), permission);
             }
             crate::update::spawn_checks(app.handle().clone());
+            check_service(&setup_node);
             start_pump(
                 app.handle().clone(),
                 setup_node.clone(),
@@ -147,6 +149,33 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
         let _ = (app, event);
     });
     Ok(())
+}
+
+/// The first run of a new build (just updated): if RemoteSync's service
+/// runs an older one (Windows: its own copy of the program), ask for an
+/// administrator to bring it up to date. Otherwise Settings offers it.
+fn check_service(node: &Node) {
+    let file = node.home.join("app-build");
+    let build = remotesync_core::cli::build();
+    if std::fs::read_to_string(&file).is_ok_and(|b| b.trim() == build) {
+        return;
+    }
+    let _ = std::fs::write(&file, build);
+    let started = std::thread::Builder::new()
+        .name("service-check".into())
+        .spawn(|| {
+            if !remotesync_core::enroll::state().stale {
+                return;
+            }
+            log::info!("RemoteSync's service runs an older build: updating it");
+            match remotesync_core::enroll::update() {
+                Ok(done) => log::info!("{done}"),
+                Err(e) => log::warn!("updating RemoteSync's service: {e:#}"),
+            }
+        });
+    if let Err(e) = started {
+        log::warn!("couldn't check RemoteSync's service: {e}");
+    }
 }
 
 pub fn show_window(app: &AppHandle) {

@@ -163,8 +163,10 @@ On Windows (`winservice.rs`, `console.rs`):
   desktop, onto UAC prompts and the lock screen. Taking this computer's keyboard and mouse
   (sharing it) works on the normal desktop, administrator windows included, not on the secure
   desktop.
-- The node and the agent check they speak the same protocol version: after an update that
-  changes it, turning the setting off and on again updates the service's copy.
+- The service's copy records its build. The first time the app runs a new build (just
+  updated), if the service's copy is older, it asks for an administrator and brings it up to
+  date (enrolling again). Declined, Settings offers *Update*; meanwhile the older service keeps
+  working unless the console protocol changed (the node and the agent check its version).
 - Uninstalling the app takes the user out (it asks for an administrator); the last user out
   removes the service.
 

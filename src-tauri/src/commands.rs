@@ -177,6 +177,16 @@ pub async fn set_service(
     Ok(done)
 }
 
+/// Brings RemoteSync's service up to this version (asks for an
+/// administrator).
+#[tauri::command]
+pub async fn update_service() -> Res<String> {
+    tauri::async_runtime::spawn_blocking(remotesync_core::enroll::update)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// macOS: a native open panel that picks files and folders together.
 /// Elsewhere `None`: the native pickers there can't mix the two, so the UI
 /// uses its built-in picker (LocalPicker) for a mix.

@@ -28,6 +28,7 @@ const APP_COMMANDS = new Set([
   "open_arrange_window",
   "service_state",
   "set_service",
+  "update_service",
 ]);
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -129,6 +130,7 @@ export const api = {
   /** RemoteSync as a system service, running when the user is signed out. */
   serviceState: () => call<ServiceState>("service_state"),
   setService: (enabled: boolean) => call<string>("set_service", { enabled }),
+  updateService: () => call<string>("update_service"),
 
   /** URL the webview loads a chat attachment from (images, video, audio). */
   mediaUrl(peer: string, id: string): string {
