@@ -361,29 +361,42 @@ enum TunnelCmd {
 
 #[derive(Subcommand)]
 pub enum ServiceCmd {
+    /// Run RemoteSync from boot (a terminal-only device on Linux: a
+    /// systemd service for you), so it's always there to reach.
+    On,
+    /// Stop running it from boot.
+    Off,
+    /// Whether it runs from boot, and now.
+    Status,
     /// What the service manager starts.
+    #[command(hide = true)]
     Run,
     /// Installs or updates the service, and runs RemoteSync for `user`
     /// (DOMAIN\name) from startup.
+    #[command(hide = true)]
     Enroll {
         #[arg(long)]
         user: String,
     },
     /// Stops running RemoteSync for `user` from startup; the last one out
     /// removes the service.
+    #[command(hide = true)]
     Unenroll {
         #[arg(long)]
         user: String,
     },
     /// Before uninstalling: takes this user out, if they're in (asks for
     /// an administrator then).
+    #[command(hide = true)]
     Leave,
     /// Before installing over this copy: the user's RemoteSync running from
     /// startup quits (the program file is in use while it runs); the
     /// service starts it again, from the new file.
+    #[command(hide = true)]
     Stop,
     /// After installing: the service starts the user's RemoteSync that runs
     /// from startup again.
+    #[command(hide = true)]
     Start,
 }
 
@@ -511,6 +524,10 @@ fn terminal_command(name: &str) -> clap::Command {
         .mut_subcommand("send", |c| c.hide(true))
         .mut_subcommand("integrate", |c| c.hide(true))
         .mut_subcommand("autostart", |c| c.hide(true))
+        .mut_subcommand("service", |c| {
+            c.hide(false)
+                .about("Run RemoteSync from boot, so this device is always there to reach")
+        })
 }
 
 /// This program's commands, as it parses them.
@@ -700,6 +717,19 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         }) => {
             AS_SERVICE.store(service, std::sync::atomic::Ordering::Relaxed);
             run_primary(home, Vec::new(), None, port, !no_advertise)
+        }
+        Some(Cmd::Service {
+            cmd: c @ (ServiceCmd::On | ServiceCmd::Off | ServiceCmd::Status),
+        }) => {
+            println!(
+                "{}",
+                match c {
+                    ServiceCmd::On => crate::cliservice::on()?,
+                    ServiceCmd::Off => crate::cliservice::off()?,
+                    _ => crate::cliservice::status()?,
+                }
+            );
+            Ok(())
         }
         #[cfg(windows)]
         Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
@@ -1327,6 +1357,9 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             };
             node.sign_in_how(&server, how)?;
             crate::account_cli::wait_signed_in(node).await?;
+            if is_terminal_build() && cfg!(target_os = "linux") && !crate::cliservice::enabled() {
+                outln!("\nTo keep this device reachable from boot: remotesync service on");
+            }
         }
         Cmd::Logout => {
             if node.config.locked().account.is_none() {

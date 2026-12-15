@@ -103,8 +103,9 @@ the device itself, so either:
   so you can tell which one to revoke: in Settings, or `remotesync account key list` /
   `revoke <fingerprint>`.
 
-Keep it reachable with `remotesync-cli daemon`, or install it on a Linux computer with no
-desktop as a service that runs from boot (the CLI binary, checked against its SHA-256, and a
+Keep it reachable from boot with `remotesync service on` (Linux: a systemd service for you, as
+below; `off` and `status` too), or install it on a Linux computer with no desktop as a service
+that runs from boot (the CLI binary, checked against its SHA-256, and a
 systemd unit for you; no package, no GUI libraries):
 
 ```sh
