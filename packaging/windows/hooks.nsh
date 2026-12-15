@@ -7,6 +7,14 @@
 ; `remotesync autostart …`), so the installer and the in-app Settings
 ; share one implementation.
 
+; Installing over a copy whose RemoteSync runs from startup (as a service):
+; it quits first, as the program file is in use (the service starts it
+; again from the new file).
+!macro NSIS_HOOK_PREINSTALL
+  IfFileExists "$INSTDIR\remotesync.exe" 0 +2
+    ExecWait '"$INSTDIR\remotesync.exe" service stop'
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate install'
 !macroend
@@ -14,5 +22,6 @@
 !macro NSIS_HOOK_PREUNINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate uninstall'
   ExecWait '"$INSTDIR\remotesync.exe" autostart off'
+  ExecWait '"$INSTDIR\remotesync.exe" service stop'
   ExecWait '"$INSTDIR\remotesync.exe" service leave'
 !macroend

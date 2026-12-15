@@ -344,6 +344,10 @@ pub enum ServiceCmd {
     /// Before uninstalling: takes this user out, if they're in (asks for
     /// an administrator then).
     Leave,
+    /// Before installing over this copy: the user's RemoteSync running from
+    /// startup quits (the program file is in use while it runs); the
+    /// service starts it again, from the new file.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -653,11 +657,17 @@ fn run_primary(
             || AS_SERVICE.load(std::sync::atomic::Ordering::Relaxed))
     {
         let mut said = false;
+        let mut asked = std::time::Instant::now() - Duration::from_secs(60);
         while matches!(claim, ipc::Claim::Secondary)
             && crate::api::client::running(&home).as_deref() == Some("app")
         {
             if !std::mem::replace(&mut said, true) {
                 log::info!("the app is running RemoteSync: waiting for it to hand over");
+            }
+            // Ask it to (now and then, in case it was busy starting).
+            if asked.elapsed() >= Duration::from_secs(30) {
+                asked = std::time::Instant::now();
+                let _ = ipc::request(&home, &ipc::IpcRequest::HandOver);
             }
             std::thread::sleep(Duration::from_secs(2));
             claim = ipc::claim(&home);
