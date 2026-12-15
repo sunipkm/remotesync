@@ -161,6 +161,21 @@ fn platform() -> String {
 }
 
 impl Node {
+    /// A one-off command's end: closes the account connection's endpoint
+    /// (dropped open, it ends abruptly, and says so in the log).
+    pub async fn close_account(&self) {
+        let (client, remote) = {
+            let mut st = self.account.locked();
+            (st.client.take(), st.remote.take())
+        };
+        if let Some(c) = client {
+            c.stop();
+        }
+        if let Some(r) = remote {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), r.close()).await;
+        }
+    }
+
     /// Connects to the account server if this device is signed in (or
     /// signing in). Called at start-up and after the config changes.
     pub fn start_account(self: &Arc<Self>) {
