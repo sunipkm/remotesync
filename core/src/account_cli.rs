@@ -12,6 +12,7 @@ use crate::account::Status;
 use crate::cli::{AccountCmd, KeyCmd};
 use crate::identity;
 use crate::node::Node;
+use crate::term::outln;
 
 /// Waits for the sign-in to finish, printing the link to open if the
 /// server asks for a browser sign-in.
@@ -31,16 +32,16 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
         };
         match status {
             Status::SignIn(url) if !shown => {
-                println!(
+                outln!(
                     "Open this link in a browser, on this or any other device, to sign in:\n\n  {url}\n"
                 );
-                println!("Waiting…");
+                outln!("Waiting…");
                 shown = true;
             }
             Status::Online => {
-                println!("Signed in as @{}.", login.unwrap_or_default());
+                outln!("Signed in as @{}.", login.unwrap_or_default());
                 if pending {
-                    println!(
+                    outln!(
                         "This device ({} , {}) needs approval. On one of your devices run\n  \
                          remotesync account approve \"{}\"\nor use Settings → Account, and \
                          confirm the same code on both. Keep this device running (e.g. \
@@ -126,22 +127,22 @@ fn print_status(node: &Node) {
     let st = node.account.locked();
     let server = st.server.clone().unwrap_or_default();
     match &st.account {
-        Some(a) if a.admin => println!("Signed in as @{} (admin) on {server}", a.login),
-        Some(a) => println!("Signed in as @{} on {server}", a.login),
-        None => println!("Server: {server} ({:?})", st.status),
+        Some(a) if a.admin => outln!("Signed in as @{} (admin) on {server}", a.login),
+        Some(a) => outln!("Signed in as @{} on {server}", a.login),
+        None => outln!("Server: {server} ({:?})", st.status),
     }
     if let Some(org) = st.info.as_ref().and_then(|i| i.github_org.clone()) {
-        println!("Limited to members of {org}");
+        outln!("Limited to members of {org}");
     }
     if !st.admins.is_empty() {
         let names: Vec<String> = st.admins.iter().map(|a| format!("@{}", a.login)).collect();
-        println!("Server admins: {}", names.join(", "));
+        outln!("Server admins: {}", names.join(", "));
     }
     let my_key = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
     if let Some(me) = st.me.as_ref().filter(|m| m.role != Role::Both) {
-        println!("This device's role: {} only", me.role.as_str());
+        outln!("This device's role: {} only", me.role.as_str());
     }
-    println!("\nDevices:");
+    outln!("\nDevices:");
     for d in &st.devices {
         let id = ids::device_id(d).unwrap_or_default();
         let trust = match (d.key == my_key, d.role) {
@@ -155,7 +156,7 @@ fn print_status(node: &Node) {
         } else {
             format!("seen {}", ago(d.last_seen_ms))
         };
-        println!(
+        outln!(
             "  {:<24} {}  {:<10} {:<12} {}",
             d.name,
             identity::short_id(&id),
@@ -165,10 +166,10 @@ fn print_status(node: &Node) {
         );
     }
     if !st.contacts.accepted.is_empty() {
-        println!("\nCollaborators:");
+        outln!("\nCollaborators:");
         for c in &st.contacts.accepted {
             let online = c.devices.iter().filter(|d| d.online).count();
-            println!(
+            outln!(
                 "  @{:<24} {} device(s), {online} online{}",
                 c.account.login,
                 c.devices.len(),
@@ -177,13 +178,14 @@ fn print_status(node: &Node) {
         }
     }
     for a in &st.contacts.invites_in {
-        println!(
+        outln!(
             "\n@{} wants to collaborate: remotesync account answer {} [--decline]",
-            a.login, a.login
+            a.login,
+            a.login
         );
     }
     for a in &st.contacts.invites_out {
-        println!("Request to @{} not answered yet", a.login);
+        outln!("Request to @{} not answered yet", a.login);
     }
     if !st.contacts.blocked.is_empty() {
         let names: Vec<String> = st
@@ -192,10 +194,10 @@ fn print_status(node: &Node) {
             .iter()
             .map(|a| format!("@{}", a.login))
             .collect();
-        println!("Blocked: {}", names.join(", "));
+        outln!("Blocked: {}", names.join(", "));
     }
     if !st.keys.is_empty() {
-        println!("\nEnrollment keys:");
+        outln!("\nEnrollment keys:");
         for k in &st.keys {
             let expiry = if k.expires_ms == 0 {
                 "never expires".to_string()
@@ -203,7 +205,7 @@ fn print_status(node: &Node) {
                 let left = (k.expires_ms - chrono::Utc::now().timestamp_millis()) / 3_600_000;
                 format!("expires in {left} h")
             };
-            println!(
+            outln!(
                 "  {}  {:<24} {:<8} {expiry}",
                 remotesync_coord::keys::fingerprint(&k.id),
                 k.label,
@@ -220,35 +222,35 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         AccountCmd::Remove { device } => {
             let d = find_device(node, &device)?;
             node.remove_account_device(&d.key)?;
-            println!("Removed {} from your account.", d.name);
+            outln!("Removed {} from your account.", d.name);
         }
         AccountCmd::Rename { device, name } => {
             let d = find_device(node, &device)?;
             node.rename_device(&d.key, &name).await?;
-            println!("Renamed {} to {name}.", d.name);
+            outln!("Renamed {} to {name}.", d.name);
         }
         AccountCmd::Add { login } => {
             node.invite_contact(&login)?;
-            println!(
+            outln!(
                 "Asked @{} to collaborate; they'll see it next time they're online.",
                 login.trim_start_matches('@')
             );
         }
         AccountCmd::Answer { login, decline } => {
             node.answer_invite(contact_account(node, &login)?, !decline)?;
-            println!("{}", if decline { "Declined." } else { "Accepted." });
+            outln!("{}", if decline { "Declined." } else { "Accepted." });
         }
         AccountCmd::Block { login } => {
             node.block_account(contact_account(node, &login)?)?;
-            println!("Blocked @{}.", login.trim_start_matches('@'));
+            outln!("Blocked @{}.", login.trim_start_matches('@'));
         }
         AccountCmd::Unblock { login } => {
             node.unblock_account(contact_account(node, &login)?)?;
-            println!("Unblocked @{}.", login.trim_start_matches('@'));
+            outln!("Unblocked @{}.", login.trim_start_matches('@'));
         }
         AccountCmd::Drop { login } => {
             node.remove_contact_account(contact_account(node, &login)?)?;
-            println!(
+            outln!(
                 "No longer collaborating with @{}.",
                 login.trim_start_matches('@')
             );
@@ -271,7 +273,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     0 => "never expires".to_string(),
                     h => format!("expires in {h} h"),
                 };
-                println!(
+                outln!(
                     "Enrollment key “{}” ({}, one {} device, {expiry}). Shown only now:\n\n  {}\n\n\
                      On the device:\n  remotesync-cli login {server} --key {}",
                     new.name,
@@ -284,7 +286,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
             KeyCmd::List => print_status(node),
             KeyCmd::Revoke { fingerprint } => {
                 node.revoke_enroll_key(&remotesync_coord::keys::id_from(&fingerprint))?;
-                println!("Revoked {fingerprint}.");
+                outln!("Revoked {fingerprint}.");
             }
         },
     }
@@ -305,7 +307,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         bail!("{} is offline", d.name);
     }
     let relay_only = std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some();
-    println!(
+    outln!(
         "Probing {} ({}) through the account{}",
         d.name,
         d.platform,
@@ -314,7 +316,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
     let t0 = std::time::Instant::now();
     let mut s = node.connect_remote(&d.key).await?;
     let probe = s.probe();
-    println!(
+    outln!(
         "connected in {:.2} s over {}",
         t0.elapsed().as_secs_f64(),
         probe.kind()
@@ -341,7 +343,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
             let e = per_path.entry(kind.clone()).or_default();
             e.0 += tick_bytes;
             e.1 += dt;
-            println!(
+            outln!(
                 "  {:>5.1} s  {:>8.1} MB  {:>7.1} Mbit/s  {kind}",
                 start.elapsed().as_secs_f64(),
                 sent as f64 / 1e6,
@@ -360,17 +362,17 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
     }
     let secs = start.elapsed().as_secs_f64();
     s.finish().await;
-    println!(
+    outln!(
         "\n{} MB in {secs:.1} s: {:.1} Mbit/s average",
         mb,
         total as f64 * 8.0 / secs / 1e6
     );
     match first_direct {
-        Some(t) => println!("direct path from {t:.1} s after starting to connect"),
-        None => println!("no direct path formed"),
+        Some(t) => outln!("direct path from {t:.1} s after starting to connect"),
+        None => outln!("no direct path formed"),
     }
     for (path, (bytes, t)) in per_path {
-        println!(
+        outln!(
             "  {path}: {:.1} Mbit/s over {t:.1} s",
             bytes as f64 * 8.0 / t / 1e6
         );

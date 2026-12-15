@@ -82,3 +82,67 @@ fn engine_over_the_socket() {
         }
     }
 }
+
+#[test]
+fn cli_commands_run_in_the_session() {
+    use remotesync_core::term::{CliLine, in_session};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let node = Node::new(home.clone(), rt.handle().clone()).unwrap();
+    node.config.locked().name = "session-box".into();
+    node.save_config().unwrap();
+    let ipc::Claim::Primary(listener) = ipc::claim(&home) else {
+        panic!("couldn't claim the socket");
+    };
+    ipc::serve(listener, node.clone(), None);
+
+    let run = |args: &[&str], cwd: &std::path::Path| {
+        let (mut out, mut err) = (String::new(), String::new());
+        let args = std::iter::once("remotesync")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        let code = in_session(&home, args, cwd.to_path_buf(), |l| match l {
+            CliLine::Out(t) => out.push_str(&t),
+            CliLine::Err(t) => err.push_str(&t),
+            CliLine::Exit(_) => {}
+        });
+        (code, out, err)
+    };
+
+    // Output comes back as printed.
+    let (code, out, _) = run(&["id"], dir.path());
+    assert_eq!(code, Some(0));
+    assert!(out.contains("session-box"), "{out}");
+
+    // Relative paths are the CLI's, and changes are the session's own.
+    let (code, out, _) = run(
+        &["share", "add", "docs", "some/folder"],
+        std::path::Path::new("/srv"),
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("/srv/some/folder"), "{out}");
+    let docs = node
+        .config
+        .locked()
+        .shares
+        .iter()
+        .find(|s| s.name == "docs")
+        .cloned();
+    assert_eq!(
+        docs.unwrap().path,
+        std::path::PathBuf::from("/srv/some/folder")
+    );
+
+    // Errors: the command's, and a bad invocation's.
+    let (code, _, err) = run(&["ls", "nobody-here"], dir.path());
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("error:"), "{err}");
+    let (code, _, err) = run(&["ls"], dir.path());
+    assert_eq!(code, Some(2));
+    assert!(err.contains("Usage"), "{err}");
+    // Not one the session runs: the CLI runs it itself.
+    let (code, _, _) = run(&["daemon"], dir.path());
+    assert_eq!(code, Some(2));
+}
