@@ -763,7 +763,15 @@ static AS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// hasn't come up yet (just enrolled, or starting at boot), the app waits
 /// for it a little rather than run RemoteSync itself.
 fn await_service(home: &std::path::Path) {
-    if crate::api::client::running(home).is_some() || !crate::enroll::state().enabled {
+    let running = crate::api::client::running(home);
+    // A daemon is there already; or another app is (a second launch, which
+    // shows it). But not the app this one restarts from, still on its way
+    // out as the service waits for it (turning the setting on).
+    let restarting = std::env::var_os(RESTART_ENV).is_some();
+    if running.as_deref() == Some("daemon")
+        || (running.is_some() && !restarting)
+        || !crate::enroll::state().enabled
+    {
         return;
     }
     log::info!("waiting for RemoteSync's service");
@@ -823,7 +831,10 @@ fn claim_primary(home: &std::path::Path) -> ipc::Claim {
     let mut claim = ipc::claim(home);
     if std::env::var_os(RESTART_ENV).is_some() {
         for _ in 0..50 {
-            if !matches!(claim, ipc::Claim::Secondary) {
+            // Free now, or the service has it (the app is its window then).
+            if !matches!(claim, ipc::Claim::Secondary)
+                || crate::api::client::running(home).as_deref() == Some("daemon")
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
