@@ -768,7 +768,7 @@ impl Node {
         let mut used = std::collections::HashSet::new();
         let mut text = String::from(
             "# Written by `remotesync ssh-config`: your devices, reached through RemoteSync.\n\
-             # Run it again when your devices change; changes made here are lost.\n",
+             # RemoteSync rewrites it when your devices change: changes made here are lost.\n",
         );
         let mut hosts = Vec::new();
         for (id, name) in devices {
