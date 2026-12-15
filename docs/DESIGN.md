@@ -39,11 +39,22 @@ ingest service) can reuse them.
 
 1. **LAN**: mDNS-discovered addresses, then remembered ones, over our quinn
    (QUIC) with TCP fallback (unchanged from FileSync; tuned: BBR, 8 MB UDP buffers, MTU override).
-2. **Direct** (iroh, hole-punched QUIC) to account devices and contacts the server introduced.
-3. **Relay** (iroh relay over HTTPS/WebSocket, TCP 443): when no direct path forms, or UDP is
+2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): our own quinn over a scrambled
+   UDP socket (4 random bytes, then the first 32 masked with a keyed hash of them), for networks
+   that drop QUIC (iroh's discovery and paths are QUIC) and routers that change ports per
+   destination. The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`)
+   tells a device its public address and, comparing the two, whether its router keeps one port
+   for all destinations. Offers (`ClientMsg::Punch` / `ServerMsg::Punch`, forwarded under the
+   same rules as introductions) carry those; both sides then probe each other, or, when one
+   router changes ports, that side opens 256 sockets towards the other's address while the
+   other sends to 2048 random ports per round at its IP (a birthday match: about 99.9% per
+   round). The connection is kept per device (streams per operation) until it drops or idles
+   10 minutes; a failure backs off 5 minutes. Both routers changing ports: no path.
+3. **Direct** (iroh, hole-punched QUIC) to account devices and contacts the server introduced.
+4. **Relay** (iroh relay over HTTPS/WebSocket, TCP 443): when no direct path forms, or UDP is
    blocked. iroh upgrades a relayed connection to direct in place if punching succeeds later.
 
-The path in use (`LAN`, `LAN-TCP`, `Direct`, `Relay`) is recorded on every transfer and shown in
+The path in use (`LAN`, `LAN-TCP`, `Punched`, `Direct`, `Relay`) is recorded on every transfer and shown in
 the UI and the log. iroh exposes the selected path (`Connection::paths()`, `is_relay()`).
 
 iroh endpoints are built with `Builder::empty()` plus our relay only (`RelayMode::Custom`) and

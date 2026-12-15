@@ -186,6 +186,8 @@ pub struct App {
     pub db: Db,
     pub provider: Arc<dyn Provider>,
     pub info: ServerInfo,
+    /// The address responder's sockets, until `lib::start` serves them.
+    pub(crate) punch: Mutex<Vec<std::net::UdpSocket>>,
     /// Live connections by connection ID. A device may hold several (the
     /// app, and a CLI command run meanwhile); the newest one with an
     /// address is where others reach it, as on the relay.
@@ -209,7 +211,27 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config, db: Db, provider: Arc<dyn Provider>) -> Arc<App> {
+        // The address responder (see `remotesync_net::punch`): bound now,
+        // so the ports devices are told are the ones it has.
+        let punch: Vec<std::net::UdpSocket> = cfg
+            .relay
+            .as_ref()
+            .map(|r| r.punch_addrs())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|a| match std::net::UdpSocket::bind(a) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    log::warn!("address responder on UDP {a}: {e}");
+                    None
+                }
+            })
+            .collect();
         let info = ServerInfo {
+            punch_ports: punch
+                .iter()
+                .filter_map(|s| s.local_addr().ok().map(|a| a.port()))
+                .collect(),
             protocol: PROTOCOL.current,
             protocol_min_major: PROTOCOL.min_major,
             relay_url: cfg.relay.as_ref().map(|r| r.url.clone()),
@@ -242,6 +264,7 @@ impl App {
             site,
             stats,
             update_available: Mutex::new(None),
+            punch: Mutex::new(punch),
         })
     }
 
@@ -833,6 +856,22 @@ impl App {
                 self.push_to_contacts(account);
             }
             ClientMsg::Connect { key: target } => self.introduce(key, account, conn_id, &target)?,
+            ClientMsg::Punch { key: target, offer } => {
+                self.may_reach(key, account, &target)?;
+                let conns = self.conns.locked();
+                // Its server connection is all a punch needs (not an iroh
+                // address).
+                let theirs = conns
+                    .iter()
+                    .filter(|(_, c)| c.key == target)
+                    .max_by_key(|(id, _)| **id)
+                    .map(|(_, c)| c)
+                    .ok_or_else(|| anyhow!("offline"))?;
+                let _ = theirs.tx.send(ServerMsg::Punch {
+                    from: key.to_string(),
+                    offer,
+                });
+            }
             ClientMsg::Rename { key: target, name } => {
                 // A device's name is its own: other devices ask it, and
                 // it says so here.
@@ -969,7 +1008,9 @@ impl App {
         Ok(matches!(self.db.device(key)?, Some((_, d)) if d.status == DeviceStatus::Approved))
     }
 
-    fn introduce(&self, me: &str, account: u64, conn_id: u64, target: &str) -> Result<()> {
+    /// Whether device `me` (of `account`) may reach `target`: the
+    /// target's record, and whether it's the same account's.
+    fn may_reach(&self, me: &str, account: u64, target: &str) -> Result<(DeviceInfo, bool)> {
         let (t_account, t) = self
             .db
             .device(target)?
@@ -987,6 +1028,11 @@ impl App {
                 bail!("not allowed to connect to that device");
             }
         }
+        Ok((t, own))
+    }
+
+    fn introduce(&self, me: &str, account: u64, conn_id: u64, target: &str) -> Result<()> {
+        let (t, own) = self.may_reach(me, account, target)?;
         let conns = self.conns.locked();
         let me_conn = conns
             .get(&conn_id)

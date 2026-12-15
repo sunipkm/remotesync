@@ -43,6 +43,7 @@ async fn api_serves_https_and_slow_clients_dont_block() {
             key: None,
             quic_listen: None,
             client_rate: None,
+            punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),
         }),
         limits: Default::default(),
         admin_socket: None,

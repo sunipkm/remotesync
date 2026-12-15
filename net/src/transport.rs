@@ -73,6 +73,8 @@ pub enum Kind {
     Direct,
     /// iroh, through the relay.
     Relay,
+    /// A direct path of our own (see `punch.rs`): scrambled UDP.
+    Punched,
 }
 
 impl std::fmt::Display for Kind {
@@ -82,6 +84,7 @@ impl std::fmt::Display for Kind {
             Kind::Tcp => "TCP",
             Kind::Direct => "direct",
             Kind::Relay => "relay",
+            Kind::Punched => "punched",
         })
     }
 }
@@ -97,6 +100,12 @@ pub(crate) enum Inner {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         conn: iroh::endpoint::Connection,
+    },
+    /// A stream on a punched connection (see `punch.rs`), which outlives
+    /// it: the connection is kept for the device's next operations.
+    Shared {
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
     },
 }
 
@@ -165,7 +174,30 @@ impl Stream {
             Inner::Quic { .. } => Kind::Quic,
             Inner::Iroh { conn, .. } if crate::remote::is_relayed(conn) => Kind::Relay,
             Inner::Iroh { .. } => Kind::Direct,
+            Inner::Shared { .. } => Kind::Punched,
         }
+    }
+
+    /// A new stream on a punched connection (the side that opens it).
+    pub async fn shared(conn: &quinn::Connection, peer_addr: SocketAddr) -> Result<Stream> {
+        let (send, recv) = conn.open_bi().await?;
+        Ok(Stream {
+            alpn: quic_alpn(conn),
+            inner: Inner::Shared { send, recv },
+            peer_id: quic_peer_id(conn)?,
+            peer_addr,
+        })
+    }
+
+    /// The other device's next stream on a punched connection.
+    pub async fn accept_shared(conn: &quinn::Connection) -> Result<Stream> {
+        let (send, recv) = conn.accept_bi().await?;
+        Ok(Stream {
+            alpn: quic_alpn(conn),
+            inner: Inner::Shared { send, recv },
+            peer_id: quic_peer_id(conn)?,
+            peer_addr: conn.remote_address(),
+        })
     }
 
     pub fn probe(&self) -> PathProbe {
@@ -207,6 +239,11 @@ impl Stream {
                 drop(recv);
                 conn.close(0u32.into(), b"done");
             }
+            Inner::Shared { mut send, recv } => {
+                let _ = send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
+                drop(recv);
+            }
         }
     }
 }
@@ -221,6 +258,7 @@ impl AsyncRead for Stream {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             Inner::Quic { recv, .. } => Pin::new(recv).poll_read(cx, buf),
             Inner::Iroh { recv, .. } => Pin::new(recv).poll_read(cx, buf),
+            Inner::Shared { recv, .. } => Pin::new(recv).poll_read(cx, buf),
         }
     }
 }
@@ -239,6 +277,9 @@ impl AsyncWrite for Stream {
             Inner::Iroh { send, .. } => {
                 Pin::new(send).poll_write(cx, buf).map_err(io::Error::other)
             }
+            Inner::Shared { send, .. } => {
+                Pin::new(send).poll_write(cx, buf).map_err(io::Error::other)
+            }
         }
     }
 
@@ -247,6 +288,7 @@ impl AsyncWrite for Stream {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_flush(cx),
             Inner::Quic { send, .. } => Pin::new(send).poll_flush(cx),
             Inner::Iroh { send, .. } => Pin::new(send).poll_flush(cx),
+            Inner::Shared { send, .. } => Pin::new(send).poll_flush(cx),
         }
     }
 
@@ -255,6 +297,7 @@ impl AsyncWrite for Stream {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             Inner::Quic { send, .. } => Pin::new(send).poll_shutdown(cx),
             Inner::Iroh { send, .. } => Pin::new(send).poll_shutdown(cx),
+            Inner::Shared { send, .. } => Pin::new(send).poll_shutdown(cx),
         }
     }
 }
@@ -429,6 +472,23 @@ impl Transports {
         Ok(ep)
     }
 
+    /// An endpoint on a punched socket (see `punch.rs`): scrambled, and a
+    /// server too if `server` (the side that was asked).
+    pub fn punched_endpoint(
+        &self,
+        sock: tokio::net::UdpSocket,
+        server: bool,
+    ) -> Result<quinn::Endpoint> {
+        let mut ep = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            server.then(|| self.quic_server.clone()),
+            crate::punch::ObfsSocket::new(sock),
+            Arc::new(quinn::TokioRuntime),
+        )?;
+        ep.set_default_client_config(self.quic_client.clone());
+        Ok(ep)
+    }
+
     fn client_endpoint(&self) -> Result<quinn::Endpoint> {
         let mut guard = self.endpoint.locked();
         if let Some(ep) = guard.as_ref() {
@@ -529,7 +589,8 @@ fn quic_alpn(conn: &quinn::Connection) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-fn quic_peer_id(conn: &quinn::Connection) -> Result<String> {
+/// The device ID a QUIC connection's peer authenticated as.
+pub fn quic_peer_id(conn: &quinn::Connection) -> Result<String> {
     let certs = conn
         .peer_identity()
         .and_then(|any| any.downcast::<Vec<CertificateDer<'static>>>().ok())

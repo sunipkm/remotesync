@@ -64,7 +64,7 @@ Before `sudo remotesync-server setup`:
   1. DNS: an A record for this machine's hostname (e.g. sync.example.org)
      pointing at its public IP. On Cloudflare: DNS only (grey cloud).
   2. Cloud firewall (Oracle: the subnet's security list): allow inbound
-     TCP 80, 443 and UDP 7842.
+     TCP 80, 443 and UDP 7842, 3478, 3479.
   3. GitHub > Settings > Developer settings > OAuth Apps > New (under the
      organisation, to limit sign-in to it):
        Homepage URL  https://<hostname>
@@ -180,6 +180,8 @@ pub fn render_config(a: &Answers) -> String {
          url = {url}\n\
          # QUIC address discovery, for hole punching.\n\
          quic_listen = \"0.0.0.0:{QAD_PORT}\"\n\
+         # Address responder, for devices' own punched paths.\n\
+         punch_listen = [\"0.0.0.0:3478\", \"0.0.0.0:3479\"]\n\
          # Per-device relay bandwidth (bytes/s), about 100 Mbit/s.\n\
          client_rate = 12500000\n\
          \n\
@@ -412,7 +414,13 @@ fn firewall() -> Result<bool> {
         return Ok(false);
     }
     // 80: certbot's challenge, at issue and at each renewal.
-    for (proto, port) in [("tcp", 80), ("tcp", 443), ("udp", QAD_PORT)] {
+    for (proto, port) in [
+        ("tcp", 80),
+        ("tcp", 443),
+        ("udp", QAD_PORT),
+        ("udp", crate::config::PUNCH_PORTS[0]),
+        ("udp", crate::config::PUNCH_PORTS[1]),
+    ] {
         let rule = [
             "INPUT",
             "-p",
@@ -497,7 +505,11 @@ pub async fn run(config_path: &Path) -> Result<()> {
 
     // Before certbot: its challenge comes in on port 80.
     if firewall()? {
-        ok(&format!("firewall: TCP 80, 443, UDP {QAD_PORT} open"));
+        ok(&format!(
+            "firewall: TCP 80, 443, UDP {QAD_PORT}, {}, {} open",
+            crate::config::PUNCH_PORTS[0],
+            crate::config::PUNCH_PORTS[1]
+        ));
     }
 
     let live = format!("/etc/letsencrypt/live/{}", a.host);

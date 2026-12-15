@@ -14,6 +14,7 @@ const lastResult = new Map<string, ConnTest>();
 export const WAY: Record<ConnWay, string> = {
   lanUdp: "Local: UDP",
   lanTcp: "Local: TCP",
+  punched: "Internet: Punched",
   direct: "Internet: Direct",
   relay: "Internet: Relay",
 };

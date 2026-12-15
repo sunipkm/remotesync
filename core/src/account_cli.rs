@@ -328,7 +328,24 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         if relay_only { ", relay only" } else { "" }
     );
     let t0 = std::time::Instant::now();
-    let mut s = node.connect_remote(&d.key).await?;
+    // A path of our own first (see `punched.rs`), as connections go;
+    // REMOTESYNC_PROBE_IROH=1 measures iroh's.
+    let own = if relay_only || std::env::var_os("REMOTESYNC_PROBE_IROH").is_some() {
+        None
+    } else {
+        let id = ids::device_id(&d)?;
+        match node.connect_punched(&id, &d.key).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                outln!("no path of our own: {e:#}");
+                None
+            }
+        }
+    };
+    let mut s = match own {
+        Some(s) => s,
+        None => node.connect_remote(&d.key).await?,
+    };
     let probe = s.probe();
     outln!(
         "connected in {:.2} s over {}",

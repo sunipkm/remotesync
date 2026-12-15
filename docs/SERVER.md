@@ -8,6 +8,7 @@ Everything uses one hostname, here `sync.example.org`:
 devices ── HTTPS :443 ──► VM   API: sign-in, presence, introductions (WebSocket)
                                relay at /relay (only when there's no direct path)
 devices ── UDP :7842 ───► VM   QUIC address discovery (hole punching)
+devices ── UDP :3478, :3479 ► VM   address responder (RemoteSync's own punched paths)
 devices ◄── direct, hole-punched QUIC ──► devices
 ```
 
@@ -29,7 +30,7 @@ pay-as-you-go: Always Free resources stay free, and idle reclamation no longer a
 1. **DNS.** An A record for `sync.example.org` pointing at the VM's public IP. If the domain is
    on Cloudflare, set it to *DNS only* (grey cloud): devices must reach the VM itself.
 2. **Cloud firewall.** In the subnet's security list (Oracle) allow inbound:
-   TCP 22 from your own address (SSH); TCP 80 and 443 and UDP 7842 from anywhere.
+   TCP 22 from your own address (SSH); TCP 80 and 443 and UDP 7842, 3478 and 3479 from anywhere.
    (The VM's own iptables rules are opened by setup.)
 3. **GitHub OAuth app.** GitHub → *Settings → Developer settings → OAuth Apps → New OAuth App*
    (create it under the organisation if you'll limit sign-in to it):
@@ -56,7 +57,7 @@ The package installs the program, the systemd service and certbot, and creates t
 Encrypt, and the GitHub client ID, secret and organisation (optional). Then it:
 
 - checks that the hostname resolves;
-- opens TCP 80 and 443 and UDP 7842 in the VM's own firewall, if it has one (Oracle's Ubuntu
+- opens TCP 80 and 443 and UDP 7842, 3478 and 3479 in the VM's own firewall, if it has one (Oracle's Ubuntu
   images reject everything but SSH);
 - gets the certificate with certbot, with a hook that copies each renewal to
   `/etc/remotesync/tls/` and restarts the server;
@@ -232,7 +233,7 @@ Sessions ended after that backup come back with it; run `revoke` again for anyon
 
 ## Hardening checklist
 
-- [ ] Ingress open only for TCP 80 and 443 and UDP 7842 (and SSH from your address).
+- [ ] Ingress open only for TCP 80 and 443 and UDP 7842, 3478 and 3479 (and SSH from your address).
 - [ ] `[github] org` set, if the server is for one organisation; OAuth app approved there.
 - [ ] Secret files `0640 root:remotesync`; database `0600` (setup and the package do this).
 - [ ] Certificate renewing: `sudo certbot renew --dry-run`.

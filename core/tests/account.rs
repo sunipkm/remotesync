@@ -42,6 +42,7 @@ async fn server() -> (remotesync_server::Running, String) {
             key: None,
             quic_listen: None,
             client_rate: None,
+            punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),
         }),
         limits: Default::default(),
         admin_socket: None,
@@ -532,18 +533,18 @@ async fn service_account_roles_services_and_transfer_events() {
             (Way::LanTcp, Outcome::Unavailable)
         ]
     );
-    // In order, stopping at the first that works: direct (relay not
-    // needed), or relay when no direct path formed.
+    // In order, stopping at the first that works: a punched path of our
+    // own (on one host, it always forms), so iroh's aren't needed.
     assert!(
         ways[2..]
             == [
-                (Way::Direct, Outcome::Works),
+                (Way::Punched, Outcome::Works),
+                (Way::Direct, Outcome::NotNeeded),
                 (Way::Relay, Outcome::NotNeeded)
-            ]
-            || ways[2..] == [(Way::Direct, Outcome::Failed), (Way::Relay, Outcome::Works)],
+            ],
         "{r:?}"
     );
-    assert!(matches!(r.best, Some(Way::Direct | Way::Relay)));
+    assert_eq!(r.best, Some(Way::Punched));
     let e = inst
         .node
         .test_connection(&nas_id)
@@ -676,4 +677,38 @@ async fn signs_in_with_a_code_or_a_github_token() {
         matches!(c.node.account.locked().status, Status::Denied(_))
     })
     .await;
+}
+
+/// A direct path of our own (see `punched.rs`), punched with the server's
+/// address responder and offers (on one host, both "routers" keep their
+/// ports), carries operations both ways and is kept for the next ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn devices_punch_a_path_of_their_own() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, server) = server().await;
+    let a = device("punch-a", false);
+    let b = device("punch-b", false);
+    sign_in(&a, &server, "5:eve").await;
+    sign_in(&b, &server, "5:eve").await;
+    let (a_id, b_id) = (a.node.id().to_string(), b.node.id().to_string());
+    until("B online for A", || a.node.online_via_account(&b_id)).await;
+    until("A known to B", || {
+        relation(&b, &a_id) == Some(Relation::Device)
+    })
+    .await;
+
+    let s = a
+        .node
+        .connect(&remotesync_core::node::Target::Device(b_id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(s.kind(), remotesync_net::transport::Kind::Punched);
+    assert!(a.node.has_punched(&b_id), "over a punched path, not iroh");
+    s.finish().await;
+    // Operations on the kept connection, from either side.
+    a.node.list(&b_id, "").await.unwrap();
+    until("B keeps it too", || b.node.has_punched(&a_id)).await;
+    b.node.list(&a_id, "").await.unwrap();
 }

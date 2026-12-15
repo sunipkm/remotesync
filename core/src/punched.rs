@@ -1,0 +1,369 @@
+//! Direct paths of our own to the account's devices and collaborators',
+//! where iroh's can't form (see `remotesync_net::punch`): on networks that
+//! drop QUIC, or behind routers that change ports per destination.
+//!
+//! The asking device learns its router's behaviour from the account
+//! server's address responder, sends its half (an [`Offer`]) through the
+//! server, and both punch at once; the asked one answers the same way.
+//! The QUIC connection over the punched socket is kept for the device's
+//! next operations (each opens a stream on it), either way round, until it
+//! drops or sits unused for [`IDLE`]. A failed attempt isn't repeated for
+//! [`BACK_OFF`]: iroh (direct or relayed) carries on meanwhile.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use remotesync_coord::proto::ClientMsg;
+use remotesync_net::punch::{self, Offer};
+use remotesync_net::transport::Stream;
+
+use crate::Locked;
+use crate::node::Node;
+
+/// No new attempt to a device for this long after one failed.
+const BACK_OFF: Duration = Duration::from_secs(300);
+/// A kept connection unused for this long is closed.
+const IDLE: Duration = Duration::from_secs(600);
+/// How long the other side has to answer an offer.
+const ANSWER: Duration = Duration::from_secs(4);
+
+struct Kept {
+    conn: quinn::Connection,
+    /// Holds the endpoint (its socket) for as long as the connection.
+    _endpoint: quinn::Endpoint,
+    used: Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    /// By device ID.
+    kept: Mutex<HashMap<String, Kept>>,
+    failed: Mutex<HashMap<String, Instant>>,
+    /// Asks waiting for their answer, by session.
+    waiting: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Offer>>>,
+    reaping: std::sync::atomic::AtomicBool,
+}
+
+impl Node {
+    /// The account server's address responders, if it runs them.
+    async fn punch_servers(&self) -> Option<Vec<SocketAddr>> {
+        let (server, ports) = {
+            let st = self.account.locked();
+            (st.server.clone()?, st.info.as_ref()?.punch_ports.clone())
+        };
+        if ports.is_empty() {
+            return None;
+        }
+        // https://host[:port]/…
+        let rest = server.split_once("://").map_or(server.as_str(), |(_, r)| r);
+        let authority = rest.split('/').next()?;
+        let host = match authority.strip_prefix('[') {
+            Some(v6) => v6.split(']').next()?,
+            None => authority.split(':').next()?,
+        };
+        let ip = tokio::net::lookup_host((host, 0))
+            .await
+            .ok()?
+            .find(|a| a.is_ipv4())?
+            .ip();
+        Some(ports.into_iter().map(|p| SocketAddr::new(ip, p)).collect())
+    }
+
+    /// This side's sockets and offer: learns its public address and its
+    /// router's behaviour first.
+    async fn punch_half(&self, session: u64) -> Result<(Vec<tokio::net::UdpSocket>, Offer)> {
+        let servers = self
+            .punch_servers()
+            .await
+            .ok_or_else(|| anyhow!("the account server has no address responder"))?;
+        let mut socks = punch::sockets(false)?;
+        let nat =
+            tokio::time::timeout(Duration::from_secs(3), punch::nat_info(&socks[0], &servers))
+                .await
+                .map_err(|_| anyhow!("no answer from the address responder"))??;
+        let port = socks[0].local_addr()?.port();
+        let mut addrs = vec![nat.public];
+        if let Some(ip) = punch::local_ip_towards(servers[0])
+            && SocketAddr::new(ip, port) != nat.public
+        {
+            addrs.push(SocketAddr::new(ip, port));
+        }
+        if nat.hard {
+            // The first socket stays (the others' addresses are guessed).
+            socks.extend(punch::sockets(true)?.into_iter().take(punch::MANY - 1));
+        }
+        log::debug!(
+            "punch: public {} ({})",
+            nat.public,
+            if nat.hard { "hard NAT" } else { "easy NAT" }
+        );
+        Ok((
+            socks,
+            Offer {
+                session,
+                addrs,
+                hard: nat.hard,
+            },
+        ))
+    }
+
+    /// A stream to device `id` (key `key`) on a punched path of our own:
+    /// the kept connection, or a new one.
+    pub(crate) async fn connect_punched(self: &Arc<Self>, id: &str, key: &str) -> Result<Stream> {
+        if let Some(conn) = self.kept_punched(id) {
+            return Stream::shared(&conn, conn.remote_address()).await;
+        }
+        if self
+            .punched
+            .failed
+            .locked()
+            .get(id)
+            .is_some_and(|t| t.elapsed() < BACK_OFF)
+        {
+            bail!("no punched path lately");
+        }
+        let r = self.punch_to(id, key).await;
+        if r.is_err() {
+            self.punched
+                .failed
+                .locked()
+                .insert(id.to_string(), Instant::now());
+        }
+        let (conn, endpoint) = r?;
+        let at = conn.remote_address();
+        self.keep_punched(id, conn.clone(), endpoint);
+        Stream::shared(&conn, at).await
+    }
+
+    fn kept_punched(&self, id: &str) -> Option<quinn::Connection> {
+        let mut kept = self.punched.kept.locked();
+        let k = kept.get_mut(id)?;
+        if k.conn.close_reason().is_some() {
+            kept.remove(id);
+            return None;
+        }
+        k.used = Instant::now();
+        Some(k.conn.clone())
+    }
+
+    async fn punch_to(&self, id: &str, key: &str) -> Result<(quinn::Connection, quinn::Endpoint)> {
+        if self.account.locked().passive {
+            bail!("a one-off command doesn't punch");
+        }
+        let session: u64 = rand::random();
+        let (socks, mine) = self.punch_half(session).await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.punched.waiting.locked().insert(session, tx);
+        let sent = self.send_server(ClientMsg::Punch {
+            key: key.to_string(),
+            offer: mine.clone(),
+        });
+        let theirs = match sent {
+            Ok(()) => tokio::time::timeout(ANSWER, rx).await,
+            Err(e) => {
+                self.punched.waiting.locked().remove(&session);
+                return Err(e);
+            }
+        };
+        self.punched.waiting.locked().remove(&session);
+        let theirs = theirs
+            .map_err(|_| anyhow!("no answer (an older RemoteSync, or offline)"))?
+            .map_err(|_| anyhow!("no answer"))?;
+        both_hard(&mine, &theirs)?;
+        let (sock, at) = punch::punch(socks, &mine, &theirs, within(&mine, &theirs)).await?;
+        let endpoint = self.transports.punched_endpoint(sock, false)?;
+        let conn = tokio::time::timeout(
+            Duration::from_secs(6),
+            endpoint.connect(at, remotesync_net::identity::SERVER_NAME)?,
+        )
+        .await
+        .map_err(|_| anyhow!("QUIC handshake timed out on the punched path"))??;
+        let peer = remotesync_net::transport::quic_peer_id(&conn)?;
+        if peer != id {
+            conn.close(0u32.into(), b"who");
+            bail!("the punched path reached another device");
+        }
+        log::info!(
+            "connection to {}: punched ({at})",
+            crate::identity::short_id(id)
+        );
+        Ok((conn, endpoint))
+    }
+
+    /// Device `from_key`'s half of a punch (from the account server): the
+    /// answer to this side's ask, or an ask to answer.
+    pub(crate) fn punch_offer(self: &Arc<Self>, from_key: String, offer: Offer) {
+        if let Some(tx) = self.punched.waiting.locked().remove(&offer.session) {
+            let _ = tx.send(offer);
+            return;
+        }
+        let node = self.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = node.answer_punch(&from_key, offer).await {
+                log::debug!("punch from {}: {e:#}", &from_key[..8.min(from_key.len())]);
+            }
+        });
+    }
+
+    async fn answer_punch(self: &Arc<Self>, from_key: &str, theirs: Offer) -> Result<()> {
+        // Only from a device this one knows (the server checked too).
+        let id = self
+            .config
+            .locked()
+            .peers
+            .iter()
+            .find(|p| p.key.as_deref() == Some(from_key))
+            .map(|p| p.id.clone())
+            .context("not a known device")?;
+        let (socks, mine) = self.punch_half(theirs.session).await?;
+        self.send_server(ClientMsg::Punch {
+            key: from_key.to_string(),
+            offer: mine.clone(),
+        })?;
+        both_hard(&mine, &theirs)?;
+        let (sock, _) = punch::punch(socks, &mine, &theirs, within(&mine, &theirs)).await?;
+        let endpoint = self.transports.punched_endpoint(sock, true)?;
+        let incoming = tokio::time::timeout(Duration::from_secs(8), endpoint.accept())
+            .await
+            .map_err(|_| anyhow!("no connection came on the punched path"))?
+            .context("endpoint closed")?;
+        let conn = tokio::time::timeout(Duration::from_secs(8), incoming)
+            .await
+            .map_err(|_| anyhow!("QUIC handshake timed out on the punched path"))??;
+        let peer = remotesync_net::transport::quic_peer_id(&conn)?;
+        if peer != id {
+            conn.close(0u32.into(), b"who");
+            bail!("the punched path reached another device");
+        }
+        log::info!(
+            "connection from {}: punched ({})",
+            crate::identity::short_id(&id),
+            conn.remote_address()
+        );
+        self.keep_punched(&id, conn, endpoint);
+        Ok(())
+    }
+
+    /// Keeps the connection for the device's next operations, and serves
+    /// the streams the other side opens on it.
+    fn keep_punched(
+        self: &Arc<Self>,
+        id: &str,
+        conn: quinn::Connection,
+        endpoint: quinn::Endpoint,
+    ) {
+        self.punched.kept.locked().insert(
+            id.to_string(),
+            Kept {
+                conn: conn.clone(),
+                _endpoint: endpoint,
+                used: Instant::now(),
+            },
+        );
+        self.punched.failed.locked().remove(id);
+        let node = self.clone();
+        let id = id.to_string();
+        self.rt.spawn(async move {
+            while let Ok(s) = Stream::accept_shared(&conn).await {
+                if let Some(k) = node.punched.kept.locked().get_mut(&id) {
+                    k.used = Instant::now();
+                }
+                let node = node.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = node.handle_stream(s).await {
+                        log::debug!("punched stream: {e:#}");
+                    }
+                });
+            }
+            let mut kept = node.punched.kept.locked();
+            if kept
+                .get(&id)
+                .is_some_and(|k| k.conn.stable_id() == conn.stable_id())
+            {
+                kept.remove(&id);
+            }
+        });
+        self.reap_punched();
+    }
+
+    /// Closes kept connections unused for [`IDLE`] (one task, once).
+    fn reap_punched(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.punched.reaping.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let node = Arc::downgrade(self);
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(node) = node.upgrade() else { return };
+                node.punched.kept.locked().retain(|_, k| {
+                    let keep = k.used.elapsed() < IDLE && k.conn.close_reason().is_none();
+                    if !keep {
+                        k.conn.close(0u32.into(), b"idle");
+                    }
+                    keep
+                });
+            }
+        });
+    }
+
+    /// The connection test's step (see `conntest.rs`): the kept
+    /// connection, or a new attempt now (whatever the back-off).
+    pub(crate) async fn test_punched(
+        self: &Arc<Self>,
+        id: &str,
+        key: &str,
+    ) -> crate::conntest::Step {
+        use crate::conntest::{Outcome, Way, step};
+        let t = Instant::now();
+        let ms = |t: Instant| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Some(conn) = self.kept_punched(id) {
+            let at = conn.remote_address();
+            return step(
+                Way::Punched,
+                Outcome::Works,
+                Some(ms(t)),
+                format!("{at}, kept"),
+            );
+        }
+        match self.punch_to(id, key).await {
+            Ok((conn, endpoint)) => {
+                let at = conn.remote_address();
+                self.keep_punched(id, conn, endpoint);
+                step(Way::Punched, Outcome::Works, Some(ms(t)), at.to_string())
+            }
+            Err(e) => step(Way::Punched, Outcome::Failed, None, format!("{e:#}")),
+        }
+    }
+
+    /// Whether a punched connection to `id` is kept now.
+    pub fn has_punched(&self, id: &str) -> bool {
+        self.punched
+            .kept
+            .locked()
+            .get(id)
+            .is_some_and(|k| k.conn.close_reason().is_none())
+    }
+}
+
+/// Both routers change ports per destination: neither side's ports can
+/// be found (the relay it is).
+fn both_hard(mine: &Offer, theirs: &Offer) -> Result<()> {
+    if mine.hard && theirs.hard {
+        bail!("both routers change ports per destination");
+    }
+    Ok(())
+}
+
+/// How long to punch: the birthday way needs longer.
+fn within(mine: &Offer, theirs: &Offer) -> Duration {
+    if mine.hard != theirs.hard {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(4)
+    }
+}

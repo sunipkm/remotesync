@@ -90,7 +90,7 @@ export interface AccountDevice {
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
 /** The ways of reaching a device, in the order the test tries them. */
-export type ConnWay = "lanUdp" | "lanTcp" | "direct" | "relay";
+export type ConnWay = "lanUdp" | "lanTcp" | "punched" | "direct" | "relay";
 export type ConnOutcome = "works" | "failed" | "notNeeded" | "unavailable";
 export interface ConnStep { way: ConnWay; outcome: ConnOutcome; ms: number | null; detail: string }
 /** "Test": the ways tried in order, stopping at the first that works. */

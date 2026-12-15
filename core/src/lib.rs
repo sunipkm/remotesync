@@ -30,6 +30,7 @@ pub mod notify;
 pub mod power;
 pub mod proof;
 pub mod protocol;
+pub mod punched;
 pub mod rss;
 pub mod service;
 pub mod sshkey;
