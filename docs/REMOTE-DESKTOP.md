@@ -1,6 +1,7 @@
 # Remote desktop plan
 
-Status: plan, nothing built. Follows v0.1.1.
+Status: plan, nothing built. Phase 1 also brings keyboard and mouse sharing with Windows
+administrator windows, and a TUI for headless devices.
 
 RemoteSync gets remote desktop: see and, if allowed, control another computer's screen, over
 the same connections that carry files and chat. It is for working on a remote machine, not
@@ -36,30 +37,68 @@ with one session per user, then remote desktop is built on it.
 
 Today the node runs inside the app (or a per-user `remotesync daemon`), from when the user
 signs in to the computer until they quit. Phase 1 moves it into a system service, started at
-boot, with the app and the CLI as front ends.
+boot, with the app, the CLI and (later) a TUI as front ends. It also lets Windows use the
+keyboard and mouse with administrator windows, which a program running as the user can't.
+
+### Layers
+
+| Layer | Runs as | Does | Holds keys | Faces the network |
+|---|---|---|---|---|
+| **Supervisor** (the service) | root / LocalSystem, one per machine | starts, restarts and enrolls each user's node; on Windows, starts the console agent | no | no |
+| **Console agent** (Windows) | LocalSystem, in the active console session | input for the user's node (later also capture, for remote desktop) | no | no: talks only to the supervisor |
+| **Node** (the engine as it is) | the user, one per OS user | identity, account, networking, files, chat, tunnels, keyboard and mouse sharing, policy | that user's | yes |
+| **Clients**: app, CLI, TUI | the user | the UI, over the node's local socket | no | no |
+
+Networking stays in each user's node. A device's network identity *is* the user's device key:
+it's the TLS certificate peers check and the iroh endpoint ID. A machine-wide network process
+would have to hold every user's keys (the process facing the internet, holding everyone's
+keys) or route encrypted connections to users by key before decrypting them (iroh has one key
+per endpoint: in effect a local relay). The process that faces the internet runs with one
+user's rights and holds only that user's keys; the privileged parts never touch the network or
+anyone's keys.
 
 ### Sessions per user
 
 - **One session per OS user** who signs in to RemoteSync: their own GitHub account, device
   identity and keys, collaborators, chats, folders and transfers. Two users of one computer are
-  two devices, in their own accounts.
-- **A session is the existing per-home node**, run for that user. The system part only starts,
+  two devices, in their own accounts. Each listens on a port of its own and announces it.
+- **A session is the existing per-home node**, run for that user. The supervisor only starts,
   supervises and enrolls them; the engine doesn't change.
   - **Linux**: a systemd template unit, `remotesync@<user>.service`, runs `remotesync daemon`
     as that user (`User=%i`) from boot. Files it writes are the user's, with their permissions,
     and a fault in one session can't touch another user's files. No root process is needed for
     this part.
-  - **Windows**: a service (LocalSystem) runs each user's node with that user's home. Files it
-    creates get the user as owner and the user's permissions (LocalSystem may set an owner), so
-    they look as if the user made them. While the user is signed in, it may work under their
-    token instead.
-- **Sessions stay online at boot**: syncing, chat and incoming transfers work before the user
-  signs in. Each session's keys and token stay in that user's RemoteSync home (`0700` on Linux;
-  on Windows, an ACL for the user and SYSTEM). An administrator can read them, as they can the
-  user's files.
-- **Who is asking** is known from the OS: on Linux the session's socket is in the user's home,
-  as today; on Windows the named pipe's ACL admits only that user's SID. There is no login to
-  the daemon itself.
+  - **Windows**: the service (LocalSystem) runs each user's node as that user (a primary token
+    for the user, from their stored logon or, while they're signed in, their session's), with
+    their home. Files are the user's as if they made them.
+  - **macOS**: no service. The app runs the node (as now), or a per-user LaunchAgent does;
+    macOS's permissions (Accessibility, Input Monitoring) are granted per user anyway.
+- **Sessions stay online at boot** (Linux, Windows): syncing, chat and incoming transfers work
+  before the user signs in. Each session's keys and token stay in that user's RemoteSync home
+  (`0700` on Linux; on Windows, an ACL for the user and SYSTEM). An administrator can read them,
+  as they can the user's files.
+
+### The console agent (Windows)
+
+A service runs in session 0 and can't reach anyone's desktop, so the supervisor starts a small
+agent in the active console session, as LocalSystem (Deskflow does the same). From there it can
+read and inject input in administrator windows, and on the secure desktop (UAC prompts, lock
+screen), which `SendInput` from the user's own process can't.
+
+- It does input for **the user whose session is on the console**, for that user's node, and
+  only while that node has *Allow control from my devices* on (receiving), or is sharing its own
+  keyboard and mouse. It follows the console as users switch, sign out and lock.
+- It **listens to nothing**: no network, no socket a user's process can open. The supervisor
+  starts it with a pipe to itself (only SYSTEM can open it), and relays between it and the
+  console user's node.
+- The lock screen and UAC prompts: input there only while that user's own session is on the
+  console and they've allowed control. Input at the **login screen** (nobody signed in) waits
+  for remote desktop's unattended access, an administrator's setting (Phase 2).
+- In Phase 2 the same agent gains capture (Desktop Duplication): it's the "capture helper" in
+  *Host* below.
+
+Without the service (in-process mode), Windows keeps today's limit: no input with
+administrator windows.
 
 ### Front ends
 
@@ -71,7 +110,26 @@ boot, with the app and the CLI as front ends.
 - **The in-process mode stays**: no daemon installed (macOS, or a user who declines) means the
   app runs the node itself, as now. The daemon is opt-in, which also keeps the plain install
   free of admin prompts.
-- **The CLI** talks to the session the same way instead of opening the home directly.
+- **The CLI** talks to the session the same way instead of opening the home directly (it
+  already does for `tunnel` and `forward`).
+- **A TUI** (`remotesync tui`) for headless devices: another client of the same interface, for
+  what the app shows (devices, transfers, prompts, chat, settings). Later.
+
+### Security
+
+- **The local socket is full control of that user's RemoteSync**: sending files, accepting
+  offers, tunnels, settings. It admits only that user: on Linux a socket in their `0700` home;
+  on Windows a named pipe whose ACL admits only their SID (and SYSTEM). The node never acts for
+  another user, and there's no login to the node itself: the OS says who's asking.
+- **Nothing runs privileged that doesn't need to.** Files, tunnels, ssh entries and the
+  account are the user's node's, with the user's rights, as now. A tunnel reaches the device's
+  localhost services as today; the service doesn't widen that. The supervisor holds no keys and
+  doesn't parse anything from the network.
+- **The console agent is the most sensitive part**: it can type into a UAC prompt. Hence: no
+  network, no user-openable socket, input only for the console user's node and only under that
+  user's settings, logged in the user's node. A small, separately reviewed program.
+- **Compromise of one user's node** gives that user's RemoteSync (as today), not another
+  user's, and not the machine: it can't ask the agent for input outside its own console session.
 
 ### Enrolling
 
@@ -84,11 +142,13 @@ boot, with the app and the CLI as front ends.
 ### Milestones
 
 1. **Engine interface + IPC client**: the app runs against a `remotesync daemon` of the same
-   user, started by hand. Proves the split with no system parts.
-2. **Linux service**: template unit, enrollment from the app, `.deb`/`.rpm` packaging.
-3. **Windows service**: per-user nodes in a LocalSystem service, file ownership, pipe ACLs,
-   enrollment with one admin prompt.
-4. **CLI through the session.**
+   user, started by hand. Proves the split with no system parts and no new privileges.
+2. **Windows service and console agent**: per-user nodes in a LocalSystem service, pipe ACLs,
+   enrollment with one admin prompt; keyboard and mouse sharing with administrator windows and
+   UAC prompts.
+3. **Linux service**: template unit, enrollment from the app, `.deb`/`.rpm` packaging.
+4. **CLI through the session** for the rest of its commands.
+5. **TUI.**
 
 ## Phase 2: remote desktop
 
