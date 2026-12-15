@@ -269,6 +269,7 @@ export const mock = {
         push();
         return undefined as T;
       }
+      case "write_ssh_config": return "Added studio.rs, maya-phone.rs. Try: ssh studio.rs" as T;
       case "set_tunnel_allow": tunnelAllow = args.allow as boolean; push(); return undefined as T;
       case "set_keyboard_mouse":
         km.allowControl = args.allowControl as boolean;

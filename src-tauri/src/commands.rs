@@ -787,6 +787,17 @@ pub fn place_screen(
         .map_err(|e| e.to_string())
 }
 
+/// Writes the ssh entries for the account's devices (`<name>.rs`, through
+/// RemoteSync), as `remotesync ssh-config` does: what it did, to show.
+#[tauri::command]
+pub fn write_ssh_config(state: State<AppState>) -> Res<String> {
+    let hosts = state.node.ssh_hosts().map_err(|e| e.to_string())?;
+    Ok(match hosts.first() {
+        None => "No devices yet".into(),
+        Some(first) => format!("Added {}. Try: ssh {first}", hosts.join(", ")),
+    })
+}
+
 /// Lets the account's other devices tunnel here (ssh, port forwards), or not.
 #[tauri::command]
 pub fn set_tunnel_allow(state: State<AppState>, allow: bool) -> Res<()> {

@@ -311,6 +311,11 @@ function Network({ shell }: { shell: Shell }) {
           try { await api.setTunnelAllow(v); } catch (e) { shell.fail(e); }
         }} />
       </Row>
+      <Row label="SSH entries" hint="ssh, scp and rsync reach your devices as name.rs. Kept up to date.">
+        <button className="btn" onClick={async () => {
+          try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
+        }}>Set up</button>
+      </Row>
       <Row label="Server">
         <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
       </Row>

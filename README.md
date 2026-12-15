@@ -265,9 +265,10 @@ ssh dragonfly.rs                  # then ssh, scp, sftp, rsync, VS Code Remote a
 rsync -a photos/ dragonfly.rs:photos/
 ```
 
-`ssh-config` writes `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config` (once, at the
-top); run it again when your devices change. Each entry runs `remotesync tunnel <device> %p` as
-ssh's `ProxyCommand`.
+`ssh-config` (or *Settings → Network → SSH entries → Set up*) writes `~/.ssh/remotesync.conf`
+and includes it from `~/.ssh/config` (once, at the top). From then on the app or daemon keeps it in
+step with your devices, adding and removing entries. Each entry runs
+`remotesync tunnel <device> %p` as ssh's `ProxyCommand`.
 
 Port forwarding reads as a sentence: the service at one end, shown at the other.
 
