@@ -343,6 +343,9 @@ impl Desktop for MacDesktop {
                 }
             }
             Event::Key { usage, down } => {
+                if down {
+                    note_secure_input();
+                }
                 if let Some(code) = keymap::to_mac(usage) {
                     self.post_key(code, down)?;
                     if modifier(code).is_none() && code != CAPS_LOCK {
@@ -475,6 +478,50 @@ impl Drop for MacCapture {
             let _ = t.join();
         }
     }
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+/// macOS drops typed keys from other programs while Secure Input is on (a
+/// password field, Terminal's Secure Keyboard Entry, a password manager,
+/// or an app that left it on): logs it, and who holds it, once each time
+/// it's found on.
+fn note_secure_input() {
+    use std::sync::atomic::AtomicBool;
+    static ON: AtomicBool = AtomicBool::new(false);
+    let on = unsafe { IsSecureEventInputEnabled() } != 0;
+    if ON.swap(on, Ordering::Relaxed) == on || !on {
+        return;
+    }
+    // Who: the session's kCGSSessionSecureInputPID, by name.
+    let _ = std::thread::Builder::new()
+        .name("secure-input".into())
+        .spawn(|| {
+            let holder = std::process::Command::new("/usr/sbin/ioreg")
+                .args(["-l", "-w", "0", "-d", "4", "-c", "IOConsoleUsers"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+                    let at = text.find("kCGSSessionSecureInputPID\"=")?;
+                    let rest = &text[at + "kCGSSessionSecureInputPID\"=".len()..];
+                    let pid: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    let name = std::process::Command::new("/bin/ps")
+                        .args(["-o", "comm=", "-p", &pid])
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    Some(format!("{name} (pid {pid})"))
+                })
+                .unwrap_or_else(|| "an unknown app".into());
+            log::warn!(
+                "keyboard and mouse: macOS Secure Input is on, held by {holder}: keys typed from other computers are dropped until it's off"
+            );
+        });
 }
 
 /// A number from the user's global preferences (e.g. key repeat).
