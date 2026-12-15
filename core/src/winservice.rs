@@ -238,6 +238,8 @@ pub fn run_agent() -> Result<()> {
 /// `remotesync service …`.
 pub fn command(cmd: ServiceCmd) -> Result<()> {
     match cmd {
+        // Handled in `cli.rs` (see `cliservice.rs`).
+        ServiceCmd::On | ServiceCmd::Off | ServiceCmd::Status => Ok(()),
         ServiceCmd::Run => {
             service_dispatcher::start(SERVICE, ffi_service_main)
                 .context("not started by the service manager")?;
