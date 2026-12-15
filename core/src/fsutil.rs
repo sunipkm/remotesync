@@ -513,6 +513,18 @@ pub fn unique_child(dir: &Path, name: &str) -> String {
     }
 }
 
+/// This program's file. After a package upgrade replaced it, Linux reports
+/// the running one's as `<path> (deleted)`: the path, which is the new
+/// version's, is what's wanted (to run it again, or to name it in ssh's
+/// config).
+pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
+    let p = std::env::current_exe()?;
+    Ok(match p.to_string_lossy().strip_suffix(" (deleted)") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => p,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,16 +615,4 @@ mod tests {
         assert_eq!(m.total_bytes(), 5);
         assert_eq!(m.total_files(), 2);
     }
-}
-
-/// This program's file. After a package upgrade replaced it, Linux reports
-/// the running one's as `<path> (deleted)`: the path, which is the new
-/// version's, is what's wanted (to run it again, or to name it in ssh's
-/// config).
-pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
-    let p = std::env::current_exe()?;
-    Ok(match p.to_string_lossy().strip_suffix(" (deleted)") {
-        Some(path) => std::path::PathBuf::from(path),
-        None => p,
-    })
 }
