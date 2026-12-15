@@ -67,6 +67,12 @@ pub enum IpcRequest {
     /// A front end following along (a daemon only): after the answer, one
     /// `api::events::Update` per line until the connection closes.
     Subscribe,
+    /// Runs a CLI invocation here (its arguments, and the directory it was
+    /// typed in), streaming its output back (see `term::run_in_session`).
+    Cli {
+        args: Vec<String>,
+        cwd: std::path::PathBuf,
+    },
 }
 
 /// The answer to [`IpcRequest::Engine`].
@@ -268,6 +274,14 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                             });
                         continue;
                     }
+                    Ok(IpcRequest::Cli { args, cwd }) => {
+                        let node = node.clone();
+                        let conn = reader.into_inner();
+                        let _ = std::thread::Builder::new()
+                            .name("ipc-cli".into())
+                            .spawn(move || crate::cli::serve_cli(node, conn, args, cwd));
+                        continue;
+                    }
                     Ok(IpcRequest::Hello) => IpcResponse {
                         ok: true,
                         message: if hub.is_some() { "daemon" } else { "app" }.into(),
@@ -370,7 +384,8 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
         | IpcRequest::Forward { .. }
         | IpcRequest::Hello
         | IpcRequest::Engine { .. }
-        | IpcRequest::Subscribe => IpcResponse {
+        | IpcRequest::Subscribe
+        | IpcRequest::Cli { .. } => IpcResponse {
             ok: false,
             message: "not here".into(),
         },

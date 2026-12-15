@@ -427,8 +427,9 @@ remotesync probe laptop --mb 200            # path and throughput through the ac
 remotesync logout
 ```
 
-While a one-shot command runs, the device's relay connection is the command's; the running
-app takes it back when the command ends.
+With the app or `remotesync daemon` running, commands run there (its connections, its
+transfers; paths are still the terminal's, and Ctrl+C still cancels). Otherwise the command
+runs on its own, as this device, for as long as it takes.
 
 For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
 from collaborators are printed to its stderr; answer them with `remotesync prompts`, then

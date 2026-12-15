@@ -28,6 +28,7 @@ pub mod power;
 pub mod protocol;
 pub mod service;
 pub mod sync;
+pub mod term;
 pub mod tunnel;
 pub use remotesync_net::Locked;
 pub use remotesync_net::transport;

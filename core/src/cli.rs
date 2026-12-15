@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
 use crate::node::{self, Answer, Node, Target};
+use crate::term::{errln, errp, outln};
 use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc};
 
 /// The desktop UI, supplied by the app binary: runs on the main thread
@@ -536,6 +537,13 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             Ok(())
         }
         Some(cmd) => {
+            // Through the running app or daemon when there is one: its live
+            // connections, and no second instance of this device.
+            if in_session(&cmd)
+                && let Some(code) = crate::term::run_in_session(&home)
+            {
+                std::process::exit(code);
+            }
             let rt = runtime()?;
             let node = Node::new(home, rt.handle().clone())?;
             rt.block_on(one_shot(node, cmd))
@@ -882,6 +890,78 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     result
 }
 
+/// The commands the user's running RemoteSync runs for the CLI.
+fn in_session(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Id
+            | Cmd::Login { .. }
+            | Cmd::Logout
+            | Cmd::Probe { .. }
+            | Cmd::Account { .. }
+            | Cmd::SshConfig { .. }
+            | Cmd::Devices { .. }
+            | Cmd::Ls { .. }
+            | Cmd::Find { .. }
+            | Cmd::Push { .. }
+            | Cmd::Pull { .. }
+            | Cmd::Msg { .. }
+            | Cmd::History { .. }
+            | Cmd::Sync
+            | Cmd::AcceptFile { .. }
+            | Cmd::DeclineFile { .. }
+            | Cmd::Share { .. }
+            | Cmd::Tunnel { cmd: Some(_), .. }
+    )
+}
+
+/// Runs a CLI's command (its arguments, as typed in `cwd`) on this running
+/// node, its output streamed back over `conn` (see `term::run_in_session`).
+pub(crate) fn serve_cli(
+    node: Arc<Node>,
+    conn: impl Write + Send + 'static,
+    args: Vec<String>,
+    cwd: PathBuf,
+) {
+    let conn = std::sync::Mutex::new(conn);
+    let send = Arc::new(move |line: &crate::term::CliLine| {
+        let mut s = serde_json::to_string(line).unwrap_or_default();
+        s.push('\n');
+        conn.locked().write_all(s.as_bytes()).is_ok()
+    });
+    let fail = |msg: String, code: i32| {
+        send(&crate::term::CliLine::Err(msg));
+        send(&crate::term::CliLine::Exit(code));
+    };
+    let cmd = match Cli::try_parse_from(&args) {
+        Ok(Cli { cmd: Some(cmd), .. }) if in_session(&cmd) => cmd,
+        Ok(_) => {
+            return fail(
+                "error: not a command RemoteSync runs for the CLI\n".into(),
+                2,
+            );
+        }
+        Err(e) => return fail(e.to_string(), 2),
+    };
+    log::info!("CLI: {}", args.get(1..).unwrap_or_default().join(" "));
+    let s = send.clone();
+    let caller = Arc::new(crate::term::Caller::new(cwd, move |stream, text| {
+        s(&match stream {
+            crate::term::Stream::Out => crate::term::CliLine::Out(text.into()),
+            crate::term::Stream::Err => crate::term::CliLine::Err(text.into()),
+        })
+    }));
+    let r = node
+        .rt
+        .block_on(crate::term::scope(caller, one_shot_inner(&node, cmd)));
+    match r {
+        Ok(()) => {
+            send(&crate::term::CliLine::Exit(0));
+        }
+        Err(e) => fail(format!("error: {e:#}\n"), 1),
+    }
+}
+
 async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Login { server, key } => {
@@ -891,25 +971,28 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         }
         Cmd::Logout => {
             if node.config.locked().account.is_none() {
-                println!("Not signed in.");
+                outln!("Not signed in.");
             } else {
                 node.sign_out();
                 // Let the sign-out reach the server.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                println!("Signed out.");
+                outln!("Signed out.");
             }
         }
         Cmd::Account { cmd } => crate::account_cli::run(node, cmd).await?,
         Cmd::Probe { device, mb } => crate::account_cli::probe(node, &device, mb).await?,
         Cmd::Id => {
             let cfg = node.config.locked();
-            println!("name:  {}", cfg.name);
-            println!("id:    {} ({})", node.id(), identity::short_id(node.id()));
-            println!("port:  {}", cfg.port);
-            println!("home:  {}", node.home.display());
+            outln!("name:  {}", cfg.name);
+            outln!("id:    {} ({})", node.id(), identity::short_id(node.id()));
+            outln!("port:  {}", cfg.port);
+            outln!("home:  {}", node.home.display());
         }
         Cmd::Devices { wait } => {
-            tokio::time::sleep(Duration::from_secs_f32(wait)).await;
+            // A running session has found the LAN's devices already.
+            if !crate::term::remote() {
+                tokio::time::sleep(Duration::from_secs_f32(wait)).await;
+            }
             let cfg = node.config.locked().clone();
             let me = cfg
                 .account
@@ -917,11 +1000,11 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 .and_then(|a| a.id)
                 .map(|id| id.to_string());
             if cfg.account.is_none() {
-                println!("Not signed in (see `remotesync login`).");
+                outln!("Not signed in (see `remotesync login`).");
             }
             for person in &cfg.people {
                 let own = me.as_deref() == Some(person.id.as_str());
-                println!(
+                outln!(
                     "{}",
                     if own {
                         "Your devices:".to_string()
@@ -930,7 +1013,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     }
                 );
                 if person.devices.is_empty() {
-                    println!("  (none besides this one)");
+                    outln!("  (none besides this one)");
                 }
                 for id in &person.devices {
                     let name = node.device_name(id).unwrap_or_default();
@@ -941,14 +1024,14 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     } else {
                         "offline"
                     };
-                    println!("  {:<24} {}  {state}", name, identity::short_id(id));
+                    outln!("  {:<24} {}  {state}", name, identity::short_id(id));
                 }
             }
         }
         Cmd::Tunnel { cmd: Some(c), .. } => match c {
-            TunnelCmd::Allow { what } => println!("{}", node.tunnel_settings(&what, true)?),
-            TunnelCmd::Deny { what } => println!("{}", node.tunnel_settings(&what, false)?),
-            TunnelCmd::Status => println!("{}", node.tunnel_status()),
+            TunnelCmd::Allow { what } => outln!("{}", node.tunnel_settings(&what, true)?),
+            TunnelCmd::Deny { what } => outln!("{}", node.tunnel_settings(&what, false)?),
+            TunnelCmd::Status => outln!("{}", node.tunnel_status()),
         },
         Cmd::Tunnel {
             cmd: None,
@@ -965,7 +1048,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             let rules = crate::tunnel::parse_rules(&rule, lan, |d| paired_id(node, d))?;
             crate::tunnel::client::forward_here(node, rules).await?;
         }
-        Cmd::SshConfig { print } => println!("{}", node.ssh_config(print)?),
+        Cmd::SshConfig { print } => outln!("{}", node.ssh_config(print)?),
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
                 .config
@@ -977,8 +1060,8 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             let before = node.config.locked().peers.len();
             for (id, name) in peers {
                 match node.sync_with(&id).await {
-                    Ok(()) => println!("  {name:<24} {}  reachable", identity::short_id(&id)),
-                    Err(e) => println!(
+                    Ok(()) => outln!("  {name:<24} {}  reachable", identity::short_id(&id)),
+                    Err(e) => outln!(
                         "  {name:<24} {}  {}",
                         identity::short_id(&id),
                         node::describe_failure(&e, &name)
@@ -987,7 +1070,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             let after = node.config.locked().peers.len();
             if after != before {
-                println!("Devices: {before} → {after} after syncing.");
+                outln!("Devices: {before} → {after} after syncing.");
             }
         }
         Cmd::AcceptFile { device, message } => {
@@ -995,14 +1078,14 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             let msg = chat_message(node, &id, &message)?;
             wait_for(node, &id, 1.0).await;
             node.chat_accept(&id, &msg).await?;
-            println!("Downloaded.");
+            outln!("Downloaded.");
         }
         Cmd::DeclineFile { device, message } => {
             let id = paired_id(node, &device)?;
             let msg = chat_message(node, &id, &message)?;
             wait_for(node, &id, 1.0).await;
             node.chat_decline(&id, &msg).await?;
-            println!("Declined.");
+            outln!("Declined.");
         }
         Cmd::Find {
             device,
@@ -1020,10 +1103,10 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     fsutil::human_bytes(h.entry.size)
                 };
                 let slash = if h.entry.is_dir { "/" } else { "" };
-                println!("{size:>10}  {}{slash}", h.path);
+                outln!("{size:>10}  {}{slash}", h.path);
             }
             if truncated {
-                eprintln!("(stopped after {} matches)", hits.len());
+                errln!("(stopped after {} matches)", hits.len());
             }
         }
         Cmd::Ls { device, path, all } => {
@@ -1036,9 +1119,9 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 .filter(|e| all || !e.hidden)
             {
                 if e.is_dir {
-                    println!("{:>10}  {}/", "", e.name);
+                    outln!("{:>10}  {}/", "", e.name);
                 } else {
-                    println!("{:>10}  {}", fsutil::human_bytes(e.size), e.name);
+                    outln!("{:>10}  {}", fsutil::human_bytes(e.size), e.name);
                 }
             }
         }
@@ -1052,7 +1135,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             let t = resolve_target(node, &target).await?;
             let paths = paths
                 .into_iter()
-                .map(std::path::absolute)
+                .map(crate::term::absolute)
                 .collect::<std::io::Result<Vec<_>>>()?;
             let opts = node::SyncOpts {
                 delete,
@@ -1070,7 +1153,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         } => {
             let id = paired_id(node, &device)?;
             wait_for(node, &id, 1.0).await;
-            let dest = std::path::absolute(to.unwrap_or_else(|| PathBuf::from(".")))?;
+            let dest = crate::term::absolute(to.unwrap_or_else(|| PathBuf::from(".")))?;
             let opts = node::SyncOpts {
                 delete,
                 include_ignored,
@@ -1103,10 +1186,10 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             let files = file
                 .into_iter()
-                .map(std::path::absolute)
+                .map(crate::term::absolute)
                 .collect::<std::io::Result<Vec<_>>>()?;
             if node.chat_send_files(&ids, files) > 0 {
-                eprintln!("Skipped folders/missing files (attachments must be files).");
+                errln!("Skipped folders/missing files (attachments must be files).");
             }
             // Wait for every queued message to be delivered or fail.
             let sending = |id: &String| {
@@ -1125,7 +1208,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 let name = node.device_name(id).unwrap_or_default();
                 for m in node.chat.locked().messages(id).iter().rev().take(16) {
                     if let chat::Status::Failed(e) = &m.status {
-                        eprintln!("Not delivered to {name}: {} ({e})", m.preview());
+                        errln!("Not delivered to {name}: {} ({e})", m.preview());
                         failed += 1;
                     }
                 }
@@ -1133,7 +1216,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             if failed > 0 {
                 bail!("{failed} message(s) not delivered");
             }
-            println!("Delivered.");
+            outln!("Delivered.");
         }
         Cmd::History { device, limit } => {
             let id = paired_id(node, &device)?;
@@ -1164,7 +1247,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     .filter(|_| !m.outgoing)
                     .map(|p| format!("  ({})", p.display()))
                     .unwrap_or_default();
-                println!("{when}  {who}: {}{path}{status}", m.preview());
+                outln!("{when}  {who}: {}{path}{status}", m.preview());
             }
         }
         Cmd::Share { cmd } => {
@@ -1180,7 +1263,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                         if name.contains('/') || name.is_empty() {
                             bail!("share names can't be empty or contain '/'");
                         }
-                        let path = std::path::absolute(path)?;
+                        let path = crate::term::absolute(path)?;
                         cfg.shares.retain(|s| s.name != name);
                         cfg.shares.push(config::Share {
                             name,
@@ -1191,7 +1274,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                     ShareCmd::Rm { name } => cfg.shares.retain(|s| s.name != name),
                 }
                 for s in &cfg.shares {
-                    println!(
+                    outln!(
                         "{:<16} {} {}",
                         s.name,
                         s.path.display(),
@@ -1226,10 +1309,13 @@ async fn report(t: &node::Transfer) -> Result<()> {
     let mut last_waiting = String::new();
     // Ctrl-C cancels gracefully (the other side is told) instead of
     // killing the process mid-stream.
+    // In the user's session for a CLI elsewhere: that CLI going away is its
+    // Ctrl-C (checked below).
     let cancel = t.progress.clone();
+    let local = !crate::term::remote();
     let ctrl_c = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("\nCancelling…");
+        if local && tokio::signal::ctrl_c().await.is_ok() {
+            errln!("\nCancelling…");
             cancel
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1237,10 +1323,13 @@ async fn report(t: &node::Transfer) -> Result<()> {
     });
     let _abort_on_return = AbortOnDrop(ctrl_c);
     loop {
+        if crate::term::gone() {
+            t.progress.cancelled.store(true, Relaxed);
+        }
         match t.state() {
             node::TransferState::Waiting(msg) => {
                 if msg != last_waiting {
-                    eprintln!("{msg}");
+                    errln!("{msg}");
                     last_waiting = msg;
                 }
             }
@@ -1254,7 +1343,7 @@ async fn report(t: &node::Transfer) -> Result<()> {
                     .eta()
                     .map(fsutil::human_duration)
                     .unwrap_or_else(|| "—".into());
-                eprint!(
+                errp!(
                     "\r{:>5.1}%  {} / {}  {:>11}  ETA {:>7}  {}/{} files  {:<32.32}",
                     p.fraction() * 100.0,
                     fsutil::human_bytes(p.done_bytes.load(Relaxed)),
@@ -1272,7 +1361,7 @@ async fn report(t: &node::Transfer) -> Result<()> {
                     .average_rate()
                     .map(|r| format!(" at {}", fsutil::human_rate(r)))
                     .unwrap_or_default();
-                eprintln!(
+                errln!(
                     "\rDone: {} of {} files updated, {} sent{avg}{}{}.{:60}",
                     s.files_transferred,
                     s.files_total,
@@ -1295,7 +1384,7 @@ async fn report(t: &node::Transfer) -> Result<()> {
                 return Ok(());
             }
             node::TransferState::Failed(e) => {
-                eprintln!();
+                errln!();
                 bail!("{e}");
             }
         }

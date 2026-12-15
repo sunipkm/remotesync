@@ -180,7 +180,9 @@ again (or `remotesync update`, later).
    UAC prompts.
 3. **Linux service** (done): template unit, enrollment from the app, `.deb`/`.rpm` packaging, and
    `install.sh --cli` for headless devices (no package).
-4. **CLI through the session** for the rest of its commands.
+4. **CLI through the session** (done) for the rest of its commands: the running app or daemon
+   runs the command (`cli` on the control socket), its output streamed back; relative paths
+   are the CLI's, and the CLI going away cancels. With nothing running, it runs on its own.
 5. **TUI.**
 
 ## Phase 2: remote desktop
