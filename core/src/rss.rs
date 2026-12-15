@@ -391,6 +391,16 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
     }
     #[cfg(not(unix))]
     {
+        // Ctrl+C reaches every program on the console: ssh decides what it
+        // means, and rss waits for it (else the prompt comes back under a
+        // running ssh). A handler, unlike ignoring, isn't inherited.
+        #[cfg(windows)]
+        unsafe {
+            unsafe extern "system" fn wait(_: u32) -> windows_sys::core::BOOL {
+                1
+            }
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(wait), 1);
+        }
         let status = cmd
             .status()
             .map_err(|e| anyhow::anyhow!("running ssh: {e}"))?;

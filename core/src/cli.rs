@@ -689,8 +689,24 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         }
         Some(Cmd::Integrate { cmd }) => {
             match cmd {
-                IntegrateCmd::Install => println!("{}", integration::install()?),
-                IntegrateCmd::Uninstall => println!("{}", integration::uninstall()?),
+                IntegrateCmd::Install => {
+                    println!("{}", integration::install()?);
+                    // The installer runs this: rss in terminals too.
+                    #[cfg(windows)]
+                    match crate::wincli::install(&crate::fsutil::current_exe()?) {
+                        Ok(s) if s.is_empty() => {}
+                        Ok(s) => println!("{s}"),
+                        Err(e) => eprintln!("rss: {e:#}"),
+                    }
+                }
+                IntegrateCmd::Uninstall => {
+                    println!("{}", integration::uninstall()?);
+                    #[cfg(windows)]
+                    match crate::wincli::uninstall(&crate::fsutil::current_exe()?) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => eprintln!("rss: {e:#}"),
+                    }
+                }
                 IntegrateCmd::Cli { remove: false } => println!("{}", crate::cli_tool::install()?),
                 IntegrateCmd::Cli { remove: true } => println!("{}", crate::cli_tool::remove()?),
             }
