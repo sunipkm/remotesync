@@ -47,6 +47,7 @@ mod tests {
             cert: hex(&id.cert),
             name: "a".into(),
             platform: String::new(),
+            cli: false,
             status: DeviceStatus::Approved,
             online: false,
             addr: None,

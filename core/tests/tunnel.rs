@@ -216,7 +216,7 @@ async fn run() {
         .await
         .map(|_| ())
         .expect_err("refused");
-    assert!(e.to_string().contains("aren't allowed"), "{e:#}");
+    assert!(e.to_string().contains("doesn't allow tunnels"), "{e:#}");
 
     // On, but only 22 by default.
     box_.tunnel_settings(&["on".into()], true).unwrap();
@@ -375,4 +375,64 @@ async fn run() {
     for f in [f1, f3, f4] {
         f.abort();
     }
+}
+
+/// A terminal-only device lets the account's app devices in by default
+/// (so `rss box` works from a laptop), not other terminal-only devices;
+/// once `allow` is set there, that's what counts.
+#[test]
+fn terminal_only_devices_let_app_devices_in() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let (_server, url) = server().await;
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+            let laptop = device("laptop", &dirs[0]);
+            let nas = device("nas", &dirs[1]);
+            let pi = device("pi", &dirs[2]);
+            for n in [&nas, &pi] {
+                n.cli.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            for n in [&laptop, &nas, &pi] {
+                sign_in(n, &url, "1:ann").await;
+            }
+            let nid = nas.id().to_string();
+            until("they know each other, and which are terminal-only", || {
+                let st = nas.account.locked();
+                st.devices.len() == 3 && st.devices.iter().filter(|d| d.cli).count() == 2
+            })
+            .await;
+            for n in [&laptop, &nas, &pi] {
+                n.start_tunnels();
+            }
+            let echo = tcp_echo("nas:").await;
+            // A port, not the switch: the default still holds.
+            nas.tunnel_settings(&[echo.to_string()], true).unwrap();
+            assert!(nas.tunnel_status().contains("from your app devices"));
+
+            let mut t = laptop.tunnel_to(&nid, echo).await.unwrap();
+            t.write_all(b"hi").await.unwrap();
+            let mut buf = [0u8; 16];
+            let n = t.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"nas:hi");
+
+            let e = pi
+                .tunnel_to(&nid, echo)
+                .await
+                .map(|_| ())
+                .expect_err("refused");
+            assert!(e.to_string().contains("only your app devices"), "{e:#}");
+
+            nas.tunnel_settings(&["off".into()], true).unwrap();
+            let e = laptop
+                .tunnel_to(&nid, echo)
+                .await
+                .map(|_| ())
+                .expect_err("refused");
+            assert!(e.to_string().contains("doesn't allow tunnels"), "{e:#}");
+        });
 }

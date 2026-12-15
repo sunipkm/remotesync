@@ -25,6 +25,8 @@ pub struct Config {
     pub server: String,
     pub name: String,
     pub platform: String,
+    /// A terminal-only device (see `DeviceInfo::cli`).
+    pub cli: bool,
     /// Session token from an earlier sign-in.
     pub session: Option<String>,
     /// Enrollment key to sign in with when there's no session (terminal
@@ -205,6 +207,7 @@ async fn session(
                 cert: hex(identity.cert.as_ref()),
                 name: cfg.name.clone(),
                 platform: cfg.platform.clone(),
+                cli: cfg.cli,
                 proof: hex(&identity.sign(&signed)?),
                 session: cfg.session.clone(),
                 enroll_key: cfg.enroll_key.clone(),

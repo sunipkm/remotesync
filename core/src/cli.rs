@@ -482,6 +482,11 @@ pub fn main_terminal(build: &str) {
 /// The terminal-only client's name, when this is it (see [`main_terminal`]).
 static TERMINAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Whether this program is the terminal-only client (`remotesync-cli`).
+pub fn is_terminal_build() -> bool {
+    TERMINAL.get().is_some()
+}
+
 fn version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| version_text(build()))

@@ -380,6 +380,7 @@ impl App {
             cert,
             name,
             platform,
+            cli,
             proof,
             session,
             enroll_key,
@@ -464,6 +465,7 @@ impl App {
         let Some(acct) = self.db.account(account)? else {
             bail!("account gone");
         };
+        self.db.set_cli(&key, cli)?;
         let Some((_, me)) = self.db.device(&key)? else {
             send(
                 ws,

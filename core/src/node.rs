@@ -302,6 +302,9 @@ pub struct Node {
     /// Keyboard and mouse sharing (see `kvm.rs`).
     pub(crate) kvm: crate::kvm::State,
     pub(crate) tunnel: crate::tunnel::State,
+    /// A terminal-only device (`remotesync-cli`), not the app: it says so
+    /// to the account server (see `tunnel.rs` for what follows).
+    pub cli: std::sync::atomic::AtomicBool,
     /// Direct paths of our own (see `punched.rs`).
     pub(crate) punched: crate::punched::State,
 }
@@ -321,6 +324,7 @@ impl Node {
             kvm: Default::default(),
             tunnel: Default::default(),
             punched: Default::default(),
+            cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
