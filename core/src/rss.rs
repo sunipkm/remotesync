@@ -389,22 +389,34 @@ fn find_ssh() -> Result<std::path::PathBuf> {
     bail!("ssh not found: install the OpenSSH client. {how}")
 }
 
+/// What ssh connects to for `[user@]DEVICE`: `[user@]DEVICE.rs.internal`.
+fn ssh_target(user: Option<&str>, device: &str) -> String {
+    let host = crate::tunnel::ssh_host(&crate::tunnel::host_alias(device));
+    user.map_or_else(|| host.clone(), |u| format!("{u}@{host}"))
+}
+
 /// `rss [ssh options] [user@]DEVICE [ssh options] [command]`: ssh, through
 /// RemoteSync. Its own options go first: ssh takes the first value given.
 fn ssh(args: Vec<OsString>) -> Result<i32> {
-    let args: Vec<String> = args
+    let mut args: Vec<String> = args
         .into_iter()
         .map(|a| {
             a.into_string()
                 .map_err(|_| anyhow::anyhow!("an argument isn't text"))
         })
         .collect::<Result<_>>()?;
-    let dest = &args[ssh_destination(&args)?];
-    let device = dest.rsplit_once('@').map_or(dest.as_str(), |(_, h)| h);
+    let at = ssh_destination(&args)?;
+    let (user, device) = match args[at].rsplit_once('@') {
+        Some((u, d)) => (Some(u.to_string()), d.to_string()),
+        None => (None, args[at].clone()),
+    };
+    // ssh sees DEVICE.rs.internal: the user's own config for the bare
+    // name (another machine called that) doesn't apply.
+    args[at] = ssh_target(user.as_deref(), &device);
     let program = find_ssh()?;
     let exe = crate::fsutil::current_exe()?;
     let mut cmd = std::process::Command::new(program);
-    cmd.args(ssh_options(&exe, device)?).args(&args);
+    cmd.args(ssh_options(&exe, &device)?).args(&args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -510,6 +522,11 @@ mod tests {
             "ProxyCommand=\"/usr/bin/remotesync\" tunnel \"Sunip's Mac\" %p"
         );
         assert_eq!(o[3], "HostKeyAlias=sunip-s-mac.rs.internal");
+        assert_eq!(
+            ssh_target(Some("me"), "dragonfly"),
+            "me@dragonfly.rs.internal"
+        );
+        assert_eq!(ssh_target(None, "Sunip's Mac"), "sunip-s-mac.rs.internal");
         let o = ssh_options(Path::new("/usr/local/bin/rss"), "laptop").unwrap();
         assert_eq!(o[1], "ProxyCommand=\"/usr/local/bin/rss\" proxy laptop %p");
         assert!(ssh_options(Path::new("rss"), "a$(x)").is_err());
