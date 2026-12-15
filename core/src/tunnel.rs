@@ -11,8 +11,10 @@
 //! Off on every device until turned on there ([`TunnelSettings::allow`]),
 //! and for its own devices only; except that a terminal-only device
 //! (`remotesync-cli`, a server or NAS) lets the account's app devices in
-//! by default, so `rss DEVICE` logs in to it from a laptop (not from
-//! another terminal-only device), until `allow` is set either way there. A device reached only connects to its own
+//! by default, to any port of its own (so `rss DEVICE` logs in to it, and
+//! forwards reach its services, from a laptop; not from another
+//! terminal-only device), until `allow` is set either way there.
+//! Listening there stays as `listen` allows. A device reached only connects to its own
 //! localhost, to the ports it allows (`connect`: 22 unless changed), and
 //! listens for others only on the ports it allows (`listen`: none unless
 //! changed). Enrollment roles (who sends and receives files) don't apply:
@@ -415,6 +417,11 @@ impl Node {
                 )
             });
         }
+        // In by a terminal-only device's default: any port of its own to
+        // reach (forwards to its services); listening still as allowed.
+        if !listen && !self.config.locked().tunnel.allow && self.cli_default() {
+            return None;
+        }
         let cfg = self.config.locked();
         let t = &cfg.tunnel;
         let list = if listen { &t.listen } else { &t.connect };
@@ -763,7 +770,11 @@ impl Node {
         format!(
             "Tunnels from your devices: {}\nPorts they may reach here: {}\nPorts they may listen on here: {}",
             from,
-            list(&t.connect),
+            if !t.allow && self.cli_default() {
+                "any".to_string()
+            } else {
+                list(&t.connect)
+            },
             list(&t.listen)
         )
     }
