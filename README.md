@@ -327,6 +327,11 @@ rss copy-id dragonfly                 # your ssh public key into its authorized_
 rss auth login | logout | status
 ```
 
+Port 22 means the device's ssh server wherever it listens: when nothing answers on 22 there,
+the device tries the ports its own sshd configuration names (`Port`, `ListenAddress`, included
+files), so `rss DEVICE` needs no `-p` (an explicit `-p 2222` is taken as it is). A device with no
+ssh server says so, and how to turn one on.
+
 `rss DEVICE …` runs `ssh` with RemoteSync as its `ProxyCommand` (and `DEVICE.rs.internal` as the
 host key name, shared with `ssh-config`'s entries). Any ssh option works, before or after the
 device, except `-J` and a `ProxyCommand`/`ProxyJump` of your own: RemoteSync is the route. If

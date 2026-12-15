@@ -458,6 +458,27 @@ impl Node {
                     write_frame(&mut s, &Answer::Ok).await?;
                     log::info!("tunnel: {who} to port {port} here");
                     udp_flow(s, socket).await;
+                } else if port.number == 22 {
+                    // This device's ssh, wherever it listens (see
+                    // `sshport.rs`).
+                    let ports = crate::sshport::ports();
+                    let tcp = match crate::sshport::connect(&ports, connect_local).await {
+                        Ok((t, at)) => {
+                            if at != 22 {
+                                log::info!("tunnel: ssh is on port {at} here");
+                            }
+                            t
+                        }
+                        Err(_) => {
+                            let why = crate::sshport::none_here(&self.name());
+                            write_frame(&mut s, &Answer::Refused(why)).await?;
+                            s.finish().await;
+                            return Ok(());
+                        }
+                    };
+                    write_frame(&mut s, &Answer::Ok).await?;
+                    log::info!("tunnel: {who} to ssh here");
+                    tcp_join(s, tcp).await;
                 } else {
                     let tcp = match connect_local(port.number).await {
                         Ok(t) => t,
