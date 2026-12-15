@@ -151,6 +151,8 @@ pub struct State {
     /// here its connections go to).
     backs: std::sync::Mutex<HashMap<u64, (String, Port)>>,
     next: AtomicU64,
+    /// This process keeps the ssh entries (the app or daemon).
+    keeps_ssh: std::sync::atomic::AtomicBool,
 }
 
 async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<()> {
@@ -330,24 +332,24 @@ async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
 }
 
 impl Node {
-    /// Keeps the ssh entries in step with the account's devices, once
-    /// they're set up (the app or daemon only: other processes may not
-    /// know all the devices).
-    pub fn keep_ssh_entries(self: &Arc<Self>) {
-        let me = Arc::downgrade(self);
-        self.rt.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                let Some(node) = me.upgrade() else {
-                    return;
-                };
-                if ssh_entries_set_up()
-                    && let Err(e) = node.write_ssh_entries(false)
-                {
-                    log::info!("ssh entries: {e:#}");
-                }
-            }
-        });
+    /// This process is the app or daemon: it keeps the ssh entries (see
+    /// [`Node::devices_changed`]).
+    pub fn keep_ssh_entries(&self) {
+        self.tunnel.keeps_ssh.store(true, Ordering::Relaxed);
+    }
+
+    /// The account's devices changed (one joined, with a key or by
+    /// signing in; one left or its key was revoked; one was renamed; or
+    /// the list came at start-up): the ssh entries follow, written if
+    /// there are none yet. Only by the app or daemon (not one-off commands
+    /// or tests), and never over a `remotesync.conf` it didn't write.
+    pub(crate) fn devices_changed(&self) {
+        if !self.tunnel.keeps_ssh.load(Ordering::Relaxed) || !ssh_entries_ours() {
+            return;
+        }
+        if let Err(e) = self.write_ssh_entries(false) {
+            log::info!("ssh entries: {e:#}");
+        }
     }
 
     /// Starts answering tunnels (whether they're allowed is checked for
@@ -813,13 +815,16 @@ impl Node {
     }
 }
 
-/// Whether `~/.ssh/remotesync.conf` is ours (written by `ssh-config`):
-/// only then is it kept up to date.
-fn ssh_entries_set_up() -> bool {
-    dirs::home_dir()
-        .map(|h| h.join(".ssh").join("remotesync.conf"))
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .is_some_and(|t| t.starts_with("# Written by `remotesync ssh-config`"))
+/// Whether `~/.ssh/remotesync.conf` may be written: there's none, or it's
+/// one RemoteSync wrote.
+fn ssh_entries_ours() -> bool {
+    let Some(file) = dirs::home_dir().map(|h| h.join(".ssh").join("remotesync.conf")) else {
+        return false;
+    };
+    match std::fs::read_to_string(&file) {
+        Ok(t) => t.starts_with("# Written by `remotesync ssh-config`"),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// A device's name as an ssh host name: lowercase letters, digits and

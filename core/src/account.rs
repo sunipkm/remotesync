@@ -665,6 +665,7 @@ impl Node {
             self.push_ui_event(UiEvent::NewDevice { key, name });
         }
         self.update_allow();
+        self.devices_changed();
     }
 
     /// Collaborators changed: each accepted one is a person whose devices
