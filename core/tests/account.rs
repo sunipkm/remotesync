@@ -612,6 +612,33 @@ async fn signs_in_with_a_code_or_a_github_token() {
     })
     .await;
     assert!(a.node.config.locked().peers.is_empty());
+    // A device limited to sending (signed in with a key) can't let it in.
+    first
+        .node
+        .create_enroll_key("sender-box", 1, remotesync_coord::proto::Role::Sender)
+        .unwrap();
+    let mut secret = None;
+    until("the key", || {
+        secret = first
+            .node
+            .account
+            .locked()
+            .shown_key()
+            .map(|k| k.key.clone());
+        secret.is_some()
+    })
+    .await;
+    let s = device("sender-box", false);
+    s.node
+        .sign_in_how(&url, SignInHow::Key(secret.unwrap()))
+        .unwrap();
+    until("signed in with the key", || {
+        status(&s) == Some(DeviceStatus::Approved)
+    })
+    .await;
+    s.node.approve_account_device(&key(&a)).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(status(&a), Some(DeviceStatus::Pending));
     // Approved there: one of the account's devices, both ways.
     first.node.approve_account_device(&key(&a)).unwrap();
     until("approved", || status(&a) == Some(DeviceStatus::Approved)).await;
