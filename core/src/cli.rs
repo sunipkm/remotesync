@@ -738,7 +738,11 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             }
             let rt = runtime()?;
             let node = Node::new(home, rt.handle().clone())?;
-            rt.block_on(one_shot(node, cmd))
+            rt.block_on(async {
+                let r = one_shot(node.clone(), cmd).await;
+                node.close_account().await;
+                r
+            })
         }
     }
 }
