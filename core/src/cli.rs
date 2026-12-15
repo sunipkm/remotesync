@@ -144,6 +144,10 @@ enum Cmd {
     /// session.
     #[command(hide = true)]
     Agent,
+    /// Your RemoteSync in the terminal: devices (browse, get, send),
+    /// transfers, offers and chats. Starts RemoteSync in the background if
+    /// it isn't running.
+    Tui,
     /// Show this device's name, ID and listening port.
     Id,
     /// Sign in to a RemoteSync account server. Without --key, prints a
@@ -565,6 +569,10 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
         #[cfg(windows)]
         Some(Cmd::Agent) => crate::winservice::run_agent(),
+        #[cfg(feature = "tui")]
+        Some(Cmd::Tui) => crate::tui::run(&home),
+        #[cfg(not(feature = "tui"))]
+        Some(Cmd::Tui) => bail!("this build has no TUI"),
         #[cfg(not(windows))]
         Some(Cmd::Service { .. } | Cmd::Agent) => bail!("that's for Windows"),
         Some(Cmd::Prompts) => {
@@ -1396,6 +1404,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Daemon { .. }
         | Cmd::Service { .. }
         | Cmd::Agent
+        | Cmd::Tui
         | Cmd::Prompts
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }

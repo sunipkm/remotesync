@@ -14,7 +14,7 @@ name = "remotesync-cli"
 path = "src/main.rs"
 
 [dependencies]
-remotesync-core.workspace = true
+remotesync-core = { workspace = true, features = ["tui"] }
 
 [lints]
 workspace = true
