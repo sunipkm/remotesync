@@ -139,6 +139,26 @@ administrator windows.
 - Linux packages ship the template unit; enrolling enables `remotesync@<user>`. Windows: the
   installer's hooks (`packaging/windows/hooks.nsh`) remove the service on uninstall.
 
+### Installing on headless devices
+
+The desktop app keeps its `.deb` and `.rpm` (`install.sh` installs them with apt, dnf or
+zypper): it links against the system's WebKitGTK, GTK, tray library and GStreamer, which the
+packages declare for each distro, and the package manager tracks its files and menu entries.
+
+A device with no desktop needs none of that, so `install.sh --cli` installs without a package:
+
+- the standalone `remotesync` CLI binary (no GUI libraries; the one CI already builds), to
+  `/usr/local/bin`, checked against its published SHA-256 as the packages are;
+- the systemd template unit, `remotesync@.service`, to `/etc/systemd/system`, enabled for the
+  user who ran it (`remotesync@<user>`), so the node runs from boot;
+- the TUI, once it exists, as part of the same binary (`remotesync tui`).
+
+It works on any systemd distro, apt/dnf/zypper or not (Arch, Alpine with OpenRC later if asked),
+and on ARM once the CLI is built for it. Signing in afterwards: `remotesync login --key …` with
+an enrollment key, as headless devices do now. `install.sh --cli --uninstall` disables the unit
+and removes both files; the user's RemoteSync home stays unless they delete it. Updating: run it
+again (or `remotesync update`, later).
+
 ### Milestones
 
 1. **Engine interface + IPC client**: the app runs against a `remotesync daemon` of the same
@@ -146,7 +166,8 @@ administrator windows.
 2. **Windows service and console agent**: per-user nodes in a LocalSystem service, pipe ACLs,
    enrollment with one admin prompt; keyboard and mouse sharing with administrator windows and
    UAC prompts.
-3. **Linux service**: template unit, enrollment from the app, `.deb`/`.rpm` packaging.
+3. **Linux service**: template unit, enrollment from the app, `.deb`/`.rpm` packaging, and
+   `install.sh --cli` for headless devices (no package).
 4. **CLI through the session** for the rest of its commands.
 5. **TUI.**
 
