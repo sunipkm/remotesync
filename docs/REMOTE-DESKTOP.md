@@ -71,8 +71,10 @@ anyone's keys.
   - **Windows**: the service (LocalSystem) runs each user's node as that user (a primary token
     for the user, from their stored logon or, while they're signed in, their session's), with
     their home. Files are the user's as if they made them.
-  - **macOS**: no service. The app runs the node (as now), or a per-user LaunchAgent does;
-    macOS's permissions (Accessibility, Input Monitoring) are granted per user anyway.
+  - **macOS**: no system service. A per-user launchd agent in the app bundle (registered with
+    `SMAppService`, "Keep running in the background") runs the node from login, the app open
+    or not; or the app runs it. macOS's permissions (Accessibility, Input Monitoring) are
+    granted per user anyway.
 - **Sessions stay online at boot** (Linux, Windows): syncing, chat and incoming transfers work
   before the user signs in. Each session's keys and token stay in that user's RemoteSync home
   (`0700` on Linux; on Windows, an ACL for the user and SYSTEM). An administrator can read them,

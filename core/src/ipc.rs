@@ -56,6 +56,8 @@ pub enum IpcRequest {
     },
     /// What's running: the answer's message is `daemon` or `app`.
     Hello,
+    /// The build that runs (`remotesync --version`'s line).
+    Build,
     /// The daemon: quit now (an installer is replacing the program; the
     /// service starts it again).
     Quit,
@@ -371,6 +373,10 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                             message: "ok".into(),
                         }
                     }
+                    Ok(IpcRequest::Build) => IpcResponse {
+                        ok: true,
+                        message: crate::cli::version_line().into(),
+                    },
                     Ok(IpcRequest::Hello) => IpcResponse {
                         ok: true,
                         message: if hub.is_some() { "daemon" } else { "app" }.into(),
@@ -475,6 +481,7 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
         IpcRequest::Tunnel { .. }
         | IpcRequest::Forward { .. }
         | IpcRequest::Hello
+        | IpcRequest::Build
         | IpcRequest::Engine { .. }
         | IpcRequest::Subscribe
         | IpcRequest::Cli { .. }

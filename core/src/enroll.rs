@@ -9,7 +9,12 @@
 //!   and the `RemoteSync` service gives it the keyboard and mouse through
 //!   the console agent (see `winservice.rs`). Enrolling asks for an
 //!   administrator (UAC) once.
-//! - Elsewhere (macOS): not yet.
+//! - **macOS**: "Keep running in the background": a launchd agent in the
+//!   app bundle (`Contents/Library/LaunchAgents`, from
+//!   `packaging/macos`), registered with `SMAppService`, runs `remotesync
+//!   daemon --service` from login whether or not the app is open. No
+//!   administrator; macOS lists it under Login Items. Not while signed out:
+//!   keyboard and mouse need the login session.
 
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -23,7 +28,24 @@ pub struct ServiceState {
     /// The service runs another build than this app (Windows: its own copy
     /// of the program, brought up to date by [`update`]).
     pub stale: bool,
+    /// The setting's name and hint, in this system's terms.
+    pub label: &'static str,
+    pub hint: &'static str,
 }
+
+#[cfg(not(target_os = "macos"))]
+const LABEL: &str = "Keep running when signed out";
+#[cfg(target_os = "macos")]
+const LABEL: &str = "Keep running in the background";
+#[cfg(not(target_os = "macos"))]
+const HINT: &str = "Starts with the computer. Asks for an administrator.";
+#[cfg(target_os = "macos")]
+const HINT: &str = "From login, also with the app closed.";
+
+#[cfg(not(target_os = "macos"))]
+const ON: &str = "RemoteSync now keeps running when you sign out";
+#[cfg(not(target_os = "macos"))]
+const OFF: &str = "RemoteSync now runs only while you're signed in";
 
 /// This user's unit.
 #[cfg(target_os = "linux")]
@@ -62,6 +84,8 @@ pub fn state() -> ServiceState {
         available,
         enabled,
         stale: false,
+        label: LABEL,
+        hint: HINT,
     }
 }
 
@@ -80,11 +104,7 @@ pub fn set(on: bool) -> Result<String> {
         .args(["systemctl", verb, "--now", &unit])
         .status();
     match status {
-        Ok(s) if s.success() => Ok(if on {
-            "RemoteSync now keeps running when you sign out".into()
-        } else {
-            "RemoteSync now runs only while you're signed in".into()
-        }),
+        Ok(s) if s.success() => Ok(if on { ON } else { OFF }.into()),
         // pkexec: the dialog was dismissed, or not authorized.
         Ok(s) if matches!(s.code(), Some(126 | 127)) => bail!("Not changed: no administrator"),
         Ok(s) => bail!("systemctl {verb} {unit} failed ({s})"),
@@ -102,6 +122,8 @@ pub fn state() -> ServiceState {
         available: true,
         enabled,
         stale: enabled && crate::winservice::stale(),
+        label: LABEL,
+        hint: HINT,
     }
 }
 
@@ -127,23 +149,88 @@ pub fn set(on: bool) -> Result<String> {
     };
     let verb = if on { "enroll" } else { "unenroll" };
     crate::winservice::elevated(&format!("{verb} --user \"{user}\""))?;
-    Ok(if on {
-        "RemoteSync now keeps running when you sign out".into()
-    } else {
-        "RemoteSync now runs only while you're signed in".into()
-    })
+    Ok(if on { ON } else { OFF }.into())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod agent {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+    use objc2_service_management::SMAppService;
+
+    /// In the bundle's `Contents/Library/LaunchAgents`.
+    const PLIST: &str = "com.sunipkm.remotesync.agent.plist";
+
+    /// The agent, when RemoteSync runs from an app bundle that has it.
+    pub fn service() -> Option<Retained<SMAppService>> {
+        let exe = crate::fsutil::current_exe().ok()?;
+        // …/RemoteSync.app/Contents/MacOS/remotesync
+        let contents = exe.parent()?.parent()?;
+        if contents.parent()?.extension()? != "app"
+            || !contents.join("Library/LaunchAgents").join(PLIST).is_file()
+        {
+            return None;
+        }
+        Some(unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(PLIST)) })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn state() -> ServiceState {
+    use objc2_service_management::SMAppServiceStatus;
+    let service = agent::service();
+    ServiceState {
+        available: service.is_some(),
+        enabled: service.is_some_and(|s| unsafe { s.status() } == SMAppServiceStatus::Enabled),
+        stale: false,
+        label: LABEL,
+        hint: HINT,
+    }
+}
+
+/// Registers the agent (launchd starts it now, and at each login; it asks
+/// the app to hand over), or unregisters it (launchd stops it).
+#[cfg(target_os = "macos")]
+pub fn set(on: bool) -> Result<String> {
+    use objc2_service_management::{SMAppService, SMAppServiceStatus};
+    let Some(service) = agent::service() else {
+        bail!("this copy of RemoteSync has no background agent");
+    };
+    let status = unsafe { service.status() };
+    let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
+        anyhow::anyhow!("{}", e.localizedDescription())
+    };
+    if on {
+        if status != SMAppServiceStatus::Enabled {
+            unsafe { service.registerAndReturnError() }.map_err(err)?;
+        }
+        if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
+            unsafe { SMAppService::openSystemSettingsLoginItems() };
+            return Ok(
+                "Allow RemoteSync in System Settings → General → Login Items to finish".into(),
+            );
+        }
+        Ok("RemoteSync now keeps running in the background".into())
+    } else {
+        if status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval {
+            unsafe { service.unregisterAndReturnError() }.map_err(err)?;
+        }
+        Ok("RemoteSync now runs only while the app is open".into())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn state() -> ServiceState {
     ServiceState {
         available: false,
         enabled: false,
         stale: false,
+        label: LABEL,
+        hint: HINT,
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn set(_on: bool) -> Result<String> {
     bail!("not available on this system yet")
 }

@@ -183,8 +183,8 @@ function General({ shell }: { shell: Shell }) {
         }} />
       </Row>
       {service?.available && (
-        <Row label="Keep running when signed out"
-          hint={service.stale ? "The service needs this version." : "Starts with the computer. Asks for an administrator."}>
+        <Row label={service.label}
+          hint={service.stale ? "The service needs this version." : service.hint}>
           {service.stale && (
             <button className="btn small primary" onClick={async () => {
               try {
@@ -193,7 +193,7 @@ function General({ shell }: { shell: Shell }) {
               } catch (e) { shell.fail(e); }
             }}>Update</button>
           )}
-          <Switch on={service.enabled} label="Keep running when signed out" set={async (v) => {
+          <Switch on={service.enabled} label={service.label} set={async (v) => {
             try {
               shell.toast(await api.setService(v));
               setService(await api.serviceState());

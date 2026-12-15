@@ -502,6 +502,13 @@ scheduled task for you plus the `RemoteSync` service, whose console agent does t
 mouse there, so they also work with administrator windows and UAC prompts. The app also becomes such a
 window whenever it finds a `remotesync daemon` of yours already running.
 
+**Keep running in the background** (macOS, Settings → General): RemoteSync runs from login whether
+or not the app is open, so `rss`, the command line, chat and transfers always have it to talk to.
+It's a launchd agent inside the app (no installer, no administrator), listed under System Settings
+→ General → Login Items; macOS may ask you to allow it there once. The app is its window, as on
+Linux. When the app is updated, it restarts the agent on the new version. Not while you're signed
+out: keyboard and mouse sharing needs your login session.
+
 The default port is **47831, TCP and UDP**, for the LAN path: allow both through the firewall
 on machines that should be reached directly on the LAN. Config and identity live in the OS
 config directory (`remotesync id` shows where). Set `REMOTESYNC_HOME` to run several
@@ -530,9 +537,8 @@ and in-app pop-ups.
   extension; otherwise turn off *close to tray*. Thunar keeps custom actions in a
   shared `uca.xml`, so add one by hand with the command `remotesync send %F`.
 - **Start at login** (*Settings → General → Startup*, or `remotesync autostart on|off|status`)
-  starts RemoteSync in the tray without its window. macOS 13+ registers the app itself as a
-  login item (System Settings → General → Login Items → Open at Login, with its icon); older
-  macOS uses a LaunchAgent. Windows uses the per-user `Run` registry key, Linux
+  starts RemoteSync in the tray without its window. macOS registers the app itself as a
+  login item (System Settings → General → Login Items → Open at Login, with its icon). Windows uses the per-user `Run` registry key, Linux
   `~/.config/autostart/remotesync.desktop`. Uninstalling on Windows removes it.
 - **Staying off the network**: `remotesync daemon --no-advertise`, or `REMOTESYNC_NO_ADVERTISE=1`
   for any mode, skips the mDNS announcement. The instance doesn't appear in other devices'

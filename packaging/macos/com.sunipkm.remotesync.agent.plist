@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  RemoteSync's background agent (macOS: Settings, "Keep running in the
+  background"). In the app bundle at Contents/Library/LaunchAgents; the app
+  registers it with SMAppService (core/src/enroll.rs). It runs this user's
+  RemoteSync from login, whether or not the app is open: the app is then its
+  window. Restarted when it ends (also how it picks up an updated app).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.sunipkm.remotesync.agent</string>
+    <key>BundleProgram</key>
+    <string>Contents/MacOS/remotesync</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>remotesync</string>
+        <string>daemon</string>
+        <string>--service</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.sunipkm.remotesync</string>
+    </array>
+</dict>
+</plist>
