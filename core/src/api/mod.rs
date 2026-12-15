@@ -521,6 +521,12 @@ fn set_tunnel_allow(node: &Arc<Node>, allow: bool) -> Res<()> {
         .map_err(plain)
 }
 
+/// The app's desktop session (its display variables), for a daemon to
+/// share the keyboard and mouse there: whether it restarts to take it on.
+fn desktop_session(node: &Arc<Node>, env: std::collections::BTreeMap<String, String>) -> Res<bool> {
+    Ok(crate::desktop::adopt(node, env))
+}
+
 fn get_state(node: &Arc<Node>) -> Res<dto::Snapshot> {
     Ok(dto::snapshot(node))
 }
@@ -601,5 +607,6 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);
+        "desktop_session" => desktop_session(env: std::collections::BTreeMap<String, String>);
     }
 }

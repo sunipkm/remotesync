@@ -185,6 +185,8 @@ export const mock = {
     if (params.has("fail") && !READS.includes(cmd)) throw new Error("The server didn't respond. Try again in a moment.");
     switch (cmd) {
       case "get_state": return snapshot() as T;
+      case "service_state": return { available: true, enabled: false } as T;
+      case "set_service": return "RemoteSync now keeps running when you sign out" as T;
       case "chat_messages":
         return devicesOf(args.peer as string).flatMap((d) => messages[d] ?? []).sort((a, b) => a.ts - b.ts) as T;
       case "list_dir": return listing(args.path as string) as T;

@@ -148,6 +148,35 @@ pub async fn set_autostart(state: State<'_, AppState>, enabled: bool) -> Res<Str
     r
 }
 
+/// Whether RemoteSync can keep running when the user signs out (a system
+/// service), and whether it does for them.
+#[tauri::command]
+pub async fn service_state() -> Res<remotesync_core::enroll::ServiceState> {
+    tauri::async_runtime::spawn_blocking(remotesync_core::enroll::state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Turns the service on or off for this user (asks for an administrator).
+/// The app then starts again: as the service's window, or running
+/// RemoteSync itself.
+#[tauri::command]
+pub async fn set_service(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Res<String> {
+    let done = tauri::async_runtime::spawn_blocking(move || remotesync_core::enroll::set(enabled))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))?;
+    let remote = matches!(state.engine, Engine::Remote(_));
+    if remote != enabled {
+        crate::update::restart(&app, &state.node);
+    }
+    Ok(done)
+}
+
 /// macOS: a native open panel that picks files and folders together.
 /// Elsewhere `None`: the native pickers there can't mix the two, so the UI
 /// uses its built-in picker (LocalPicker) for a mix.
