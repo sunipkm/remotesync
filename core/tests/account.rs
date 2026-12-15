@@ -606,7 +606,11 @@ async fn signs_in_with_a_code_or_a_github_token() {
     })
     .await;
     assert_eq!(relation(&first, &a_id), None);
-    assert_eq!(a.node.account.locked().devices.len(), 1);
+    until("the waiting device is shown itself", || {
+        let st = a.node.account.locked();
+        st.devices.len() == 1 && st.devices[0].key == key(&a)
+    })
+    .await;
     assert!(a.node.config.locked().peers.is_empty());
     // Approved there: one of the account's devices, both ways.
     first.node.approve_account_device(&key(&a)).unwrap();
