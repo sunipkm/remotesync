@@ -75,6 +75,24 @@ pub fn chat_text(node: &Node, peer: &str) -> (String, String) {
     (name, preview)
 }
 
+/// Starts the app in the background (menu bar), to be the daemon's window
+/// and notify: macOS's background agent, through LaunchServices (not as
+/// its child). Elsewhere the app starts with the session (autostart), and
+/// a service can't start it there cleanly.
+fn open_app() {
+    #[cfg(target_os = "macos")]
+    {
+        log::info!("something needs the user: starting the app");
+        let r = std::process::Command::new("/usr/bin/open")
+            .args(["-g", "-b", crate::notify::APP_ID, "--args"])
+            .arg(crate::autostart::BACKGROUND_ARG)
+            .status();
+        if let Err(e) = r {
+            log::warn!("starting the app: {e}");
+        }
+    }
+}
+
 /// A daemon's fan-out to its front ends.
 pub struct Hub {
     subscribers: Mutex<Vec<mpsc::Sender<Update>>>,
@@ -123,11 +141,21 @@ impl Hub {
     fn run(&self, node: &Arc<Node>) {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut tick: u64 = 0;
+        let mut woke: Option<std::time::Instant> = None;
         loop {
             std::thread::sleep(TICK);
             tick += 1;
             let listening = !self.subscribers.locked().is_empty();
             if !listening {
+                // Something only the user can answer (a device wants to
+                // join, a new one signed in, an offer): the app shows it.
+                let needs_user = node.ui_events.locked().iter().any(|e| {
+                    matches!(e, UiEvent::DeviceWaiting { .. } | UiEvent::NewDevice { .. })
+                }) || node.prompts.locked().iter().any(|p| !seen.contains(&p.id));
+                if needs_user && woke.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                    woke = Some(std::time::Instant::now());
+                    open_app();
+                }
                 // Kept for whoever connects next (the newest).
                 let mut q = node.ui_events.locked();
                 let extra = q.len().saturating_sub(KEEP);
