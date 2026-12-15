@@ -430,6 +430,10 @@ fn account_sign_in_url(node: &Arc<Node>) -> Res<String> {
     }
 }
 
+fn account_approve(node: &Arc<Node>, key: String) -> Res<()> {
+    node.approve_account_device(&key).map_err(plain)
+}
+
 fn account_remove(node: &Arc<Node>, key: String) -> Res<()> {
     node.remove_account_device(&key).map_err(plain)
 }
@@ -593,6 +597,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "account_sign_out" => account_sign_out();
         "account_sign_in_url" => account_sign_in_url();
         "account_remove" => account_remove(key: String);
+        "account_approve" => account_approve(key: String);
         "account_rename" => account_rename(key: String, name: String).await;
         "account_invite" => account_invite(login: String);
         "account_answer" => account_answer(account_id: u64, accept: bool);

@@ -49,10 +49,8 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
                 outln!("Signed in as @{}.", login.unwrap_or_default());
                 if pending {
                     outln!(
-                        "This device ({} , {}) needs approval. On one of your devices run\n  \
-                         remotesync account approve \"{}\"\nor use Settings → Account, and \
-                         confirm the same code on both. Keep this device running (e.g. \
-                         `remotesync daemon`) meanwhile.",
+                        "This device ({}, {}) waits for approval. On one of your devices, approve \
+                         it under Devices, or run\n  remotesync account approve \"{}\"",
                         node.name(),
                         identity::short_id(node.id()),
                         node.name()
@@ -226,6 +224,14 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
     require_online(node)?;
     match cmd.unwrap_or(AccountCmd::Status) {
         AccountCmd::Status => print_status(node),
+        AccountCmd::Approve { device } => {
+            let d = find_device(node, &device)?;
+            if d.status != DeviceStatus::Pending {
+                bail!("{} isn't waiting for approval", d.name);
+            }
+            node.approve_account_device(&d.key)?;
+            outln!("Approved {}: it's one of your devices now.", d.name);
+        }
         AccountCmd::Remove { device } => {
             let d = find_device(node, &device)?;
             node.remove_account_device(&d.key)?;

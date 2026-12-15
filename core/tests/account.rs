@@ -556,6 +556,8 @@ async fn service_account_roles_services_and_transfer_events() {
 #[tokio::test(flavor = "multi_thread")]
 async fn signs_in_with_a_code_or_a_github_token() {
     use remotesync_core::account::SignInHow;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let (_server, url) = server().await;
     let login = |d: &Dev| {
         d.node
@@ -566,7 +568,15 @@ async fn signs_in_with_a_code_or_a_github_token() {
             .map(|a| a.login.clone())
     };
 
-    // A code to enter on GitHub: shown, then signed in.
+    use remotesync_coord::proto::DeviceStatus;
+    let status = |d: &Dev| d.node.account.locked().me.as_ref().map(|m| m.status);
+
+    // The account's first device, through the browser: approved at once.
+    let first = device("first-box", false);
+    sign_in(&first, &url, "4242:coder").await;
+    assert_eq!(status(&first), Some(DeviceStatus::Approved));
+
+    // A code to enter on GitHub: shown, then signed in, waiting for approval.
     let a = device("code-box", false);
     a.node.sign_in_how(&url, SignInHow::Code).unwrap();
     until("the code", || {
@@ -578,6 +588,37 @@ async fn signs_in_with_a_code_or_a_github_token() {
     })
     .await;
     assert_eq!(login(&a).as_deref(), Some("coder"));
+    until("waiting for approval", || {
+        status(&a) == Some(DeviceStatus::Pending)
+    })
+    .await;
+    // Not one of the account's devices yet: not to the first device, and
+    // the waiting one is shown only itself.
+    let a_id = a.node.id().to_string();
+    until("the first device sees it waiting", || {
+        first
+            .node
+            .account
+            .locked()
+            .devices
+            .iter()
+            .any(|d| d.key == key(&a) && d.status == DeviceStatus::Pending)
+    })
+    .await;
+    assert_eq!(relation(&first, &a_id), None);
+    assert_eq!(a.node.account.locked().devices.len(), 1);
+    assert!(a.node.config.locked().peers.is_empty());
+    // Approved there: one of the account's devices, both ways.
+    first.node.approve_account_device(&key(&a)).unwrap();
+    until("approved", || status(&a) == Some(DeviceStatus::Approved)).await;
+    until("trusted by the first device", || {
+        relation(&first, &a_id) == Some(Relation::Device)
+    })
+    .await;
+    until("and trusting it", || {
+        relation(&a, first.node.id()) == Some(Relation::Device)
+    })
+    .await;
 
     // A GitHub token.
     let b = device("token-box", false);
@@ -589,6 +630,11 @@ async fn signs_in_with_a_code_or_a_github_token() {
     })
     .await;
     assert_eq!(login(&b).as_deref(), Some("tokuser"));
+    // That account's first device: approved at once.
+    until("approved at once", || {
+        status(&b) == Some(DeviceStatus::Approved)
+    })
+    .await;
 
     // A bad one is refused.
     let c = device("bad-token", false);

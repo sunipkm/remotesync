@@ -32,6 +32,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
   const [adding, setAdding] = useState(false);
   const own = snap.peers.filter((p) => !p.contact && matches(q, p.name, p.shortId));
   const meKey = a.devices.find((d) => d.isMe)?.key ?? null;
+  const waiting = a.devices.filter((d) => d.pending && !d.isMe);
   const keys = a.keys.filter((k) => matches(q, k.label, k.fingerprint));
   const actionsFor = snap.peers.find((p) => p.id === actions);
 
@@ -66,6 +67,26 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           </div>
           {meKey && <div className="acts-r"><button className="btn round" title="Rename this device" aria-label="Rename this device" onClick={() => setRenamingMe(true)}>⋯</button></div>}
         </div>
+
+        {waiting.length > 0 && <div className="sect">Waiting to join · {waiting.length}</div>}
+        {waiting.map((d) => (
+          <div key={d.key} className="prow">
+            <DevIcon p={{ online: d.online, name: d.name }} />
+            <div className="body">
+              <div className="t"><span className="nm">{d.name}</span></div>
+              <div className="s">{d.shortId} · signed in with a GitHub code or token</div>
+            </div>
+            <div className="acts-r" style={{ display: "flex", gap: 6 }}>
+              <button className="btn small primary" onClick={async () => {
+                if (await api.confirm(`${d.name} (${d.shortId}) becomes one of your devices: it can reach your files, keyboard and mouse. Approve it only if it's yours.`, `Approve ${d.name}?`, "Approve"))
+                  api.account.approve(d.key).then(() => shell.toast(`Approved ${d.name}`), shell.fail);
+              }}>Approve</button>
+              <button className="btn small danger" onClick={() => {
+                api.account.remove(d.key).then(() => shell.toast(`Removed ${d.name}`), shell.fail);
+              }}>Remove</button>
+            </div>
+          </div>
+        ))}
 
         <div className="sect">My other devices · {own.length}</div>
         {own.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}

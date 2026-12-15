@@ -101,6 +101,8 @@ pub struct AccountDeviceDto {
     pub online: bool,
     pub last_seen_ms: i64,
     pub is_me: bool,
+    /// Waits for approval (signed in with a GitHub code or token).
+    pub pending: bool,
     /// "both" | "sender" | "receiver"
     pub role: &'static str,
 }
@@ -210,6 +212,7 @@ pub fn account(node: &Node) -> AccountDto {
                 online: d.online,
                 last_seen_ms: d.last_seen_ms,
                 is_me: d.key == me,
+                pending: d.status == remotesync_coord::proto::DeviceStatus::Pending,
                 role: d.role.as_str(),
             })
             .collect(),

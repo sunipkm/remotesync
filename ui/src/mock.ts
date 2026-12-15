@@ -134,9 +134,10 @@ function snapshot(): Snapshot {
       serverBuild: signedOut || signingIn ? null : { version: "0.1.1", commit: "e149b2b", protocol: "1.1" },
       login: signedOut || signingIn ? null : "you", id: signedOut || signingIn ? null : "7", org: "my-lab",
       devices: [
-        { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true, role: "both" },
-        { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, role: "both" },
-        { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false, role: "receiver" },
+        { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true, pending: false, role: "both" },
+        { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: false, role: "both" },
+        { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false, pending: false, role: "receiver" },
+        { key: "ee".repeat(32), shortId: "5C2B-9E14", name: "laptop", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: true, role: "both" },
       ],
       contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
       invitesIn: [{ accountId: 77, login: "sam" }],
@@ -216,7 +217,7 @@ export const mock = {
         return undefined as T;
       }
       case "account_sign_in": case "account_sign_out": case "account_open_sign_in":
-      case "account_remove": case "account_rename": case "account_invite": case "account_answer":
+      case "account_remove": case "account_approve": case "account_rename": case "account_invite": case "account_answer":
         return undefined as T;
       case "test_connection": {
         // After a while, like the real test: bravo on this network, atlas

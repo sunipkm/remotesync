@@ -198,9 +198,12 @@ export default function App() {
       api.onNotice((n) => {
         const id = Math.random();
         const close = () => dismiss(id);
-        const actions = n.kind === "newDevice" && n.key
-          ? [{ label: "Remove", run: () => { close(); api.account.remove(n.key!).catch(fail); } }]
-          : [{ label: "Show", run: () => { close(); go(n.kind === "collaborator" ? "people" : "devices"); } }];
+        const remove = { label: "Remove", run: () => { close(); api.account.remove(n.key!).catch(fail); } };
+        const actions = n.kind === "deviceWaiting" && n.key
+          ? [{ label: "Approve", run: () => { close(); api.account.approve(n.key!).catch(fail); } }, remove]
+          : n.kind === "newDevice" && n.key
+            ? [remove]
+            : [{ label: "Show", run: () => { close(); go(n.kind === "collaborator" ? "people" : "devices"); } }];
         setToasts((t) => [...t, { id, text: `${n.title}. ${n.body}`, ok: true, actions }]);
         setTimeout(close, 30000);
       }),

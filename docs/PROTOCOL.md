@@ -84,6 +84,9 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   `version` and the `commit` it was built from, for the app's *Settings → About*. Empty from
   1.0 servers; 1.0 apps ignore them.
 - **1.2**: `Hello.login_with` asks to sign in with a GitHub device code (the server answers
-  `LoginCode { url, code }` for the person to enter, then `LoggedIn`) or a GitHub token.
+  `LoginCode { url, code }` for the person to enter, then `LoggedIn`) or a GitHub token. A
+  device signed in either way is `Pending` until an approved device of the account sends
+  `Approve { key }` (the account's first device excepted); only 1.2 apps are shown pending
+  devices.
   Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
   app asking it for a code gets a link instead.
