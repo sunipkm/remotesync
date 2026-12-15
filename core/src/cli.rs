@@ -148,6 +148,18 @@ enum Cmd {
     /// transfers, offers and chats. Starts RemoteSync in the background if
     /// it isn't running.
     Tui,
+    /// Completions for your shell. bash or zsh: `source <(remotesync
+    /// completions zsh)`; fish: `remotesync completions fish | source`
+    /// (the packages install them).
+    Completions { shell: clap_complete::Shell },
+    /// Man pages and completion scripts, into DIR (`--app`: the app's
+    /// commands, as `remotesync`). The packages and install.sh run it.
+    #[command(hide = true)]
+    GenDocs {
+        dir: PathBuf,
+        #[arg(long)]
+        app: bool,
+    },
     /// Show this device's name, ID and listening port.
     Id,
     /// Sign in to a RemoteSync account server. Without --key, prints a
@@ -415,19 +427,20 @@ pub fn build() -> &'static str {
 /// The terminal-only client (`remotesync-cli`): every command except the
 /// window ones. Without a command it prints help.
 pub fn main_terminal(build: &str) {
-    use clap::{CommandFactory, FromArgMatches};
+    use clap::FromArgMatches;
     let _ = BUILD.set(build.to_string());
-    let cmd = Cli::command()
-        .version(version_text(build).leak() as &str)
-        .name("remotesync-cli")
-        .bin_name("remotesync-cli")
-        .about("RemoteSync for the terminal: send, sync and chat with your devices, anywhere")
-        .mut_arg("background", |a| a.hide(true))
-        .mut_arg("paths", |a| a.hide(true))
-        .mut_subcommand("gui", |c| c.hide(true))
-        .mut_subcommand("send", |c| c.hide(true))
-        .mut_subcommand("integrate", |c| c.hide(true))
-        .mut_subcommand("autostart", |c| c.hide(true));
+    // Named as it was run: `install.sh --cli` installs it as `remotesync`.
+    let name = std::env::args_os()
+        .next()
+        .and_then(|a| {
+            std::path::Path::new(&a)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .filter(|s| s.starts_with("remotesync"))
+        .unwrap_or_else(|| "remotesync-cli".into());
+    let _ = TERMINAL.set(name.clone());
+    let cmd = terminal_command(&name);
     let matches = cmd.clone().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if cli.cmd.is_none() && cli.paths.is_empty() {
@@ -438,12 +451,47 @@ pub fn main_terminal(build: &str) {
     run_main(cli, None)
 }
 
+/// The terminal-only client's name, when this is it (see [`main_terminal`]).
+static TERMINAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| version_text(build()))
+}
+
+/// The app's commands (`remotesync`).
+fn app_command() -> clap::Command {
+    use clap::CommandFactory;
+    Cli::command().version(version())
+}
+
+/// The terminal-only client's commands, as `name`: the app's, less the
+/// window ones.
+fn terminal_command(name: &str) -> clap::Command {
+    app_command()
+        .name(name.to_string())
+        .bin_name(name.to_string())
+        .about("RemoteSync for the terminal: send, sync and chat with your devices, anywhere")
+        .mut_arg("background", |a| a.hide(true))
+        .mut_arg("paths", |a| a.hide(true))
+        .mut_subcommand("gui", |c| c.hide(true))
+        .mut_subcommand("send", |c| c.hide(true))
+        .mut_subcommand("integrate", |c| c.hide(true))
+        .mut_subcommand("autostart", |c| c.hide(true))
+}
+
+/// This program's commands, as it parses them.
+fn own_command() -> clap::Command {
+    match TERMINAL.get() {
+        Some(name) => terminal_command(name),
+        None => app_command(),
+    }
+}
+
 fn main_with(gui: Option<GuiRunner>, build: &str) {
-    use clap::{CommandFactory, FromArgMatches};
+    use clap::FromArgMatches;
     let _ = BUILD.set(build.to_string());
-    let matches = Cli::command()
-        .version(version_text(build).leak() as &str)
-        .get_matches();
+    let matches = app_command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     run_main(cli, gui)
 }
@@ -569,6 +617,14 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
         #[cfg(windows)]
         Some(Cmd::Agent) => crate::winservice::run_agent(),
+        Some(Cmd::Completions { shell }) => {
+            crate::docs::completions(own_command(), shell, &mut std::io::stdout());
+            Ok(())
+        }
+        Some(Cmd::GenDocs { dir, app }) => {
+            let cmd = if app { app_command() } else { own_command() };
+            crate::docs::write_all(cmd, &dir)
+        }
         #[cfg(feature = "tui")]
         Some(Cmd::Tui) => crate::tui::run(&home),
         #[cfg(not(feature = "tui"))]
@@ -1405,6 +1461,8 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Service { .. }
         | Cmd::Agent
         | Cmd::Tui
+        | Cmd::Completions { .. }
+        | Cmd::GenDocs { .. }
         | Cmd::Prompts
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }

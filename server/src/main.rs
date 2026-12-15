@@ -26,6 +26,13 @@ struct Cli {
 enum Cmd {
     /// Run the server.
     Serve,
+    /// Completions for your shell. bash or zsh: `source <(remotesync-server
+    /// completions zsh)`; fish: `remotesync-server completions fish | source`
+    /// (the .deb installs them).
+    Completions { shell: clap_complete::Shell },
+    /// Man pages and completion scripts, into DIR (for the .deb).
+    #[command(hide = true)]
+    GenDocs { dir: PathBuf },
     /// Configure this server (after installing the .deb), then open the screen.
     Setup,
     /// Screen on the running server: accounts, devices, connections, log.
@@ -144,6 +151,17 @@ impl KeyCmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    match &cli.cmd {
+        Cmd::Completions { shell } => {
+            let mut cmd = <Cli as clap::CommandFactory>::command();
+            let mut buf = Vec::new();
+            clap_complete::generate(*shell, &mut cmd, "remotesync-server", &mut buf);
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), &buf);
+            return Ok(());
+        }
+        Cmd::GenDocs { dir } => return gen_docs(dir),
+        _ => {}
+    }
     if let Cmd::Tui { socket } = &cli.cmd {
         // The config is only needed for the socket's path.
         let socket = match socket {
@@ -180,7 +198,12 @@ fn main() -> Result<()> {
     }
     let db = Db::open(&cfg.database)?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => {
+        Cmd::Serve
+        | Cmd::Tui { .. }
+        | Cmd::Setup
+        | Cmd::Update { .. }
+        | Cmd::Completions { .. }
+        | Cmd::GenDocs { .. } => {
             bail!("handled before opening the database")
         }
         Cmd::Accounts => {
@@ -372,7 +395,12 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             }
             return Ok(Some(()));
         }
-        Cmd::Serve | Cmd::Tui { .. } | Cmd::Setup | Cmd::Update { .. } => return Ok(None),
+        Cmd::Serve
+        | Cmd::Tui { .. }
+        | Cmd::Setup
+        | Cmd::Update { .. }
+        | Cmd::Completions { .. }
+        | Cmd::GenDocs { .. } => return Ok(None),
         Cmd::Service { .. }
         | Cmd::Key { .. }
         | Cmd::Ban { .. }
@@ -454,4 +482,37 @@ fn setup(config: &std::path::Path) -> Result<()> {
 #[cfg(not(unix))]
 fn setup(_: &std::path::Path) -> Result<()> {
     bail!("setup needs a Linux server")
+}
+
+/// Into `dir`: `man/remotesync-server.1` and one page per visible command,
+/// and `completions/` for bash, zsh, fish and PowerShell.
+fn gen_docs(dir: &std::path::Path) -> Result<()> {
+    use clap_complete::Shell;
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    cmd.build();
+    let man = dir.join("man");
+    std::fs::create_dir_all(&man)?;
+    fn pages(cmd: &clap::Command, title: &str, dir: &std::path::Path) -> Result<()> {
+        let mut f = std::fs::File::create(dir.join(format!("{title}.1")))?;
+        clap_mangen::Man::new(cmd.clone().name(title.to_string())).render(&mut f)?;
+        for sub in cmd.get_subcommands() {
+            if !sub.is_hide_set() && sub.get_name() != "help" {
+                pages(sub, &format!("{title}-{}", sub.get_name()), dir)?;
+            }
+        }
+        Ok(())
+    }
+    pages(&cmd, "remotesync-server", &man)?;
+    let comp = dir.join("completions");
+    std::fs::create_dir_all(&comp)?;
+    for (shell, file) in [
+        (Shell::Bash, "remotesync-server.bash"),
+        (Shell::Zsh, "_remotesync-server"),
+        (Shell::Fish, "remotesync-server.fish"),
+        (Shell::PowerShell, "remotesync-server.ps1"),
+    ] {
+        let mut f = std::fs::File::create(comp.join(file))?;
+        clap_complete::generate(shell, &mut cmd.clone(), "remotesync-server", &mut f);
+    }
+    Ok(())
 }

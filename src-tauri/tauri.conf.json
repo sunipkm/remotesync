@@ -8,6 +8,7 @@
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "cargo run --release -q -p remotesync-cli -- gen-docs --app target/gen",
     "frontendDist": "../ui/dist"
   },
   "app": {
@@ -52,14 +53,22 @@
     "linux": {
       "deb": {
         "files": {
-          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service"
+          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/share/man/man1": "../target/gen/man",
+          "/usr/share/bash-completion/completions/remotesync": "../target/gen/completions/remotesync.bash",
+          "/usr/share/zsh/vendor-completions/_remotesync": "../target/gen/completions/_remotesync",
+          "/usr/share/fish/vendor_completions.d/remotesync.fish": "../target/gen/completions/remotesync.fish"
         },
         "postInstallScript": "../packaging/linux/postinst.sh",
         "preRemoveScript": "../packaging/linux/prerm.sh"
       },
       "rpm": {
         "files": {
-          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service"
+          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/share/man/man1": "../target/gen/man",
+          "/usr/share/bash-completion/completions/remotesync": "../target/gen/completions/remotesync.bash",
+          "/usr/share/zsh/site-functions/_remotesync": "../target/gen/completions/_remotesync",
+          "/usr/share/fish/vendor_completions.d/remotesync.fish": "../target/gen/completions/remotesync.fish"
         },
         "postInstallScript": "../packaging/linux/postinst.sh",
         "preRemoveScript": "../packaging/linux/prerm.sh"
