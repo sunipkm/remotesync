@@ -34,6 +34,7 @@ pub mod punched;
 pub mod rss;
 pub mod service;
 pub mod sshkey;
+pub mod sshport;
 pub mod sync;
 pub mod term;
 #[cfg(feature = "tui")]
