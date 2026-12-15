@@ -49,9 +49,26 @@ pub fn set(
     Ok(())
 }
 
+/// The accent's Dock image, set last: macOS puts back the bundle's icon
+/// when the app leaves the Dock and returns (see `app::set_in_dock`).
+#[cfg(target_os = "macos")]
+static DOCK_IMAGE: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+/// Sets the accent's Dock icon again (the app is back in the Dock).
+#[cfg(target_os = "macos")]
+pub fn restore_dock_icon(app: &AppHandle) {
+    let png = DOCK_IMAGE.lock().ok().and_then(|g| g.clone());
+    if png.is_some() {
+        set_dock_icon(app, png);
+    }
+}
+
 /// The Dock icon while the app runs; `None` puts back the bundle's.
 #[cfg(target_os = "macos")]
 fn set_dock_icon(app: &AppHandle, png: Option<Vec<u8>>) {
+    if let Ok(mut last) = DOCK_IMAGE.lock() {
+        last.clone_from(&png);
+    }
     let _ = app.run_on_main_thread(move || {
         use objc2::{AllocAnyThread, MainThreadMarker};
         use objc2_app_kit::{NSApplication, NSImage};
