@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -328,6 +329,9 @@ impl Desktop for WindowsDesktop {
                 keys_down: HashSet::new(),
             });
         }
+        KEYS_SEEN.store(0, Ordering::Relaxed);
+        KEYS_INJECTED.store(0, Ordering::Relaxed);
+        log::info!("windows capture: foreground {}", foreground());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("windows-capture".into())
@@ -366,6 +370,45 @@ struct HookState {
 
 static HOOK: Mutex<Option<HookState>> = Mutex::new(None);
 
+/// Keyboard hook calls during a capture: all, and those it let through as
+/// injected (logged when the capture ends: which side lost typing).
+static KEYS_SEEN: AtomicU32 = AtomicU32::new(0);
+static KEYS_INJECTED: AtomicU32 = AtomicU32::new(0);
+
+/// The program owning the foreground window, and whether it's this one.
+fn foreground() -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_null() {
+            return "none".into();
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, &mut pid);
+        let mut name = format!("pid {pid}");
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !h.is_null() {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                name = format!("{} ({name})", path.rsplit('\\').next().unwrap_or(&path));
+            }
+            CloseHandle(h);
+        }
+        if pid == std::process::id() {
+            name.push_str(", this app");
+        }
+        name
+    }
+}
+
 struct WindowsCapture {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
@@ -380,6 +423,11 @@ impl Drop for WindowsCapture {
             let _ = t.join();
         }
         *HOOK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        log::info!(
+            "windows capture: keyboard hook saw {} key events ({} injected, let through)",
+            KEYS_SEEN.load(Ordering::Relaxed),
+            KEYS_INJECTED.load(Ordering::Relaxed)
+        );
     }
 }
 
@@ -527,6 +575,10 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
 unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        KEYS_SEEN.fetch_add(1, Ordering::Relaxed);
+        if k.flags & LLKHF_INJECTED != 0 {
+            KEYS_INJECTED.fetch_add(1, Ordering::Relaxed);
+        }
         if k.flags & LLKHF_INJECTED == 0
             && let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut()
         {
