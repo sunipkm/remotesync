@@ -83,6 +83,10 @@ enum RssCmd {
     },
     /// Completions for your shell: `source <(rss completions zsh)`.
     Completions { shell: clap_complete::Shell },
+    /// ssh's ProxyCommand when this program runs as `rss` (`remotesync
+    /// tunnel DEVICE PORT`).
+    #[command(hide = true)]
+    Proxy { device: String, port: String },
     #[command(external_subcommand)]
     Ssh(Vec<OsString>),
 }
@@ -248,20 +252,45 @@ fn run(rss: Rss) -> Result<i32> {
             crate::docs::completions(command(), shell, &mut std::io::stdout());
             Ok(0)
         }
+        Some(RssCmd::Proxy { device, port }) => remotesync(vec!["tunnel".into(), device, port]),
         Some(RssCmd::Ssh(args)) => ssh(args),
     }
 }
 
 /// The ssh options that take the RemoteSync way to `device`, under the host
 /// key name the ssh config entries use (one known_hosts entry for both).
-fn ssh_options(exe: &Path, device: &str) -> Vec<String> {
+///
+/// `exe` runs as `rss` when that's its name (a link on macOS keeps it, and
+/// rss.exe on Windows is a copy), so its proxy command is then `proxy`.
+fn ssh_options(exe: &Path, device: &str) -> Result<Vec<String>> {
     let alias = crate::tunnel::ssh_host(&crate::tunnel::host_alias(device));
-    vec![
+    let proxy = if exe
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("rss"))
+    {
+        "proxy"
+    } else {
+        "tunnel"
+    };
+    // ssh hands the command to a shell (Unix) or splits it itself
+    // (Windows): double quotes work in both, for what they can carry.
+    if device.contains(['"', '$', '`', '\\', '%']) {
+        bail!("use the device's id (see `rss`) instead of {device:?}");
+    }
+    let device = if device
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+    {
+        device.to_string()
+    } else {
+        format!("\"{device}\"")
+    };
+    Ok(vec![
         "-o".into(),
-        format!("ProxyCommand=\"{}\" tunnel {device} %p", exe.display()),
+        format!("ProxyCommand=\"{}\" {proxy} {device} %p", exe.display()),
         "-o".into(),
         format!("HostKeyAlias={alias}"),
-    ]
+    ])
 }
 
 /// ssh's options that take a value (the next argument, or the rest of this
@@ -353,7 +382,7 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
     let program = find_ssh()?;
     let exe = crate::fsutil::current_exe()?;
     let mut cmd = std::process::Command::new(program);
-    cmd.args(ssh_options(&exe, device)).args(&args);
+    cmd.args(ssh_options(&exe, device)?).args(&args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -443,11 +472,16 @@ mod tests {
         let r = Rss::try_parse_from(["rss", "tunnel", "here:8080", "to", "laptop:80"]).unwrap();
         assert!(matches!(r.cmd, Some(RssCmd::Tunnel { rule, .. }) if rule.len() == 3));
         assert!(Rss::try_parse_from(["rss"]).unwrap().cmd.is_none());
-        let o = ssh_options(Path::new("/usr/bin/remotesync"), "Sunip's Mac");
+        let o = ssh_options(Path::new("/usr/bin/remotesync"), "Sunip's Mac").unwrap();
         assert_eq!(
             o[1],
-            "ProxyCommand=\"/usr/bin/remotesync\" tunnel Sunip's Mac %p"
+            "ProxyCommand=\"/usr/bin/remotesync\" tunnel \"Sunip's Mac\" %p"
         );
         assert_eq!(o[3], "HostKeyAlias=sunip-s-mac.rs.internal");
+        let o = ssh_options(Path::new("/usr/local/bin/rss"), "laptop").unwrap();
+        assert_eq!(o[1], "ProxyCommand=\"/usr/local/bin/rss\" proxy laptop %p");
+        assert!(ssh_options(Path::new("rss"), "a$(x)").is_err());
+        let r = Rss::try_parse_from(["rss", "proxy", "laptop", "22"]).unwrap();
+        assert!(matches!(r.cmd, Some(RssCmd::Proxy { .. })));
     }
 }
