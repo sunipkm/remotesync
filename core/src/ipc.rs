@@ -41,6 +41,9 @@ pub enum IpcRequest {
         id: u64,
         accept: bool,
         dest: Option<PathBuf>,
+        /// That the asker may use `dest` itself (see `proof.rs`).
+        #[serde(default)]
+        proofs: crate::proof::Proofs,
     },
     /// config.toml was changed by another process.
     Reload,
@@ -70,6 +73,9 @@ pub enum IpcRequest {
         name: String,
         #[serde(default)]
         args: serde_json::Value,
+        /// That the front end may read the local paths in `args` itself.
+        #[serde(default)]
+        proofs: crate::proof::Proofs,
     },
     /// A front end following along (a daemon only): after the answer, one
     /// `api::events::Update` per line until the connection closes.
@@ -79,6 +85,9 @@ pub enum IpcRequest {
     Cli {
         args: Vec<String>,
         cwd: std::path::PathBuf,
+        /// That the CLI may read the local paths it names itself.
+        #[serde(default)]
+        proofs: crate::proof::Proofs,
     },
 }
 
@@ -294,12 +303,22 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                     }
                     // A command may take a while (reaching a device): on
                     // its own thread, so others aren't held up.
-                    Ok(IpcRequest::Engine { name: cmd, args }) => {
+                    Ok(IpcRequest::Engine {
+                        name: cmd,
+                        args,
+                        proofs,
+                    }) => {
                         let node = node.clone();
                         let mut conn = reader.into_inner();
                         let _ = std::thread::Builder::new().name("ipc-engine".into()).spawn(
                             move || {
-                                let r = node.rt.block_on(crate::api::call(&node, &cmd, args));
+                                let r = match crate::proof::check(
+                                    &crate::proof::from_json(&args),
+                                    &proofs,
+                                ) {
+                                    Ok(()) => node.rt.block_on(crate::api::call(&node, &cmd, args)),
+                                    Err(e) => Err(e.to_string()),
+                                };
                                 let resp = match r {
                                     Ok(value) => EngineResponse {
                                         ok: true,
@@ -345,12 +364,12 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                             });
                         continue;
                     }
-                    Ok(IpcRequest::Cli { args, cwd }) => {
+                    Ok(IpcRequest::Cli { args, cwd, proofs }) => {
                         let node = node.clone();
                         let conn = reader.into_inner();
                         let _ = std::thread::Builder::new()
                             .name("ipc-cli".into())
-                            .spawn(move || crate::cli::serve_cli(node, conn, args, cwd));
+                            .spawn(move || crate::cli::serve_cli(node, conn, args, cwd, proofs));
                         continue;
                     }
                     Ok(IpcRequest::Quit) if hub.is_some() => {
@@ -490,7 +509,19 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
             ok: false,
             message: "not here".into(),
         },
-        IpcRequest::Answer { id, accept, dest } => {
+        IpcRequest::Answer {
+            id,
+            accept,
+            dest,
+            proofs,
+        } => {
+            if let Err(e) = crate::proof::check(&dest.iter().cloned().collect::<Vec<_>>(), &proofs)
+            {
+                return IpcResponse {
+                    ok: false,
+                    message: e.to_string(),
+                };
+            }
             let answer = if accept {
                 Answer::Accept(dest)
             } else {

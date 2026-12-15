@@ -164,7 +164,8 @@ pub fn in_session(
     mut each: impl FnMut(CliLine),
 ) -> Option<i32> {
     let mut conn = crate::ipc::connect(home)?;
-    let req = crate::ipc::IpcRequest::Cli { args, cwd };
+    let proofs = crate::proof::make(&crate::proof::from_args(&args, &cwd));
+    let req = crate::ipc::IpcRequest::Cli { args, cwd, proofs };
     let mut line = serde_json::to_string(&req).ok()?;
     line.push('\n');
     conn.write_all(line.as_bytes()).ok()?;

@@ -70,6 +70,7 @@ impl Remote {
             &mut conn,
             &IpcRequest::Engine {
                 name: cmd.into(),
+                proofs: crate::proof::make(&crate::proof::from_json(&args)),
                 args,
             },
         )?;

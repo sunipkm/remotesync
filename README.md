@@ -515,7 +515,14 @@ or not the app is open, so `rss`, the command line, chat and transfers always ha
 It's a launchd agent inside the app (no installer, no administrator), listed under System Settings
 → General → Login Items; macOS may ask you to allow it there once. The app is its window, as on
 Linux. When the app is updated, it restarts the agent on the new version. Not while you're signed
-out: keyboard and mouse sharing needs your login session.
+out: keyboard and mouse sharing needs your login session. With the app quit, the agent opens it in the menu bar when something needs you (a device
+asking to join, an incoming offer).
+
+**macOS privacy folders.** Commands and front ends ask the running RemoteSync to read or write
+local paths; on macOS each request carries proof that the asker could read those paths itself, so
+RemoteSync's own permission for Desktop, Documents, Downloads and the like isn't lent to other
+programs. Your terminal may ask once for that permission. Commands started through LaunchServices
+(`open --args …`) are refused.
 
 The default port is **47831, TCP and UDP**, for the LAN path: allow both through the firewall
 on machines that should be reached directly on the LAN. Config and identity live in the OS

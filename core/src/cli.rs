@@ -528,6 +528,18 @@ fn main_with(gui: Option<GuiRunner>, build: &str) {
 }
 
 fn run_main(cli: Cli, gui: Option<GuiRunner>) {
+    // Started through LaunchServices (`open --args …`), a command would
+    // have RemoteSync's macOS privacy permissions rather than its caller's
+    // (see `proof.rs`): only the app and the background agent start so.
+    if crate::proof::launched_by_launchd()
+        && !matches!(
+            cli.cmd,
+            None | Some(Cmd::Gui) | Some(Cmd::Send { .. }) | Some(Cmd::Daemon { .. })
+        )
+    {
+        eprintln!("remotesync: run commands from a terminal");
+        std::process::exit(2);
+    }
     BACKGROUND.store(cli.background, std::sync::atomic::Ordering::Relaxed);
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
     // The service's parts: no terminal, and their log where SYSTEM keeps it.
@@ -783,7 +795,13 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
 
 fn answer(home: &std::path::Path, id: u64, accept: bool, dest: Option<PathBuf>) -> Result<()> {
     let dest = dest.map(std::path::absolute).transpose()?;
-    let req = ipc::IpcRequest::Answer { id, accept, dest };
+    let proofs = crate::proof::make(&dest.iter().cloned().collect::<Vec<_>>());
+    let req = ipc::IpcRequest::Answer {
+        id,
+        accept,
+        dest,
+        proofs,
+    };
     let resp = ipc::request(home, &req)?.context("RemoteSync isn't running")?;
     println!("{}", resp.message);
     if !resp.ok {
@@ -1241,6 +1259,7 @@ pub(crate) fn serve_cli(
     conn: impl Write + Send + 'static,
     args: Vec<String>,
     cwd: PathBuf,
+    proofs: crate::proof::Proofs,
 ) {
     let conn = std::sync::Mutex::new(conn);
     let send = Arc::new(move |line: &crate::term::CliLine| {
@@ -1252,6 +1271,9 @@ pub(crate) fn serve_cli(
         send(&crate::term::CliLine::Err(msg));
         send(&crate::term::CliLine::Exit(code));
     };
+    if let Err(e) = crate::proof::check(&crate::proof::from_args(&args, &cwd), &proofs) {
+        return fail(format!("error: {e}\n"), 1);
+    }
     let cmd = match Cli::try_parse_from(&args) {
         Ok(Cli { cmd: Some(cmd), .. }) if in_session(&cmd) => cmd,
         Ok(_) => {
