@@ -902,6 +902,12 @@ fn enroll(user: &str) -> Result<()> {
         }
     };
     service.start(&[] as &[&std::ffi::OsStr])?;
+    // Windows asks about the firewall only for programs started on a
+    // desktop: never for this copy, which then gets no connection it
+    // didn't start (no direct paths, no LAN connections to it).
+    if let Err(e) = firewall(true) {
+        log::warn!("firewall: {e:#}");
+    }
 
     std::fs::write(user_file(user), format!("{user}\n"))?;
     // Every enrolled user's task runs the service's copy (which only
@@ -952,10 +958,45 @@ fn unenroll(user: &str) -> Result<()> {
             stop(&s);
             s.delete()?;
         }
+        let _ = firewall(false);
         // The running service's file goes once it has stopped.
         let _ = std::fs::remove_file(service_exe());
         let _ = std::fs::remove_file(version_file());
         log::info!("removed the service");
+    }
+    Ok(())
+}
+
+/// The firewall rule letting connections in to the service's copy (all
+/// network profiles, as others such as Parsec do): put in place again, or
+/// taken out.
+fn firewall(allow: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const RULE: &str = "name=RemoteSync (service)";
+    let netsh = |args: &[&str]| {
+        std::process::Command::new("netsh.exe")
+            .args(["advfirewall", "firewall"])
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+    let _ = netsh(&["delete", "rule", RULE]);
+    if !allow {
+        return Ok(());
+    }
+    let program = format!("program={}", service_exe().display());
+    let out = netsh(&[
+        "add",
+        "rule",
+        RULE,
+        "dir=in",
+        "action=allow",
+        &program,
+        "enable=yes",
+        "profile=any",
+    ])?;
+    if !out.status.success() {
+        bail!("netsh: {}", String::from_utf8_lossy(&out.stdout).trim());
     }
     Ok(())
 }
