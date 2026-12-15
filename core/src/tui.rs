@@ -6,6 +6,7 @@
 //! Four tabs: Devices (browse one, pull, send), Transfers, Offers (files
 //! people want to send), and Chats.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -13,7 +14,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -278,6 +282,28 @@ fn note(s: impl Into<String>) -> Then {
     Then::Note(s.into())
 }
 
+/// Where the last frame put what a click can hit.
+#[derive(Debug, Default)]
+struct Hits {
+    /// Each tab's columns on the top line.
+    tabs: Vec<(u16, u16, Tab)>,
+    list: Option<ListHit>,
+}
+
+/// The list shown: its rows' lines, the first one shown, and its length.
+#[derive(Debug, Clone, Copy)]
+struct ListHit {
+    top: u16,
+    bottom: u16,
+    offset: usize,
+    /// Lines per row.
+    row: u16,
+    len: usize,
+}
+
+/// Two clicks on a row within this: open it.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 struct Ui {
     view: View,
     /// Whether the running RemoteSync is there.
@@ -300,6 +326,9 @@ struct Ui {
     confirm: Option<(String, Act)>,
     note: Option<(bool, String, Instant)>,
     prompts_seen: HashSet<u64>,
+    hits: RefCell<Hits>,
+    /// The row last clicked, and when (for double clicks).
+    clicked: Option<(Tab, usize, Instant)>,
     /// A new offer arrived: ring the terminal's bell.
     bell: bool,
 }
@@ -324,6 +353,8 @@ impl Ui {
             note: None,
             prompts_seen: HashSet::new(),
             bell: false,
+            hits: RefCell::new(Hits::default()),
+            clicked: None,
         }
     }
 
@@ -530,6 +561,77 @@ impl Ui {
             }
         }
         Vec::new()
+    }
+
+    /// The selected row of the list shown.
+    fn set_sel(&mut self, i: usize) {
+        match self.tab {
+            Tab::Devices => match self.browse.as_mut() {
+                Some(b) => b.sel = i,
+                None => self.dev = i,
+            },
+            Tab::Transfers => self.xfer = i,
+            Tab::Offers => self.offer = i,
+            Tab::Chats => self.chat = i,
+        }
+    }
+
+    /// Clicks: a tab switches to it; a row selects it, twice opens it (as
+    /// Enter); the wheel moves; the right button goes back (as Esc).
+    fn on_mouse(&mut self, m: MouseEvent) -> Vec<Act> {
+        // A question or a line being typed: the keyboard's.
+        if self.input.is_some() || self.confirm.is_some() {
+            return Vec::new();
+        }
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        match m.kind {
+            MouseEventKind::ScrollUp if self.open.is_none() => self.on_key(press(KeyCode::Up)),
+            MouseEventKind::ScrollDown if self.open.is_none() => self.on_key(press(KeyCode::Down)),
+            MouseEventKind::Down(MouseButton::Right) => {
+                if self.tab == Tab::Devices && self.browse.is_some() {
+                    self.on_key(press(KeyCode::Backspace))
+                } else {
+                    self.on_key(press(KeyCode::Esc))
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (tab, list) = {
+                    let hits = self.hits.borrow();
+                    let tab = (m.row == 0)
+                        .then(|| {
+                            hits.tabs
+                                .iter()
+                                .find(|(a, b, _)| (*a..*b).contains(&m.column))
+                                .map(|(_, _, t)| *t)
+                        })
+                        .flatten();
+                    (tab, hits.list)
+                };
+                if let Some(t) = tab {
+                    self.tab = t;
+                    self.clicked = None;
+                    return Vec::new();
+                }
+                let Some(l) = list.filter(|l| (l.top..l.bottom).contains(&m.row)) else {
+                    return Vec::new();
+                };
+                let i = l.offset + ((m.row - l.top) / l.row.max(1)) as usize;
+                if i >= l.len {
+                    return Vec::new();
+                }
+                self.set_sel(i);
+                let double = self.clicked.is_some_and(|(t, j, at)| {
+                    t == self.tab && j == i && at.elapsed() < DOUBLE_CLICK
+                });
+                if double {
+                    self.clicked = None;
+                    return self.on_key(press(KeyCode::Enter));
+                }
+                self.clicked = Some((self.tab, i, Instant::now()));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn on_input_key(&mut self, k: KeyEvent) -> Vec<Act> {
@@ -917,8 +1019,10 @@ fn draw(f: &mut Frame, ui: &Ui) {
     ])
     .areas(f.area());
 
+    *ui.hits.borrow_mut() = Hits::default();
     // Tabs, and who's here.
     let mut spans: Vec<Span> = Vec::new();
+    let mut x: u16 = top.x;
     for (i, (t, name)) in TABS.iter().enumerate() {
         let count = match t {
             Tab::Offers if !ui.view.prompts.is_empty() => format!(" {}", ui.view.prompts.len()),
@@ -953,7 +1057,11 @@ fn draw(f: &mut Frame, ui: &Ui) {
         } else {
             Style::new()
         };
-        spans.push(Span::styled(format!(" {} {name}{count} ", i + 1), style));
+        let label = format!(" {} {name}{count} ", i + 1);
+        let w = label.chars().count() as u16;
+        ui.hits.borrow_mut().tabs.push((x, x + w, *t));
+        x += w;
+        spans.push(Span::styled(label, style));
     }
     let who = if !ui.linked {
         "connecting…".to_string()
@@ -973,7 +1081,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
 
     match ui.tab {
         Tab::Devices => match &ui.browse {
-            Some(b) => draw_browse(f, main, b),
+            Some(b) => draw_browse(f, main, b, &ui.hits),
             None => draw_devices(f, main, ui),
         },
         Tab::Transfers => draw_transfers(f, main, ui),
@@ -1108,9 +1216,21 @@ fn draw_devices(f: &mut Frame, area: Rect, ui: &Ui) {
     .row_highlight_style(selected());
     let mut st = TableState::default().with_selected(Some(ui.dev));
     f.render_stateful_widget(t, area, &mut st);
+    record(&ui.hits, area, st.offset(), 1, devices.len());
 }
 
-fn draw_browse(f: &mut Frame, area: Rect, b: &Browse) {
+/// Notes where a list was drawn (rows of `row` lines, below a top border).
+fn record(hits: &RefCell<Hits>, area: Rect, offset: usize, row: u16, len: usize) {
+    hits.borrow_mut().list = Some(ListHit {
+        top: area.y + 1,
+        bottom: area.y + area.height,
+        offset,
+        row,
+        len,
+    });
+}
+
+fn draw_browse(f: &mut Frame, area: Rect, b: &Browse, hits: &RefCell<Hits>) {
     let title = format!(
         "{} : /{}{}",
         b.name,
@@ -1179,6 +1299,7 @@ fn draw_browse(f: &mut Frame, area: Rect, b: &Browse) {
         .highlight_style(selected());
     let mut st = ListState::default().with_selected(Some(b.sel));
     f.render_stateful_widget(list, area, &mut st);
+    record(hits, area, st.offset(), 1, entries.len());
 }
 
 fn draw_transfers(f: &mut Frame, area: Rect, ui: &Ui) {
@@ -1254,6 +1375,7 @@ fn draw_transfers(f: &mut Frame, area: Rect, ui: &Ui) {
     .row_highlight_style(selected());
     let mut st = TableState::default().with_selected(Some(ui.xfer));
     f.render_stateful_widget(t, area, &mut st);
+    record(&ui.hits, area, st.offset(), 1, ui.view.transfers.len());
 }
 
 fn bar(fraction: f64, width: usize) -> String {
@@ -1309,6 +1431,7 @@ fn draw_offers(f: &mut Frame, area: Rect, ui: &Ui) {
         .highlight_style(selected());
     let mut st = ListState::default().with_selected(Some(ui.offer));
     f.render_stateful_widget(list, area, &mut st);
+    record(&ui.hits, area, st.offset(), 2, ui.view.prompts.len());
 }
 
 fn draw_chats(f: &mut Frame, area: Rect, ui: &Ui) {
@@ -1346,6 +1469,7 @@ fn draw_chats(f: &mut Frame, area: Rect, ui: &Ui) {
         .highlight_style(selected());
     let mut st = ListState::default().with_selected(Some(ui.chat));
     f.render_stateful_widget(list, area, &mut st);
+    record(&ui.hits, area, st.offset(), 1, chats.len());
 }
 
 fn when(ts: i64) -> String {
@@ -1450,6 +1574,7 @@ pub fn run(home: &Path) -> Result<()> {
     }
 
     let mut term = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
     let mut ui = Ui::new();
     let mut polling: Option<Instant> = None;
     let res: Result<()> = (|| loop {
@@ -1459,11 +1584,12 @@ pub fn run(home: &Path) -> Result<()> {
             let _ = std::io::stdout().flush();
         }
         let mut acts = Vec::new();
-        if event::poll(Duration::from_millis(100))?
-            && let Event::Key(k) = event::read()?
-            && k.kind != KeyEventKind::Release
-        {
-            acts.extend(ui.on_key(k));
+        if event::poll(Duration::from_millis(100))? {
+            match event::read()? {
+                Event::Key(k) if k.kind != KeyEventKind::Release => acts.extend(ui.on_key(k)),
+                Event::Mouse(m) => acts.extend(ui.on_mouse(m)),
+                _ => {}
+            }
         }
         while let Ok(got) = rx.try_recv() {
             match got {
@@ -1502,6 +1628,7 @@ pub fn run(home: &Path) -> Result<()> {
             }
         }
     })();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     ratatui::restore();
     res
 }
@@ -1764,6 +1891,56 @@ mod tests {
         ));
         ui.on_key(key(KeyCode::Esc));
         assert!(ui.open.is_none());
+    }
+
+    fn click(ui: &mut Ui, column: u16, row: u16) -> Vec<Act> {
+        ui.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn the_mouse_picks_tabs_and_rows() {
+        let mut ui = ui();
+        screen(&ui);
+        // The second device: line 0 is the tabs, 1 the list's title.
+        assert!(click(&mut ui, 5, 3).is_empty());
+        assert_eq!(ui.dev, 1);
+        // A click on another row, then on it again quickly: open it.
+        click(&mut ui, 5, 2);
+        let acts = click(&mut ui, 5, 2);
+        assert!(
+            matches!(&acts[..], [Act::Call { cmd: "list_dir", args, .. }] if args["peer"] == "lap")
+        );
+        // The right button goes back.
+        ui.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(ui.browse.is_none());
+        // A tab, by its label on the top line.
+        screen(&ui);
+        let (x, _, _) = ui.hits.borrow().tabs[3];
+        click(&mut ui, x + 2, 0);
+        assert_eq!(ui.tab, Tab::Chats);
+        // Below the last row: nothing.
+        screen(&ui);
+        assert!(click(&mut ui, 5, 10).is_empty());
+        // The wheel moves the selection.
+        ui.tab = Tab::Devices;
+        screen(&ui);
+        ui.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(ui.dev, 1);
     }
 
     #[test]
