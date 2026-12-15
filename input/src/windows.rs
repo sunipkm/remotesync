@@ -26,20 +26,22 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, SetFocus, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE,
     VK_RSHIFT, VK_SNAPSHOT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SW_SHOWNOACTIVATE, SetCursor, SetCursorPos,
-    SetLayeredWindowAttributes, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG,
+    MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SW_SHOW,
+    SW_SHOWNOACTIVATE, SetCursor, SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
+    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
 
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, confine, keymap};
@@ -447,7 +449,22 @@ fn capture_thread(centre: POINT, ready: std::sync::mpsc::Sender<Result<u32>>) {
             let _ = ready.send(Err(anyhow!("couldn't hook the keyboard and mouse")));
             return;
         }
-        let cover = cover_window(module);
+        // With this app's own window in front, Windows doesn't run the
+        // keyboard hook (its WebView's input path): the cover window takes
+        // the keyboard instead, and reads the keys itself.
+        let before = GetForegroundWindow();
+        let ours = {
+            let mut pid = 0u32;
+            if !before.is_null() {
+                GetWindowThreadProcessId(before, &mut pid);
+            }
+            pid == std::process::id()
+        };
+        let cover = cover_window(module, ours);
+        if ours && !cover.is_null() {
+            SetForegroundWindow(cover);
+            SetFocus(cover);
+        }
         SetCursorPos(centre.x, centre.y);
         SetCursor(std::ptr::null_mut());
         let _ = ready.send(Ok(GetCurrentThreadId()));
@@ -458,6 +475,9 @@ fn capture_thread(centre: POINT, ready: std::sync::mpsc::Sender<Result<u32>>) {
             DispatchMessageW(&msg);
         }
         unhook(mouse_hook, keyboard_hook);
+        if ours && !before.is_null() {
+            SetForegroundWindow(before);
+        }
         if !cover.is_null() {
             DestroyWindow(cover);
         }
@@ -476,8 +496,9 @@ unsafe fn unhook(a: HHOOK, b: HHOOK) {
 }
 
 /// A topmost, all but transparent window over the whole desktop with no
-/// cursor: the pointer, held under it, disappears.
-unsafe fn cover_window(module: *mut core::ffi::c_void) -> HWND {
+/// cursor: the pointer, held under it, disappears. `focus`: it can take
+/// the keyboard (else it never becomes the active window).
+unsafe fn cover_window(module: *mut core::ffi::c_void, focus: bool) -> HWND {
     unsafe {
         let class = wide("RemoteSyncInputCover");
         let wc = WNDCLASSW {
@@ -489,7 +510,10 @@ unsafe fn cover_window(module: *mut core::ffi::c_void) -> HWND {
         RegisterClassW(&wc); // already registered the next time: fine
         let v = virtual_screen();
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_LAYERED
+                | if focus { 0 } else { WS_EX_NOACTIVATE },
             class.as_ptr(),
             std::ptr::null(),
             WS_POPUP,
@@ -504,18 +528,55 @@ unsafe fn cover_window(module: *mut core::ffi::c_void) -> HWND {
         );
         if !hwnd.is_null() {
             SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindow(hwnd, if focus { SW_SHOW } else { SW_SHOWNOACTIVATE });
         }
         hwnd
     }
 }
 
 unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if msg == WM_SETCURSOR {
-        unsafe { SetCursor(std::ptr::null_mut()) };
-        return 1;
+    match msg {
+        WM_SETCURSOR => {
+            unsafe { SetCursor(std::ptr::null_mut()) };
+            1
+        }
+        // With the keyboard (this app was in front): the keys the hook
+        // didn't get.
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            if let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                let scan = ((l >> 16) & 0xFF) as u16;
+                let extended = (l >> 24) & 1 != 0;
+                let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                captured_key(st, w as VIRTUAL_KEY, scan, extended, down);
+            }
+            0 // not to the window manager (Alt+F4, the menu key)
+        }
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => 0,
+        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
-    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// A key from the hook or the cover window, to the sink (repeats dropped:
+/// the other side repeats on its own).
+fn captured_key(st: &mut HookState, vk: VIRTUAL_KEY, scan: u16, extended: bool, down: bool) {
+    let usage = match vk {
+        VK_PAUSE => keymap::from_evdev(EVDEV_PAUSE),
+        VK_NUMLOCK => keymap::from_evdev(EVDEV_NUMLOCK),
+        VK_SNAPSHOT => keymap::from_evdev(EVDEV_SYSRQ),
+        VK_LSHIFT => Some(0xE1),
+        VK_RSHIFT => Some(0xE5),
+        _ => keymap::from_pc_scan(scan, extended),
+    };
+    let Some(usage) = usage else {
+        return;
+    };
+    let repeat = down && !st.keys_down.insert(usage);
+    if !down {
+        st.keys_down.remove(&usage);
+    }
+    if !repeat {
+        (st.sink)(Event::Key { usage, down });
+    }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -582,26 +643,13 @@ unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRES
         if k.flags & LLKHF_INJECTED == 0
             && let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut()
         {
-            let down = k.flags & LLKHF_UP == 0;
-            let usage = match k.vkCode as VIRTUAL_KEY {
-                VK_PAUSE => keymap::from_evdev(EVDEV_PAUSE),
-                VK_NUMLOCK => keymap::from_evdev(EVDEV_NUMLOCK),
-                VK_SNAPSHOT => keymap::from_evdev(EVDEV_SYSRQ),
-                VK_LSHIFT => Some(0xE1),
-                VK_RSHIFT => Some(0xE5),
-                _ => keymap::from_pc_scan(k.scanCode as u16, k.flags & LLKHF_EXTENDED != 0),
-            };
-            if let Some(usage) = usage {
-                // A held key repeats as presses: the other side repeats on
-                // its own.
-                let repeat = down && !st.keys_down.insert(usage);
-                if !down {
-                    st.keys_down.remove(&usage);
-                }
-                if !repeat {
-                    (st.sink)(Event::Key { usage, down });
-                }
-            }
+            captured_key(
+                st,
+                k.vkCode as VIRTUAL_KEY,
+                k.scanCode as u16,
+                k.flags & LLKHF_EXTENDED != 0,
+                k.flags & LLKHF_UP == 0,
+            );
             return 1;
         }
     }
