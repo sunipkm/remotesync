@@ -8,7 +8,7 @@
 //!   keys and options; no ssh config entries needed)
 //! - `rss cp ./photos laptop:Home/Pictures`, `rss cp laptop:Home/x.pdf .`
 //! - `rss tunnel here:8080 to laptop:80`
-//! - `rss ls laptop:Home`, `rss status`, `rss copy-id laptop`
+//! - `rss list` (your devices), `rss ls laptop:Home`, `rss copy-id laptop`
 //! - `rss auth login | logout | status`
 //!
 //! Each maps to a `remotesync` command (which runs in the user's running
@@ -71,7 +71,7 @@ enum RssCmd {
         all: bool,
     },
     /// Your devices, and whether each is reachable.
-    Status,
+    List,
     /// Put your ssh public key in your authorized_keys on a device (on
     /// Windows too).
     CopyId {
@@ -83,10 +83,6 @@ enum RssCmd {
     },
     /// Completions for your shell: `source <(rss completions zsh)`.
     Completions { shell: clap_complete::Shell },
-    /// ssh's ProxyCommand when this program runs as `rss` (`remotesync
-    /// tunnel DEVICE PORT`).
-    #[command(hide = true)]
-    Proxy { device: String, port: String },
     #[command(external_subcommand)]
     Ssh(Vec<OsString>),
 }
@@ -175,8 +171,28 @@ fn cp_args(paths: &[String], mirror: bool, ignored: bool) -> Result<Vec<String>>
     Ok(args)
 }
 
+/// `proxy DEVICE PORT` (PORT a number): see [`main`].
+fn proxy_args(args: &[OsString]) -> Option<(&str, &str)> {
+    match args {
+        [p, device, port] if p == "proxy" => {
+            let port = port.to_str()?;
+            port.parse::<u16>().ok()?;
+            Some((device.to_str()?, port))
+        }
+        _ => None,
+    }
+}
+
 /// `rss …`, as run: `args` without the program's name.
 pub fn main(args: Vec<OsString>) -> ! {
+    // ssh's ProxyCommand, when this program runs as `rss` (see
+    // `ssh_options`): `rss proxy DEVICE PORT`. Kept out of the commands
+    // (and so their completions).
+    if let Some((device, port)) = proxy_args(&args) {
+        let argv = ["remotesync", "tunnel", device, port].map(String::from);
+        crate::cli::run_args(argv.to_vec());
+        std::process::exit(0)
+    }
     // ssh's options before the device (`rss -p 2222 laptop`): ssh's.
     let first = args.first().and_then(|a| a.to_str()).unwrap_or_default();
     if first.starts_with('-') && !matches!(first, "-h" | "--help" | "-V" | "--version") {
@@ -209,7 +225,14 @@ fn run(rss: Rss) -> Result<i32> {
         Ok(0)
     };
     match rss.cmd {
-        None | Some(RssCmd::Status) => remotesync(vec!["devices".into()]),
+        None => {
+            eprintln!(
+                "rss: no device given: `rss DEVICE` to ssh to it, `rss list` for your devices, \
+                 `rss --help` for the rest"
+            );
+            Ok(2)
+        }
+        Some(RssCmd::List) => remotesync(vec!["devices".into()]),
         Some(RssCmd::Auth { cmd }) => match cmd {
             AuthCmd::Login {
                 server,
@@ -252,7 +275,6 @@ fn run(rss: Rss) -> Result<i32> {
             crate::docs::completions(command(), shell, &mut std::io::stdout());
             Ok(0)
         }
-        Some(RssCmd::Proxy { device, port }) => remotesync(vec!["tunnel".into(), device, port]),
         Some(RssCmd::Ssh(args)) => ssh(args),
     }
 }
@@ -491,7 +513,12 @@ mod tests {
         let o = ssh_options(Path::new("/usr/local/bin/rss"), "laptop").unwrap();
         assert_eq!(o[1], "ProxyCommand=\"/usr/local/bin/rss\" proxy laptop %p");
         assert!(ssh_options(Path::new("rss"), "a$(x)").is_err());
-        let r = Rss::try_parse_from(["rss", "proxy", "laptop", "22"]).unwrap();
-        assert!(matches!(r.cmd, Some(RssCmd::Proxy { .. })));
+        let a = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            proxy_args(&a(&["proxy", "laptop", "22"])),
+            Some(("laptop", "22"))
+        );
+        assert_eq!(proxy_args(&a(&["proxy", "uptime"])), None);
+        assert_eq!(proxy_args(&a(&["proxy", "laptop", "ls"])), None);
     }
 }
