@@ -700,6 +700,14 @@ fn run_primary(
             }
             return Ok(());
         }
+        // Taken, but by something this can't talk to (another logon of this
+        // user's, say): running a second RemoteSync for this device would
+        // fight the first (keyboard and mouse, the port, chat history).
+        ipc::Claim::Unavailable(e)
+            if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            bail!("RemoteSync is already running for this user, but can't be reached ({e})");
+        }
         ipc::Claim::Unavailable(e) => {
             log::warn!("single-instance socket unavailable ({e}); continuing without it");
             None
