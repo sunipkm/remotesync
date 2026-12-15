@@ -845,6 +845,11 @@ impl App {
                 self.push_to_contacts(account);
             }
             ClientMsg::Approve { key: target } => {
+                // As for making enrollment keys: a device limited to
+                // sending or receiving (a NAS, an instrument) lets no one in.
+                if self.own_device(account, key)?.role != Role::Both {
+                    bail!("only a device that both sends and receives can approve devices");
+                }
                 let d = self.own_device(account, &target)?;
                 if self.db.approve_device(account, &target)? {
                     log::info!(

@@ -137,7 +137,9 @@ cannot read files or chat.
    it's the account's first: a code can be phished ("enter this code on GitHub") and any token
    that can read the user's profile would do. Until then it's in no device's list but its own
    (and the approving devices', marked pending; apps older than protocol 1.2 aren't shown it),
-   can't use the relay or be introduced, and may only rename itself. The browser sign-in and
+   can't use the relay or be introduced, and may only rename itself. Only a device that both
+   sends and receives may approve (as only one may make enrollment keys): a NAS or instrument
+   signed in with a limited key lets no one in. The browser sign-in and
    enrollment keys (made on one of the account's devices) are approved at once.
 2. **Collaborators** come from the server's contact list: their devices get contact access
    (chat, file offers accepted each time). The list can never lower one of the user's own
