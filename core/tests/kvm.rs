@@ -397,6 +397,24 @@ async fn run() {
         "returned at y {by}, left the receiver at {y}"
     );
 
+    // One jump of the receiver's pointer, then still (the system settling
+    // where it put it): not a touch, input stays.
+    step(5000, 0).await;
+    step(-50, 0).await;
+    step(5000, 0).await;
+    until("input on the receiver for the settling check", on_receiver).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (x, y) = screen.pointer().unwrap();
+    screen.warp(x + 30, y).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(on_receiver(), "a one-off jump took input back");
+    // Back through the receiver's left edge.
+    step(-3000, 0).await;
+    until("input back on the sharer after the settling check", || {
+        sharer.keyboard_mouse_status().controlling.is_none()
+    })
+    .await;
+
     // Pushed straight back against the edge it came in by: input doesn't
     // bounce over (the pointer has to get clear of the edge first).
     step(5000, 0).await;
@@ -410,8 +428,13 @@ async fn run() {
     until("input on the receiver again", on_receiver).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(on_receiver(), "input stays while only it moves the pointer");
+    // A hand on the mouse moves it on and on (one jump and still is the
+    // system settling, not a touch).
     let (x, y) = screen.pointer().unwrap();
-    screen.warp(x + 200, y + 100).unwrap();
+    for i in 1..=4 {
+        screen.warp(x + 50 * i, y + 25 * i).unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
     until("input taken back by the receiver", || {
         sharer.keyboard_mouse_status().controlling.is_none()
             && receiver.keyboard_mouse_status().controlled_by.is_none()

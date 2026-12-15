@@ -769,7 +769,15 @@ fn capture_loop(
     ];
     let mask = kinds.iter().fold(0u64, |m, &k| m | (1u64 << k as u64))
         | GESTURES.iter().fold(0u64, |m, &t| m | (1u64 << t));
+    let me = std::process::id() as i64;
     let dispatch: RawCallback = Box::new(move |t: u32, event: &CGEvent| match known(t) {
+        // This app's own (input from another computer, injected here):
+        // through, never taken.
+        Some(_)
+            if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == me =>
+        {
+            CallbackResult::Keep
+        }
         Some(kind) => callback(kind, event),
         // A gesture: this Mac mustn't act on it (switch spaces, go back).
         None if GESTURES.contains(&t) => CallbackResult::Drop,
