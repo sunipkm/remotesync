@@ -247,6 +247,50 @@ fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
     out
 }
 
+/// The box around `displays` (relative to their computer's desktop box).
+fn bounding(displays: &[Rect]) -> Option<Rect> {
+    let x0 = displays.iter().map(|d| d.x).min()?;
+    let y0 = displays.iter().map(|d| d.y).min()?;
+    let x1 = displays.iter().map(|d| d.x + d.width).max()?;
+    let y1 = displays.iter().map(|d| d.y + d.height).max()?;
+    Some(Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// A computer at `at` whose displays change from `old` to `new` (its real
+/// monitors replacing a guess, say): how far to move it so that a right or
+/// bottom edge that touched one of `others` still does. (A left or top
+/// edge stays where it is anyway.)
+fn keep_touching(at: (i32, i32), old: &[Rect], new: &[Rect], others: &[Rect]) -> (i32, i32) {
+    let (Some(o), Some(n)) = (bounding(old), bounding(new)) else {
+        return (0, 0);
+    };
+    let o = o.at(at);
+    let n = n.at(at);
+    let right = others.iter().any(|r| {
+        (r.x - (o.x + o.width)).abs() <= TOUCH && r.y < o.y + o.height && o.y < r.y + r.height
+    });
+    let bottom = others.iter().any(|r| {
+        (r.y - (o.y + o.height)).abs() <= TOUCH && r.x < o.x + o.width && o.x < r.x + r.width
+    });
+    (
+        if right {
+            (o.x + o.width) - (n.x + n.width)
+        } else {
+            0
+        },
+        if bottom {
+            (o.y + o.height) - (n.y + n.height)
+        } else {
+            0
+        },
+    )
+}
+
 /// Whether the pointer is within [`REARM`] of an edge of a display with
 /// none of this computer's beyond (where it could leave). Unknown
 /// (Wayland, away from the barriers): no.
@@ -750,15 +794,43 @@ impl Node {
         if displays.is_empty() {
             return;
         }
+        let mine = self
+            .kvm
+            .desktop()
+            .ok()
+            .and_then(|d| local_displays(d.as_ref()))
+            .map(|l| l.1)
+            .unwrap_or_default();
         let changed = {
             let mut cfg = self.config.locked();
             let mut changed = false;
             for desk in &mut cfg.keyboard_mouse.desks {
-                for s in desk.screens.iter_mut().filter(|s| s.device == device) {
-                    if s.displays != displays {
-                        s.displays = displays.clone();
-                        changed = true;
-                    }
+                let Some(i) = desk.screens.iter().position(|s| s.device == device) else {
+                    continue;
+                };
+                if desk.screens[i].displays == displays {
+                    continue;
+                }
+                // Everything else in the desk, placed.
+                let others: Vec<Rect> = mine
+                    .iter()
+                    .copied()
+                    .chain(
+                        desk.screens
+                            .iter()
+                            .filter(|s| s.device != device)
+                            .flat_map(|s| s.displays.iter().map(|d| d.at((s.x, s.y)))),
+                    )
+                    .collect();
+                let s = &mut desk.screens[i];
+                let (dx, dy) = keep_touching((s.x, s.y), &s.displays, &displays, &others);
+                s.x += dx;
+                s.y += dy;
+                s.displays = displays.clone();
+                changed = true;
+                if (dx, dy) != (0, 0) {
+                    // Moved to stay flush: the desk's other devices follow.
+                    self.layout_edited(desk);
                 }
             }
             changed
@@ -1450,6 +1522,20 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn real_monitors_keep_a_screen_flush() {
+        let guess = [r(0, 0, 1920, 1080)];
+        let real = [r(0, 0, 1800, 1169)];
+        let me = [r(0, 0, 3440, 1440)];
+        // Left of this computer: its right edge stays on ours.
+        assert_eq!(keep_touching((-1920, 200), &guess, &real, &me), (120, 0));
+        // Above: its bottom edge stays on our top.
+        assert_eq!(keep_touching((500, -1080), &guess, &real, &me), (0, -89));
+        // Right of us, or below: its left or top edge is the touching one.
+        assert_eq!(keep_touching((3440, 0), &guess, &real, &me), (0, 0));
+        assert_eq!(keep_touching((0, 1440), &guess, &real, &me), (0, 0));
     }
 
     #[test]
