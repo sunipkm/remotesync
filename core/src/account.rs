@@ -307,6 +307,21 @@ impl Node {
         Ok(())
     }
 
+    /// This device renamed here (its own settings): the account follows, so
+    /// the other devices do. Nothing to do when not signed in.
+    pub fn rename_self_on_account(&self, name: &str) {
+        let key = hex(&self.identity.public_key());
+        let listed = self
+            .account
+            .locked()
+            .me
+            .as_ref()
+            .is_some_and(|m| m.name != name);
+        if listed && let Err(e) = self.rename_account_device(&key, name) {
+            log::info!("renaming this device on the account: {e:#}");
+        }
+    }
+
     pub fn rename_account_device(&self, key: &str, name: &str) -> Result<()> {
         self.send_server(ClientMsg::Rename {
             key: key.into(),
@@ -593,6 +608,9 @@ impl Node {
         };
         let mut joined = Vec::new();
         let mut logs = Vec::new();
+        // This device renamed on the account (from another device): its
+        // own name follows (the old one, to re-announce on the LAN).
+        let mut renamed = None;
         {
             let mut st = self.account.locked();
             let mut cfg = self.config.locked();
@@ -602,6 +620,13 @@ impl Node {
                 .find(|d| d.key == my_key)
                 .cloned()
                 .or(st.me.take());
+            if let Some(me) = &st.me
+                && !me.name.trim().is_empty()
+                && me.name != cfg.name
+                && !st.passive
+            {
+                renamed = Some(std::mem::replace(&mut cfg.name, me.name.clone()));
+            }
             if let (Some(me), Some(a)) = (&st.me, cfg.account.as_mut()) {
                 a.role = me.role;
             }
@@ -655,6 +680,13 @@ impl Node {
             st.devices = devices;
         }
         let _ = self.save_config();
+        if let Some(old) = renamed {
+            let new = self.config.locked().name.clone();
+            self.log(format!(
+                "This device was renamed to \"{new}\" (was \"{old}\")"
+            ));
+            crate::discovery::readvertise(self, &old);
+        }
         for l in logs {
             self.log(l);
         }
