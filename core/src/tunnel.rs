@@ -9,7 +9,10 @@
 //!   service on one side as a port on the other, either way, TCP or UDP.
 //!
 //! Off on every device until turned on there ([`TunnelSettings::allow`]),
-//! and for its own devices only. A device reached only connects to its own
+//! and for its own devices only; except that a terminal-only device
+//! (`remotesync-cli`, a server or NAS) lets the account's app devices in
+//! by default, so `rss DEVICE` logs in to it from a laptop (not from
+//! another terminal-only device), until `allow` is set either way there. A device reached only connects to its own
 //! localhost, to the ports it allows (`connect`: 22 unless changed), and
 //! listens for others only on the ports it allows (`listen`: none unless
 //! changed). Enrollment roles (who sends and receives files) don't apply:
@@ -100,6 +103,10 @@ pub struct TunnelSettings {
     /// The account's other devices may open tunnels to this one.
     #[serde(default)]
     pub allow: bool,
+    /// `allow` was set (`tunnel allow on|off`, or the switch): no default
+    /// for a terminal-only device then.
+    #[serde(default)]
+    pub chosen: bool,
     /// Ports on this device's localhost they may reach.
     #[serde(default = "default_connect")]
     pub connect: Vec<Port>,
@@ -120,6 +127,7 @@ impl Default for TunnelSettings {
     fn default() -> Self {
         TunnelSettings {
             allow: false,
+            chosen: false,
             connect: default_connect(),
             listen: Vec::new(),
         }
@@ -368,14 +376,47 @@ impl Node {
         });
     }
 
-    /// Why a tunnel to `port` (`listen`: listening on it) isn't allowed
-    /// here, if it isn't.
-    fn tunnel_refusal(&self, port: Port, listen: bool) -> Option<String> {
+    /// Whether this device is terminal-only and its tunnel setting was
+    /// never chosen: then the account's app devices may come in.
+    fn cli_default(&self) -> bool {
+        self.cli.load(std::sync::atomic::Ordering::Relaxed) && !self.config.locked().tunnel.chosen
+    }
+
+    /// Whether `peer` is one of the account's app devices (not
+    /// terminal-only), as the account server lists it.
+    fn is_app_device(&self, peer: &str) -> bool {
+        if self.config.locked().relation(peer) != Some(crate::config::Relation::Device) {
+            return false;
+        }
+        self.account
+            .locked()
+            .devices
+            .iter()
+            .find(|d| remotesync_coord::ids::device_id(d).is_ok_and(|id| id == peer))
+            .is_some_and(|d| !d.cli)
+    }
+
+    /// Why a tunnel from `peer` to `port` (`listen`: listening on it)
+    /// isn't allowed here, if it isn't.
+    fn tunnel_refusal(&self, peer: &str, port: Port, listen: bool) -> Option<String> {
+        let allowed =
+            self.config.locked().tunnel.allow || (self.cli_default() && self.is_app_device(peer));
+        if !allowed {
+            return Some(if self.cli_default() {
+                format!(
+                    "{} lets only your app devices in: `remotesync tunnel allow on` there for all",
+                    self.name()
+                )
+            } else {
+                format!(
+                    "{} doesn't allow tunnels: turn them on there (`remotesync tunnel allow on`, \
+                     or Settings → Network)",
+                    self.name()
+                )
+            });
+        }
         let cfg = self.config.locked();
         let t = &cfg.tunnel;
-        if !t.allow {
-            return Some("Tunnels aren't allowed there".into());
-        }
         let list = if listen { &t.listen } else { &t.connect };
         if !list.contains(&port) {
             return Some(if listen {
@@ -399,7 +440,7 @@ impl Node {
         let open: Open = read_frame(&mut s).await?;
         match open {
             Open::Connect { port } => {
-                if let Some(why) = self.tunnel_refusal(port, false) {
+                if let Some(why) = self.tunnel_refusal(&device, port, false) {
                     log::info!("tunnel: refused {who} port {port}: {why}");
                     write_frame(&mut s, &Answer::Refused(why)).await?;
                     s.finish().await;
@@ -427,7 +468,7 @@ impl Node {
                 }
             }
             Open::Listen { port, lan, id } => {
-                if let Some(why) = self.tunnel_refusal(port, true) {
+                if let Some(why) = self.tunnel_refusal(&device, port, true) {
                     log::info!("tunnel: refused {who} listening on {port}: {why}");
                     write_frame(&mut s, &Answer::Refused(why)).await?;
                     s.finish().await;
@@ -677,8 +718,8 @@ impl Node {
             let mut listen = false;
             for w in what {
                 match w.as_str() {
-                    "on" => t.allow = true,
-                    "off" => t.allow = false,
+                    "on" => (t.allow, t.chosen) = (true, true),
+                    "off" => (t.allow, t.chosen) = (false, true),
                     "listen" => listen = true,
                     p => {
                         let port: Port = p.parse()?;
@@ -705,6 +746,13 @@ impl Node {
     /// The tunnel settings, as text.
     pub fn tunnel_status(&self) -> String {
         let t = self.config.locked().tunnel.clone();
+        let from = if t.allow {
+            "on"
+        } else if self.cli_default() {
+            "from your app devices (a terminal-only device's default)"
+        } else {
+            "off"
+        };
         let list = |l: &[Port]| {
             if l.is_empty() {
                 "none".to_string()
@@ -714,7 +762,7 @@ impl Node {
         };
         format!(
             "Tunnels from your devices: {}\nPorts they may reach here: {}\nPorts they may listen on here: {}",
-            if t.allow { "on" } else { "off" },
+            from,
             list(&t.connect),
             list(&t.listen)
         )

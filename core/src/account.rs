@@ -200,6 +200,7 @@ impl Node {
                 server: acct.server.clone(),
                 name: self.name(),
                 platform: platform(),
+                cli: self.cli.load(std::sync::atomic::Ordering::Relaxed),
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
                 login_with: st.login_with.take(),

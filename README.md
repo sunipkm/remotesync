@@ -271,7 +271,10 @@ remotesync tunnel status
 ```
 
 It's off on every device until turned on there, for your own devices only, and reaches only that
-device's own localhost. The device needs an ssh server: Linux usually has one; on a Mac, turn on
+device's own localhost. A terminal-only device (`remotesync-cli`: a server, NAS or Pi) is the
+exception: there your app devices may log in by default (so `rss nas` works from your laptop), not
+your other terminal-only devices, until you set it either way there (`remotesync tunnel allow
+on|off`). The device needs an ssh server: Linux usually has one; on a Mac, turn on
 *Remote Login*; Windows has an optional *OpenSSH Server*.
 
 On the device you work from:

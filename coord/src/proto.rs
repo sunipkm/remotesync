@@ -123,6 +123,11 @@ pub struct DeviceInfo {
     pub name: String,
     #[serde(default)]
     pub platform: String,
+    /// A terminal-only device (`remotesync-cli`), not an app (protocol
+    /// 1.2): what other devices may do there by default differs (see
+    /// `tunnel.rs`).
+    #[serde(default)]
+    pub cli: bool,
     pub status: DeviceStatus,
     #[serde(default)]
     pub online: bool,
@@ -214,6 +219,9 @@ pub enum ClientMsg {
         cert: String,
         name: String,
         platform: String,
+        /// A terminal-only device (protocol 1.2; see [`DeviceInfo::cli`]).
+        #[serde(default)]
+        cli: bool,
         /// Hex Ed25519 signature over [`HELLO_CONTEXT`] + nonce.
         proof: String,
         /// A session token from an earlier sign-in, if any.

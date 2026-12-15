@@ -117,6 +117,7 @@ fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -
             server: server.into(),
             name: name.into(),
             platform: "test".into(),
+            cli: false,
             session: None,
             enroll_key,
             login_with: None,

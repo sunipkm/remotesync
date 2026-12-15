@@ -98,6 +98,9 @@ struct DeviceRec {
     /// a GitHub code or token).
     #[serde(default)]
     pending: bool,
+    /// A terminal-only device, as it says each time it connects.
+    #[serde(default)]
+    cli: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +186,7 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         cert: d.cert.clone(),
         name: d.name.clone(),
         platform: d.platform.clone(),
+        cli: d.cli,
         status: if d.pending {
             DeviceStatus::Pending
         } else {
@@ -653,9 +657,26 @@ impl Db {
                 last_seen_ms: 0,
                 role: role.unwrap_or_default(),
                 pending,
+                cli: false,
             };
             put(&mut t, key, &d)?;
             Ok(Registered::Ok(device_info(key, &d)))
+        })
+    }
+
+    /// Records whether device `key` is a terminal-only one (as it says);
+    /// whether that changed.
+    pub fn set_cli(&self, key: &str, cli: bool) -> Result<bool> {
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            match get::<DeviceRec>(&t, key)? {
+                Some(mut d) if d.cli != cli => {
+                    d.cli = cli;
+                    put(&mut t, key, &d)?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
         })
     }
 
