@@ -14,8 +14,9 @@ use crate::node::{self, Answer, Node, Target};
 use crate::{autostart, chat, config, discovery, fsutil, identity, integration, ipc};
 
 /// The desktop UI, supplied by the app binary: runs on the main thread
-/// until the app quits.
-pub type GuiRunner = Box<dyn FnOnce(Arc<Node>) -> Result<()>>;
+/// until the app quits. On a node: its own, or (with a remote) a window onto
+/// the user's daemon, with an unstarted node for local things.
+pub type GuiRunner = Box<dyn FnOnce(Arc<Node>, Option<crate::api::client::Remote>) -> Result<()>>;
 
 #[derive(Parser)]
 #[command(
@@ -568,6 +569,15 @@ fn run_primary(
         .collect();
     let listener = match claim_primary(&home) {
         ipc::Claim::Primary(l) => Some(l),
+        ipc::Claim::Secondary
+            if gui.is_some() && crate::api::client::running(&home).as_deref() == Some("daemon") =>
+        {
+            // The user's daemon runs the engine: the app is its window.
+            return match gui {
+                Some(gui) => run_remote_gui(home, paths, gui),
+                None => Ok(()),
+            };
+        }
         ipc::Claim::Secondary => {
             // Started at login while already running: nothing to do.
             if started_in_background() && paths.is_empty() {
@@ -598,8 +608,13 @@ fn run_primary(
         node.config.locked().port = port;
         node.save_config()?;
     }
+    // Headless: front ends (the app, later a TUI) follow along through
+    // the control socket.
+    let hub = gui
+        .is_none()
+        .then(|| crate::api::events::Hub::start(node.clone()));
     if let Some(l) = listener {
-        ipc::serve(l, node.clone());
+        ipc::serve(l, node.clone(), hub);
     }
     let port = rt.block_on(node.start_server())?;
     node.start_account();
@@ -622,7 +637,7 @@ fn run_primary(
         if !paths.is_empty() {
             node.push_ui_event(node::UiEvent::Send(paths));
         }
-        gui(node.clone())?;
+        gui(node.clone(), None)?;
         discovery::shutdown(&node);
         return Ok(());
     }
@@ -643,6 +658,45 @@ fn run_primary(
     });
     discovery::shutdown(&node);
     Ok(())
+}
+
+/// The app as a window onto the user's daemon: engine commands and state
+/// go through the control socket. Its own node isn't started (no network):
+/// it's there for notifications and the window's own settings. One app per
+/// home here too, with its own socket (`<home>/app`): another launch shows
+/// it.
+fn run_remote_gui(home: PathBuf, paths: Vec<PathBuf>, gui: GuiRunner) -> Result<()> {
+    let app_home = home.join("app");
+    let listener = match ipc::claim(&app_home) {
+        ipc::Claim::Primary(l) => Some(l),
+        ipc::Claim::Secondary => {
+            if started_in_background() && paths.is_empty() {
+                return Ok(());
+            }
+            let req = if paths.is_empty() {
+                ipc::IpcRequest::Show
+            } else {
+                ipc::IpcRequest::Send { paths }
+            };
+            ipc::request(&app_home, &req)?;
+            return Ok(());
+        }
+        ipc::Claim::Unavailable(e) => {
+            log::warn!("app socket unavailable ({e}); continuing without it");
+            None
+        }
+    };
+    log::info!("RemoteSync runs as a daemon here: the app shows it");
+    let rt = runtime()?;
+    let node = Node::new(home.clone(), rt.handle().clone())?;
+    if let Some(l) = listener {
+        ipc::serve_app(l, node.clone());
+    }
+    autostart::refresh();
+    if !paths.is_empty() {
+        node.push_ui_event(node::UiEvent::Send(paths));
+    }
+    gui(node, Some(crate::api::client::Remote::new(&home)))
 }
 
 /// Set on the process the app starts when it restarts itself (after an

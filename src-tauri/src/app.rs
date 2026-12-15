@@ -1,22 +1,26 @@
 //! The desktop app: window, tray, events to the frontend, notifications.
 
 use remotesync_core::Locked;
+use remotesync_core::api::client::Remote;
+use remotesync_core::api::events::{self, Update};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use remotesync_core::node::{Node, PromptKind, UiEvent};
+use remotesync_core::node::{Node, UiEvent};
 use remotesync_core::notify::{self, Action};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
-use crate::commands::{self, AppState};
-use crate::{dto, media};
+use crate::commands::{self, AppState, Engine};
+use crate::media;
 
-pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
+/// Runs the app on `node`, or with `remote` as a window onto the user's
+/// daemon (`node` is then the app's own, not started).
+pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     remotesync_core::integration::spawn_desktop_registration();
 
@@ -26,10 +30,15 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         let dirty = dirty.clone();
         node.set_notifier(move |_| dirty.store(true, Ordering::Relaxed));
     }
-    let media_node = node.clone();
+    let engine = match &remote {
+        Some(r) => Engine::Remote(r.clone()),
+        None => Engine::Local(node.clone()),
+    };
+    let media_engine = engine.clone();
     let setup_node = node.clone();
     let window_node = node.clone();
     let exit_node = node.clone();
+    let local = remote.is_none();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -51,71 +60,31 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
         ))
         .manage(AppState {
             node: node.clone(),
+            engine: engine.clone(),
             ready: ready.clone(),
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_state,
-            commands::account_sign_in,
-            commands::account_sign_out,
-            commands::account_open_sign_in,
-            commands::account_remove,
-            commands::account_rename,
-            commands::account_invite,
-            commands::account_answer,
-            commands::account_uncontact,
-            commands::account_block,
-            commands::test_connection,
-            commands::account_unblock,
-            commands::account_create_key,
-            commands::account_revoke_key,
-            commands::account_clear_new_key,
-            commands::chat_fetch_copy,
+            commands::engine,
             commands::ui_ready,
             commands::paths_info,
-            commands::send_files,
-            commands::pull,
-            commands::cancel_transfer,
-            commands::resume_transfer,
-            commands::discard_transfer,
-            commands::clear_finished,
-            commands::answer_prompt,
-            commands::list_dir,
-            commands::search,
-            commands::chat_messages,
-            commands::chat_send_text,
-            commands::chat_send_files,
-            commands::chat_retry,
-            commands::chat_delete,
-            commands::chat_delete_chat,
-            commands::chat_delete_range,
-            commands::chat_storage,
-            commands::chat_accept_file,
-            commands::chat_decline_file,
+            commands::account_open_sign_in,
             commands::pick_items,
             commands::list_local,
-            commands::sync_now,
             commands::show_transfer,
             commands::set_autostart,
-            commands::chat_mark_read,
             commands::chat_open_file,
             commands::chat_reveal_file,
-            commands::save_settings,
             commands::set_integration,
             commands::update_state,
             commands::update_check,
             commands::update_install,
             commands::set_app_icons,
-            commands::place_screen,
-            commands::set_keyboard_mouse,
-            commands::set_tunnel_allow,
-            commands::write_ssh_config,
-            commands::request_input_access,
             commands::open_arrange_window,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
-            let node = media_node.clone();
+            let engine = media_engine.clone();
             // Off the main thread: files can be large.
-            std::thread::spawn(move || responder.respond(media::handle(&node, &req)));
+            std::thread::spawn(move || responder.respond(media::handle(&engine, &req)));
         })
         .setup(move |app| {
             build_tray(app.handle())?;
@@ -137,6 +106,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             start_pump(
                 app.handle().clone(),
                 setup_node.clone(),
+                remote.clone(),
                 dirty.clone(),
                 ready.clone(),
             );
@@ -162,7 +132,9 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
     app.run(move |app, event| {
         // Every way of quitting (tray, Cmd+Q, logout) ends here: say
         // goodbye on the network so peers show this device offline now.
-        if let tauri::RunEvent::Exit = event {
+        if let tauri::RunEvent::Exit = event
+            && local
+        {
             remotesync_core::discovery::shutdown(&exit_node);
         }
         // macOS: clicking the Dock icon while the window is hidden.
@@ -296,10 +268,42 @@ struct Navigate {
     peer: Option<String>,
 }
 
+/// What the daemon announced, for the app to tell the user.
+enum Todo {
+    Chat {
+        peer: String,
+        name: String,
+        preview: String,
+    },
+    Prompt {
+        title: String,
+        body: String,
+    },
+}
+
 /// Pushes state to the frontend (on change, and continuously while
-/// transfers run so progress and rates move), and turns core UI events
-/// into window actions, frontend events or OS notifications.
-fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Arc<AtomicBool>) {
+/// transfers run so progress and rates move), and turns UI events into
+/// window actions, frontend events or OS notifications. With `remote`,
+/// state and events come from the daemon (see [`follow`]); the node's own
+/// UI events (a notification clicked, a second launch) still come here.
+fn start_pump(
+    app: AppHandle,
+    node: Arc<Node>,
+    remote: Option<Remote>,
+    dirty: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+) {
+    let pending: Arc<Mutex<Vec<Todo>>> = Default::default();
+    let local = remote.is_none();
+    if let Some(r) = remote {
+        let (app, node, pending) = (app.clone(), node.clone(), pending.clone());
+        let started = std::thread::Builder::new()
+            .name("ui-follow".into())
+            .spawn(move || follow(&app, &node, &r, &pending));
+        if let Err(e) = started {
+            log::error!("couldn't follow RemoteSync: {e}");
+        }
+    }
     let started = std::thread::Builder::new()
         .name("ui-pump".into())
         .spawn(move || {
@@ -308,9 +312,11 @@ fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Ar
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 tick += 1;
-                let busy = node.transfers.locked().iter().any(|t| !t.is_finished());
-                if dirty.swap(false, Ordering::Relaxed) || (busy && tick.is_multiple_of(2)) {
-                    let _ = app.emit("state", dto::snapshot(&node));
+                if local {
+                    let busy = node.transfers.locked().iter().any(|t| !t.is_finished());
+                    if dirty.swap(false, Ordering::Relaxed) || (busy && tick.is_multiple_of(2)) {
+                        let _ = app.emit("state", remotesync_core::api::dto::snapshot(&node));
+                    }
                 }
                 if !ready.load(Ordering::Relaxed) {
                     continue;
@@ -319,12 +325,66 @@ fn start_pump(app: AppHandle, node: Arc<Node>, dirty: Arc<AtomicBool>, ready: Ar
                 for ev in events {
                     handle_ui_event(&app, &node, ev);
                 }
-                announce_prompts(&app, &node, &mut seen_prompts);
+                let todos: Vec<Todo> = std::mem::take(&mut *pending.locked());
+                for t in todos {
+                    match t {
+                        Todo::Chat {
+                            peer,
+                            name,
+                            preview,
+                        } => chat_arrived(&app, &node, peer, name, preview),
+                        Todo::Prompt { title, body } => prompt_arrived(&app, &node, &title, &body),
+                    }
+                }
+                if local {
+                    announce_prompts(&app, &node, &mut seen_prompts);
+                }
             }
         });
     // The window then doesn't update; the node itself keeps working.
     if let Err(e) = started {
         log::error!("couldn't start the UI update thread: {e}");
+    }
+}
+
+/// Follows the daemon: its state to the frontend, its events to the pump.
+/// If it goes away, waits for it to come back.
+fn follow(app: &AppHandle, node: &Node, remote: &Remote, pending: &Mutex<Vec<Todo>>) {
+    loop {
+        let mut first = true;
+        let r = remote.subscribe(|u| match u {
+            Update::State { state } => {
+                if std::mem::take(&mut first) {
+                    log::info!("following RemoteSync (the daemon)");
+                }
+                // The window's own setting, kept here for closing.
+                if let Some(b) = state
+                    .pointer("/settings/closeToTray")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    node.config.locked().close_to_tray = b;
+                }
+                let _ = app.emit("state", state);
+            }
+            Update::Event { event } => node.push_ui_event(event),
+            Update::Chat {
+                peer,
+                name,
+                preview,
+            } => pending.locked().push(Todo::Chat {
+                peer,
+                name,
+                preview,
+            }),
+            Update::Prompt { title, body, .. } => {
+                pending.locked().push(Todo::Prompt { title, body })
+            }
+        });
+        match r {
+            Ok(()) => log::warn!("RemoteSync (the daemon) went away; waiting for it"),
+            Err(e) => log::debug!("RemoteSync (the daemon): {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -353,33 +413,8 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
             let _ = app.emit("send-files", paths);
         }
         UiEvent::Chat(peer) => {
-            let name = node.device_name(&peer).unwrap_or_default();
-            let preview = node
-                .chat
-                .locked()
-                .last(&peer)
-                .map(|m| m.preview())
-                .unwrap_or_default();
-            if in_front(app) {
-                // The frontend shows a pop-up unless that chat is open.
-                let _ = app.emit(
-                    "chat-message",
-                    ChatEvent {
-                        peer,
-                        name,
-                        preview,
-                    },
-                );
-            } else {
-                alert(
-                    app,
-                    node,
-                    &name,
-                    &preview,
-                    Action::Chat(peer.clone()),
-                    Some(&peer),
-                );
-            }
+            let (name, preview) = events::chat_text(node, &peer);
+            chat_arrived(app, node, peer, name, preview);
         }
         UiEvent::OpenChat(peer) => {
             show_window(app);
@@ -452,10 +487,45 @@ fn handle_ui_event(app: &AppHandle, node: &Node, ev: UiEvent) {
     }
 }
 
+fn chat_arrived(app: &AppHandle, node: &Node, peer: String, name: String, preview: String) {
+    if in_front(app) {
+        // The frontend shows a pop-up unless that chat is open.
+        let _ = app.emit(
+            "chat-message",
+            ChatEvent {
+                peer,
+                name,
+                preview,
+            },
+        );
+    } else {
+        alert(
+            app,
+            node,
+            &name,
+            &preview,
+            Action::Chat(peer.clone()),
+            Some(&peer),
+        );
+    }
+}
+
 /// An incoming offer needs an answer within two minutes:
 /// notify when the window isn't in front (or pop it if the OS can't).
+fn prompt_arrived(app: &AppHandle, node: &Node, title: &str, body: &str) {
+    if in_front(app) {
+        return; // the dialog itself is showing
+    }
+    if notify::available() {
+        notify::send(node, title, body, Action::Show, None);
+    } else {
+        show_window(app);
+    }
+}
+
+/// The prompts that appeared on this app's own node.
 fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
-    let prompts: Vec<(u64, PromptKind)> = node
+    let prompts: Vec<_> = node
         .prompts
         .locked()
         .iter()
@@ -463,32 +533,9 @@ fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
         .collect();
     seen.retain(|id| prompts.iter().any(|(p, _)| p == id));
     for (id, kind) in prompts {
-        if !seen.insert(id) {
-            continue;
-        }
-        let (title, body) = match &kind {
-            PromptKind::IncomingOffer {
-                peer_name,
-                items,
-                total_bytes,
-                ..
-            } => (
-                format!("{peer_name} wants to send you files"),
-                format!(
-                    "{} item{} · {}",
-                    items.len(),
-                    if items.len() == 1 { "" } else { "s" },
-                    remotesync_core::fsutil::human_bytes(*total_bytes)
-                ),
-            ),
-        };
-        if in_front(app) {
-            continue; // the dialog itself is showing
-        }
-        if notify::available() {
-            notify::send(node, &title, &body, Action::Show, None);
-        } else {
-            show_window(app);
+        if seen.insert(id) {
+            let (title, body) = events::prompt_text(&kind);
+            prompt_arrived(app, node, &title, &body);
         }
     }
 }

@@ -222,8 +222,9 @@ impl Transfer {
 }
 
 /// Requests from outside the GUI's own event loop (second instance
-/// launches, context-menu "Send with RemoteSync", tray menu).
-#[derive(Debug, Clone)]
+/// launches, context-menu "Send with RemoteSync", tray menu). A daemon
+/// hands them to its front ends (see `api::events`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum UiEvent {
     Show,
     Send(Vec<PathBuf>),

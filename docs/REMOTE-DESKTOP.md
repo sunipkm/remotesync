@@ -161,8 +161,12 @@ again (or `remotesync update`, later).
 
 ### Milestones
 
-1. **Engine interface + IPC client**: the app runs against a `remotesync daemon` of the same
-   user, started by hand. Proves the split with no system parts and no new privileges.
+1. **Engine interface + IPC client** (done): the app runs against a `remotesync daemon` of the
+   same user, started by hand. Proves the split with no system parts and no new privileges.
+   The engine's commands are `remotesync_core::api::call` (name and JSON arguments), its state
+   `api::dto::snapshot`, its events `api::events`; over the control socket they are the
+   `engine` and `subscribe` requests. An app that finds a daemon runs as its window: its own
+   node isn't started, and it holds a socket of its own (`<home>/app`) for second launches.
 2. **Windows service and console agent**: per-user nodes in a LocalSystem service, pipe ACLs,
    enrollment with one admin prompt; keyboard and mouse sharing with administrator windows and
    UAC prompts.

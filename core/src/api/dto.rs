@@ -5,15 +5,15 @@
 //! backend pushes a fresh snapshot as the `state` event whenever something
 //! changes (see `app.rs`).
 
-use remotesync_core::Locked;
+use crate::Locked;
 use std::sync::atomic::Ordering::Relaxed;
 
-use remotesync_core::chat;
-use remotesync_core::config::Share;
-use remotesync_core::identity::short_id;
-use remotesync_core::node::{Direction, Node, PromptKind, TransferState};
-use remotesync_core::protocol::DirEntry;
-use remotesync_core::transport::Preference;
+use crate::chat;
+use crate::config::Share;
+use crate::identity::short_id;
+use crate::node::{Direction, Node, PromptKind, TransferState};
+use crate::protocol::DirEntry;
+use crate::transport::Preference;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
@@ -57,8 +57,8 @@ pub struct KeyboardMouseDto {
     pub natural_scrolling_trackpad: bool,
     /// The arranged devices: their screens' top-left corners (this
     /// computer's screen at 0, 0) and sizes.
-    pub screens: Vec<remotesync_core::kvm::Screen>,
-    pub status: remotesync_core::kvm::Status,
+    pub screens: Vec<crate::kvm::Screen>,
+    pub status: crate::kvm::Status,
 }
 
 #[derive(Serialize, Clone)]
@@ -152,8 +152,8 @@ pub struct ServerBuildDto {
 }
 
 pub fn account(node: &Node) -> AccountDto {
+    use crate::account::Status;
     use remotesync_coord::ids;
-    use remotesync_core::account::Status;
     // Signed in earlier: known even while the server is unreachable.
     let saved = node.config.locked().account.clone();
     let mut st = node.account.locked();
@@ -502,7 +502,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 // online on the account.
                 online: lan || node.is_reachable(&p.id) || node.online_via_account(&p.id),
                 lan,
-                contact: p.relation == remotesync_core::config::Relation::Contact,
+                contact: p.relation == crate::config::Relation::Contact,
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),
                 key: p.key.clone(),
                 role: p.role.as_str(),
@@ -635,8 +635,8 @@ pub fn snapshot(node: &Node) -> Snapshot {
             })
             .collect(),
         log: node.log.locked().iter().rev().cloned().collect(),
-        integration_installed: remotesync_core::integration::is_installed(),
-        autostart: remotesync_core::autostart::is_enabled(),
+        integration_installed: crate::integration::is_installed(),
+        autostart: crate::autostart::is_enabled(),
         account: account(node),
         tunnel: TunnelDto {
             allow: cfg.tunnel.allow,
@@ -655,7 +655,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
 
 pub fn message(
     m: &chat::Message,
-    progress: Option<&remotesync_core::sync::Progress>,
+    progress: Option<&crate::sync::Progress>,
     device: &str,
 ) -> MessageDto {
     let (status, error) = match &m.status {

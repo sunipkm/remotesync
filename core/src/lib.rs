@@ -7,6 +7,7 @@
 
 pub mod account;
 mod account_cli;
+pub mod api;
 pub mod autostart;
 pub mod chat;
 pub mod cli;
