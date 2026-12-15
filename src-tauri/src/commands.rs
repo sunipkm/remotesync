@@ -409,7 +409,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Res<()> {
     node.save_config().map_err(|e| format!("{e:#}"))?;
     if old_name != settings.name.trim() {
         discovery::readvertise(node, &old_name);
-        node.rename_self_on_account(settings.name.trim());
+        node.publish_name(settings.name.trim());
     }
     node.notify();
     Ok(())
@@ -630,11 +630,14 @@ pub fn account_remove(state: State<AppState>, key: String) -> Res<()> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Renames one of the account's devices: this one here, another by asking
+/// it (it has to be online).
 #[tauri::command]
-pub fn account_rename(state: State<AppState>, key: String, name: String) -> Res<()> {
+pub async fn account_rename(state: State<'_, AppState>, key: String, name: String) -> Res<()> {
     state
         .node
-        .rename_account_device(&key, &name)
+        .rename_device(&key, &name)
+        .await
         .map_err(|e| format!("{e:#}"))
 }
 

@@ -307,26 +307,17 @@ impl Node {
         Ok(())
     }
 
-    /// This device renamed here (its own settings): the account follows, so
-    /// the other devices do. Nothing to do when not signed in.
-    pub fn rename_self_on_account(&self, name: &str) {
+    /// Tells the account server this device's name (its own; the server
+    /// only takes a device's name from the device itself). Nothing to do
+    /// when not signed in.
+    pub fn publish_name(&self, name: &str) {
         let key = hex(&self.identity.public_key());
-        let listed = self
-            .account
-            .locked()
-            .me
-            .as_ref()
-            .is_some_and(|m| m.name != name);
-        if listed && let Err(e) = self.rename_account_device(&key, name) {
-            log::info!("renaming this device on the account: {e:#}");
+        if let Err(e) = self.send_server(ClientMsg::Rename {
+            key,
+            name: clean_name(name),
+        }) {
+            log::debug!("publishing this device's name: {e:#}");
         }
-    }
-
-    pub fn rename_account_device(&self, key: &str, name: &str) -> Result<()> {
-        self.send_server(ClientMsg::Rename {
-            key: key.into(),
-            name: name.into(),
-        })
     }
 
     pub fn remove_account_device(&self, key: &str) -> Result<()> {
@@ -608,9 +599,9 @@ impl Node {
         };
         let mut joined = Vec::new();
         let mut logs = Vec::new();
-        // This device renamed on the account (from another device): its
-        // own name follows (the old one, to re-announce on the LAN).
-        let mut renamed = None;
+        // The account's name for this device, if it isn't this device's own
+        // (the device's is the one that counts).
+        let mut stale = false;
         {
             let mut st = self.account.locked();
             let mut cfg = self.config.locked();
@@ -621,11 +612,10 @@ impl Node {
                 .cloned()
                 .or(st.me.take());
             if let Some(me) = &st.me
-                && !me.name.trim().is_empty()
-                && me.name != cfg.name
+                && me.name != clean_name(&cfg.name)
                 && !st.passive
             {
-                renamed = Some(std::mem::replace(&mut cfg.name, me.name.clone()));
+                stale = true;
             }
             if let (Some(me), Some(a)) = (&st.me, cfg.account.as_mut()) {
                 a.role = me.role;
@@ -680,12 +670,9 @@ impl Node {
             st.devices = devices;
         }
         let _ = self.save_config();
-        if let Some(old) = renamed {
-            let new = self.config.locked().name.clone();
-            self.log(format!(
-                "This device was renamed to \"{new}\" (was \"{old}\")"
-            ));
-            crate::discovery::readvertise(self, &old);
+        if stale {
+            let name = self.config.locked().name.clone();
+            self.publish_name(&name);
         }
         for l in logs {
             self.log(l);
@@ -836,4 +823,22 @@ fn set_person(cfg: &mut Config, account: &Account, devices: Vec<String>) {
 fn forget_people(cfg: &mut Config) {
     cfg.peers.clear();
     cfg.people.clear();
+}
+
+/// This device's account key (hex).
+pub(crate) fn my_key(node: &Node) -> String {
+    hex(&node.identity.public_key())
+}
+
+/// A device name as the account server keeps it: no control characters, at
+/// most 64 characters, trimmed (`device` if nothing's left).
+pub fn clean_name(name: &str) -> String {
+    let n: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if n.is_empty() { "device".into() } else { n }
 }
