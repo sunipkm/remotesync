@@ -1,0 +1,365 @@
+//! Tunnels end to end: two devices of one account, a local account server
+//! (and relay), real TCP and UDP services on localhost.
+//!
+//! `cargo test -p remotesync-core --test tunnel`
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use remotesync_core::Locked;
+use remotesync_core::account::Status;
+use remotesync_core::config::Relation;
+use remotesync_core::node::Node;
+use remotesync_core::tunnel::parse_rules;
+use remotesync_server::{App, auth, config, db::Db};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn server() -> (remotesync_server::Running, String) {
+    let api = free_port();
+    let public = format!("http://127.0.0.1:{api}");
+    let cfg = config::Config {
+        public_url: public.clone(),
+        listen: format!("127.0.0.1:{api}").parse().unwrap(),
+        database: "unused".into(),
+        behind_cloudflare: false,
+        cert: None,
+        key: None,
+        github: None,
+        relay: Some(config::Relay {
+            url: public.clone(),
+            listen: None,
+            cert: None,
+            key: None,
+            quic_listen: None,
+            client_rate: None,
+        }),
+        limits: Default::default(),
+        admin_socket: None,
+        releases: String::new(),
+    };
+    let provider = Arc::new(auth::Fake {
+        callback: cfg.callback_url(),
+        refuse: vec![],
+    });
+    let app = App::new(cfg, Db::memory().unwrap(), provider);
+    (remotesync_server::start(app).await.unwrap(), public)
+}
+
+fn device(name: &str, dir: &tempfile::TempDir) -> Arc<Node> {
+    let node = Node::new(dir.path().to_path_buf(), tokio::runtime::Handle::current()).unwrap();
+    {
+        let mut cfg = node.config.locked();
+        cfg.name = name.into();
+        cfg.download_dir = dir.path().join("Downloads");
+    }
+    node.save_config().unwrap();
+    node
+}
+
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn sign_in(node: &Arc<Node>, server: &str, who: &str) {
+    node.sign_in(server).unwrap();
+    let mut url = None;
+    until("sign-in link", || {
+        if let Status::SignIn(u) = &node.account.locked().status {
+            url = Some(u.clone());
+        }
+        url.is_some()
+    })
+    .await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = http.get(url.unwrap()).send().await.unwrap();
+    let to = r.headers()["location"].to_str().unwrap().to_string();
+    assert!(
+        http.get(format!("{to}{who}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    until("signed in", || {
+        let st = node.account.locked();
+        st.status == Status::Online && st.remote().is_some()
+    })
+    .await;
+}
+
+/// A TCP service on localhost answering each line with `tag` and the line.
+async fn tcp_echo(tag: &'static str) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = tag.as_bytes().to_vec();
+                    out.extend_from_slice(&buf[..n]);
+                    if s.write_all(&out).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A UDP service on localhost answering each datagram with `tag` and it.
+async fn udp_echo(tag: &'static str) -> u16 {
+    let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = s.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((n, from)) = s.recv_from(&mut buf).await {
+            let mut out = tag.as_bytes().to_vec();
+            out.extend_from_slice(&buf[..n]);
+            let _ = s.send_to(&out, from).await;
+        }
+    });
+    port
+}
+
+async fn ask_tcp(port: u16, line: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(line.as_bytes()).await.unwrap();
+    let mut buf = [0u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut buf))
+        .await
+        .expect("an answer")
+        .unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+async fn ask_udp(port: u16, msg: &str) -> String {
+    let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    s.connect(("127.0.0.1", port)).await.unwrap();
+    // The first datagram may come before the forward's flow is up.
+    for _ in 0..20 {
+        s.send(msg.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(500), s.recv(&mut buf)).await
+        {
+            return String::from_utf8_lossy(&buf[..n]).into_owned();
+        }
+    }
+    panic!("no UDP answer");
+}
+
+#[test]
+fn tunnels_and_forwards_both_ways() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(run());
+}
+
+async fn run() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_server, url) = server().await;
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let laptop = device("laptop", &da);
+    let box_ = device("box", &db);
+    sign_in(&laptop, &url, "1:ann").await;
+    sign_in(&box_, &url, "1:ann").await;
+    let lid = laptop.id().to_string();
+    let bid = box_.id().to_string();
+    until("the two know each other", || {
+        laptop.config.locked().relation(&bid) == Some(Relation::Device)
+            && box_.config.locked().relation(&lid) == Some(Relation::Device)
+    })
+    .await;
+    laptop.start_tunnels();
+    box_.start_tunnels();
+
+    // A service on the box.
+    let echo = tcp_echo("box:").await;
+
+    // Off until turned on there.
+    let e = laptop.tunnel_to(&bid, echo).await.map(|_| ()).expect_err("refused");
+    assert!(e.to_string().contains("aren't allowed"), "{e:#}");
+
+    // On, but only 22 by default.
+    box_.tunnel_settings(&["on".into()], true).unwrap();
+    let e = laptop.tunnel_to(&bid, echo).await.map(|_| ()).expect_err("refused");
+    assert!(e.to_string().contains("isn't allowed"), "{e:#}");
+
+    // Allowed: a tunnel to it carries bytes both ways (what ssh's
+    // ProxyCommand gets).
+    box_.tunnel_settings(&[echo.to_string()], true).unwrap();
+    let mut t = laptop.tunnel_to(&bid, echo).await.unwrap();
+    t.write_all(b"hello").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = t.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"box:hello");
+
+    // The same through the running app's control socket (what
+    // `remotesync tunnel` uses when the app or daemon is running): the
+    // device by name, an answer line, then length-prefixed chunks.
+    #[cfg(unix)]
+    {
+        use remotesync_core::tunnel::relay::{read_chunk, write_chunk};
+        use std::io::BufRead;
+        let (mine, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let node = laptop.clone();
+        std::thread::spawn(move || {
+            remotesync_core::tunnel::relay::serve_tunnel(node, theirs, "box".into(), echo)
+        });
+        let reply = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            std::io::BufReader::new(&mine).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "{line}");
+            let mut c = &mine;
+            write_chunk(&mut c, b"via the app").unwrap();
+            let reply = read_chunk(&mut c).unwrap();
+            write_chunk(&mut c, &[]).unwrap();
+            // The end comes back as an empty chunk.
+            while !read_chunk(&mut c).unwrap().is_empty() {}
+            reply
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply, b"box:via the app");
+    }
+
+    // Nothing listening there: said so.
+    let dead = free_port();
+    box_.tunnel_settings(&[dead.to_string()], true).unwrap();
+    let e = laptop.tunnel_to(&bid, dead).await.map(|_| ()).expect_err("refused");
+    assert!(e.to_string().contains("Nothing is listening"), "{e:#}");
+
+    let resolve = |d: &str| {
+        Ok(if d == "box" {
+            bid.clone()
+        } else {
+            d.to_string()
+        })
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    // box:<echo> to here:<p>: the box's service, here.
+    let here = free_port();
+    let rule = parse_rules(
+        &[format!("box:{echo}"), "to".into(), format!("here:{here}")],
+        false,
+        resolve,
+    )
+    .unwrap()
+    .remove(0);
+    let f1 = tokio::spawn(laptop.clone().run_forward(rule, tx.clone()));
+    assert!(rx.recv().await.unwrap().ends_with("ready"));
+    assert_eq!(ask_tcp(here, "one").await, "box:one");
+
+    // here:<laptop echo> to box:<q>: the laptop's service, on the box.
+    let mine = tcp_echo("laptop:").await;
+    let there = free_port();
+    let rule = parse_rules(
+        &[format!("here:{mine}"), "to".into(), format!("box:{there}")],
+        false,
+        resolve,
+    )
+    .unwrap()
+    .remove(0);
+    // Listening there needs its own permission.
+    let refused = laptop.clone().run_forward(rule.clone(), tx.clone()).await;
+    assert!(
+        refused
+            .err()
+            .is_some_and(|e| e.to_string().contains("Listening on port")),
+        "listening refused unless allowed"
+    );
+    box_.tunnel_settings(&["listen".into(), there.to_string()], true)
+        .unwrap();
+    let f2 = tokio::spawn(laptop.clone().run_forward(rule, tx.clone()));
+    assert!(rx.recv().await.unwrap().ends_with("ready"));
+    assert_eq!(ask_tcp(there, "two").await, "laptop:two");
+
+    // UDP, the box's service here.
+    let uecho = udp_echo("box-udp:").await;
+    box_.tunnel_settings(&[format!("udp/{uecho}")], true)
+        .unwrap();
+    let uhere = free_udp_port();
+    let rule = parse_rules(
+        &[
+            format!("box:udp/{uecho}"),
+            "to".into(),
+            format!("here:{uhere}"),
+        ],
+        false,
+        resolve,
+    )
+    .unwrap()
+    .remove(0);
+    let f3 = tokio::spawn(laptop.clone().run_forward(rule, tx.clone()));
+    assert!(rx.recv().await.unwrap().ends_with("ready"));
+    assert_eq!(ask_udp(uhere, "three").await, "box-udp:three");
+
+    // UDP the other way: the laptop's service, on the box.
+    let umine = udp_echo("laptop-udp:").await;
+    let uthere = free_udp_port();
+    box_.tunnel_settings(&["listen".into(), format!("udp/{uthere}")], true)
+        .unwrap();
+    let rule = parse_rules(
+        &[
+            format!("here:udp/{umine}"),
+            "to".into(),
+            format!("box:{uthere}"),
+        ],
+        false,
+        resolve,
+    )
+    .unwrap()
+    .remove(0);
+    let f4 = tokio::spawn(laptop.clone().run_forward(rule, tx.clone()));
+    assert!(rx.recv().await.unwrap().ends_with("ready"));
+    assert_eq!(ask_udp(uthere, "four").await, "laptop-udp:four");
+
+    // Stopping a forward to the box stops its listener there.
+    f2.abort();
+    let mut closed = false;
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", there)).await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "the box stopped listening once the forward ended");
+    for f in [f1, f3, f4] {
+        f.abort();
+    }
+}

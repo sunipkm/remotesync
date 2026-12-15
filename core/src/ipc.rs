@@ -44,6 +44,16 @@ pub enum IpcRequest {
     },
     /// config.toml was changed by another process.
     Reload,
+    /// `remotesync tunnel`: a tunnel to `port` on `device` (an ID); after
+    /// the answer, the connection carries it (see `tunnel::relay`).
+    Tunnel {
+        device: String,
+        port: u16,
+    },
+    /// `remotesync forward`: runs `rules` until the connection closes.
+    Forward {
+        rules: Vec<crate::tunnel::Rule>,
+    },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -135,6 +145,11 @@ pub fn request(home: &Path, req: &IpcRequest) -> Result<Option<IpcResponse>> {
     })))
 }
 
+/// A connection to the running instance, if one is running.
+pub fn connect(home: &Path) -> Option<Stream> {
+    Stream::connect(socket_name(home).ok()?).ok()
+}
+
 pub fn serve(listener: Listener, node: Arc<Node>) {
     let started = std::thread::Builder::new()
         .name("ipc".into())
@@ -147,6 +162,24 @@ pub fn serve(listener: Listener, node: Arc<Node>) {
                     continue;
                 }
                 let resp = match serde_json::from_str::<IpcRequest>(&line) {
+                    // Long-lived: on a thread of their own, the connection
+                    // theirs (the command sends nothing more until answered).
+                    Ok(IpcRequest::Tunnel { device, port }) => {
+                        let node = node.clone();
+                        let conn = reader.into_inner();
+                        let _ = std::thread::Builder::new().name("ipc-tunnel".into()).spawn(
+                            move || crate::tunnel::relay::serve_tunnel(node, conn, device, port),
+                        );
+                        continue;
+                    }
+                    Ok(IpcRequest::Forward { rules }) => {
+                        let node = node.clone();
+                        let conn = reader.into_inner();
+                        let _ = std::thread::Builder::new()
+                            .name("ipc-forward".into())
+                            .spawn(move || crate::tunnel::relay::serve_forward(node, conn, rules));
+                        continue;
+                    }
                     Ok(req) => handle(&node, req),
                     Err(e) => IpcResponse {
                         ok: false,
@@ -207,6 +240,10 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
             };
             IpcResponse { ok: true, message }
         }
+        IpcRequest::Tunnel { .. } | IpcRequest::Forward { .. } => IpcResponse {
+            ok: false,
+            message: "not here".into(),
+        },
         IpcRequest::Answer { id, accept, dest } => {
             let answer = if accept {
                 Answer::Accept(dest)

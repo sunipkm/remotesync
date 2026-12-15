@@ -34,6 +34,18 @@ pub struct Snapshot {
     pub autostart: bool,
     pub account: AccountDto,
     pub keyboard_mouse: KeyboardMouseDto,
+    pub tunnel: TunnelDto,
+}
+
+/// Tunnels to this device (ssh, port forwards).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelDto {
+    pub allow: bool,
+    /// Ports others may reach here (`22`, `udp/53`).
+    pub connect: Vec<String>,
+    /// Ports others may listen on here.
+    pub listen: Vec<String>,
 }
 
 /// Keyboard and mouse sharing: the settings and what's going on.
@@ -626,6 +638,11 @@ pub fn snapshot(node: &Node) -> Snapshot {
         integration_installed: remotesync_core::integration::is_installed(),
         autostart: remotesync_core::autostart::is_enabled(),
         account: account(node),
+        tunnel: TunnelDto {
+            allow: cfg.tunnel.allow,
+            connect: cfg.tunnel.connect.iter().map(|p| p.to_string()).collect(),
+            listen: cfg.tunnel.listen.iter().map(|p| p.to_string()).collect(),
+        },
         keyboard_mouse: KeyboardMouseDto {
             allow_control: cfg.keyboard_mouse.allow_control,
             natural_scrolling_mouse: cfg.keyboard_mouse.natural_scrolling_mouse,

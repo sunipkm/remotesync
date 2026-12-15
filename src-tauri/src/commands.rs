@@ -787,6 +787,17 @@ pub fn place_screen(
         .map_err(|e| e.to_string())
 }
 
+/// Lets the account's other devices tunnel here (ssh, port forwards), or not.
+#[tauri::command]
+pub fn set_tunnel_allow(state: State<AppState>, allow: bool) -> Res<()> {
+    let what = if allow { "on" } else { "off" };
+    state
+        .node
+        .tunnel_settings(&[what.to_string()], true)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn set_keyboard_mouse(
     state: State<AppState>,

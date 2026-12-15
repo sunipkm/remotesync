@@ -157,6 +157,37 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<AccountCmd>,
     },
+    /// Reach a TCP port on one of your devices through stdin/stdout (what
+    /// ssh's ProxyCommand runs; see `ssh-config`), or `tunnel allow`/`deny`/
+    /// `status`: what your other devices may reach here.
+    #[command(args_conflicts_with_subcommands = true)]
+    Tunnel {
+        #[command(subcommand)]
+        cmd: Option<TunnelCmd>,
+        /// The device (name or ID).
+        device: Option<String>,
+        /// The port there.
+        port: Option<u16>,
+    },
+    /// Show a service on one device as a port on another, until stopped:
+    /// `dragonfly:5432 to here:5432` (theirs, here), `here:3000 to
+    /// dragonfly:3000` (yours, there). A bare port is here; `udp/53` for
+    /// UDP. Several at once: `a:1 to 1 b:2 to 2`.
+    Forward {
+        /// The listening side listens on its network, not only localhost.
+        #[arg(long)]
+        lan: bool,
+        #[arg(required = true, num_args = 1..)]
+        rule: Vec<String>,
+    },
+    /// Make `ssh <device>.rs` (and scp, sftp, rsync) reach your devices
+    /// through RemoteSync: writes ~/.ssh/remotesync.conf and includes it
+    /// from ~/.ssh/config.
+    SshConfig {
+        /// Only print the entries.
+        #[arg(long)]
+        print: bool,
+    },
     /// List your devices and your collaborators'.
     Devices {
         /// Seconds to listen for devices on the LAN first.
@@ -267,6 +298,17 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum TunnelCmd {
+    /// Let your other devices tunnel here: `on`, ports to reach (`5432`,
+    /// `udp/53`), `listen` and ports they may listen on.
+    Allow { what: Vec<String> },
+    /// The opposite: `off`, ports, `listen` and ports.
+    Deny { what: Vec<String> },
+    /// What's allowed here.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum AutostartCmd {
     On,
     Off,
@@ -352,9 +394,20 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     if !gui_mode {
         attach_console();
     }
-    let mut logger = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("remotesync_core=info,remotesync=info"),
+    // ssh shows a ProxyCommand's stderr: only what matters there.
+    let quiet = matches!(
+        cli.cmd,
+        Some(Cmd::Tunnel {
+            device: Some(_),
+            ..
+        })
     );
+    let mut logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if quiet {
+            "warn"
+        } else {
+            "remotesync_core=info,remotesync=info"
+        }));
     logger.format_target(false);
     // The app and daemon also log to a file: a GUI app's stderr goes
     // nowhere, and transfer failures need a record after the fact.
@@ -466,6 +519,21 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             }
             Ok(())
         }
+        // Through the running app or daemon when there is one (its live
+        // connections); else this process reaches the device itself.
+        Some(Cmd::Tunnel {
+            cmd: None,
+            device: Some(ref d),
+            port: Some(p),
+        }) if crate::tunnel::client::tunnel(&home, d, p)? => Ok(()),
+        Some(Cmd::Forward { lan, ref rule })
+            if crate::tunnel::client::forward(
+                &home,
+                crate::tunnel::parse_rules(rule, lan, |d| Ok(d.to_string()))?,
+            )? =>
+        {
+            Ok(())
+        }
         Some(cmd) => {
             let rt = runtime()?;
             let node = Node::new(home, rt.handle().clone())?;
@@ -536,6 +604,7 @@ fn run_primary(
     let port = rt.block_on(node.start_server())?;
     node.start_account();
     node.start_keyboard_mouse();
+    node.start_tunnels();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
         node.log(format!("mDNS discovery unavailable: {e:#}"));
     }
@@ -673,13 +742,20 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
             | Cmd::Sync
+            | Cmd::Tunnel {
+                device: Some(_),
+                ..
+            }
+            | Cmd::Forward { .. }
     );
     if needs_discovery && let Err(e) = discovery::start(&node, None) {
         log::warn!("mDNS unavailable: {e:#}");
     }
     // Reach the account's devices anywhere, without standing in for the
-    // running app (see `account::State::passive`).
-    node.account.locked().passive = true;
+    // running app (see `account::State::passive`). Except a standalone
+    // `forward`: it runs only with no app or daemon here (else it goes
+    // through them), and forwards to other devices need it reachable.
+    node.account.locked().passive = !matches!(cmd, Cmd::Forward { .. });
     let needs_account =
         needs_discovery || matches!(cmd, Cmd::Account { .. } | Cmd::Logout | Cmd::Probe { .. });
     if needs_account && node.config.locked().account.is_some() {
@@ -696,6 +772,10 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Msg { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
+            | Cmd::Tunnel {
+                cmd: Some(TunnelCmd::Allow { .. } | TunnelCmd::Deny { .. }),
+                ..
+            }
     );
     let result = one_shot_inner(&node, cmd).await;
     discovery::shutdown(&node);
@@ -771,6 +851,27 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 }
             }
         }
+        Cmd::Tunnel { cmd: Some(c), .. } => match c {
+            TunnelCmd::Allow { what } => println!("{}", node.tunnel_settings(&what, true)?),
+            TunnelCmd::Deny { what } => println!("{}", node.tunnel_settings(&what, false)?),
+            TunnelCmd::Status => println!("{}", node.tunnel_status()),
+        },
+        Cmd::Tunnel {
+            cmd: None,
+            device: Some(device),
+            port: Some(port),
+        } => {
+            let id = paired_id(node, &device)?;
+            crate::tunnel::client::tunnel_here(node, &id, port).await?;
+        }
+        Cmd::Tunnel { .. } => {
+            bail!("usage: remotesync tunnel <device> <port>, or tunnel allow|deny|status")
+        }
+        Cmd::Forward { lan, rule } => {
+            let rules = crate::tunnel::parse_rules(&rule, lan, |d| paired_id(node, d))?;
+            crate::tunnel::client::forward_here(node, rules).await?;
+        }
+        Cmd::SshConfig { print } => println!("{}", node.ssh_config(print)?),
         Cmd::Sync => {
             let peers: Vec<(String, String)> = node
                 .config

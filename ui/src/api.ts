@@ -166,6 +166,7 @@ export const api = {
   /** Places a device's screen with its top-left at (x, y), or takes it out (null). */
   placeScreen: (device: string, at: { x: number; y: number } | null) =>
     call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null }),
+  setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
   setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),
