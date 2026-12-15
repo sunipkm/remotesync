@@ -409,9 +409,8 @@ fn terminal_only_devices_let_app_devices_in() {
             for n in [&laptop, &nas, &pi] {
                 n.start_tunnels();
             }
+            // Any port of the nas, by default (no `tunnel allow PORT`).
             let echo = tcp_echo("nas:").await;
-            // A port, not the switch: the default still holds.
-            nas.tunnel_settings(&[echo.to_string()], true).unwrap();
             assert!(nas.tunnel_status().contains("from your app devices"));
 
             let mut t = laptop.tunnel_to(&nid, echo).await.unwrap();
@@ -426,6 +425,30 @@ fn terminal_only_devices_let_app_devices_in() {
                 .map(|_| ())
                 .expect_err("refused");
             assert!(e.to_string().contains("only your app devices"), "{e:#}");
+
+            // Listening there stays as allowed (none by default).
+            let there = free_port();
+            let rule = parse_rules(
+                &["here:4000".into(), "to".into(), format!("nas:{there}")],
+                false,
+                |d: &str| {
+                    Ok(if d == "nas" {
+                        nid.clone()
+                    } else {
+                        d.to_string()
+                    })
+                },
+            )
+            .unwrap()
+            .remove(0);
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let refused = laptop.clone().run_forward(rule, tx).await;
+            assert!(
+                refused
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("Listening on port")),
+                "listening refused unless allowed"
+            );
 
             nas.tunnel_settings(&["off".into()], true).unwrap();
             let e = laptop
