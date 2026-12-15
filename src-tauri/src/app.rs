@@ -538,6 +538,24 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 },
             );
         }
+        UiEvent::DeviceWaiting { key, name } => {
+            let title = "A device wants to join your account".to_string();
+            let body = format!(
+                "\"{name}\" signed in with a GitHub code or token. Approve it only if it's yours."
+            );
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "deviceWaiting",
+                    title: title.clone(),
+                    body: body.clone(),
+                    key: Some(key),
+                },
+            );
+            if !in_front(app) {
+                alert(app, node, &title, &body, Action::Show, None);
+            }
+        }
         UiEvent::NewDevice { key, name } => {
             let title = "New device on your account".to_string();
             let body = format!("\"{name}\" signed in. If it isn't yours, remove it.");

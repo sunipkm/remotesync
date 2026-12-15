@@ -82,6 +82,8 @@ export interface AccountDevice {
   online: boolean;
   lastSeenMs: number;
   isMe: boolean;
+  /** Waits for approval: signed in with a GitHub code or token. */
+  pending: boolean;
   role: Role;
 }
 
@@ -254,7 +256,7 @@ export type Target = { device: string } | { person: string };
 
 /** Something to tell the user, with what they can do about it. */
 export interface Notice {
-  kind: "newDevice" | "collaborator";
+  kind: "newDevice" | "deviceWaiting" | "collaborator";
   title: string;
   body: string;
   /** For a new device: its key, to remove it. */

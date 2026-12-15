@@ -70,6 +70,8 @@ export const api = {
     openSignIn: () => call<void>("account_open_sign_in"),
     /** Removes a device from the account (it loses access everywhere). */
     remove: (key: string) => call<void>("account_remove", { key }),
+    /** Lets a device waiting to join the account in. */
+    approve: (key: string) => call<void>("account_approve", { key }),
     rename: (key: string, name: string) => call<void>("account_rename", { key, name }),
     /** Asks a GitHub user to collaborate; they have to accept. */
     addCollaborator: (login: string) => call<void>("account_invite", { login }),

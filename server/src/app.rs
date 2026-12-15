@@ -146,6 +146,9 @@ struct Conn {
     since_ms: i64,
     tx: mpsc::UnboundedSender<ServerMsg>,
     addr: Option<PeerAddr>,
+    /// Its app knows pending devices (protocol 1.2): it's shown them, to
+    /// approve. Older ones would take them for the account's own.
+    sees_pending: bool,
 }
 
 /// How often a re-check GitHub couldn't answer (unreachable) is tried
@@ -477,6 +480,7 @@ impl App {
                 since_ms: crate::db::now_ms(),
                 tx,
                 addr: None,
+                sees_pending: protocol >= remotesync_coord::version::Version::new(1, 2),
             },
         );
         log::info!("online: {name} ({}) of @{}", &key[..8], acct.login);
@@ -532,7 +536,7 @@ impl App {
             name,
             platform,
         };
-        self.register(ws, account, &new, Some(role)).await
+        self.register(ws, account, &new, Some(role), false).await
     }
 
     /// Adds the device to the account and starts a session.
@@ -542,6 +546,7 @@ impl App {
         account: u64,
         new: &NewDevice<'_>,
         role: Option<Role>,
+        pending: bool,
     ) -> Result<Option<(String, u64)>> {
         let key = new.key;
         let max = if Account::is_service(account) {
@@ -549,7 +554,10 @@ impl App {
         } else {
             self.cfg.limits.devices_per_account
         };
-        match self.db.register_device(account, new, max, role)? {
+        match self.db.register_device(account, new, max, role, pending)? {
+            Registered::Ok(d) if d.status == DeviceStatus::Pending => {
+                log::info!("{} waits for approval on account {account}", &key[..8]);
+            }
             Registered::Ok(_) => {}
             Registered::OtherAccount => {
                 send(
@@ -652,7 +660,7 @@ impl App {
             name,
             platform,
         };
-        self.register(ws, id.account.id, &new, None).await
+        self.register(ws, id.account.id, &new, None, false).await
     }
 
     /// Signs a device in with a code the user enters on GitHub (GitHub's
@@ -738,7 +746,9 @@ impl App {
         new: &NewDevice<'_>,
     ) -> Result<Option<(String, u64)>> {
         self.db.upsert_account(&id.account, id.token.as_ref())?;
-        self.register(ws, id.account.id, new, None).await
+        // A code or a token can be phished or leaked: the device waits for
+        // one of the account's devices to approve it (unless it's the first).
+        self.register(ws, id.account.id, new, None, true).await
     }
 
     async fn connected(
@@ -766,6 +776,14 @@ impl App {
                         self.db.delete_session(token)?;
                         log::info!("signed out: {}", &key[..8]);
                         return Ok(());
+                    }
+                    // Waiting for approval: only about itself.
+                    if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Unknown)
+                        && !self.is_approved(key)?
+                    {
+                        let message = "This device waits for approval on one of your others".into();
+                        send(ws, &ServerMsg::Error { message }).await?;
+                        continue;
                     }
                     if matches!(msg, ClientMsg::CreateKey { .. }) {
                         match self.create_key(key, account, &msg) {
@@ -825,6 +843,19 @@ impl App {
                 self.db.rename(&target, &clean_name(&name))?;
                 self.push_devices(account);
                 self.push_to_contacts(account);
+            }
+            ClientMsg::Approve { key: target } => {
+                let d = self.own_device(account, &target)?;
+                if self.db.approve_device(account, &target)? {
+                    log::info!(
+                        "{} approved {} ({})",
+                        &key[..8],
+                        &target[..8.min(target.len())],
+                        d.name
+                    );
+                    self.push_devices(account);
+                    self.push_to_contacts(account);
+                }
             }
             ClientMsg::Remove { key: target } => {
                 self.own_device(account, &target)?;
@@ -939,6 +970,9 @@ impl App {
             .device(target)?
             .ok_or_else(|| anyhow!("no such device"))?;
         let own = t_account == account;
+        if own && (t.status != DeviceStatus::Approved || !self.is_approved(me)?) {
+            bail!("not allowed to connect to that device");
+        }
         if !own {
             // Contacts: both devices approved, both accounts agreed.
             if !self.db.are_contacts(account, t_account)?
@@ -1339,15 +1373,41 @@ impl App {
         }
     }
 
+    /// The account's devices, to each of its connections: a pending
+    /// device sees only itself; an app that doesn't know pending devices
+    /// doesn't see them (it would take them for the account's own).
     fn push_devices(&self, account: u64) {
-        match self.db.devices(account) {
-            Ok(d) => self.send_account(
-                account,
-                &ServerMsg::Devices {
-                    devices: self.with_presence(d),
-                },
-            ),
-            Err(e) => log::error!("devices: {e:#}"),
+        let all = match self.db.devices(account) {
+            Ok(d) => self.with_presence(d),
+            Err(e) => return log::error!("devices: {e:#}"),
+        };
+        let all: Vec<DeviceInfo> = all
+            .into_iter()
+            .map(|mut d| {
+                if d.status == DeviceStatus::Pending {
+                    d.addr = None;
+                }
+                d
+            })
+            .collect();
+        let approved: Vec<DeviceInfo> = all
+            .iter()
+            .filter(|d| d.status == DeviceStatus::Approved)
+            .cloned()
+            .collect();
+        for c in self.conns.locked().values() {
+            if c.account != account {
+                continue;
+            }
+            let mine = all.iter().find(|d| d.key == c.key);
+            let devices = if mine.is_some_and(|d| d.status == DeviceStatus::Pending) {
+                mine.into_iter().cloned().collect()
+            } else if c.sees_pending {
+                all.clone()
+            } else {
+                approved.clone()
+            };
+            let _ = c.tx.send(ServerMsg::Devices { devices });
         }
     }
 

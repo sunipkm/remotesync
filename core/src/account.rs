@@ -90,6 +90,8 @@ impl State {
 /// What the app knows about its account, for the UI and CLI.
 #[derive(Default)]
 pub struct State {
+    /// Devices waiting for approval that this one has announced already.
+    pub waiting_told: HashSet<String>,
     pub status: Status,
     pub server: Option<String>,
     pub account: Option<Account>,
@@ -368,6 +370,12 @@ impl Node {
         }) {
             log::debug!("publishing this device's name: {e:#}");
         }
+    }
+
+    /// Approves a device waiting to join the account (it signed in with a
+    /// GitHub code or token).
+    pub fn approve_account_device(&self, key: &str) -> Result<()> {
+        self.send_server(ClientMsg::Approve { key: key.into() })
     }
 
     pub fn remove_account_device(&self, key: &str) -> Result<()> {
@@ -654,6 +662,7 @@ impl Node {
             return;
         };
         let mut joined = Vec::new();
+        let mut waiting = Vec::new();
         let mut logs = Vec::new();
         // The account's name for this device, if it isn't this device's own
         // (the device's is the one that counts).
@@ -679,6 +688,13 @@ impl Node {
             let mut mine = Vec::new();
             for d in &devices {
                 if d.key == my_key {
+                    continue;
+                }
+                // Not one of the account's until approved.
+                if d.status != remotesync_coord::proto::DeviceStatus::Approved {
+                    if st.waiting_told.insert(d.key.clone()) {
+                        waiting.push((d.key.clone(), d.name.clone()));
+                    }
                     continue;
                 }
                 let Ok(id) = ids::device_id(d) else {
@@ -732,6 +748,13 @@ impl Node {
         }
         for l in logs {
             self.log(l);
+        }
+        for (key, name) in waiting {
+            self.log(format!(
+                "\"{name}\" wants to join your account (signed in with a GitHub code or token). \
+                 Approve it only if it's yours."
+            ));
+            self.push_ui_event(UiEvent::DeviceWaiting { key, name });
         }
         for (key, name) in joined {
             self.log(format!(

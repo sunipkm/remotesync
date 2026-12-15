@@ -330,7 +330,13 @@ never gets around ssh's own login.
 `rss auth login` asks how to sign in: a code to enter on GitHub (in a browser on any device), a
 GitHub token (needs `read:user`, and `read:org` if the server limits sign-in to an organization;
 `--with-token` reads it from stdin), or an enrollment key (`--key rsk_…`). With an organization
-set, the server keeps the token to recheck membership hourly, as it does a browser sign-in's.
+set, the server keeps the token to recheck membership hourly, as it does a browser sign-in's, so
+it takes only a classic token with no scope beyond `read:user` and `read:org`.
+
+A device signed in with a code or a token **waits for approval** on one of your devices (unless
+it's your first): *Devices → Waiting to join → Approve*, or `remotesync account approve NAME`.
+A code can be phished ("enter this code on GitHub to see my files") and a leaked token would
+do, so approve only a device you just signed in yourself.
 
 ## How syncing works
 

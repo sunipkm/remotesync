@@ -241,6 +241,12 @@ pub enum UiEvent {
         key: String,
         name: String,
     },
+    /// A device signed in with a GitHub code or token and waits for
+    /// approval (its key, its name).
+    DeviceWaiting {
+        key: String,
+        name: String,
+    },
     /// Someone (by GitHub login) asked to collaborate.
     CollaboratorRequest(String),
     /// A transfer ended; shown as a notification if the window isn't in

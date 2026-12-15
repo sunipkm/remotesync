@@ -55,8 +55,10 @@ impl Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceStatus {
-    /// Only from older servers (devices used to wait for approval);
-    /// current ones list every signed-in device as approved.
+    /// Signed in with a GitHub code or token (protocol 1.2): waits until
+    /// one of the account's approved devices approves it. Not one of the
+    /// account's devices until then. Devices that signed in through the
+    /// browser or with an enrollment key are approved at once.
     Pending,
     Approved,
 }
@@ -235,6 +237,10 @@ pub enum ClientMsg {
     },
     /// Remove a device from the account (this one included).
     Remove {
+        key: String,
+    },
+    /// Approve one of the account's pending devices (protocol 1.2).
+    Approve {
         key: String,
     },
     /// Invite a GitHub user (by login) to be a contact.

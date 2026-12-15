@@ -94,6 +94,10 @@ struct DeviceRec {
     /// From the enrollment key that signed it in.
     #[serde(default)]
     role: Role,
+    /// Waits for approval by one of the account's devices (signed in with
+    /// a GitHub code or token).
+    #[serde(default)]
+    pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,8 +183,11 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         cert: d.cert.clone(),
         name: d.name.clone(),
         platform: d.platform.clone(),
-        // Signing in is enough: every device of an account belongs to it.
-        status: DeviceStatus::Approved,
+        status: if d.pending {
+            DeviceStatus::Pending
+        } else {
+            DeviceStatus::Approved
+        },
         online: false,
         addr: None,
         last_seen_ms: d.last_seen_ms,
@@ -614,6 +621,7 @@ impl Db {
         new: &NewDevice<'_>,
         max_devices: usize,
         role: Option<Role>,
+        pending: bool,
     ) -> Result<Registered> {
         let key = new.key;
         self.write(|w| {
@@ -629,13 +637,13 @@ impl Db {
                 }
                 return Ok(Registered::Ok(device_info(key, &d)));
             }
-            let count = all::<DeviceRec>(&t)?
-                .iter()
-                .filter(|(_, d)| d.account == account)
-                .count();
+            let all = all::<DeviceRec>(&t)?;
+            let count = all.iter().filter(|(_, d)| d.account == account).count();
             if count >= max_devices {
                 return Ok(Registered::TooManyDevices);
             }
+            // The account's first device has no one to approve it.
+            let pending = pending && all.iter().any(|(_, d)| d.account == account && !d.pending);
             let d = DeviceRec {
                 account,
                 cert: new.cert.into(),
@@ -644,9 +652,25 @@ impl Db {
                 created_ms: now_ms(),
                 last_seen_ms: 0,
                 role: role.unwrap_or_default(),
+                pending,
             };
             put(&mut t, key, &d)?;
             Ok(Registered::Ok(device_info(key, &d)))
+        })
+    }
+
+    /// Approves `account`'s pending device `key`: whether it was one.
+    pub fn approve_device(&self, account: u64, key: &str) -> Result<bool> {
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            match get::<DeviceRec>(&t, key)? {
+                Some(mut d) if d.account == account && d.pending => {
+                    d.pending = false;
+                    put(&mut t, key, &d)?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
         })
     }
 
@@ -729,10 +753,14 @@ impl Db {
 
     /// Whether `device` may use the relay: `token` is a live session of
     /// that same device.
+    /// A signed-in, approved device (a pending one may not use the relay).
     pub fn relay_allowed(&self, device: &str, token: &str) -> Result<bool> {
         Ok(self
             .read::<SessionRec>(SESSIONS, &hash_token(token))?
-            .is_some_and(|s| s.device == device))
+            .is_some_and(|s| s.device == device)
+            && self
+                .read::<DeviceRec>(DEVICES, device)?
+                .is_some_and(|d| !d.pending))
     }
 
     pub fn delete_session(&self, token: &str) -> Result<()> {
@@ -1182,20 +1210,28 @@ mod tests {
         let db = Db::memory().unwrap();
         db.upsert_account(&acct(1, "ann"), None).unwrap();
         db.upsert_account(&acct(2, "bob"), None).unwrap();
-        let Registered::Ok(d) = db.register_device(1, &dev("k1", "a"), 4, None).unwrap() else {
+        let Registered::Ok(d) = db
+            .register_device(1, &dev("k1", "a"), 4, None, false)
+            .unwrap()
+        else {
             panic!()
         };
         assert_eq!(d.status, DeviceStatus::Approved);
-        let Registered::Ok(d) = db.register_device(1, &dev("k2", "b"), 4, None).unwrap() else {
+        let Registered::Ok(d) = db
+            .register_device(1, &dev("k2", "b"), 4, None, false)
+            .unwrap()
+        else {
             panic!()
         };
         assert_eq!(d.status, DeviceStatus::Approved);
         assert!(matches!(
-            db.register_device(2, &dev("k1", "x"), 4, None).unwrap(),
+            db.register_device(2, &dev("k1", "x"), 4, None, false)
+                .unwrap(),
             Registered::OtherAccount
         ));
         assert!(matches!(
-            db.register_device(1, &dev("k3", "x"), 2, None).unwrap(),
+            db.register_device(1, &dev("k3", "x"), 2, None, false)
+                .unwrap(),
             Registered::TooManyDevices
         ));
         db.create_session("tok", "k2", 1).unwrap();
@@ -1233,7 +1269,9 @@ mod tests {
         assert_eq!(db.account_by_login("9").unwrap().unwrap().id, 9);
 
         // The key's role goes to the device, also when it signs in again.
-        let r = |key: &str, role| match db.register_device(s.id, &dev(key, "n"), 10, role).unwrap()
+        let r = |key: &str, role| match db
+            .register_device(s.id, &dev(key, "n"), 10, role, false)
+            .unwrap()
         {
             Registered::Ok(d) => d.role,
             _ => panic!("not registered"),
@@ -1360,7 +1398,8 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(due(&db).len(), 1);
-        db.register_device(1, &dev("k1", "a"), 4, None).unwrap();
+        db.register_device(1, &dev("k1", "a"), 4, None, false)
+            .unwrap();
         db.create_session("tok", "k1", 1).unwrap();
         let h = remotesync_coord::keys::hash;
         db.create_key(

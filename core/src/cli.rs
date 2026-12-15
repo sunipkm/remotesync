@@ -49,6 +49,11 @@ pub fn started_in_background() -> bool {
 pub(crate) enum AccountCmd {
     /// Who this device is signed in as, and the account's devices (default).
     Status,
+    /// Approve a device waiting to join your account (it signed in with a
+    /// GitHub code or token): only if it's yours.
+    Approve {
+        device: String,
+    },
     /// Remove a device from your account (it loses access everywhere).
     Remove {
         device: String,

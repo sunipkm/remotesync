@@ -132,6 +132,13 @@ cannot read files or chat.
    access). So whoever controls the GitHub account or the server can add a device. A device
    that appears after the first list is announced on the others (`UiEvent::NewDevice`), with
    a one-click removal.
+   A device that signs in with a GitHub **code** (device flow) or a pasted **token** waits
+   (`DeviceStatus::Pending`) until one of the account's approved devices approves it, unless
+   it's the account's first: a code can be phished ("enter this code on GitHub") and any token
+   that can read the user's profile would do. Until then it's in no device's list but its own
+   (and the approving devices', marked pending; apps older than protocol 1.2 aren't shown it),
+   can't use the relay or be introduced, and may only rename itself. The browser sign-in and
+   enrollment keys (made on one of the account's devices) are approved at once.
 2. **Collaborators** come from the server's contact list: their devices get contact access
    (chat, file offers accepted each time). The list can never lower one of the user's own
    devices to a contact, nor raise a collaborator's device.
