@@ -37,6 +37,9 @@ pub enum Flow {
     Send,
     /// Both ways: both devices must send and receive.
     Both,
+    /// Not files: the devices' roles don't apply (the service decides,
+    /// e.g. tunnels, which each device switches on itself).
+    Any,
 }
 
 /// Who may open a service.
@@ -91,6 +94,7 @@ fn flow_allowed(cfg: &crate::config::Config, peer: &str, flow: Flow) -> Result<(
         Flow::Receive => cfg.may_take_from(peer),
         Flow::Send => cfg.may_send_to(peer),
         Flow::Both => cfg.may_take_from(peer).and_then(|()| cfg.may_send_to(peer)),
+        Flow::Any => Ok(()),
     }
 }
 

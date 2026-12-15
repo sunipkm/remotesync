@@ -124,6 +124,9 @@ pub struct Config {
     /// Keyboard and mouse sharing (see `kvm.rs`).
     #[serde(default)]
     pub keyboard_mouse: crate::kvm::KeyboardMouse,
+    /// Tunnels to this device: ssh, port forwards (see `tunnel.rs`).
+    #[serde(default)]
+    pub tunnel: crate::tunnel::TunnelSettings,
 }
 
 /// Where this device's account lives.
@@ -176,6 +179,7 @@ impl Default for Config {
             people: Vec::new(),
             account: None,
             keyboard_mouse: Default::default(),
+            tunnel: Default::default(),
         }
     }
 }

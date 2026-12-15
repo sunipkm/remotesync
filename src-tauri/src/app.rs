@@ -107,6 +107,7 @@ pub fn run(node: Arc<Node>) -> anyhow::Result<()> {
             commands::set_app_icons,
             commands::place_screen,
             commands::set_keyboard_mouse,
+            commands::set_tunnel_allow,
             commands::request_input_access,
             commands::open_arrange_window,
         ])

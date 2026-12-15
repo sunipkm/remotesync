@@ -1,0 +1,1290 @@
+//! Tunnels: a TCP or UDP port of one of the account's devices, reached from
+//! another over RemoteSync's connections (LAN, hole-punched, or the relay;
+//! end-to-end encrypted either way).
+//!
+//! - `remotesync tunnel <device> <port>` joins stdin/stdout to a port there:
+//!   what OpenSSH's `ProxyCommand` wants, so ssh, scp, sftp and rsync run
+//!   over RemoteSync (`remotesync ssh-config` writes the `Host` entries).
+//! - `remotesync forward <where it runs> to <where you want it>` shows a
+//!   service on one side as a port on the other, either way, TCP or UDP.
+//!
+//! Off on every device until turned on there ([`TunnelSettings::allow`]),
+//! and for its own devices only. A device reached only connects to its own
+//! localhost, to the ports it allows (`connect`: 22 unless changed), and
+//! listens for others only on the ports it allows (`listen`: none unless
+//! changed). Enrollment roles (who sends and receives files) don't apply:
+//! the switch here does.
+//!
+//! On the wire (`remotesync.tunnel/1`): the opener sends one [`Open`]
+//! frame, the other side one [`Answer`]; then the stream is the tunnel's.
+//! TCP: the bytes as they are. UDP: each datagram as a frame (u16 length,
+//! big-endian, then the datagram). A listen sends each connection (or UDP
+//! sender) back to its owner as a new stream ([`Open::Back`]), the listen's
+//! own stream staying open as long as the forward runs.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::mpsc;
+
+use crate::Locked;
+use crate::node::Node;
+use crate::service::{Flow, ServiceConn, Who};
+use remotesync_net::transport::Stream;
+
+pub const SERVICE: &str = "remotesync.tunnel/1";
+/// A UDP flow nobody has used for this long ends.
+const UDP_IDLE: Duration = Duration::from_secs(60);
+/// Frames larger than this are refused.
+const FRAME_MAX: usize = 64 * 1024;
+
+/// A port: TCP (`22`) or UDP (`udp/53`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Port {
+    pub udp: bool,
+    pub number: u16,
+}
+
+impl fmt::Display for Port {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.udp {
+            write!(f, "udp/{}", self.number)
+        } else {
+            write!(f, "{}", self.number)
+        }
+    }
+}
+
+impl FromStr for Port {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Port> {
+        let (udp, n) = match s.split_once('/') {
+            Some(("udp", n)) => (true, n),
+            Some(("tcp", n)) => (false, n),
+            Some((p, _)) => bail!("{p:?} isn't tcp or udp"),
+            None => (false, s),
+        };
+        let number: u16 = n.parse().map_err(|_| anyhow!("{s:?} isn't a port"))?;
+        if number == 0 {
+            bail!("port 0 isn't a port");
+        }
+        Ok(Port { udp, number })
+    }
+}
+
+impl Serialize for Port {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Port {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Port, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// The settings, in `config.toml` (`[tunnel]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelSettings {
+    /// The account's other devices may open tunnels to this one.
+    #[serde(default)]
+    pub allow: bool,
+    /// Ports on this device's localhost they may reach.
+    #[serde(default = "default_connect")]
+    pub connect: Vec<Port>,
+    /// Ports this device may listen on for them (their services shown
+    /// here).
+    #[serde(default)]
+    pub listen: Vec<Port>,
+}
+
+fn default_connect() -> Vec<Port> {
+    vec![Port {
+        udp: false,
+        number: 22,
+    }]
+}
+
+impl Default for TunnelSettings {
+    fn default() -> Self {
+        TunnelSettings {
+            allow: false,
+            connect: default_connect(),
+            listen: Vec::new(),
+        }
+    }
+}
+
+/// What the opener asks for.
+#[derive(Debug, Serialize, Deserialize)]
+enum Open {
+    /// Connect to `port` on your localhost.
+    Connect { port: Port },
+    /// Listen on `port` (on your localhost, or every interface with
+    /// `lan`); send what comes back to me as [`Open::Back`] with `id`.
+    Listen { port: Port, lan: bool, id: u64 },
+    /// A connection (or UDP sender) on the listen `id` you asked me for.
+    Back { id: u64 },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Answer {
+    Ok,
+    Refused(String),
+}
+
+/// Runtime state, on the node.
+#[derive(Default)]
+pub struct State {
+    /// Listens this device asked others for: id → (the device, the port
+    /// here its connections go to).
+    backs: std::sync::Mutex<HashMap<u64, (String, Port)>>,
+    next: AtomicU64,
+}
+
+async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<()> {
+    let bytes = postcard::to_stdvec(v)?;
+    w.write_u32(bytes.len() as u32).await?;
+    w.write_all(&bytes).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(r: &mut R) -> Result<T> {
+    let len = r.read_u32().await? as usize;
+    if len > FRAME_MAX {
+        bail!("frame of {len} bytes");
+    }
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf).await?;
+    Ok(postcard::from_bytes(&buf)?)
+}
+
+async fn write_datagram<W: AsyncWrite + Unpin>(w: &mut W, d: &[u8]) -> Result<()> {
+    let len = u16::try_from(d.len()).context("datagram too large")?;
+    w.write_u16(len).await?;
+    w.write_all(d).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+/// The next datagram; None at the end of the stream.
+async fn read_datagram<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>> {
+    let len = match r.read_u16().await {
+        Ok(n) => n as usize,
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf).await?;
+    Ok(Some(buf))
+}
+
+fn localhost(port: u16) -> [SocketAddr; 2] {
+    [
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+    ]
+}
+
+/// A TCP connection to `port` on this device's localhost (IPv4, then
+/// IPv6).
+async fn connect_local(port: u16) -> Result<TcpStream> {
+    let mut last = None;
+    for a in localhost(port) {
+        match TcpStream::connect(a).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(|| anyhow!("no address"), Into::into))
+}
+
+/// A UDP socket that sends to `port` on this device's localhost.
+async fn udp_local(port: u16) -> Result<UdpSocket> {
+    let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    s.connect((Ipv4Addr::LOCALHOST, port)).await?;
+    Ok(s)
+}
+
+/// One UDP flow: datagrams from `stream` to `socket` (connected) and back,
+/// until either ends or it's idle for [`UDP_IDLE`].
+async fn udp_flow(stream: Stream, socket: UdpSocket) {
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    let mut buf = vec![0u8; 65535];
+    loop {
+        tokio::select! {
+            d = read_datagram(&mut rd) => match d {
+                Ok(Some(d)) => {
+                    let _ = socket.send(&d).await;
+                }
+                _ => break,
+            },
+            n = socket.recv(&mut buf) => match n {
+                Ok(n) => {
+                    if write_datagram(&mut wr, &buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            },
+            _ = tokio::time::sleep(UDP_IDLE) => break,
+        }
+    }
+    let _ = wr.shutdown().await;
+}
+
+/// A UDP port shared by many senders: each sender gets a stream of its own
+/// (from `open`), its replies go back to it.
+async fn udp_serve<F, Fut>(socket: Arc<UdpSocket>, open: F)
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Stream>> + Send + 'static,
+{
+    let open = Arc::new(open);
+    let mut flows: HashMap<SocketAddr, mpsc::Sender<Vec<u8>>> = HashMap::new();
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let Ok((n, from)) = socket.recv_from(&mut buf).await else {
+            continue;
+        };
+        let d = buf[..n].to_vec();
+        if let Some(tx) = flows.get(&from) {
+            match tx.try_send(d) {
+                Ok(()) => continue,
+                Err(mpsc::error::TrySendError::Full(_)) => continue, // dropped, as UDP may
+                Err(mpsc::error::TrySendError::Closed(d)) => {
+                    flows.remove(&from);
+                    flows.insert(from, start_flow(&socket, &open, from, d));
+                }
+            }
+        } else {
+            flows.insert(from, start_flow(&socket, &open, from, d));
+        }
+    }
+}
+
+fn start_flow<F, Fut>(
+    socket: &Arc<UdpSocket>,
+    open: &Arc<F>,
+    from: SocketAddr,
+    first: Vec<u8>,
+) -> mpsc::Sender<Vec<u8>>
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Stream>> + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
+    let _ = tx.try_send(first);
+    let socket = socket.clone();
+    let open = open.clone();
+    tokio::spawn(async move {
+        let stream = match open().await {
+            Ok(s) => s,
+            Err(e) => {
+                log::info!("tunnel: UDP from {from}: {e:#}");
+                return;
+            }
+        };
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        loop {
+            tokio::select! {
+                d = rx.recv() => match d {
+                    Some(d) => {
+                        if write_datagram(&mut wr, &d).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                d = read_datagram(&mut rd) => match d {
+                    Ok(Some(d)) => {
+                        let _ = socket.send_to(&d, from).await;
+                    }
+                    _ => break,
+                },
+                _ = tokio::time::sleep(UDP_IDLE) => break,
+            }
+        }
+        let _ = wr.shutdown().await;
+    });
+    tx
+}
+
+/// Copies both ways between a tunnel and a TCP connection until both ends
+/// are done (one side finishing carries over as a half-close).
+async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
+    let mut stream = stream;
+    let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+}
+
+impl Node {
+    /// Starts answering tunnels (whether they're allowed is checked for each).
+    pub fn start_tunnels(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
+            let me = me.clone();
+            async move {
+                if let Some(node) = me.upgrade()
+                    && let Err(e) = node.answer_tunnel(conn).await
+                {
+                    log::info!("tunnel: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// Why a tunnel to `port` (`listen`: listening on it) isn't allowed
+    /// here, if it isn't.
+    fn tunnel_refusal(&self, port: Port, listen: bool) -> Option<String> {
+        let cfg = self.config.locked();
+        let t = &cfg.tunnel;
+        if !t.allow {
+            return Some("Tunnels aren't allowed there".into());
+        }
+        let list = if listen { &t.listen } else { &t.connect };
+        if !list.contains(&port) {
+            return Some(if listen {
+                format!("Listening on port {port} isn't allowed there")
+            } else {
+                format!("Port {port} isn't allowed there")
+            });
+        }
+        None
+    }
+
+    /// The other side of [`Node::open_tunnel`].
+    async fn answer_tunnel(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
+        let device = conn.peer_id.clone();
+        let who = if conn.peer_name.is_empty() {
+            crate::identity::short_id(&device).to_string()
+        } else {
+            conn.peer_name.clone()
+        };
+        let mut s = conn.stream;
+        let open: Open = read_frame(&mut s).await?;
+        match open {
+            Open::Connect { port } => {
+                if let Some(why) = self.tunnel_refusal(port, false) {
+                    log::info!("tunnel: refused {who} port {port}: {why}");
+                    write_frame(&mut s, &Answer::Refused(why)).await?;
+                    s.finish().await;
+                    return Ok(());
+                }
+                if port.udp {
+                    let socket = udp_local(port.number).await?;
+                    write_frame(&mut s, &Answer::Ok).await?;
+                    log::info!("tunnel: {who} to port {port} here");
+                    udp_flow(s, socket).await;
+                } else {
+                    let tcp = match connect_local(port.number).await {
+                        Ok(t) => t,
+                        Err(_) => {
+                            let why = format!("Nothing is listening on port {port} there");
+                            write_frame(&mut s, &Answer::Refused(why)).await?;
+                            s.finish().await;
+                            return Ok(());
+                        }
+                    };
+                    write_frame(&mut s, &Answer::Ok).await?;
+                    log::info!("tunnel: {who} to port {port} here");
+                    tcp_join(s, tcp).await;
+                    log::info!("tunnel: {who} to port {port} here: closed");
+                }
+            }
+            Open::Listen { port, lan, id } => {
+                if let Some(why) = self.tunnel_refusal(port, true) {
+                    log::info!("tunnel: refused {who} listening on {port}: {why}");
+                    write_frame(&mut s, &Answer::Refused(why)).await?;
+                    s.finish().await;
+                    return Ok(());
+                }
+                let ip: IpAddr = if lan {
+                    Ipv4Addr::UNSPECIFIED.into()
+                } else {
+                    Ipv4Addr::LOCALHOST.into()
+                };
+                let node = self.clone();
+                let back = move || {
+                    let node = node.clone();
+                    let device = device.clone();
+                    async move { node.open_tunnel(&device, Open::Back { id }).await }
+                };
+                let serving: tokio::task::JoinHandle<()> = if port.udp {
+                    let socket = match UdpSocket::bind((ip, port.number)).await {
+                        Ok(u) => Arc::new(u),
+                        Err(e) => {
+                            let why = format!("Port {port} is in use there ({e})");
+                            write_frame(&mut s, &Answer::Refused(why)).await?;
+                            s.finish().await;
+                            return Ok(());
+                        }
+                    };
+                    tokio::spawn(udp_serve(socket, back))
+                } else {
+                    let listener = match TcpListener::bind((ip, port.number)).await {
+                        Ok(l) => l,
+                        Err(e) => {
+                            let why = format!("Port {port} is in use there ({e})");
+                            write_frame(&mut s, &Answer::Refused(why)).await?;
+                            s.finish().await;
+                            return Ok(());
+                        }
+                    };
+                    tokio::spawn(async move {
+                        while let Ok((tcp, _)) = listener.accept().await {
+                            let back = back.clone();
+                            tokio::spawn(async move {
+                                match back().await {
+                                    Ok(stream) => tcp_join(stream, tcp).await,
+                                    Err(e) => log::info!("tunnel: back: {e:#}"),
+                                }
+                            });
+                        }
+                    })
+                };
+                write_frame(&mut s, &Answer::Ok).await?;
+                log::info!(
+                    "tunnel: {who}'s service on port {port} here{}",
+                    if lan { " (open to the network)" } else { "" }
+                );
+                // Until the forward ends (the stream closes).
+                let mut sink = [0u8; 64];
+                while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {}
+                serving.abort();
+                log::info!("tunnel: {who}'s service on port {port} here: stopped");
+            }
+            Open::Back { id } => {
+                let found = self.tunnel.backs.locked().get(&id).cloned();
+                let Some((owner, port)) = found.filter(|(d, _)| *d == device) else {
+                    write_frame(&mut s, &Answer::Refused("No such forward".into())).await?;
+                    s.finish().await;
+                    return Ok(());
+                };
+                let _ = owner;
+                if port.udp {
+                    let socket = udp_local(port.number).await?;
+                    write_frame(&mut s, &Answer::Ok).await?;
+                    udp_flow(s, socket).await;
+                } else {
+                    let tcp = match connect_local(port.number).await {
+                        Ok(t) => t,
+                        Err(_) => {
+                            let why = format!("Nothing is listening on port {port} here");
+                            log::info!("tunnel: {who}: {why}");
+                            write_frame(&mut s, &Answer::Refused(why)).await?;
+                            s.finish().await;
+                            return Ok(());
+                        }
+                    };
+                    write_frame(&mut s, &Answer::Ok).await?;
+                    tcp_join(s, tcp).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A stream to `device` for `open`, once it said yes.
+    async fn open_tunnel(&self, device: &str, open: Open) -> Result<Stream> {
+        let mut s = match self.open_service(device, SERVICE, Flow::Any).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(r) = e.downcast_ref::<crate::service::Rejected>()
+                    && r.0.starts_with("no service")
+                {
+                    bail!("Too old: update RemoteSync there");
+                }
+                return Err(e);
+            }
+        };
+        write_frame(&mut s, &open).await?;
+        match read_frame::<_, Answer>(&mut s).await? {
+            Answer::Ok => Ok(s),
+            Answer::Refused(why) => bail!("{why}"),
+        }
+    }
+
+    /// A TCP tunnel to `port` on `device`'s localhost.
+    pub async fn tunnel_to(&self, device: &str, port: u16) -> Result<Stream> {
+        self.open_tunnel(
+            device,
+            Open::Connect {
+                port: Port {
+                    udp: false,
+                    number: port,
+                },
+            },
+        )
+        .await
+    }
+
+    /// Runs `rule` until the task is dropped: says when it's ready
+    /// through `report`, errors through the result.
+    pub async fn run_forward(
+        self: Arc<Self>,
+        rule: Rule,
+        report: mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        let ip: IpAddr = if rule.lan {
+            Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            Ipv4Addr::LOCALHOST.into()
+        };
+        match (&rule.from.device, &rule.to.device) {
+            // A service there, shown here.
+            (Some(device), None) => {
+                let there = Port {
+                    udp: rule.udp,
+                    number: rule.from.port,
+                };
+                // Asked once up front, so a refusal shows now, not at the
+                // first connection.
+                drop(
+                    self.open_tunnel(device, Open::Connect { port: there })
+                        .await?,
+                );
+                let open = {
+                    let node = self.clone();
+                    let device = device.clone();
+                    move || {
+                        let node = node.clone();
+                        let device = device.clone();
+                        async move {
+                            node.open_tunnel(&device, Open::Connect { port: there })
+                                .await
+                        }
+                    }
+                };
+                if rule.udp {
+                    let socket = UdpSocket::bind((ip, rule.to.port))
+                        .await
+                        .with_context(|| format!("port udp/{} here", rule.to.port))?;
+                    let _ = report.send(format!("{rule}: ready"));
+                    udp_serve(Arc::new(socket), open).await;
+                    Ok(())
+                } else {
+                    let listener = TcpListener::bind((ip, rule.to.port))
+                        .await
+                        .with_context(|| format!("port {} here", rule.to.port))?;
+                    let _ = report.send(format!("{rule}: ready"));
+                    loop {
+                        let (tcp, from) = listener.accept().await?;
+                        let open = open.clone();
+                        let report = report.clone();
+                        let rule = rule.clone();
+                        tokio::spawn(async move {
+                            match open().await {
+                                Ok(stream) => tcp_join(stream, tcp).await,
+                                Err(e) => {
+                                    let _ = report.send(format!("{rule}: {from}: {e:#}"));
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            // A service here, shown there.
+            (None, Some(device)) => {
+                let here = Port {
+                    udp: rule.udp,
+                    number: rule.from.port,
+                };
+                let id = self.tunnel.next.fetch_add(1, Ordering::Relaxed) + 1;
+                self.tunnel
+                    .backs
+                    .locked()
+                    .insert(id, (device.clone(), here));
+                let _forget = Forget(self.clone(), id);
+                let mut control = self
+                    .open_tunnel(
+                        device,
+                        Open::Listen {
+                            port: Port {
+                                udp: rule.udp,
+                                number: rule.to.port,
+                            },
+                            lan: rule.lan,
+                            id,
+                        },
+                    )
+                    .await?;
+                let _ = report.send(format!("{rule}: ready"));
+                // Until the other side stops (or this is dropped).
+                let mut sink = [0u8; 64];
+                while matches!(control.read(&mut sink).await, Ok(n) if n > 0) {}
+                bail!("{device} stopped it")
+            }
+            _ => bail!("one side has to be here"),
+        }
+    }
+}
+
+impl Node {
+    /// `rule` with its device (as written) turned into an ID.
+    pub fn resolve_rule(&self, mut rule: Rule) -> Result<Rule> {
+        for end in [&mut rule.from, &mut rule.to] {
+            if let Some(d) = &end.device {
+                end.device = Some(self.find_device(d).ok_or_else(|| {
+                    anyhow!("no device matches {d:?} (see `remotesync devices`)")
+                })?);
+            }
+        }
+        Ok(rule)
+    }
+
+    /// `remotesync tunnel allow`/`deny`: `on`/`off`, ports (`5432`,
+    /// `udp/53`), and `listen` before ports to listen on. The settings
+    /// after, as text.
+    pub fn tunnel_settings(&self, what: &[String], allow: bool) -> Result<String> {
+        {
+            let mut cfg = self.config.locked();
+            let t = &mut cfg.tunnel;
+            let mut listen = false;
+            for w in what {
+                match w.as_str() {
+                    "on" => t.allow = true,
+                    "off" => t.allow = false,
+                    "listen" => listen = true,
+                    p => {
+                        let port: Port = p.parse()?;
+                        let list = if listen {
+                            &mut t.listen
+                        } else {
+                            &mut t.connect
+                        };
+                        list.retain(|x| *x != port);
+                        if allow {
+                            list.push(port);
+                        }
+                    }
+                }
+            }
+        }
+        if !what.is_empty() {
+            self.save_config()?;
+            self.notify();
+        }
+        Ok(self.tunnel_status())
+    }
+
+    /// The tunnel settings, as text.
+    pub fn tunnel_status(&self) -> String {
+        let t = self.config.locked().tunnel.clone();
+        let list = |l: &[Port]| {
+            if l.is_empty() {
+                "none".to_string()
+            } else {
+                l.iter().map(Port::to_string).collect::<Vec<_>>().join(", ")
+            }
+        };
+        format!(
+            "Tunnels from your devices: {}\nPorts they may reach here: {}\nPorts they may listen on here: {}",
+            if t.allow { "on" } else { "off" },
+            list(&t.connect),
+            list(&t.listen)
+        )
+    }
+
+    /// Writes `~/.ssh/remotesync.conf` (a `Host <name>.rs` entry per own
+    /// device, through `remotesync tunnel`) and includes it from
+    /// `~/.ssh/config`; or, `print`ing, returns the entries.
+    pub fn ssh_config(&self, print: bool) -> Result<String> {
+        let exe = std::env::current_exe().context("finding this program")?;
+        #[cfg(unix)]
+        let exe = exe.canonicalize().unwrap_or(exe);
+        let devices: Vec<(String, String)> = {
+            let cfg = self.config.locked();
+            cfg.peers
+                .iter()
+                .filter(|p| cfg.relation(&p.id) == Some(crate::config::Relation::Device))
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect()
+        };
+        let mut used = std::collections::HashSet::new();
+        let mut text = String::from(
+            "# Written by `remotesync ssh-config`: your devices, reached through RemoteSync.\n\
+             # Run it again when your devices change; changes made here are lost.\n",
+        );
+        let mut hosts = Vec::new();
+        for (id, name) in devices {
+            let mut alias = host_alias(&name);
+            if alias.is_empty() || !used.insert(alias.clone()) {
+                alias = format!("{alias}-{}", crate::identity::short_id(&id).to_lowercase());
+                used.insert(alias.clone());
+            }
+            let alias = format!("{alias}.rs");
+            text.push_str(&format!(
+                "\nHost {alias}\n    HostKeyAlias {alias}\n    ProxyCommand \"{}\" tunnel {id} %p\n",
+                exe.display()
+            ));
+            hosts.push(alias);
+        }
+        if print {
+            return Ok(text);
+        }
+        let ssh = dirs::home_dir().context("no home directory")?.join(".ssh");
+        std::fs::create_dir_all(&ssh)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
+        }
+        std::fs::write(ssh.join("remotesync.conf"), text)?;
+        // Included first: an Include after a Host line only applies inside it.
+        let config = ssh.join("config");
+        let current = std::fs::read_to_string(&config).unwrap_or_default();
+        let line = "Include remotesync.conf";
+        if !current.lines().any(|l| l.trim() == line) {
+            std::fs::write(&config, format!("{line}\n\n{current}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        Ok(if hosts.is_empty() {
+            "No devices yet: run it again once your other devices are signed in.".into()
+        } else {
+            format!(
+                "Wrote {} and included it from {}.\nYour devices: {}\nTry: ssh {}",
+                ssh.join("remotesync.conf").display(),
+                config.display(),
+                hosts.join(", "),
+                hosts[0]
+            )
+        })
+    }
+}
+
+/// A device's name as an ssh host name: lowercase letters, digits and
+/// dashes.
+fn host_alias(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Forgets a listen's back-route when its forward ends.
+struct Forget(Arc<Node>, u64);
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        self.0.tunnel.backs.locked().remove(&self.1);
+    }
+}
+
+/// One side of a forward: a port on a device (its ID), or here (None).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct End {
+    pub device: Option<String>,
+    pub port: u16,
+}
+
+/// `<from> to <to>`: the service at `from`, shown at `to`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub from: End,
+    pub to: End,
+    pub udp: bool,
+    /// The listening side listens on every interface, not only localhost.
+    pub lan: bool,
+    /// How the devices were written, for messages.
+    #[serde(default)]
+    pub text: String,
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// One side as written: `here:5432`, `5432`, `dragonfly:5432`,
+/// `dragonfly:udp/53`. (device as written or None, port.)
+fn parse_end(s: &str) -> Result<(Option<String>, Port)> {
+    match s.rsplit_once(':') {
+        Some((device, port)) => {
+            let port: Port = port.parse()?;
+            if device.is_empty() {
+                bail!("{s:?}: a device before the colon");
+            }
+            let device = (device != "here").then(|| device.to_string());
+            Ok((device, port))
+        }
+        None => Ok((None, s.parse()?)),
+    }
+}
+
+/// Parses `A to B [C to D …]`. Devices stay as written (`resolve` turns
+/// them into IDs).
+pub fn parse_rules(
+    args: &[String],
+    lan: bool,
+    resolve: impl Fn(&str) -> Result<String>,
+) -> Result<Vec<Rule>> {
+    if args.is_empty() || !args.len().is_multiple_of(3) {
+        bail!("forward what? e.g. `dragonfly:5432 to here:5432` or `here:3000 to dragonfly:3000`");
+    }
+    let mut rules = Vec::new();
+    for w in args.chunks(3) {
+        if w[1] != "to" {
+            bail!("expected `to` between {:?} and {:?}", w[0], w[2]);
+        }
+        let (fd, fp) = parse_end(&w[0])?;
+        let (td, tp) = parse_end(&w[2])?;
+        match (&fd, &td) {
+            (None, None) => bail!("{} to {}: one side has to be another device", w[0], w[2]),
+            (Some(_), Some(_)) => {
+                bail!(
+                    "{} to {}: one side has to be here (between two others: later)",
+                    w[0],
+                    w[2]
+                )
+            }
+            _ => {}
+        }
+        let udp = fp.udp || tp.udp;
+        rules.push(Rule {
+            from: End {
+                device: fd.as_deref().map(&resolve).transpose()?,
+                port: fp.number,
+            },
+            to: End {
+                device: td.as_deref().map(&resolve).transpose()?,
+                port: tp.number,
+            },
+            udp,
+            lan,
+            text: format!("{} to {}", w[0], w[2]),
+        });
+    }
+    Ok(rules)
+}
+
+/// Lets `remotesync tunnel` and `forward` use the running app or daemon
+/// (its live connections) over the local control socket. After the request
+/// line and the answer line, both ways carry frames: u32 length (big-endian)
+/// and data; length 0 ends that way.
+#[doc(hidden)]
+pub mod relay {
+    use super::*;
+    use std::io::{Read, Write};
+
+    pub fn write_chunk(w: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
+        w.write_all(&(data.len() as u32).to_be_bytes())?;
+        w.write_all(data)?;
+        w.flush()
+    }
+
+    /// The next chunk; empty at the end.
+    pub fn read_chunk(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
+        let mut len = [0u8; 4];
+        if let Err(e) = r.read_exact(&mut len) {
+            return if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                Ok(Vec::new())
+            } else {
+                Err(e)
+            };
+        }
+        let len = u32::from_be_bytes(len) as usize;
+        if len > 1 << 20 {
+            return Err(std::io::Error::other("chunk too large"));
+        }
+        let mut buf = vec![0; len];
+        r.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// The running instance's side of `remotesync tunnel`: opens the tunnel,
+    /// answers, then relays chunks until either side ends.
+    pub fn serve_tunnel<C>(node: Arc<Node>, conn: C, device: String, port: u16)
+    where
+        C: Read + Write + Send + Sync + 'static,
+        for<'a> &'a C: Read + Write,
+    {
+        let rt = node.rt.clone();
+        let conn = Arc::new(conn);
+        let answer = |ok: bool, msg: String| {
+            let line = serde_json::to_string(&crate::ipc::IpcResponse { ok, message: msg })
+                .unwrap_or_default();
+            let mut c = &*conn;
+            c.write_all(format!("{line}\n").as_bytes())
+        };
+        let Some(device) = node.find_device(&device) else {
+            let _ = answer(false, format!("no device matches {device:?}"));
+            return;
+        };
+        let stream = match rt.block_on(node.tunnel_to(&device, port)) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = answer(false, format!("{e:#}"));
+                return;
+            }
+        };
+        if answer(true, "ok".into()).is_err() {
+            return;
+        }
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        let up = {
+            let conn = conn.clone();
+            let rt = rt.clone();
+            std::thread::spawn(move || {
+                let mut c = &*conn;
+                loop {
+                    match read_chunk(&mut c) {
+                        Ok(d) if !d.is_empty() => {
+                            if rt.block_on(wr.write_all(&d)).is_err() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let _ = rt.block_on(wr.shutdown());
+            })
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut c = &*conn;
+        loop {
+            match rt.block_on(rd.read(&mut buf)) {
+                Ok(n) if n > 0 => {
+                    if write_chunk(&mut c, &buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = write_chunk(&mut c, &[]);
+        let _ = up.join();
+    }
+
+    /// The running instance's side of `remotesync forward`: runs the rules,
+    /// sending what they say as lines, until the command goes away.
+    pub fn serve_forward<C>(node: Arc<Node>, conn: C, rules: Vec<Rule>)
+    where
+        C: Read + Write + Send + Sync + 'static,
+        for<'a> &'a C: Read + Write,
+    {
+        let rt = node.rt.clone();
+        let conn = Arc::new(conn);
+        let rules = match rules
+            .into_iter()
+            .map(|r| node.resolve_rule(r))
+            .collect::<Result<Vec<_>>>()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let line = serde_json::to_string(&crate::ipc::IpcResponse {
+                    ok: false,
+                    message: format!("{e:#}"),
+                })
+                .unwrap_or_default();
+                let mut c = &*conn;
+                let _ = c.write_all(format!("{line}\n").as_bytes());
+                return;
+            }
+        };
+        {
+            let line = serde_json::to_string(&crate::ipc::IpcResponse {
+                ok: true,
+                message: "ok".into(),
+            })
+            .unwrap_or_default();
+            let mut c = &*conn;
+            if c.write_all(format!("{line}\n").as_bytes()).is_err() {
+                return;
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let tasks: Vec<_> = rules
+            .into_iter()
+            .map(|rule| {
+                let node = node.clone();
+                let tx = tx.clone();
+                rt.spawn(async move {
+                    let text = rule.to_string();
+                    if let Err(e) = node.run_forward(rule, tx.clone()).await {
+                        let _ = tx.send(format!("{text}: {e:#}"));
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        let writer = {
+            let conn = conn.clone();
+            let rt = rt.clone();
+            std::thread::spawn(move || {
+                let mut c = &*conn;
+                while let Some(line) = rt.block_on(rx.recv()) {
+                    if write_chunk(&mut c, line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        // Until the command ends (its connection closes).
+        let mut c = &*conn;
+        while matches!(read_chunk(&mut c), Ok(d) if !d.is_empty()) {}
+        for t in tasks {
+            t.abort();
+        }
+        let _ = writer.join();
+    }
+}
+
+/// The command's side of the relay (see [`relay`]).
+pub mod client {
+    use super::relay::{read_chunk, write_chunk};
+    use super::*;
+    use std::io::{Read, Write};
+    use std::path::Path;
+
+    /// Sends `req` and reads the one-line answer (byte by byte: what
+    /// follows is the relay's).
+    fn ask<C: Read + Write>(conn: &mut C, req: &crate::ipc::IpcRequest) -> Result<()> {
+        let mut line = serde_json::to_string(req)?;
+        line.push('\n');
+        conn.write_all(line.as_bytes())?;
+        conn.flush()?;
+        let mut reply = Vec::new();
+        let mut b = [0u8; 1];
+        loop {
+            if conn.read(&mut b)? == 0 {
+                bail!("RemoteSync closed the connection");
+            }
+            if b[0] == b'\n' {
+                break;
+            }
+            reply.push(b[0]);
+        }
+        let r: crate::ipc::IpcResponse = serde_json::from_slice(&reply)?;
+        if !r.ok {
+            bail!("{}", r.message);
+        }
+        Ok(())
+    }
+
+    /// `remotesync tunnel` through the running app or daemon: stdin and
+    /// stdout joined to `port` on `device`. False if none is running.
+    pub fn tunnel(home: &Path, device: &str, port: u16) -> Result<bool> {
+        let Some(mut conn) = crate::ipc::connect(home) else {
+            return Ok(false);
+        };
+        ask(
+            &mut conn,
+            &crate::ipc::IpcRequest::Tunnel {
+                device: device.into(),
+                port,
+            },
+        )?;
+        let conn = Arc::new(conn);
+        {
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                let mut c = &*conn;
+                let mut stdin = std::io::stdin().lock();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(n) if n > 0 => {
+                            if write_chunk(&mut c, &buf[..n]).is_err() {
+                                return;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let _ = write_chunk(&mut c, &[]);
+            });
+        }
+        let mut c = &*conn;
+        let mut stdout = std::io::stdout().lock();
+        loop {
+            let d = read_chunk(&mut c)?;
+            if d.is_empty() {
+                break;
+            }
+            stdout.write_all(&d)?;
+            stdout.flush()?;
+        }
+        Ok(true)
+    }
+
+    /// `remotesync forward` through the running app or daemon: runs until
+    /// the command is stopped, printing what the forwards say. False if
+    /// none is running.
+    pub fn forward(home: &Path, rules: Vec<Rule>) -> Result<bool> {
+        let Some(mut conn) = crate::ipc::connect(home) else {
+            return Ok(false);
+        };
+        ask(&mut conn, &crate::ipc::IpcRequest::Forward { rules })?;
+        loop {
+            let d = read_chunk(&mut conn)?;
+            if d.is_empty() {
+                bail!("RemoteSync stopped");
+            }
+            println!("{}", String::from_utf8_lossy(&d));
+        }
+    }
+
+    /// `remotesync tunnel` with no app or daemon running: this process
+    /// reaches the device itself.
+    pub async fn tunnel_here(node: &Arc<Node>, device: &str, port: u16) -> Result<()> {
+        let stream = node.tunnel_to(device, port).await?;
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        let up = tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut wr).await;
+            let _ = wr.shutdown().await;
+        });
+        let mut stdout = tokio::io::stdout();
+        let _ = tokio::io::copy(&mut rd, &mut stdout).await;
+        let _ = stdout.flush().await;
+        up.abort();
+        Ok(())
+    }
+
+    /// `remotesync forward` with no app or daemon running: this process
+    /// serves (forwards to other devices need it reachable) until Ctrl+C.
+    pub async fn forward_here(node: &Arc<Node>, rules: Vec<Rule>) -> Result<()> {
+        if let Err(e) = node.start_server().await {
+            log::warn!("not reachable for forwards to other devices: {e:#}");
+        }
+        node.start_tunnels();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let tasks: Vec<_> = rules
+            .into_iter()
+            .map(|rule| {
+                let node = node.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let text = rule.to_string();
+                    if let Err(e) = node.run_forward(rule, tx.clone()).await {
+                        let _ = tx.send(format!("{text}: {e:#}"));
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        loop {
+            tokio::select! {
+                line = rx.recv() => match line {
+                    Some(l) => println!("{l}"),
+                    None => break,
+                },
+                _ = tokio::signal::ctrl_c() => break,
+            }
+        }
+        for t in tasks {
+            t.abort();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ports_read_and_write() {
+        assert_eq!(
+            "22".parse::<Port>().unwrap(),
+            Port {
+                udp: false,
+                number: 22
+            }
+        );
+        assert_eq!(
+            "udp/53".parse::<Port>().unwrap(),
+            Port {
+                udp: true,
+                number: 53
+            }
+        );
+        assert_eq!("tcp/80".parse::<Port>().unwrap().to_string(), "80");
+        assert!("udp/0".parse::<Port>().is_err());
+        assert!("sctp/1".parse::<Port>().is_err());
+        assert!("x".parse::<Port>().is_err());
+        let t: TunnelSettings =
+            toml::from_str("allow = true\nlisten = [\"3000\", \"udp/53\"]").unwrap();
+        assert!(t.allow);
+        assert_eq!(t.connect, default_connect(), "22 unless changed");
+        assert_eq!(t.listen.len(), 2);
+        assert!(t.listen[1].udp);
+        assert!(!TunnelSettings::default().allow, "off unless turned on");
+    }
+
+    #[test]
+    fn host_aliases() {
+        assert_eq!(host_alias("Sunip's MacBook Pro"), "sunip-s-macbook-pro");
+        assert_eq!(host_alias("dragonfly"), "dragonfly");
+        assert_eq!(host_alias("  --  "), "");
+    }
+
+    #[test]
+    fn forward_rules_read_like_sentences() {
+        let ids = |d: &str| Ok(format!("id-{d}"));
+        let r = parse_rules(
+            &["dragonfly:5432".into(), "to".into(), "here:6000".into()],
+            false,
+            ids,
+        )
+        .unwrap();
+        assert_eq!(
+            r[0].from,
+            End {
+                device: Some("id-dragonfly".into()),
+                port: 5432
+            }
+        );
+        assert_eq!(
+            r[0].to,
+            End {
+                device: None,
+                port: 6000
+            }
+        );
+        assert!(!r[0].udp);
+        // A bare port is here; UDP from either side.
+        let r = parse_rules(
+            &["dragonfly:udp/53".into(), "to".into(), "5353".into()],
+            true,
+            ids,
+        )
+        .unwrap();
+        assert!(r[0].udp && r[0].lan);
+        assert_eq!(r[0].to.device, None);
+        // The other way, and several at once.
+        let args: Vec<String> = "here:3000 to dragonfly:3000 pi:80 to 8080"
+            .split(' ')
+            .map(String::from)
+            .collect();
+        let r = parse_rules(&args, false, ids).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].to.device.as_deref(), Some("id-dragonfly"));
+        // Mistakes.
+        for bad in ["5432 to 6000", "a:1 to b:2", "a:1 into 2", "a:1 to"] {
+            let args: Vec<String> = bad.split(' ').map(String::from).collect();
+            assert!(parse_rules(&args, false, ids).is_err(), "{bad}");
+        }
+    }
+}

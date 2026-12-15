@@ -17,6 +17,8 @@ export interface Snapshot {
   autostart: boolean;
   account: AccountState;
   keyboardMouse: KeyboardMouse;
+  /** Tunnels to this device (ssh, port forwards from your other devices). */
+  tunnel: { allow: boolean; connect: string[]; listen: string[] };
 }
 
 /** A neighbour's link: `path` as transfers report it (QUIC, TCP, direct). */

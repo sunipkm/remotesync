@@ -304,6 +304,13 @@ function Network({ shell }: { shell: Shell }) {
         <Seg<Transport> value={d.s.transport} options={[["auto", "Automatic"], ["quic", "UDP only"], ["tcp", "TCP only"]]} label="Local connection"
           set={(v) => d.set("transport", v)} />
       </Row>
+      <Row label="SSH and tunnels" hint={shell.snap.tunnel.allow
+        ? `Your devices can reach ${shell.snap.tunnel.connect.length === 1 ? "port" : "ports"} ${shell.snap.tunnel.connect.join(", ") || "none"} here.`
+        : "Lets your devices use ssh and forward ports to this one."}>
+        <Switch on={shell.snap.tunnel.allow} label="SSH and tunnels" set={async (v) => {
+          try { await api.setTunnelAllow(v); } catch (e) { shell.fail(e); }
+        }} />
+      </Row>
       <Row label="Server">
         <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
       </Row>

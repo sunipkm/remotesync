@@ -238,6 +238,51 @@ and its pointer reappears just inside the edge it left by.
   device still switches desktops on a three-finger swipe. To stop that, set *Settings →
   Bluetooth & devices → Touchpad → Three-finger gestures* to *Nothing*.
 
+## SSH and port forwarding
+
+RemoteSync can carry ssh, scp, sftp and rsync, and forward ports between your devices: over the
+LAN, a direct connection or the relay, end to end encrypted either way. RemoteSync doesn't log
+you in: the other device's own `sshd` does, as usual.
+
+On the device to reach, turn it on: *Settings → Network → SSH and tunnels*, or
+
+```sh
+remotesync tunnel allow on        # your other devices may reach port 22 here
+remotesync tunnel allow 5432      # and these ports (udp/53 for UDP)
+remotesync tunnel allow listen 3000   # and show their services here on these ports
+remotesync tunnel status
+```
+
+It's off on every device until turned on there, for your own devices only, and reaches only that
+device's own localhost. The device needs an ssh server: Linux usually has one; on a Mac, turn on
+*Remote Login*; Windows has an optional *OpenSSH Server*.
+
+On the device you work from:
+
+```sh
+remotesync ssh-config             # adds `Host <device>.rs` for each of your devices
+ssh dragonfly.rs                  # then ssh, scp, sftp, rsync, VS Code Remote as usual
+rsync -a photos/ dragonfly.rs:photos/
+```
+
+`ssh-config` writes `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config` (once, at the
+top); run it again when your devices change. Each entry runs `remotesync tunnel <device> %p` as
+ssh's `ProxyCommand`.
+
+Port forwarding reads as a sentence: the service at one end, shown at the other.
+
+```sh
+remotesync forward dragonfly:5432 to here:5432    # dragonfly's database, here
+remotesync forward here:3000 to dragonfly:3000    # your dev server, on dragonfly
+remotesync forward dragonfly:udp/53 to 5353       # UDP; a bare port is here
+remotesync forward --lan dragonfly:80 to 8080     # listen on this network, not only localhost
+```
+
+Several at once (`a:1 to 1 b:2 to 2`); they run until Ctrl+C. With the app or `remotesync daemon`
+running, tunnels and forwards use its connections; without, the command connects by itself. UDP
+travels inside RemoteSync's connections, reliably and in order: fine for DNS and most tools, but a
+lost packet delays the ones after it.
+
 ## How syncing works
 
 Every transfer works like `rsync -a src… dest/`:

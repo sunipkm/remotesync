@@ -291,6 +291,7 @@ pub struct Node {
     pub(crate) conn_tests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Keyboard and mouse sharing (see `kvm.rs`).
     pub(crate) kvm: crate::kvm::State,
+    pub(crate) tunnel: crate::tunnel::State,
 }
 
 impl Node {
@@ -306,6 +307,7 @@ impl Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
             kvm: Default::default(),
+            tunnel: Default::default(),
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
