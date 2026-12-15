@@ -163,16 +163,24 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
             {own && <div>Send yourself notes, links and files: they show up on all your devices.</div>}
           </div>
         )}
-        {messages.map((m) => {
+        {messages.map((m, i) => {
           const d = day(m.ts);
           const sep = d !== lastDay;
           lastDay = d;
+          // A run of messages from one sender, close together, shares one
+          // time (and sender name): under its last message.
+          const prev = messages[i - 1];
+          const next = messages[i + 1];
+          const joinsPrev = !sep && prev != null && sameRun(prev, m);
+          const joinsNext = next != null && day(next.ts) === d && sameRun(m, next);
+          const busy = m.status === "sending" || m.status === "receiving" || m.status === "failed" || m.progress != null;
+          const showMeta = !joinsNext || busy || m.status !== next.status;
           return (
             <div key={m.id} style={{ display: "contents" }}>
               {sep && <div className="day">{d}</div>}
-              <div className={`msg ${m.outgoing ? "mine" : "theirs"}`}
+              <div className={`msg ${m.outgoing ? "mine" : "theirs"}${showMeta ? "" : " cont"}`}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, items: contextItems(m) }); }}>
-                {convo.person && !m.outgoing && (
+                {convo.person && !m.outgoing && !joinsPrev && (
                   <span className="faint" style={{ fontSize: 11, marginBottom: 2 }}>{convo.devices.find((x) => x.id === m.device)?.name}</span>
                 )}
                 <Body peer={m.device} m={m} zoom={setLightbox} fail={shell.fail} />
@@ -182,7 +190,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
                     <div className="faint">{Math.round(m.progress * 100)}%{m.rate ? ` · ${rate(m.rate)}` : ""}</div>
                   </div>
                 )}
-                <div className="meta-line">
+                {showMeta && <div className="meta-line">
                   {time(m.ts)}
                   {m.outgoing && m.status === "sending" && <ClockIcon size={12} aria-label="Sending" />}
                   {m.outgoing && m.status === "waiting" && <span title="Sent: delivered when their device is online"><CheckIcon size={12} aria-label="Sent" /></span>}
@@ -195,7 +203,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
                     <button className="btn small" onClick={() => { api.retry(peer, m.id).catch(shell.fail); }}>Retry</button>
                     <button className="btn small danger" onClick={() => { deleteOne(m); }}>Delete</button>
                   </>}
-                </div>
+                </div>}
               </div>
             </div>
           );
@@ -218,6 +226,13 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
       {lightbox && <div className="lightbox" onClick={() => setLightbox(null)} title="Click or press Escape to close"><img src={lightbox} alt="" /></div>}
     </div>
   );
+}
+
+/** Messages close enough to share a time: one sender (device, for
+ *  theirs), at most two minutes apart. */
+const RUN_GAP_MS = 2 * 60e3;
+function sameRun(a: Message, b: Message): boolean {
+  return a.outgoing === b.outgoing && (a.outgoing || a.device === b.device) && b.ts - a.ts <= RUN_GAP_MS;
 }
 
 const FILE_ICON = { image: ImageIcon, video: FilmStripIcon, audio: MusicNotesIcon, document: FileTextIcon };
