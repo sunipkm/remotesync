@@ -715,6 +715,11 @@ impl App {
             }
             ClientMsg::Connect { key: target } => self.introduce(key, account, conn_id, &target)?,
             ClientMsg::Rename { key: target, name } => {
+                // A device's name is its own: other devices ask it, and
+                // it says so here.
+                if target != key {
+                    bail!("A device renames itself: update RemoteSync to rename it from here");
+                }
                 self.own_device(account, &target)?;
                 self.db.rename(&target, &clean_name(&name))?;
                 self.push_devices(account);

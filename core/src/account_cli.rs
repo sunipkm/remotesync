@@ -224,7 +224,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         }
         AccountCmd::Rename { device, name } => {
             let d = find_device(node, &device)?;
-            node.rename_account_device(&d.key, &name)?;
+            node.rename_device(&d.key, &name).await?;
             println!("Renamed {} to {name}.", d.name);
         }
         AccountCmd::Add { login } => {
