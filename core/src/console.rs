@@ -54,6 +54,16 @@ pub enum Call {
     },
     ClipboardGet,
     ClipboardSet(String),
+    /// To the service, from the user's app or installer (not to the agent):
+    /// start `user`'s RemoteSync that runs from startup, now.
+    StartNode {
+        user: String,
+    },
+    /// To the service: don't start it again for a while (an installer is
+    /// replacing the program).
+    HoldNode {
+        user: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -158,6 +168,9 @@ pub fn serve(
             Call::ClipboardSet(text) => {
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
+            }
+            Call::StartNode { .. } | Call::HoldNode { .. } => {
+                Msg::Failed("that's for the service".into())
             }
         };
         if write_frame(&mut *w.locked(), &msg).is_err() {

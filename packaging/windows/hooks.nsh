@@ -17,6 +17,7 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate install'
+  ExecWait '"$INSTDIR\remotesync.exe" service start'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

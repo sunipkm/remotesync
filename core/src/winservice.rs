@@ -55,7 +55,7 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::Locked;
 use crate::cli::ServiceCmd;
-use crate::console::{Msg, write_frame};
+use crate::console::{Call, Msg, read_frame, write_frame};
 
 /// The service's name.
 pub const SERVICE: &str = "RemoteSync";
@@ -162,6 +162,31 @@ impl Write for Shared {
 
 /// The node's line to the console agent (see [`crate::console::AgentDesktop`]).
 pub fn connect_console() -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
+    let conn = Arc::new(open_pipe()?);
+    Ok((Box::new(Shared(conn.clone())), Box::new(Shared(conn))))
+}
+
+/// Asks the service to start this user's RemoteSync that runs from startup
+/// (or, `hold`, not to for a while).
+pub fn ask_service(hold: bool) -> Result<()> {
+    let user = current_user().context("can't tell which user this is")?;
+    let conn = open_pipe()?;
+    let mut w: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
+    let call = if hold {
+        Call::HoldNode { user }
+    } else {
+        Call::StartNode { user }
+    };
+    write_frame(&mut w, &call)?;
+    match read_frame::<Msg>(&mut w)? {
+        Msg::Done => Ok(()),
+        Msg::Failed(e) => bail!("{e}"),
+        other => bail!("the service answered {other:?}"),
+    }
+}
+
+/// The service's pipe, checked to be the service's.
+fn open_pipe() -> Result<DuplexPipeStream<pipe_mode::Bytes>> {
     let conn = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(PIPE)
         .context("RemoteSync's service isn't running")?;
     // The service's own pipe, not one another program put up under its
@@ -174,8 +199,7 @@ pub fn connect_console() -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)
     if service != Some(server) {
         bail!("the console pipe isn't RemoteSync's service's (process {server})");
     }
-    let conn = Arc::new(conn);
-    Ok((Box::new(Shared(conn.clone())), Box::new(Shared(conn))))
+    Ok(conn)
 }
 
 /// Asks this user's daemon to quit (over their own control socket: no
@@ -227,7 +251,17 @@ pub fn command(cmd: ServiceCmd) -> Result<()> {
             r
         }
         ServiceCmd::Stop => {
+            // Not started again while the installer works (then `start`).
+            if let Err(e) = ask_service(true) {
+                log::debug!("holding: {e:#}");
+            }
             stop_node();
+            Ok(())
+        }
+        ServiceCmd::Start => {
+            if current_user().is_some_and(|u| enrolled(&u)) {
+                ask_service(false)?;
+            }
             Ok(())
         }
         ServiceCmd::Leave => match current_user() {
@@ -280,6 +314,9 @@ fn supervise() -> Result<()> {
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
     ))?;
     log::info!("service: running ({})", env!("CARGO_PKG_VERSION"));
+    std::thread::Builder::new()
+        .name("keep-nodes".into())
+        .spawn(keep_nodes)?;
     std::thread::Builder::new()
         .name("console-pipe".into())
         .spawn(|| {
@@ -405,6 +442,26 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let pid = conn.client_process_id()?;
     let user = process_user(pid)?;
     let mut conn = conn;
+    let first: Call = {
+        let mut r: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
+        read_frame(&mut r)?
+    };
+    match &first {
+        Call::Hello { .. } => {}
+        Call::StartNode { user: name } | Call::HoldNode { user: name } => {
+            let hold = matches!(first, Call::HoldNode { .. });
+            let answer = match node_request(name, &user, hold) {
+                Ok(()) => Msg::Done,
+                Err(e) => Msg::Failed(format!("{e:#}")),
+            };
+            write_frame(&mut conn, &answer)?;
+            return Ok(());
+        }
+        _ => {
+            write_frame(&mut conn, &Msg::Failed("say hello first".into()))?;
+            return Ok(());
+        }
+    }
     let (session, console_user) = match console() {
         Some((s, u)) if u == user => (s, u),
         _ => {
@@ -416,7 +473,9 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
         }
     };
     log::info!("console agent: for {console_user} in session {session}");
-    let agent = spawn_agent(session)?;
+    let mut agent = spawn_agent(session)?;
+    // The node's hello, read above, is the agent's.
+    write_frame(&mut agent.stdin, &first)?;
     let conn = Arc::new(conn);
     let process = Arc::new(agent.process);
 
@@ -449,6 +508,91 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let _ = answers.join();
     let _ = calls.join();
     Ok(())
+}
+
+/// When the service may start each user's node again (see `HoldNode`).
+static HELD: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// How long an installer gets to replace the program.
+const HOLD: Duration = Duration::from_secs(120);
+
+/// `StartNode` or `HoldNode` for `name`, asked by a process of `sid`: only
+/// for one's own account, and only if enrolled.
+fn node_request(name: &str, sid: &str, hold: bool) -> Result<()> {
+    if account_sid(name)? != sid {
+        bail!("not your RemoteSync");
+    }
+    if !user_file(name).is_file() {
+        bail!("{name} doesn't keep RemoteSync running");
+    }
+    let mut held = HELD.locked();
+    held.retain(|(u, _)| u != name);
+    if hold {
+        held.push((name.to_string(), std::time::Instant::now() + HOLD));
+        log::info!("holding {name}'s RemoteSync (being updated)");
+        return Ok(());
+    }
+    drop(held);
+    log::info!("starting {name}'s RemoteSync");
+    schtasks(&["/Run", "/TN", &task_name(name)])
+}
+
+/// Keeps each enrolled user's RemoteSync running: starts their task again
+/// now and then (running it while it runs does nothing), unless held.
+fn keep_nodes() {
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let users: Vec<String> = std::fs::read_dir(users_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let now = std::time::Instant::now();
+        HELD.locked().retain(|(_, until)| *until > now);
+        for user in users {
+            if HELD.locked().iter().any(|(u, _)| *u == user) {
+                continue;
+            }
+            if let Err(e) = schtasks(&["/Run", "/TN", &task_name(&user)]) {
+                log::warn!("keeping {user}'s RemoteSync running: {e:#}");
+            }
+        }
+    }
+}
+
+/// An account's SID, by name (`DOMAIN\name`).
+fn account_sid(name: &str) -> Result<String> {
+    use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
+    let wname = widestring::U16CString::from_str(name)?;
+    let mut sid = vec![0u64; 16];
+    let mut sid_len = (sid.len() * 8) as u32;
+    let mut domain = vec![0u16; 256];
+    let mut domain_len = domain.len() as u32;
+    let mut kind: SID_NAME_USE = 0;
+    if unsafe {
+        LookupAccountNameW(
+            std::ptr::null(),
+            wname.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    } == 0
+    {
+        bail!("no account {name} ({})", unsafe { GetLastError() });
+    }
+    let mut s: *mut u16 = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut s) } == 0 {
+        bail!("can't read {name}'s SID");
+    }
+    let out = unsafe { widestring::U16CStr::from_ptr_str(s) }.to_string_lossy();
+    unsafe { LocalFree(s.cast()) };
+    Ok(out)
 }
 
 struct Agent {
