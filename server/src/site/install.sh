@@ -43,16 +43,22 @@ man_dir=$share/man/man1
 bash_comp=$share/bash-completion/completions/remotesync
 zsh_comp=$share/zsh/site-functions/_remotesync
 fish_comp=$share/fish/vendor_completions.d/remotesync.fish
+rss_path=/usr/local/bin/rss
 
 # Man pages and shell completions, made by the installed binary itself.
 install_docs() {
-  as_root rm -f "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1
+  as_root rm -f "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1 "$man_dir"/rss.1 "$man_dir"/rss-*.1
   "$bin_path" gen-docs "$tmp/docs" >/dev/null 2>&1 || return 0
   as_root mkdir -p "$man_dir" "$(dirname "$bash_comp")" "$(dirname "$zsh_comp")" "$(dirname "$fish_comp")"
   as_root install -m 644 "$tmp"/docs/man/*.1 "$man_dir"/
   as_root install -m 644 "$tmp/docs/completions/remotesync.bash" "$bash_comp"
   as_root install -m 644 "$tmp/docs/completions/_remotesync" "$zsh_comp"
   as_root install -m 644 "$tmp/docs/completions/remotesync.fish" "$fish_comp"
+  if [ -f "$tmp/docs/completions/rss.bash" ]; then
+    as_root install -m 644 "$tmp/docs/completions/rss.bash" "$(dirname "$bash_comp")/rss"
+    as_root install -m 644 "$tmp/docs/completions/_rss" "$(dirname "$zsh_comp")/_rss"
+    as_root install -m 644 "$tmp/docs/completions/rss.fish" "$(dirname "$fish_comp")/rss.fish"
+  fi
 }
 
 # The user the service runs as: whoever ran this (through sudo, too).
@@ -72,8 +78,9 @@ disable_all() {
 
 cli_uninstall() {
   if [ -d /run/systemd/system ]; then disable_all; fi
-  as_root rm -f "$unit_path" "$bin_path" "$bash_comp" "$zsh_comp" "$fish_comp" \
-    "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1
+  as_root rm -f "$unit_path" "$bin_path" "$rss_path" "$bash_comp" "$zsh_comp" "$fish_comp" \
+    "$(dirname "$bash_comp")/rss" "$(dirname "$zsh_comp")/_rss" "$(dirname "$fish_comp")/rss.fish" \
+    "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1 "$man_dir"/rss.1 "$man_dir"/rss-*.1
   if [ -d /run/systemd/system ]; then as_root systemctl daemon-reload; fi
   say "Removed RemoteSync. Your RemoteSync home (~/.config/remotesync) is still there."
 }
@@ -100,7 +107,8 @@ cli_install() {
   [ "$want" = "$got" ] || die "the download doesn't match its checksum"
   chmod 755 "$tmp/remotesync"
   as_root install -m 755 "$tmp/remotesync" "$bin_path"
-  say "Installed $bin_path ($("$bin_path" --version))"
+  as_root ln -sf "$bin_path" "$rss_path"
+  say "Installed $bin_path ($("$bin_path" --version)), and rss"
   install_docs
 
   if [ ! -d /run/systemd/system ]; then

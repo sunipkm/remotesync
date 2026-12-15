@@ -64,6 +64,12 @@ pub enum Call {
     HoldNode {
         user: String,
     },
+    /// To the service, from an administrator's node: add this ssh public
+    /// key to Windows' administrators_authorized_keys (see `sshkey.rs`).
+    AdminKey {
+        user: String,
+        key: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,7 +175,7 @@ pub fn serve(
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
             }
-            Call::StartNode { .. } | Call::HoldNode { .. } => {
+            Call::StartNode { .. } | Call::HoldNode { .. } | Call::AdminKey { .. } => {
                 Msg::Failed("that's for the service".into())
             }
         };

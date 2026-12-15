@@ -46,6 +46,19 @@ pub enum Status {
     Denied(String),
 }
 
+/// How a device signs in to its account.
+pub enum SignInHow {
+    /// A link to open in a browser, on any device.
+    Browser,
+    /// A code to enter at a GitHub page, on any device (servers from
+    /// protocol 1.2; older ones give the link).
+    Code,
+    /// A GitHub token, which the server checks with GitHub.
+    Token(String),
+    /// An enrollment key from one of the account's devices.
+    Key(String),
+}
+
 /// How long a new enrollment key stays on screen. It's never written down:
 /// after this (or "Done") it exists only with whoever copied it.
 pub const NEW_KEY_SHOWN: Duration = Duration::from_secs(10 * 60);
@@ -93,6 +106,9 @@ pub struct State {
     allow: Arc<Mutex<HashSet<[u8; 32]>>>,
     /// Enrollment key to sign in with (terminal clients), used once.
     enroll_key: Option<String>,
+    login_with: Option<remotesync_coord::proto::LoginWith>,
+    /// The code to enter at the sign-in URL (GitHub's device sign-in).
+    pub code: Option<String>,
     pub keys: Vec<remotesync_coord::proto::KeyInfo>,
     /// The last enrollment key created here: shown once, for a while, and
     /// kept nowhere else (see [`State::shown_key`]).
@@ -169,6 +185,7 @@ impl Node {
                 platform: platform(),
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
+                login_with: st.login_with.take(),
             },
             Arc::new(self.identity.clone()),
         );
@@ -251,10 +268,28 @@ impl Node {
     /// create` on another of the account's devices) or, without one,
     /// through the browser.
     pub fn sign_in_with(self: &Arc<Self>, server: &str, enroll_key: Option<String>) -> Result<()> {
+        let how = match enroll_key {
+            Some(k) => SignInHow::Key(k),
+            None => SignInHow::Browser,
+        };
+        self.sign_in_how(server, how)
+    }
+
+    /// Signs in to `server`, `how` (see [`SignInHow`]).
+    pub fn sign_in_how(self: &Arc<Self>, server: &str, how: SignInHow) -> Result<()> {
+        use remotesync_coord::proto::LoginWith;
         let server = server.trim().trim_end_matches('/').to_string();
         remotesync_coord::client::ws_url(&server)?;
         self.sign_out();
-        self.account.locked().enroll_key = enroll_key;
+        {
+            let mut st = self.account.locked();
+            match how {
+                SignInHow::Browser => {}
+                SignInHow::Code => st.login_with = Some(LoginWith::Code),
+                SignInHow::Token(t) => st.login_with = Some(LoginWith::Token(t.trim().into())),
+                SignInHow::Key(k) => st.enroll_key = Some(k),
+            }
+        }
         {
             let mut cfg = self.config.locked();
             cfg.account = Some(AccountConfig {
@@ -415,6 +450,12 @@ impl Node {
         match msg {
             // `Unknown`: from a newer server, nothing this app knows to do.
             ServerMsg::Challenge { .. } | ServerMsg::Unknown => {}
+            ServerMsg::LoginCode { url, code } => {
+                self.log(format!("Sign in: enter {code} at {url}"));
+                let mut st = self.account.locked();
+                st.status = Status::SignIn(url);
+                st.code = Some(code);
+            }
             ServerMsg::LoginRequired { url } => {
                 self.log(format!("Sign in to your RemoteSync account: {url}"));
                 self.account.locked().status = Status::SignIn(url.clone());

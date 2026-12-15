@@ -3,6 +3,7 @@
 # stop and disable every user's service.
 case "$1" in
 remove | 0)
+  [ -L /usr/bin/rss ] && rm -f /usr/bin/rss
   if [ -d /run/systemd/system ]; then
     for link in /etc/systemd/system/*.wants/remotesync@*.service; do
       [ -L "$link" ] || continue

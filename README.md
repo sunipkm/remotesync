@@ -80,7 +80,9 @@ meanwhile, and a device can be tested once a minute.
 `remotesync-cli` has every command except the window. It can't sign in through a browser on
 the device itself, so either:
 
-- open the link it prints on any other device's browser: `remotesync-cli login <server>`; or
+- open the link it prints on any other device's browser: `remotesync-cli login <server>`;
+- enter a code on GitHub, on any device: `remotesync-cli login <server> --code`;
+- use a GitHub token: `rss auth login --with-token < token`; or
 - use an **enrollment key**. On one of your devices, *Devices → Add a CLI Device…* (or
   `remotesync account key create lab-nas01 [--hours N]`), then on the terminal device:
   `remotesync-cli login <server> --key rsk_…` (or set `REMOTESYNC_ENROLL_KEY`).
@@ -267,9 +269,9 @@ device's own localhost. The device needs an ssh server: Linux usually has one; o
 On the device you work from:
 
 ```sh
-remotesync ssh-config             # adds `Host <device>.rs` for each of your devices
-ssh dragonfly.rs                  # then ssh, scp, sftp, rsync, VS Code Remote as usual
-rsync -a photos/ dragonfly.rs:photos/
+remotesync ssh-config             # adds `Host <device>.rs.internal` for each of your devices
+ssh dragonfly.rs.internal         # then ssh, scp, sftp, rsync, git, VS Code Remote as usual
+rsync -a photos/ dragonfly.rs.internal:photos/
 ```
 
 The app or daemon writes `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config` (once, at
@@ -291,6 +293,39 @@ Several at once (`a:1 to 1 b:2 to 2`); they run until Ctrl+C. With the app or `r
 running, tunnels and forwards use its connections; without, the command connects by itself. UDP
 travels inside RemoteSync's connections, reliably and in order: fine for DNS and most tools, but a
 lost packet delays the ones after it.
+
+### rss, the RemoteSync shell
+
+`rss` is the same program under a short name, for working in a terminal: the packages,
+`install.sh --cli` and the macOS command-line install add it (`remotesync rss …` works too, e.g.
+on Windows). It needs no ssh config entries.
+
+```sh
+rss                                   # your devices
+rss dragonfly                         # ssh, with your own ssh, keys and options
+rss me@dragonfly -L 8080:localhost:80 uptime
+rss cp ./photos dragonfly:Home/Pictures   # copy there (only what changed moves)
+rss cp dragonfly:Home/report.pdf .        # or back; --mirror deletes what the source lacks
+rss tunnel here:8080 to dragonfly:80      # same rules as `remotesync forward`
+rss ls dragonfly:Home
+rss copy-id dragonfly                 # your ssh public key into its authorized_keys
+rss auth login | logout | status
+```
+
+`rss DEVICE …` runs `ssh` with RemoteSync as its `ProxyCommand` (and `DEVICE.rs.internal` as the
+host key name, shared with `ssh-config`'s entries). Any ssh option works, before or after the
+device, except `-J` and a `ProxyCommand`/`ProxyJump` of your own: RemoteSync is the route. If
+ssh isn't installed, rss says how to install it.
+
+`rss copy-id` works on Windows too: the key goes to your `authorized_keys` there, and if you're
+an administrator (whose keys Windows' sshd reads from
+`C:\ProgramData\ssh\administrators_authorized_keys`), to that file as well, through the
+RemoteSync service, with the permissions sshd requires. The device must allow tunnels.
+
+`rss auth login` asks how to sign in: a code to enter on GitHub (in a browser on any device), a
+GitHub token (needs `read:user`, and `read:org` if the server limits sign-in to an organization;
+`--with-token` reads it from stdin), or an enrollment key (`--key rsk_…`). With an organization
+set, the server keeps the token to recheck membership hourly, as it does a browser sign-in's.
 
 ## How syncing works
 

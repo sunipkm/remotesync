@@ -357,6 +357,7 @@ impl App {
             proof,
             session,
             enroll_key,
+            login_with,
         } = hello
         else {
             bail!("expected hello");
@@ -415,10 +416,24 @@ impl App {
                 Some(v) => v,
                 None => return Ok(()),
             },
-            (None, None) => match self.sign_in(ws, &key, &cert, &name, &platform).await? {
-                Some(v) => v,
-                None => return Ok(()),
-            },
+            (None, None) => {
+                use remotesync_coord::proto::LoginWith;
+                let new = NewDevice {
+                    key: &key,
+                    cert: &cert,
+                    name: &name,
+                    platform: &platform,
+                };
+                let signed = match login_with {
+                    None => self.sign_in(ws, &key, &cert, &name, &platform).await?,
+                    Some(LoginWith::Code) => self.sign_in_code(ws, &new).await?,
+                    Some(LoginWith::Token(t)) => self.sign_in_token(ws, &new, &t).await?,
+                };
+                match signed {
+                    Some(v) => v,
+                    None => return Ok(()),
+                }
+            }
         };
         let Some(acct) = self.db.account(account)? else {
             bail!("account gone");
@@ -638,6 +653,92 @@ impl App {
             platform,
         };
         self.register(ws, id.account.id, &new, None).await
+    }
+
+    /// Signs a device in with a code the user enters on GitHub (GitHub's
+    /// device flow), while the device waits.
+    async fn sign_in_code(
+        &self,
+        ws: &mut WebSocket,
+        new: &NewDevice<'_>,
+    ) -> Result<Option<(String, u64)>> {
+        let code = match self.provider.device_start().await {
+            Ok(c) => c,
+            Err(e) => {
+                let reason = format!("{e:#}");
+                send(ws, &ServerMsg::Denied { reason }).await?;
+                return Ok(None);
+            }
+        };
+        send(
+            ws,
+            &ServerMsg::LoginCode {
+                url: code.verification_uri.clone(),
+                code: code.user_code.clone(),
+            },
+        )
+        .await?;
+        let deadline = Instant::now() + Duration::from_secs(code.expires_in).min(LOGIN_TIMEOUT);
+        let mut interval = Duration::from_secs(code.interval);
+        loop {
+            // Wait, while noticing if the device hangs up.
+            let wait = tokio::time::sleep(interval);
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    _ = &mut wait => break,
+                    m = recv(ws) => match m {
+                        Ok(Some(_)) => continue,
+                        _ => return Ok(None),
+                    },
+                }
+            }
+            if Instant::now() > deadline {
+                let reason = "the code expired: sign in again".to_string();
+                send(ws, &ServerMsg::Denied { reason }).await?;
+                return Ok(None);
+            }
+            match self.provider.device_poll(&code.device_code).await {
+                Ok(auth::DevicePoll::Pending) => {}
+                Ok(auth::DevicePoll::SlowDown) => interval += Duration::from_secs(5),
+                Ok(auth::DevicePoll::Done(id)) => return self.signed_in(ws, id, new).await,
+                Err(e) => {
+                    let reason = format!("{e:#}");
+                    send(ws, &ServerMsg::Denied { reason }).await?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Signs a device in with a GitHub token: whoever GitHub says it's for
+    /// (the same rules as the browser sign-in).
+    async fn sign_in_token(
+        &self,
+        ws: &mut WebSocket,
+        new: &NewDevice<'_>,
+        token: &str,
+    ) -> Result<Option<(String, u64)>> {
+        match self.provider.with_token(token).await {
+            Ok(id) => self.signed_in(ws, id, new).await,
+            Err(e) => {
+                let reason = format!("{e:#}");
+                send(ws, &ServerMsg::Denied { reason }).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// GitHub said who it is: the account (and its token, for membership
+    /// checks), and this device in it.
+    async fn signed_in(
+        &self,
+        ws: &mut WebSocket,
+        id: auth::Identity,
+        new: &NewDevice<'_>,
+    ) -> Result<Option<(String, u64)>> {
+        self.db.upsert_account(&id.account, id.token.as_ref())?;
+        self.register(ws, id.account.id, new, None).await
     }
 
     async fn connected(

@@ -29,7 +29,9 @@ pub mod node;
 pub mod notify;
 pub mod power;
 pub mod protocol;
+pub mod rss;
 pub mod service;
+pub mod sshkey;
 pub mod sync;
 pub mod term;
 #[cfg(feature = "tui")]

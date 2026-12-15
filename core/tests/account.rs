@@ -552,3 +552,51 @@ async fn service_account_roles_services_and_transfer_events() {
         .to_string();
     assert!(e.contains("try again in"), "{e}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_with_a_code_or_a_github_token() {
+    use remotesync_core::account::SignInHow;
+    let (_server, url) = server().await;
+    let login = |d: &Dev| {
+        d.node
+            .account
+            .locked()
+            .account
+            .as_ref()
+            .map(|a| a.login.clone())
+    };
+
+    // A code to enter on GitHub: shown, then signed in.
+    let a = device("code-box", false);
+    a.node.sign_in_how(&url, SignInHow::Code).unwrap();
+    until("the code", || {
+        a.node.account.locked().code.as_deref() == Some("FAKE-CODE")
+    })
+    .await;
+    until("signed in by code", || {
+        a.node.account.locked().status == Status::Online
+    })
+    .await;
+    assert_eq!(login(&a).as_deref(), Some("coder"));
+
+    // A GitHub token.
+    let b = device("token-box", false);
+    b.node
+        .sign_in_how(&url, SignInHow::Token("77:tokuser".into()))
+        .unwrap();
+    until("signed in by token", || {
+        b.node.account.locked().status == Status::Online
+    })
+    .await;
+    assert_eq!(login(&b).as_deref(), Some("tokuser"));
+
+    // A bad one is refused.
+    let c = device("bad-token", false);
+    c.node
+        .sign_in_how(&url, SignInHow::Token("nonsense".into()))
+        .unwrap();
+    until("refused", || {
+        matches!(c.node.account.locked().status, Status::Denied(_))
+    })
+    .await;
+}

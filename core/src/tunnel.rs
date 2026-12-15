@@ -720,7 +720,7 @@ impl Node {
         )
     }
 
-    /// Writes `~/.ssh/remotesync.conf` (a `Host <name>.rs` entry per own
+    /// Writes `~/.ssh/remotesync.conf` (a `Host <name>.rs.internal` entry per own
     /// device, through `remotesync tunnel`) and includes it from
     /// `~/.ssh/config`; or, `print`ing, returns the entries.
     pub fn ssh_config(&self, print: bool) -> Result<String> {
@@ -766,6 +766,7 @@ impl Node {
                 .collect()
         };
         let mut used = std::collections::HashSet::new();
+        let mut renamed: Vec<(String, String)> = Vec::new();
         let mut text = String::from(
             "# Written by `remotesync ssh-config`: your devices, reached through RemoteSync.\n\
              # RemoteSync rewrites it when your devices change: changes made here are lost.\n",
@@ -777,7 +778,8 @@ impl Node {
                 alias = format!("{alias}-{}", crate::identity::short_id(&id).to_lowercase());
                 used.insert(alias.clone());
             }
-            let alias = format!("{alias}.rs");
+            renamed.push((format!("{alias}.rs"), ssh_host(&alias)));
+            let alias = ssh_host(&alias);
             text.push_str(&format!(
                 "\nHost {alias}\n    HostKeyAlias {alias}\n    ProxyCommand \"{}\" tunnel {id} %p\n",
                 exe.display()
@@ -798,6 +800,11 @@ impl Node {
         // Unchanged: left alone (it's checked every minute).
         if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&file, &text)?;
+            // Hosts once named `<name>.rs`: the keys ssh trusted for them
+            // go on to the new names, so nobody's asked again.
+            for (old, new) in &renamed {
+                carry_known_host(old, new);
+            }
         }
         // Included first: an Include after a Host line only applies inside it.
         let config = ssh.join("config");
@@ -829,7 +836,59 @@ fn ssh_entries_ours() -> bool {
 
 /// A device's name as an ssh host name: lowercase letters, digits and
 /// dashes.
-fn host_alias(name: &str) -> String {
+/// Copies `old`'s entries in ~/.ssh/known_hosts to `new`, unless `new`
+/// has some already (best effort: ssh-keygen finds them, hashed or not).
+fn carry_known_host(old: &str, new: &str) {
+    let found = |host: &str| -> Vec<String> {
+        std::process::Command::new("ssh-keygen")
+            .args(["-F", host])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if !found(new).is_empty() {
+        return;
+    }
+    let lines: Vec<String> = found(old)
+        .iter()
+        .filter_map(|l| {
+            // HOST KEYTYPE KEY [comment]
+            let mut f = l.split_whitespace();
+            let (_, kind, key) = (f.next()?, f.next()?, f.next()?);
+            Some(format!("{new} {kind} {key}\n"))
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let Some(file) = dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts")) else {
+        return;
+    };
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.extend(lines);
+    if std::fs::write(&file, text).is_ok() {
+        log::info!("ssh: {old}'s known host key now also for {new}");
+    }
+}
+
+/// The ssh host name for a device's alias: under `.internal`, which ICANN
+/// keeps for private use, so it can't be a real host.
+pub fn ssh_host(alias: &str) -> String {
+    format!("{alias}.rs.internal")
+}
+
+pub fn host_alias(name: &str) -> String {
     let mut out = String::new();
     for c in name.to_lowercase().chars() {
         if c.is_ascii_alphanumeric() {
