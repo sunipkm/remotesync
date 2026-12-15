@@ -45,6 +45,8 @@ unsafe extern "C" {
     fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     // Deprecated, but the only way to ask.
     fn CGCursorIsVisible() -> u32;
@@ -158,6 +160,14 @@ impl MacDesktop {
                 },
             )
         };
+        unsafe {
+            log::info!(
+                "macOS permissions: accessibility {}, post events {}, input monitoring {}",
+                AXIsProcessTrusted() != 0,
+                CGPreflightPostEventAccess(),
+                CGPreflightListenEventAccess()
+            );
+        }
         Ok(MacDesktop { held, repeat })
     }
 
@@ -410,7 +420,11 @@ impl Desktop for MacDesktop {
     }
 
     fn access(&self) -> Access {
-        let inject = unsafe { AXIsProcessTrusted() } != 0;
+        // Posting events is checked apart from Accessibility: without it,
+        // macOS drops injected keys (a rebuilt app can have one, not the
+        // other, until it's started again).
+        let inject =
+            unsafe { AXIsProcessTrusted() } != 0 && unsafe { CGPreflightPostEventAccess() };
         let listen = unsafe { CGPreflightListenEventAccess() };
         Access {
             inject,
@@ -443,6 +457,7 @@ impl Desktop for MacDesktop {
                 CFBoolean::true_value().as_CFType(),
             )]);
             AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+            CGRequestPostEventAccess();
             CGRequestListenEventAccess();
         }
     }
