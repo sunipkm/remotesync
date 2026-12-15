@@ -185,6 +185,8 @@ export const mock = {
     if (params.has("fail") && !READS.includes(cmd)) throw new Error("The server didn't respond. Try again in a moment.");
     switch (cmd) {
       case "get_state": return snapshot() as T;
+      case "cli_tool_state": return { available: true, installed: false, stale: false } as T;
+      case "set_cli_tool": return "remotesync is ready in Terminal (open a new window)" as T;
       case "service_state": return { available: true, enabled: false, stale: false } as T;
       case "update_service": return "RemoteSync's service is up to date" as T;
       case "set_service": return "RemoteSync now keeps running when you sign out" as T;

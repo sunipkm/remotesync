@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { ServiceState, Settings, Transport } from "../types";
+import type { CliToolState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
@@ -135,6 +135,14 @@ function General({ shell }: { shell: Shell }) {
   const preset = ACCENTS.find(([, c]) => c.toLowerCase() === accent.toLowerCase());
   const [service, setService] = useState<ServiceState | null>(null);
   useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
+  const [cliTool, setCliToolState] = useState<CliToolState | null>(null);
+  useEffect(() => { api.cliToolState().then(setCliToolState).catch(() => setCliToolState(null)); }, []);
+  const cli = async (on: boolean) => {
+    try {
+      shell.toast(await api.setCliTool(on));
+      setCliToolState(await api.cliToolState());
+    } catch (e) { shell.fail(e); }
+  };
   return (
     <Page shell={shell} title="General" edit={d}>
       <div className="set col">
@@ -202,6 +210,14 @@ function General({ shell }: { shell: Shell }) {
           : <button className="btn small primary" title="Adds “Send with RemoteSync” to files and folders"
               onClick={() => api.setIntegration(true).then(shell.toast, shell.fail)}>Install</button>}
       </Row>
+      {cliTool?.available && (
+        <Row label="Command line" hint={cliTool.stale ? "This version's man pages need linking." : "remotesync in Terminal, with completions and man pages."}>
+          {cliTool.stale && <button className="btn small primary" onClick={() => cli(true)}>Update</button>}
+          {cliTool.installed
+            ? <button className="btn small" onClick={() => cli(false)}>Remove</button>
+            : <button className="btn small primary" onClick={() => cli(true)}>Install</button>}
+        </Row>
+      )}
     </Page>
   );
 }

@@ -293,3 +293,11 @@ export interface ServiceState {
   /** Runs an older build than this app (Windows): updating asks for an administrator. */
   stale: boolean;
 }
+
+/** macOS: the `remotesync` command in Terminal (links under /usr/local). */
+export interface CliToolState {
+  available: boolean;
+  installed: boolean;
+  /** Installed, but this version's man pages or completions aren't all linked. */
+  stale: boolean;
+}

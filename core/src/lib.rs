@@ -11,6 +11,7 @@ pub mod api;
 pub mod autostart;
 pub mod chat;
 pub mod cli;
+pub mod cli_tool;
 pub mod config;
 pub mod conntest;
 pub mod console;

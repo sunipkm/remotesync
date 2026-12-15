@@ -394,6 +394,12 @@ enum ShareCmd {
 enum IntegrateCmd {
     Install,
     Uninstall,
+    /// macOS: the `remotesync` command in Terminal, with completions and
+    /// man pages (asks for an administrator); `--remove` takes it away.
+    Cli {
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 /// A client's version line: the build (`build`: the binary's, see
@@ -460,7 +466,7 @@ fn version() -> &'static str {
 }
 
 /// The app's commands (`remotesync`).
-fn app_command() -> clap::Command {
+pub(crate) fn app_command() -> clap::Command {
     use clap::CommandFactory;
     Cli::command().version(version())
 }
@@ -653,6 +659,8 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             match cmd {
                 IntegrateCmd::Install => println!("{}", integration::install()?),
                 IntegrateCmd::Uninstall => println!("{}", integration::uninstall()?),
+                IntegrateCmd::Cli { remove: false } => println!("{}", crate::cli_tool::install()?),
+                IntegrateCmd::Cli { remove: true } => println!("{}", crate::cli_tool::remove()?),
             }
             Ok(())
         }
