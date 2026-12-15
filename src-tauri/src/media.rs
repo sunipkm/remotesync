@@ -6,22 +6,33 @@
 //! chat store, so the webview can't use this to read arbitrary files.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use remotesync_core::node::Node;
+use crate::commands::Engine;
 use tauri::http::{Request, Response, StatusCode, header};
 
 /// Largest slice returned for an open-ended range request: enough for the
 /// player to keep buffering without reading whole videos into memory.
 const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 
-pub fn handle(node: &Arc<Node>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// The attachment's file, from whoever runs the engine. Blocking.
+fn message_file(engine: &Engine, peer: &str, id: &str) -> Option<PathBuf> {
+    match engine {
+        Engine::Local(node) => remotesync_core::api::message_file(node, peer, id),
+        Engine::Remote(r) => r
+            .call("chat_file", serde_json::json!({ "peer": peer, "id": id }))
+            .ok()
+            .and_then(|v| v.as_str().map(PathBuf::from)),
+    }
+}
+
+pub fn handle(engine: &Engine, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let path = req.uri().path().trim_start_matches('/');
     let mut parts = path.splitn(2, '/');
     let (Some(peer), Some(id)) = (parts.next(), parts.next()) else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let Some(file) = crate::commands::message_file(node, peer, id) else {
+    let Some(file) = message_file(engine, peer, id) else {
         log::debug!("fsmedia {path}: not found");
         return status(StatusCode::NOT_FOUND);
     };

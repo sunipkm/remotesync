@@ -6,7 +6,6 @@
 mod app;
 mod appicon;
 mod commands;
-mod dto;
 mod media;
 mod update;
 

@@ -8,10 +8,31 @@ export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 export const isMac = /Mac/.test(navigator.platform) || /Mac OS X/.test(navigator.userAgent);
 export const isWindows = /Win/.test(navigator.platform);
 
+/** The app's own commands; every other one is the engine's, run by this
+ *  app or by the user's RemoteSync daemon (`engine`). */
+const APP_COMMANDS = new Set([
+  "ui_ready",
+  "paths_info",
+  "account_open_sign_in",
+  "pick_items",
+  "list_local",
+  "show_transfer",
+  "set_autostart",
+  "chat_open_file",
+  "chat_reveal_file",
+  "set_integration",
+  "update_state",
+  "update_check",
+  "update_install",
+  "set_app_icons",
+  "open_arrange_window",
+]);
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!inTauri) return mock.call<T>(cmd, args ?? {});
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<T>(cmd, args);
+  if (APP_COMMANDS.has(cmd)) return invoke<T>(cmd, args);
+  return invoke<T>("engine", { cmd, args: args ?? {} });
 }
 
 type Unlisten = () => void;

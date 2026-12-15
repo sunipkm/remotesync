@@ -167,8 +167,13 @@ fn transfers_running(node: &Node) -> bool {
 
 /// Downloads, verifies and installs the update on offer, then restarts.
 /// Refused while files are moving: restarting would cut them off.
-pub async fn install(app: &AppHandle, node: &Arc<Node>) -> Result<(), String> {
-    if transfers_running(node) {
+pub async fn install(
+    app: &AppHandle,
+    node: &Arc<Node>,
+    engine: &crate::commands::Engine,
+) -> Result<(), String> {
+    // A daemon's transfers carry on while the app restarts.
+    if matches!(engine, crate::commands::Engine::Local(_)) && transfers_running(node) {
         return Err("Transfers are running: update once they finish (or cancel them).".into());
     }
     let Some(update) = app.state::<Updates>().pending.locked().clone() else {
