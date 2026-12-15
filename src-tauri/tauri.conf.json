@@ -49,6 +49,22 @@
       "infoPlist": "Info.plist",
       "signingIdentity": "-"
     },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service"
+        },
+        "postInstallScript": "../packaging/linux/postinst.sh",
+        "preRemoveScript": "../packaging/linux/prerm.sh"
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service"
+        },
+        "postInstallScript": "../packaging/linux/postinst.sh",
+        "preRemoveScript": "../packaging/linux/prerm.sh"
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

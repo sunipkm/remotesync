@@ -93,7 +93,14 @@ the device itself, so either:
   so you can tell which one to revoke: in Settings, or `remotesync account key list` /
   `revoke <fingerprint>`.
 
-Keep it reachable with `remotesync-cli daemon`.
+Keep it reachable with `remotesync-cli daemon`, or install it on a Linux computer with no
+desktop as a service that runs from boot (the CLI binary, checked against its SHA-256, and a
+systemd unit for you; no package, no GUI libraries):
+
+```sh
+curl -fsSL https://<server>/install | sh -s -- --cli               # again to update
+curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
+```
 
 ### Roles: senders and receivers
 
@@ -426,6 +433,13 @@ app takes it back when the command ends.
 For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
 from collaborators are printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.
+
+**Keep running when signed out** (Linux, Settings → General): RemoteSync runs from boot as a
+system service for you (`remotesync@<you>.service`, as your user, with your files), so syncing,
+chat and transfers work before you sign in. Turning it on asks for an administrator once. The
+app is then the service's window: it shows and controls the same RemoteSync, and hands it your
+desktop session as you sign in, for keyboard and mouse sharing. The app also becomes such a
+window whenever it finds a `remotesync daemon` of yours already running.
 
 The default port is **47831, TCP and UDP**, for the LAN path: allow both through the firewall
 on machines that should be reached directly on the LAN. Config and identity live in the OS

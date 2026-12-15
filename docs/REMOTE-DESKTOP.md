@@ -139,6 +139,14 @@ administrator windows.
 - Linux packages ship the template unit; enrolling enables `remotesync@<user>`. Windows: the
   installer's hooks (`packaging/windows/hooks.nsh`) remove the service on uninstall.
 
+On Linux the service's session has no desktop until the user signs in: the app, attaching as
+they do, hands over its session's display variables (`DISPLAY`, `XAUTHORITY`, the Wayland
+display, the session bus), and the node starts itself again with them (`exec`, so a fresh
+environment rather than a running process's changed). That's what keyboard and mouse sharing
+and the clipboard use. Switching on: the app enables the unit and restarts; the service waits
+for the app to let go of the socket, and the app waits for the service. Switching off (or the
+daemon stopping for good): the app runs RemoteSync itself again.
+
 ### Installing on headless devices
 
 The desktop app keeps its `.deb` and `.rpm` (`install.sh` installs them with apt, dnf or
@@ -170,7 +178,7 @@ again (or `remotesync update`, later).
 2. **Windows service and console agent**: per-user nodes in a LocalSystem service, pipe ACLs,
    enrollment with one admin prompt; keyboard and mouse sharing with administrator windows and
    UAC prompts.
-3. **Linux service**: template unit, enrollment from the app, `.deb`/`.rpm` packaging, and
+3. **Linux service** (done): template unit, enrollment from the app, `.deb`/`.rpm` packaging, and
    `install.sh --cli` for headless devices (no package).
 4. **CLI through the session** for the rest of its commands.
 5. **TUI.**

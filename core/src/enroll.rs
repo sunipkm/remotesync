@@ -1,0 +1,97 @@
+//! "Keep running when signed out": this user's RemoteSync as a system
+//! service, from boot, with the app (and the CLI) as its front ends.
+//!
+//! - **Linux**: the template unit `remotesync@.service` (installed by the
+//!   packages, or `install.sh --cli`) runs `remotesync daemon` as the user
+//!   (`User=%i`). Enrolling enables `remotesync@<user>`; it asks for an
+//!   administrator through polkit (`pkexec`).
+//! - Elsewhere: not yet.
+
+use anyhow::{Result, bail};
+use serde::Serialize;
+
+/// Whether this computer offers the service, and whether this user is in it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceState {
+    pub available: bool,
+    pub enabled: bool,
+}
+
+/// This user's unit.
+#[cfg(target_os = "linux")]
+fn unit() -> Option<String> {
+    let user = std::env::var("USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            let out = std::process::Command::new("id").arg("-un").output().ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })?;
+    // A name systemd takes as an instance as it is.
+    user.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        .then(|| format!("remotesync@{user}.service"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn state() -> ServiceState {
+    let available = std::path::Path::new("/run/systemd/system").is_dir()
+        && [
+            "/etc/systemd/system/remotesync@.service",
+            "/usr/lib/systemd/system/remotesync@.service",
+            "/lib/systemd/system/remotesync@.service",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).is_file());
+    let enabled = available
+        && unit().is_some_and(|u| {
+            std::process::Command::new("systemctl")
+                .args(["is-enabled", "--quiet", &u])
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+    ServiceState { available, enabled }
+}
+
+/// Enrolls this user (starts their RemoteSync as a service, and from boot
+/// on), or takes them out. What happened, to show.
+#[cfg(target_os = "linux")]
+pub fn set(on: bool) -> Result<String> {
+    if !state().available {
+        bail!("RemoteSync's service isn't installed here");
+    }
+    let Some(unit) = unit() else {
+        bail!("can't tell which user this is");
+    };
+    let verb = if on { "enable" } else { "disable" };
+    let status = std::process::Command::new("pkexec")
+        .args(["systemctl", verb, "--now", &unit])
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(if on {
+            "RemoteSync now keeps running when you sign out".into()
+        } else {
+            "RemoteSync now runs only while you're signed in".into()
+        }),
+        // pkexec: the dialog was dismissed, or not authorized.
+        Ok(s) if matches!(s.code(), Some(126 | 127)) => bail!("Not changed: no administrator"),
+        Ok(s) => bail!("systemctl {verb} {unit} failed ({s})"),
+        Err(e) => bail!(
+            "couldn't ask for an administrator (pkexec: {e}): run sudo systemctl {verb} --now {unit}"
+        ),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn state() -> ServiceState {
+    ServiceState {
+        available: false,
+        enabled: false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set(_on: bool) -> Result<String> {
+    bail!("not available on this system yet")
+}

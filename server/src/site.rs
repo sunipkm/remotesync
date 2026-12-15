@@ -44,6 +44,12 @@ pub enum Kind {
     Windows,
     Deb,
     Rpm,
+    /// The terminal-only client for Linux on this CPU (`x86_64`,
+    /// `aarch64`), for `install.sh --cli`; or (`sum`) its SHA-256 file.
+    CliLinux {
+        arch: &'static str,
+        sum: bool,
+    },
 }
 
 impl Kind {
@@ -53,7 +59,18 @@ impl Kind {
             "windows" => Kind::Windows,
             "deb" => Kind::Deb,
             "rpm" => Kind::Rpm,
-            _ => return None,
+            other => {
+                let (base, sum) = match other.strip_suffix(".sha256") {
+                    Some(b) => (b, true),
+                    None => (other, false),
+                };
+                let arch = match base.strip_prefix("cli-linux-")? {
+                    "x86_64" => "x86_64",
+                    "aarch64" => "aarch64",
+                    _ => return None,
+                };
+                Kind::CliLinux { arch, sum }
+            }
         })
     }
 
@@ -64,6 +81,14 @@ impl Kind {
             Kind::Windows => name.starts_with("RemoteSync_") && name.ends_with("-setup.exe"),
             Kind::Deb => name.starts_with("RemoteSync_") && name.ends_with("_amd64.deb"),
             Kind::Rpm => name.starts_with("RemoteSync-") && name.ends_with(".x86_64.rpm"),
+            Kind::CliLinux { arch, sum } => {
+                let bin = format!("remotesync-cli-linux-{arch}");
+                if sum {
+                    name.strip_suffix(".sha256") == Some(bin.as_str())
+                } else {
+                    name == bin
+                }
+            }
         }
     }
 }
@@ -259,6 +284,8 @@ mod tests {
             "remotesync-server_0.1.0-1_amd64.deb",
             "RemoteSync_0.1.0_amd64.deb",
             "RemoteSync-0.1.0-1.x86_64.rpm",
+            "remotesync-cli-linux-x86_64",
+            "remotesync-cli-linux-x86_64.sha256",
             "latest.json",
         ]
         .map(asset)
@@ -269,6 +296,18 @@ mod tests {
         // Not the server's package.
         assert_eq!(name(Kind::Deb), Some("RemoteSync_0.1.0_amd64.deb"));
         assert_eq!(name(Kind::Rpm), Some("RemoteSync-0.1.0-1.x86_64.rpm"));
+        let cli = |k: &str| {
+            Kind::parse(k)
+                .and_then(|k| pick(&assets, k))
+                .map(|a| a.name.as_str())
+        };
+        assert_eq!(cli("cli-linux-x86_64"), Some("remotesync-cli-linux-x86_64"));
+        assert_eq!(
+            cli("cli-linux-x86_64.sha256"),
+            Some("remotesync-cli-linux-x86_64.sha256")
+        );
+        assert_eq!(cli("cli-linux-aarch64"), None);
+        assert!(Kind::parse("cli-linux-mips").is_none());
     }
 
     #[test]

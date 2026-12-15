@@ -7,6 +7,13 @@
 # macOS (Apple silicon): the app into /Applications. Linux (x86-64): the
 # .deb with apt, or the .rpm with dnf or zypper. After that the app keeps
 # itself up to date (Settings -> Updates).
+#
+# A Linux computer with no desktop: the command line only, running from
+# boot as a systemd service for the user who ran this (no package, no GUI
+# libraries). Run it again to update; --uninstall removes it:
+#
+#   curl -fsSL {{url}}/install | sh -s -- --cli
+#   curl -fsSL {{url}}/install | sh -s -- --cli --uninstall
 set -eu
 
 base="{{url}}"
@@ -15,6 +22,99 @@ host="{{host}}"
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+
+cli=false
+uninstall=false
+for arg in "$@"; do
+  case "$arg" in
+  --cli) cli=true ;;
+  --uninstall) uninstall=true ;;
+  *) die "unknown option: $arg (use --cli, and --uninstall with it)" ;;
+  esac
+done
+if $uninstall && ! $cli; then
+  die "--uninstall is for --cli: remove the app with your package manager"
+fi
+
+unit_path=/etc/systemd/system/remotesync@.service
+bin_path=/usr/local/bin/remotesync
+
+# The user the service runs as: whoever ran this (through sudo, too).
+cli_user() {
+  user=${SUDO_USER:-$(id -un)}
+  [ "$user" != root ] || die "run this as the user RemoteSync is for (it asks for sudo itself)"
+  printf '%s' "$user"
+}
+
+# Stops and disables every user's service.
+disable_all() {
+  for link in /etc/systemd/system/*.wants/remotesync@*.service; do
+    [ -L "$link" ] || continue
+    as_root systemctl disable --now "$(basename "$link")" || true
+  done
+}
+
+cli_uninstall() {
+  if [ -d /run/systemd/system ]; then disable_all; fi
+  as_root rm -f "$unit_path" "$bin_path"
+  if [ -d /run/systemd/system ]; then as_root systemctl daemon-reload; fi
+  say "Removed RemoteSync. Your RemoteSync home (~/.config/remotesync) is still there."
+}
+
+cli_install() {
+  [ -x /usr/bin/remotesync ] && die "the RemoteSync app is installed here: it has the command line too, and runs from boot with Settings -> Keep running when signed out"
+  case "$(uname -m)" in
+  x86_64 | amd64) arch=x86_64 ;;
+  aarch64 | arm64) arch=aarch64 ;;
+  *) die "no RemoteSync command line for $(uname -m) yet" ;;
+  esac
+  user=$(cli_user)
+  fetch "cli-linux-$arch" "$tmp/remotesync"
+  fetch "cli-linux-$arch.sha256" "$tmp/remotesync.sha256"
+  want=$(cut -d' ' -f1 "$tmp/remotesync.sha256")
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/remotesync" | cut -d' ' -f1)
+  else
+    got=$(shasum -a 256 "$tmp/remotesync" | cut -d' ' -f1)
+  fi
+  case "$want" in
+  *[!0-9a-f]* | "") die "no checksum for this download: see $base" ;;
+  esac
+  [ "$want" = "$got" ] || die "the download doesn't match its checksum"
+  chmod 755 "$tmp/remotesync"
+  as_root install -m 755 "$tmp/remotesync" "$bin_path"
+  say "Installed $bin_path ($("$bin_path" --version))"
+
+  if [ ! -d /run/systemd/system ]; then
+    say "No systemd here: run 'remotesync daemon' yourself to keep RemoteSync running."
+    return
+  fi
+  cat >"$tmp/unit" <<UNIT
+# RemoteSync for one user, from boot (installed by install.sh --cli).
+[Unit]
+Description=RemoteSync for %i
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=%i
+ExecStart=$bin_path daemon
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  as_root install -m 644 "$tmp/unit" "$unit_path"
+  as_root systemctl daemon-reload
+  as_root systemctl enable "remotesync@$user"
+  as_root systemctl restart "remotesync@$user"
+  say "RemoteSync runs for $user from boot (systemctl status remotesync@$user)."
+  say "Sign in with an enrollment key from one of your devices (Settings -> Account):"
+  say "  remotesync login $base --key rsk_..."
+}
 
 tmp=$(mktemp -d)
 cleanup() {
@@ -36,6 +136,12 @@ fetch() {
   say "Downloading RemoteSync ($1)..."
   get "$base/download/$1" "$2" || die "couldn't download it: see $base"
 }
+
+if $cli; then
+  [ "$(uname -s)" = Linux ] || die "--cli is for Linux; on this system, install the app"
+  if $uninstall; then cli_uninstall; else cli_install; fi
+  exit 0
+fi
 
 case "$(uname -s)" in
 Darwin)

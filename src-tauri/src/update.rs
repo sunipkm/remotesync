@@ -231,7 +231,7 @@ pub async fn install(
 /// for this one's single-instance socket (`RESTART_ENV`). Started directly
 /// rather than through Tauri's restart, which on macOS goes through `open`
 /// and so can't pass that on.
-fn restart(app: &AppHandle, node: &Arc<Node>) {
+pub fn restart(app: &AppHandle, node: &Arc<Node>) {
     remotesync_core::discovery::shutdown(node);
     // A package manager replaced the binary under us, so on Linux the
     // running one's path reads "<path> (deleted)": start the new file. On

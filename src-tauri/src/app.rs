@@ -80,6 +80,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::update_install,
             commands::set_app_icons,
             commands::open_arrange_window,
+            commands::service_state,
+            commands::set_service,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let engine = media_engine.clone();
@@ -349,13 +351,21 @@ fn start_pump(
 
 /// Follows the daemon: its state to the frontend, its events to the pump.
 /// If it goes away, waits for it to come back.
-fn follow(app: &AppHandle, node: &Node, remote: &Remote, pending: &Mutex<Vec<Todo>>) {
+fn follow(app: &AppHandle, node: &Arc<Node>, remote: &Remote, pending: &Mutex<Vec<Todo>>) {
     loop {
         let mut first = true;
         let r = remote.subscribe(|u| match u {
             Update::State { state } => {
                 if std::mem::take(&mut first) {
                     log::info!("following RemoteSync (the daemon)");
+                    // Its keyboard and mouse sharing works in this session.
+                    if cfg!(target_os = "linux") {
+                        let env = remotesync_core::desktop::current();
+                        let r = remote.call("desktop_session", serde_json::json!({ "env": env }));
+                        if let Err(e) = r {
+                            log::warn!("handing the desktop session to the daemon: {e}");
+                        }
+                    }
                 }
                 // The window's own setting, kept here for closing.
                 if let Some(b) = state
@@ -384,7 +394,18 @@ fn follow(app: &AppHandle, node: &Node, remote: &Remote, pending: &Mutex<Vec<Tod
             Ok(()) => log::warn!("RemoteSync (the daemon) went away; waiting for it"),
             Err(e) => log::debug!("RemoteSync (the daemon): {e}"),
         }
-        std::thread::sleep(Duration::from_secs(2));
+        // Gone for good (stopped by hand, or the service turned off): run
+        // RemoteSync here again. A service comes back by itself.
+        let mut gone = 0;
+        while remotesync_core::api::client::running(&node.home).as_deref() != Some("daemon") {
+            gone += 1;
+            if gone >= 4 && !remotesync_core::enroll::state().enabled {
+                log::info!("RemoteSync's daemon stopped: running it in the app again");
+                crate::update::restart(app, node);
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
     }
 }
 

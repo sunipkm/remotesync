@@ -567,7 +567,28 @@ fn run_primary(
         .into_iter()
         .map(|p| std::path::absolute(&p).unwrap_or(p))
         .collect();
-    let listener = match claim_primary(&home) {
+    if gui.is_some() {
+        await_service(&home);
+    } else {
+        crate::desktop::set_daemon();
+    }
+    let mut claim = claim_primary(&home);
+    // The service (see `enroll.rs`) starting while the user's app still
+    // runs RemoteSync itself: the app hands over (restarting as the
+    // service's window), so wait for it rather than fail.
+    if gui.is_none() && std::env::var_os("INVOCATION_ID").is_some() {
+        let mut said = false;
+        while matches!(claim, ipc::Claim::Secondary)
+            && crate::api::client::running(&home).as_deref() == Some("app")
+        {
+            if !std::mem::replace(&mut said, true) {
+                log::info!("the app is running RemoteSync: waiting for it to hand over");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            claim = ipc::claim(&home);
+        }
+    }
+    let listener = match claim {
         ipc::Claim::Primary(l) => Some(l),
         ipc::Claim::Secondary
             if gui.is_some() && crate::api::client::running(&home).as_deref() == Some("daemon") =>
@@ -658,6 +679,23 @@ fn run_primary(
     });
     discovery::shutdown(&node);
     Ok(())
+}
+
+/// When this user's RemoteSync runs as a service (see `enroll.rs`) that
+/// hasn't come up yet (just enrolled, or starting at boot), the app waits
+/// for it a little rather than run RemoteSync itself.
+fn await_service(home: &std::path::Path) {
+    if crate::api::client::running(home).is_some() || !crate::enroll::state().enabled {
+        return;
+    }
+    log::info!("waiting for RemoteSync's service");
+    for _ in 0..40 {
+        if crate::api::client::running(home).as_deref() == Some("daemon") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log::warn!("RemoteSync's service didn't start: running it here");
 }
 
 /// The app as a window onto the user's daemon: engine commands and state

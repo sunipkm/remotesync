@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { Settings, Transport } from "../types";
+import type { ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
@@ -133,6 +133,8 @@ function General({ shell }: { shell: Shell }) {
   const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
   const pickAccent = (c: string) => { setAccent(c); setAccentState(c); };
   const preset = ACCENTS.find(([, c]) => c.toLowerCase() === accent.toLowerCase());
+  const [service, setService] = useState<ServiceState | null>(null);
+  useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
   return (
     <Page shell={shell} title="General" edit={d}>
       <div className="set col">
@@ -172,6 +174,16 @@ function General({ shell }: { shell: Shell }) {
           try { shell.toast(await api.setAutostart(v)); } catch (e) { shell.fail(e); }
         }} />
       </Row>
+      {service?.available && (
+        <Row label="Keep running when signed out" hint="Starts with the computer. Asks for an administrator.">
+          <Switch on={service.enabled} label="Keep running when signed out" set={async (v) => {
+            try {
+              shell.toast(await api.setService(v));
+              setService(await api.serviceState());
+            } catch (e) { shell.fail(e); }
+          }} />
+        </Row>
+      )}
       <Row label="Keep running in the tray" hint="Closing the window leaves RemoteSync running.">
         <Switch on={d.s.closeToTray} set={(v) => d.set("closeToTray", v)} label="Keep running in the tray" />
       </Row>

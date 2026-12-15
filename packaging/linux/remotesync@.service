@@ -1,0 +1,22 @@
+# RemoteSync for one user, from boot: `systemctl enable --now remotesync@<user>`
+# (the app does this under Settings: "Keep running when signed out").
+# It runs as that user, with their RemoteSync home; the app and the CLI
+# are its front ends, over the user's own control socket.
+[Unit]
+Description=RemoteSync for %i
+Documentation=https://github.com/sunipkm/remotesync
+Wants=network-online.target
+After=network-online.target
+# Keep trying: it waits for the user's app to hand over, and comes back
+# after a crash.
+StartLimitIntervalSec=0
+
+[Service]
+User=%i
+ExecStart=/usr/bin/remotesync daemon
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

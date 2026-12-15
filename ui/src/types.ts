@@ -285,3 +285,9 @@ export interface Rect { x: number; y: number; width: number; height: number }
 /** A device in the keyboard and mouse arrangement: where its desktop box
  *  (the box around its displays) is, and its displays relative to it. */
 export interface Screen { device: string; x: number; y: number; displays: Rect[] }
+
+/** RemoteSync as a system service (Linux, later Windows). */
+export interface ServiceState {
+  available: boolean;
+  enabled: boolean;
+}
