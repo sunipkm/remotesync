@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -96,6 +96,7 @@ impl WindowsDesktop {
 }
 
 fn send(inputs: &[INPUT]) -> Result<()> {
+    on_input_desktop();
     let n = unsafe {
         SendInput(
             inputs.len() as u32,
@@ -153,7 +154,45 @@ fn virtual_screen() -> Bounds {
     }
 }
 
+/// Set in the console agent: see [`follow_input_desktop`].
+static FOLLOW: AtomicBool = AtomicBool::new(false);
+
+pub fn follow_input_desktop() {
+    FOLLOW.store(true, Ordering::Relaxed);
+}
+
+/// In the console agent: moves this thread onto the desktop that has the
+/// input now (the default one, or the secure desktop of a UAC prompt or the
+/// lock screen), so SendInput and the pointer reach it. The threads doing
+/// this own no windows (the capture thread, which does, stays on its own).
+fn on_input_desktop() {
+    use std::cell::Cell;
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, HDESK, OpenInputDesktop, SetThreadDesktop,
+    };
+    thread_local! {
+        static ON: Cell<HDESK> = const { Cell::new(std::ptr::null_mut()) };
+    }
+    if !FOLLOW.load(Ordering::Relaxed) {
+        return;
+    }
+    // GENERIC_ALL: reading the pointer, and SendInput (journal playback).
+    let desk = unsafe { OpenInputDesktop(0, 0, 0x1000_0000) };
+    if desk.is_null() {
+        return;
+    }
+    if unsafe { SetThreadDesktop(desk) } == 0 {
+        unsafe { CloseDesktop(desk) };
+        return;
+    }
+    let old = ON.with(|c| c.replace(desk));
+    if !old.is_null() {
+        unsafe { CloseDesktop(old) };
+    }
+}
+
 fn cursor() -> Result<(i32, i32)> {
+    on_input_desktop();
     let mut p = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut p) } == 0 {
         bail!("no pointer (the lock screen?)");
@@ -227,6 +266,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn warp(&self, x: i32, y: i32) -> Result<()> {
+        on_input_desktop();
         if unsafe { SetCursorPos(x, y) } == 0 {
             bail!("couldn't move the pointer");
         }

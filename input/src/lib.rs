@@ -142,7 +142,7 @@ pub enum Side {
 
 /// Where the pointer can leave: the part of `display`'s `side` from `from`
 /// to `to` (inclusive; y for left and right, x for top and bottom).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Exit {
     pub display: Bounds,
     pub side: Side,
@@ -231,6 +231,14 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
     {
         anyhow::bail!("keyboard and mouse sharing isn't available on this system yet")
     }
+}
+
+/// From now on, input goes to whichever desktop has it, the secure desktop
+/// (UAC prompts, the lock screen) too: for the console agent, which runs as
+/// SYSTEM in the console session (see RemoteSync's `winservice.rs`).
+#[cfg(windows)]
+pub fn follow_input_desktop() {
+    windows::follow_input_desktop();
 }
 
 /// The desktop of a given X display (e.g. `:99`), not `$DISPLAY`'s: for

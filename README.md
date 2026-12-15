@@ -435,11 +435,13 @@ For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli da
 from collaborators are printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.
 
-**Keep running when signed out** (Linux, Settings → General): RemoteSync runs from boot as a
-system service for you (`remotesync@<you>.service`, as your user, with your files), so syncing,
-chat and transfers work before you sign in. Turning it on asks for an administrator once. The
-app is then the service's window: it shows and controls the same RemoteSync, and hands it your
-desktop session as you sign in, for keyboard and mouse sharing. The app also becomes such a
+**Keep running when signed out** (Linux and Windows, Settings → General): RemoteSync runs from
+startup for you, as your user with your files, so syncing, chat and transfers work before you
+sign in. Turning it on asks for an administrator once. The app is then the service's window: it
+shows and controls the same RemoteSync. On Linux it's `remotesync@<you>.service`, and the app
+hands it your desktop session as you sign in, for keyboard and mouse sharing. On Windows it's a
+scheduled task for you plus the `RemoteSync` service, whose console agent does the keyboard and
+mouse there, so they also work with administrator windows and UAC prompts. The app also becomes such a
 window whenever it finds a `remotesync daemon` of yours already running.
 
 The default port is **47831, TCP and UDP**, for the LAN path: allow both through the firewall

@@ -522,6 +522,12 @@ impl State {
     fn desktop(&self) -> std::result::Result<Arc<dyn Desktop>, String> {
         self.desktop
             .get_or_init(|| {
+                // A service's node (Windows, session 0): the console's
+                // desktop, through the console agent.
+                if let Some(agent) = crate::console::agent_desktop() {
+                    log::info!("keyboard and mouse: through the console agent");
+                    return Ok(Arc::new(agent) as Arc<dyn Desktop>);
+                }
                 remotesync_input::open()
                     .map(Arc::from)
                     .map_err(|e| format!("{e:#}"))
@@ -549,7 +555,7 @@ async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(r: &mut R)
 }
 
 fn clipboard_to_send() -> Option<String> {
-    remotesync_input::clipboard_text().filter(|t| !t.is_empty() && t.len() <= CLIPBOARD_MAX)
+    crate::console::clipboard_text().filter(|t| !t.is_empty() && t.len() <= CLIPBOARD_MAX)
 }
 
 /// Where input is, on the sharing side.
@@ -1048,7 +1054,7 @@ impl Node {
                     // back here, without taking the pointer over.
                     ToSource::TakenBack { clipboard } => {
                         if let Some(text) = &clipboard {
-                            remotesync_input::set_clipboard_text(text);
+                            crate::console::set_clipboard_text(text);
                         }
                         if let Where::Away { home, .. } = now {
                             come_back(&desktop, &mut now, home);
@@ -1087,7 +1093,7 @@ impl Node {
                 let (ex, ey) = (entry.0 - o.0, entry.1 - o.1);
                 self.send_to(&device, ToTarget::Leave);
                 if let Some(text) = &clipboard {
-                    remotesync_input::set_clipboard_text(text);
+                    crate::console::set_clipboard_text(text);
                 }
                 log::info!(
                     "keyboard and mouse: {} through its {edge:?} edge at ({x}, {y}) to {}",
@@ -1449,7 +1455,7 @@ impl Node {
             match m {
                 ToTarget::Enter { x, y, clipboard } => {
                     if let Some(text) = &clipboard {
-                        remotesync_input::set_clipboard_text(text);
+                        crate::console::set_clipboard_text(text);
                     }
                     let d = desktop.clone();
                     let at = tokio::task::spawn_blocking(move || {

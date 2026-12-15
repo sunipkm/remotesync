@@ -128,7 +128,22 @@ enum Cmd {
         /// REMOTESYNC_NO_ADVERTISE=1, which works for the app too.
         #[arg(long)]
         no_advertise: bool,
+        /// Run as this user's service (see enroll.rs): wait for the app to
+        /// hand over rather than fail while it runs RemoteSync.
+        #[arg(long, hide = true)]
+        service: bool,
     },
+    /// RemoteSync's Windows service ("Keep running when signed out"): the
+    /// app runs these (elevated).
+    #[command(hide = true)]
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
+    /// The console agent: the Windows service starts it in the console
+    /// session.
+    #[command(hide = true)]
+    Agent,
     /// Show this device's name, ID and listening port.
     Id,
     /// Sign in to a RemoteSync account server. Without --key, prints a
@@ -311,6 +326,27 @@ enum TunnelCmd {
 }
 
 #[derive(Subcommand)]
+pub enum ServiceCmd {
+    /// What the service manager starts.
+    Run,
+    /// Installs or updates the service, and runs RemoteSync for `user`
+    /// (DOMAIN\name) from startup.
+    Enroll {
+        #[arg(long)]
+        user: String,
+    },
+    /// Stops running RemoteSync for `user` from startup; the last one out
+    /// removes the service.
+    Unenroll {
+        #[arg(long)]
+        user: String,
+    },
+    /// Before uninstalling: takes this user out, if they're in (asks for
+    /// an administrator then).
+    Leave,
+}
+
+#[derive(Subcommand)]
 enum AutostartCmd {
     On,
     Off,
@@ -393,7 +429,9 @@ fn main_with(gui: Option<GuiRunner>, build: &str) {
 fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     BACKGROUND.store(cli.background, std::sync::atomic::Ordering::Relaxed);
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
-    if !gui_mode {
+    // The service's parts: no terminal, and their log where SYSTEM keeps it.
+    let system = matches!(cli.cmd, Some(Cmd::Service { .. }) | Some(Cmd::Agent));
+    if !gui_mode && !system {
         attach_console();
     }
     // ssh shows a ProxyCommand's stderr: only what matters there.
@@ -418,6 +456,10 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
         && let Some(file) = open_log_file(&config::home_dir())
     {
         logger.target(env_logger::Target::Pipe(Box::new(Tee(file))));
+    }
+    #[cfg(windows)]
+    if system && let Some(file) = open_log_file(&crate::winservice::data_dir()) {
+        logger.target(env_logger::Target::Pipe(Box::new(file)));
     }
     logger.init();
 
@@ -493,9 +535,20 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         Some(Cmd::Send { paths }) => {
             run_primary(home, paths, Some(gui.ok_or_else(no_gui)?), None, true)
         }
-        Some(Cmd::Daemon { port, no_advertise }) => {
+        Some(Cmd::Daemon {
+            port,
+            no_advertise,
+            service,
+        }) => {
+            AS_SERVICE.store(service, std::sync::atomic::Ordering::Relaxed);
             run_primary(home, Vec::new(), None, port, !no_advertise)
         }
+        #[cfg(windows)]
+        Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
+        #[cfg(windows)]
+        Some(Cmd::Agent) => crate::winservice::run_agent(),
+        #[cfg(not(windows))]
+        Some(Cmd::Service { .. } | Cmd::Agent) => bail!("that's for Windows"),
         Some(Cmd::Prompts) => {
             let resp = ipc::request(&home, &ipc::IpcRequest::Prompts)?
                 .context("RemoteSync isn't running")?;
@@ -584,7 +637,10 @@ fn run_primary(
     // The service (see `enroll.rs`) starting while the user's app still
     // runs RemoteSync itself: the app hands over (restarting as the
     // service's window), so wait for it rather than fail.
-    if gui.is_none() && std::env::var_os("INVOCATION_ID").is_some() {
+    if gui.is_none()
+        && (std::env::var_os("INVOCATION_ID").is_some()
+            || AS_SERVICE.load(std::sync::atomic::Ordering::Relaxed))
+    {
         let mut said = false;
         while matches!(claim, ipc::Claim::Secondary)
             && crate::api::client::running(&home).as_deref() == Some("app")
@@ -688,6 +744,9 @@ fn run_primary(
     discovery::shutdown(&node);
     Ok(())
 }
+
+/// `daemon --service`: see [`Cmd::Daemon`].
+static AS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// When this user's RemoteSync runs as a service (see `enroll.rs`) that
 /// hasn't come up yet (just enrolled, or starting at boot), the app waits
@@ -1287,6 +1346,8 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         Cmd::Gui
         | Cmd::Send { .. }
         | Cmd::Daemon { .. }
+        | Cmd::Service { .. }
+        | Cmd::Agent
         | Cmd::Prompts
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
