@@ -22,11 +22,11 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE, VK_RSHIFT, VK_SNAPSHOT,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_LSHIFT, VK_NUMLOCK, VK_PAUSE,
+    VK_RSHIFT, VK_SNAPSHOT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
@@ -235,21 +235,12 @@ impl Desktop for WindowsDesktop {
             Event::Motion { dx, dy } => {
                 let here = cursor()?;
                 let to = confine(&self.displays()?, here, (here.0 + dx, here.1 + dy));
-                // Absolute, over the whole desktop: 0 to 65535 each way.
-                let v = virtual_screen();
-                let scale = |p: i32, origin: i32, size: i32| {
-                    let span = (size as i64 - 1).max(1);
-                    (((p - origin) as i64 * 65535 + span / 2) / span) as i32
-                };
-                send(&[mouse(
-                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                    scale(to.0, v.x, v.width),
-                    scale(to.1, v.y, v.height),
-                    0,
-                )])?;
-                // Rounding can land a pixel off.
-                if cursor().is_ok_and(|p| p != to) {
-                    unsafe { SetCursorPos(to.0, to.1) };
+                // SetCursorPos: exact and done when it returns (SendInput's
+                // absolute moves are queued and rounded, so the pointer
+                // read back a moment later looked moved by a hand, and
+                // took input back).
+                if unsafe { SetCursorPos(to.0, to.1) } == 0 {
+                    bail!("couldn't move the pointer");
                 }
                 return Ok(to);
             }

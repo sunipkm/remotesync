@@ -1343,6 +1343,9 @@ impl Node {
         let mut here: Option<Option<String>> = None;
         let mut reported: Option<Edge> = None;
         let mut placed: Option<((i32, i32), Instant)> = None;
+        // Where the pointer was seen away from `placed`, last check: moving
+        // on from there is a hand on the mouse; staying, the system settling.
+        let mut drift: Option<(i32, i32)> = None;
         let mut last_alive = Instant::now();
         let mut quit = self.kvm.quit.subscribe();
         self.kvm
@@ -1383,7 +1386,25 @@ impl Node {
                         continue;
                     };
                     if (p.0 - at.0).abs() + (p.1 - at.1).abs() <= TOUCH_MOVE {
+                        drift = None;
                         continue;
+                    }
+                    match drift {
+                        // Moved once, then still: the system settling where
+                        // it put the pointer (macOS after a warp, Windows'
+                        // rounding), not a hand on the mouse. That's where
+                        // input is now.
+                        Some(q) if (p.0 - q.0).abs() + (p.1 - q.1).abs() <= 1 => {
+                            placed = Some((p, Instant::now()));
+                            drift = None;
+                            continue;
+                        }
+                        None => {
+                            drift = Some(p);
+                            continue;
+                        }
+                        // Still moving: a hand on this computer's mouse.
+                        Some(_) => {}
                     }
                     // Touched here: this computer is in charge again.
                     let brought = here.take().flatten();
@@ -1429,6 +1450,7 @@ impl Node {
                     here = Some(clipboard);
                     reported = None;
                     placed = at.map(|p| (p, Instant::now()));
+                    drift = None;
                     self.set_controlled_by(Some(device.clone()));
                 }
                 ToTarget::Input(e) => {
@@ -1445,7 +1467,10 @@ impl Node {
                         Err(e) => break Err(e.into()),
                     };
                     match (&pos, &mut placed) {
-                        (Ok(p), _) => placed = Some((*p, Instant::now())),
+                        (Ok(p), _) => {
+                            placed = Some((*p, Instant::now()));
+                            drift = None;
+                        }
                         (Err(_), Some(pl)) => pl.1 = Instant::now(),
                         (Err(_), None) => {}
                     }
