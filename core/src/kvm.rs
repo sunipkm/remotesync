@@ -493,6 +493,9 @@ pub struct Status {
 pub struct State {
     desktop: OnceLock<std::result::Result<Arc<dyn Desktop>, String>>,
     links: Mutex<HashMap<String, Link>>,
+    /// Devices a link is being made to (one attempt at a time each: a
+    /// slow one finishing after a newer one must not undo it).
+    linking: Mutex<std::collections::HashSet<String>>,
     status: Mutex<Status>,
     /// The last failure logged for each arranged device (each is logged
     /// once, not every few seconds).
@@ -773,6 +776,11 @@ impl Node {
 
     /// A link attempt failed: shows `status`, and logs `why` the first time.
     fn link_failed(&self, device: &str, status: LinkStatus, why: String) {
+        // A link that's up stays shown as up.
+        if self.reachable(device) {
+            log::debug!("keyboard and mouse link to {device}: another attempt: {why}");
+            return;
+        }
         if self
             .kvm
             .failures
@@ -864,10 +872,13 @@ impl Node {
                     .locked()
                     .get(&device)
                     .is_some_and(|l| !l.tx.is_closed() && l.probe.kind() != Kind::Relay);
-                if !live {
+                if !live && self.kvm.linking.locked().insert(device.clone()) {
                     self.kvm.links.locked().remove(&device);
                     let node = self.clone();
-                    tokio::spawn(async move { node.open_link(device).await });
+                    tokio::spawn(async move {
+                        node.clone().open_link(device.clone()).await;
+                        node.kvm.linking.locked().remove(&device);
+                    });
                 }
             }
             tokio::time::sleep(RELINK).await;

@@ -348,6 +348,9 @@ pub enum ServiceCmd {
     /// startup quits (the program file is in use while it runs); the
     /// service starts it again, from the new file.
     Stop,
+    /// After installing: the service starts the user's RemoteSync that runs
+    /// from startup again.
+    Start,
 }
 
 #[derive(Subcommand)]
@@ -793,6 +796,11 @@ fn await_service(home: &std::path::Path) {
         return;
     }
     log::info!("waiting for RemoteSync's service");
+    // Windows: the service starts it now (it may have quit for an update).
+    #[cfg(windows)]
+    if let Err(e) = crate::winservice::ask_service(false) {
+        log::warn!("starting RemoteSync's service: {e:#}");
+    }
     for _ in 0..40 {
         if crate::api::client::running(home).as_deref() == Some("daemon") {
             return;

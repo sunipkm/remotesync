@@ -83,6 +83,7 @@ if ($Install) {
   if (Test-Path $installed) { & $installed service stop | Out-Null }
   Get-Process remotesync -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+  if (Test-Path $installed) { & $installed service start | Out-Null }
   Write-Host "Installed" -ForegroundColor Green
 }
 Write-Host "`nDone: $((Get-ChildItem dist).Name -join ' ')" -ForegroundColor Green
