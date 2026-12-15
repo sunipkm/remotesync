@@ -206,7 +206,8 @@ again (or `remotesync update`, later).
 4. **CLI through the session** (done) for the rest of its commands: the running app or daemon
    runs the command (`cli` on the control socket), its output streamed back; relative paths
    are the CLI's, and the CLI going away cancels. With nothing running, it runs on its own.
-5. **TUI.**
+5. **TUI** (first version done: Devices, Transfers, Offers, Chats; `core/src/tui.rs`, the
+   `tui` feature). Settings and the account to follow.
 
 ## Phase 2: remote desktop
 

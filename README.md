@@ -431,6 +431,13 @@ With the app or `remotesync daemon` running, commands run there (its connections
 transfers; paths are still the terminal's, and Ctrl+C still cancels). Otherwise the command
 runs on its own, as this device, for as long as it takes.
 
+**`remotesync tui`** (or `remotesync-cli tui`) shows your running RemoteSync in the terminal,
+for a computer without a desktop or over SSH: **Devices** (browse one, pick files with Space and
+get them with `p`, send with `s`, message with `m`), **Transfers** (cancel, resume, clear),
+**Offers** (accept, accept into another folder, or turn down) and **Chats** (type to send;
+`/file PATH`, `/accept`, `/decline`). Tabs are `1`–`4`; arrows or `j`/`k` move; `q` quits. If
+RemoteSync isn't running, it offers to start `remotesync daemon` in the background.
+
 For a headless server, run `remotesync daemon [--port N]` (or `remotesync-cli daemon`). Offers
 from collaborators are printed to its stderr; answer them with `remotesync prompts`, then
 `remotesync accept <id> [--to DIR]` or `remotesync reject <id>`.

@@ -30,6 +30,8 @@ pub mod protocol;
 pub mod service;
 pub mod sync;
 pub mod term;
+#[cfg(feature = "tui")]
+pub mod tui;
 pub mod tunnel;
 #[cfg(windows)]
 pub mod winservice;

@@ -13,7 +13,14 @@ description = "RemoteSync engine: discovery, pairing, rsync-style sync, chat, QU
 [lib]
 name = "remotesync_core"
 
+[features]
+# `remotesync tui`: the terminal screen (the app and the CLI have it; a
+# program embedding the engine needn't).
+tui = ["dep:ratatui", "dep:crossterm"]
+
 [dependencies]
+ratatui = { version = "0.30", optional = true }
+crossterm = { version = "0.29", optional = true }
 anyhow = "1.0.105"
 remotesync-net.workspace = true
 remotesync-input.workspace = true
