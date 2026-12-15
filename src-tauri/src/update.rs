@@ -236,11 +236,7 @@ pub fn restart(app: &AppHandle, node: &Arc<Node>) {
     // A package manager replaced the binary under us, so on Linux the
     // running one's path reads "<path> (deleted)": start the new file. On
     // macOS the path is inside the bundle, which now holds the new version.
-    let exe =
-        std::env::current_exe().map(|p| match p.to_string_lossy().strip_suffix(" (deleted)") {
-            Some(path) => std::path::PathBuf::from(path),
-            None => p.clone(),
-        });
+    let exe = remotesync_core::fsutil::current_exe();
     match exe {
         Ok(exe) => {
             let args: Vec<_> = std::env::args_os().skip(1).collect();

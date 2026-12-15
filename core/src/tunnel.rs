@@ -754,7 +754,7 @@ impl Node {
         &self,
         print: bool,
     ) -> Result<(String, Vec<String>, std::path::PathBuf, std::path::PathBuf)> {
-        let exe = std::env::current_exe().context("finding this program")?;
+        let exe = crate::fsutil::current_exe().context("finding this program")?;
         #[cfg(unix)]
         let exe = exe.canonicalize().unwrap_or(exe);
         let devices: Vec<(String, String)> = {

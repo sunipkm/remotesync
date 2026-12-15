@@ -20,7 +20,7 @@ use anyhow::Result;
 pub const MENU_LABEL: &str = "Send with RemoteSync";
 
 fn exe() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
+    let exe = crate::fsutil::current_exe()?;
     Ok(exe.canonicalize().unwrap_or(exe))
 }
 
