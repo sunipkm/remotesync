@@ -577,7 +577,12 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 label: t.label.clone(),
                 state,
                 message,
-                transport: t.path_kind().map(|k| k.to_string()),
+                transport: t
+                    .path
+                    .locked()
+                    .as_ref()
+                    .map(|p| p.reach().to_string())
+                    .or_else(|| t.path_kind().map(|k| k.to_string())),
                 fraction: p.fraction(),
                 done_bytes: p.done_bytes.load(Relaxed),
                 total_bytes: p.total_bytes.load(Relaxed),

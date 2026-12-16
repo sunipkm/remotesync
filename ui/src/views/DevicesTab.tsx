@@ -208,6 +208,7 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
     : !link || link.state === "offline" ? "Waiting"
     : link.state === "connected" ? CONNECTION[link.path] ?? link.path
     : link.state === "relayOnly" ? "Relay only"
+    : link.state === "notLocal" ? "Not on this network"
     : link.why;
   return (
     <>

@@ -264,7 +264,7 @@ impl Node {
             Msg::Accepted => {}
             other => bail!("unexpected answer {other:?}"),
         }
-        let path = echo.kind().to_string();
+        let path = echo.reach().to_string();
         run.step("latency", IDLE_PINGS as u64);
         let mut pinger = Pinger {
             s: echo,

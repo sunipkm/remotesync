@@ -15,7 +15,7 @@
 use crate::Locked;
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -77,6 +77,56 @@ pub enum Kind {
     Punched,
 }
 
+/// Where the other device is, by the path: on a local network (a private
+/// address, a VPN's included), across the internet (a public one), or
+/// reachable only through the relay. What the app shows; keyboard and
+/// mouse sharing is for local devices only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Local,
+    Internet,
+    Relay,
+}
+
+impl std::fmt::Display for Reach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Reach::Local => "local",
+            Reach::Internet => "internet",
+            Reach::Relay => "relay",
+        })
+    }
+}
+
+/// An address on a local network: private (RFC 1918), shared (100.64/10,
+/// carrier NAT and VPNs such as Tailscale), link-local or loopback; for
+/// IPv6, unique local (fc00::/7), link-local or loopback.
+pub fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private()
+                || v.is_link_local()
+                || v.is_loopback()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(v4) => is_local_ip(IpAddr::V4(v4)),
+            None => {
+                let s = v.segments()[0];
+                v.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+fn reach_of(addr: Option<SocketAddr>) -> Reach {
+    match addr {
+        Some(a) if is_local_ip(a.ip()) => Reach::Local,
+        _ => Reach::Internet,
+    }
+}
+
 impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -117,30 +167,43 @@ pub struct PathProbe(Probe);
 
 #[derive(Clone)]
 enum Probe {
-    Fixed(Kind),
+    Fixed(Kind, Reach),
     Iroh {
         conn: iroh::endpoint::WeakConnectionHandle,
-        last: Arc<Mutex<Kind>>,
+        last: Arc<Mutex<(Kind, Reach)>>,
     },
 }
 
 impl PathProbe {
     /// The current path, or the last one seen once the connection closed.
     pub fn kind(&self) -> Kind {
+        self.now().0
+    }
+
+    /// Where the other device is (see [`Reach`]), now or as last seen.
+    pub fn reach(&self) -> Reach {
+        self.now().1
+    }
+
+    fn now(&self) -> (Kind, Reach) {
         match &self.0 {
-            Probe::Fixed(k) => *k,
+            Probe::Fixed(k, r) => (*k, *r),
             Probe::Iroh { conn, last } => {
                 let mut last = last.locked();
                 if let Some(c) = conn.upgrade() {
-                    *last = if crate::remote::is_relayed(&c) {
-                        Kind::Relay
-                    } else {
-                        Kind::Direct
-                    };
+                    *last = iroh_path(&c);
                 }
                 *last
             }
         }
+    }
+}
+
+fn iroh_path(c: &iroh::endpoint::Connection) -> (Kind, Reach) {
+    if crate::remote::is_relayed(c) {
+        (Kind::Relay, Reach::Relay)
+    } else {
+        (Kind::Direct, reach_of(crate::remote::selected_addr(c)))
     }
 }
 
@@ -204,10 +267,18 @@ impl Stream {
         PathProbe(match &self.inner {
             Inner::Iroh { conn, .. } => Probe::Iroh {
                 conn: conn.weak_handle(),
-                last: Arc::new(Mutex::new(self.kind())),
+                last: Arc::new(Mutex::new(iroh_path(conn))),
             },
-            _ => Probe::Fixed(self.kind()),
+            _ => Probe::Fixed(self.kind(), self.reach()),
         })
+    }
+
+    /// Where the other device is (see [`Reach`]).
+    pub fn reach(&self) -> Reach {
+        match &self.inner {
+            Inner::Iroh { conn, .. } => iroh_path(conn).1,
+            _ => reach_of(Some(self.peer_addr)),
+        }
     }
 
     /// Ends the stream gracefully, making sure everything written has
@@ -753,5 +824,36 @@ mod tests {
             s.finish().await;
         }
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn local_addresses() {
+        for a in [
+            "10.157.36.238",
+            "192.168.40.52",
+            "172.20.1.1",
+            "100.101.102.103",
+            "169.254.1.2",
+            "127.0.0.1",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(is_local_ip(a.parse().unwrap()), "{a}");
+        }
+        for a in [
+            "70.8.127.76",
+            "129.63.7.3",
+            "100.128.0.1",
+            "2001:db8::1",
+            "8.8.8.8",
+        ] {
+            assert!(!is_local_ip(a.parse().unwrap()), "{a}");
+        }
     }
 }

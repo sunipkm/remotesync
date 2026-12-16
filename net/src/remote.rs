@@ -310,7 +310,7 @@ fn stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String)
 }
 
 /// The IP address of the selected path, if it's a direct one.
-fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
+pub(crate) fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
     conn.paths()
         .iter()
         .find(|p| p.is_selected())
