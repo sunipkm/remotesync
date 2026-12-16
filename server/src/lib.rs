@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use serde::Deserialize;
@@ -77,16 +77,12 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
         (Some(cert), Some(key)) => Some(tls::server_config(cert, key)?),
         _ => None,
     };
-    // The relay on the API's own listener (one port, one certificate), or
-    // on a listener of its own.
+    // The relay on the API's own listener: one port, one certificate.
     let (embedded, relay) = match app.cfg.relay.clone() {
-        Some(r) => match r.listen {
-            Some(listen) => (None, Some(relay::start(&app, &r, listen).await?)),
-            None => {
-                let (svc, running) = relay::embedded(&app, &r, api_tls.clone()).await?;
-                (Some(svc), Some(running))
-            }
-        },
+        Some(r) => {
+            let (svc, running) = relay::embedded(&app, &r, api_tls.clone()).await?;
+            (Some(svc), Some(running))
+        }
         None => (None, None),
     };
     let mut router = axum::Router::new()
@@ -170,10 +166,9 @@ fn serve_api(
 async fn ws(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let ip = app.client_ip(peer, &headers);
+    let ip = App::client_ip(peer);
     if !app.allow_connect(ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
     }
@@ -185,10 +180,9 @@ async fn ws(
 async fn login(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(state): Path<String>,
 ) -> Response {
-    if !app.allow_connect(app.client_ip(peer, &headers)) {
+    if !app.allow_connect(App::client_ip(peer)) {
         return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
     }
     match app.login_redirect(&state) {
@@ -247,11 +241,10 @@ async fn install(State(app): State<Arc<App>>) -> Response {
 async fn download(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(kind): Path<String>,
 ) -> Response {
     // A lookup may ask GitHub: limited like sign-in links.
-    if !app.allow_connect(app.client_ip(peer, &headers)) {
+    if !app.allow_connect(App::client_ip(peer)) {
         return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
     }
     let Some(kind) = site::Kind::parse(&kind) else {

@@ -15,10 +15,8 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
     pub database: PathBuf,
-    #[serde(default)]
-    pub behind_cloudflare: bool,
-    /// TLS certificate and key for the API (PEM). Without them the API
-    /// speaks plain HTTP, for use behind a proxy or tunnel on loopback.
+    /// TLS certificate and key for the API and the relay (PEM). Without
+    /// them the server speaks plain HTTP (tests on loopback).
     #[serde(default)]
     pub cert: Option<PathBuf>,
     #[serde(default)]
@@ -56,19 +54,10 @@ pub struct GitHub {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relay {
-    /// What devices connect to. With `listen` unset, the relay is served on
-    /// the API's own listener (at `/relay`), so this is the same origin as
-    /// `public_url` (without its path).
+    /// What devices connect to. The relay is served on the API's own
+    /// listener (at `/relay`), so this is the same origin as `public_url`
+    /// (without its path).
     pub url: String,
-    /// A listener of its own (with its own `cert`/`key`), instead of the
-    /// API's: for an API behind a proxy, since the relay must be reached
-    /// directly.
-    #[serde(default)]
-    pub listen: Option<SocketAddr>,
-    #[serde(default)]
-    pub cert: Option<PathBuf>,
-    #[serde(default)]
-    pub key: Option<PathBuf>,
     #[serde(default)]
     pub quic_listen: Option<SocketAddr>,
     #[serde(default)]
@@ -179,7 +168,6 @@ impl Config {
         };
         fit(&mut self.listen);
         if let Some(r) = &mut self.relay {
-            r.listen.iter_mut().for_each(fit);
             r.quic_listen.iter_mut().for_each(fit);
             let mut punch = r.punch_addrs();
             punch.iter_mut().for_each(fit);
@@ -209,18 +197,11 @@ impl Config {
         if !self.releases.is_empty() && !repo_ok(&self.releases) {
             bail!("releases must be a GitHub repository, owner/repo (or \"\" for none)");
         }
-        if let Some(r) = &self.relay {
-            if r.cert.is_some() != r.key.is_some() {
-                bail!("relay: give both cert and key, or neither");
-            }
-            let has_cert = if r.listen.is_some() {
-                r.cert.is_some()
-            } else {
-                self.cert.is_some()
-            };
-            if r.quic_listen.is_some() && !has_cert {
-                bail!("relay: quic_listen (address discovery) needs a certificate");
-            }
+        if let Some(r) = &self.relay
+            && r.quic_listen.is_some()
+            && self.cert.is_none()
+        {
+            bail!("relay: quic_listen (address discovery) needs a certificate");
         }
         Ok(())
     }

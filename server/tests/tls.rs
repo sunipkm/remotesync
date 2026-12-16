@@ -31,16 +31,12 @@ async fn api_serves_https_and_slow_clients_dont_block() {
         public_url: public.clone(),
         listen: format!("127.0.0.1:{port}").parse().unwrap(),
         database: "unused".into(),
-        behind_cloudflare: false,
         cert: Some(cert),
         key: Some(key),
         github: None,
         // The relay on the same HTTPS listener.
         relay: Some(config::Relay {
             url: public.clone(),
-            listen: None,
-            cert: None,
-            key: None,
             quic_listen: None,
             client_rate: None,
             punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),

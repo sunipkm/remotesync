@@ -134,10 +134,9 @@ with one Let's Encrypt certificate:
   relay service (`RelayService`, embedded, served as its `MaybeTlsStream`), everything else to
   the API router; the relay's `/ping` and `/generate_204` probes are ours. iroh clients run QUIC
   address discovery against the *relay's hostname*, so it must resolve to the VM (not proxied).
-  The API can instead listen on loopback behind a proxy or tunnel (with `behind_cloudflare`,
-  client IPs come from `CF-Connecting-IP`, trusted only on loopback connections); the relay
-  then gets a listener of its own (`[relay] listen`, iroh's full server).
-  No proxy in front means nothing between devices and the server can read API traffic either.
+  There is no proxied mode: the relay, address discovery and the address responder must be
+  reached directly, so a proxy in front of the API would hide nothing.
+  No proxy in front also means nothing between devices and the server can read API traffic.
 - **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
   Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The
   server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
