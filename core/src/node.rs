@@ -305,6 +305,9 @@ pub struct Node {
     /// A terminal-only device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
     pub cli: std::sync::atomic::AtomicBool,
+    /// Asleep (see `sleep.rs`); shared with the account client, which says
+    /// so again if it reconnects during a dark wake.
+    pub(crate) asleep: Arc<std::sync::atomic::AtomicBool>,
     /// Direct paths of our own (see `punched.rs`).
     pub(crate) punched: crate::punched::State,
 }
@@ -324,6 +327,7 @@ impl Node {
             kvm: Default::default(),
             tunnel: Default::default(),
             punched: Default::default(),
+            asleep: Default::default(),
             cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),
             conn_tests: Default::default(),
             transports,
@@ -1191,6 +1195,9 @@ impl Node {
             bail!("connect to one device at a time");
         };
         let lan_seen = self.discovered.locked().contains_key(id);
+        if self.device_asleep(id) {
+            bail!("{label} is asleep");
+        }
         let remote_key = self.remote_key(id).filter(|_| self.online_via_account(id));
         let addrs = match self.candidates(target).await {
             Ok(a) => a,

@@ -149,6 +149,8 @@ struct Conn {
     /// Its app knows pending devices (protocol 1.2): it's shown them, to
     /// approve. Older ones would take them for the account's own.
     sees_pending: bool,
+    /// The device said it's asleep (see `DeviceInfo::asleep`).
+    asleep: bool,
 }
 
 /// How often a re-check GitHub couldn't answer (unreachable) is tried
@@ -381,6 +383,7 @@ impl App {
             name,
             platform,
             cli,
+            asleep,
             proof,
             session,
             enroll_key,
@@ -506,6 +509,7 @@ impl App {
                 tx,
                 addr: None,
                 sees_pending: protocol >= remotesync_coord::version::Version::new(1, 2),
+                asleep,
             },
         );
         log::info!("online: {name} ({}) of @{}", &key[..8], acct.login);
@@ -803,7 +807,7 @@ impl App {
                         return Ok(());
                     }
                     // Waiting for approval: only about itself.
-                    if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Unknown)
+                    if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Sleeping { .. } | ClientMsg::Unknown)
                         && !self.is_approved(key)?
                     {
                         let message = "This device waits for approval on one of your others".into();
@@ -882,6 +886,14 @@ impl App {
                 }
                 self.own_device(account, &target)?;
                 self.db.rename(&target, &clean_name(&name))?;
+                self.push_devices(account);
+                self.push_to_contacts(account);
+            }
+            ClientMsg::Sleeping { asleep } => {
+                if let Some(c) = self.conns.locked().get_mut(&conn_id) {
+                    c.asleep = asleep;
+                }
+                log::info!("{}: {}", &key[..8], if asleep { "asleep" } else { "awake" });
                 self.push_devices(account);
                 self.push_to_contacts(account);
             }
@@ -1393,8 +1405,17 @@ impl App {
     fn with_presence(&self, mut devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
         let conns = self.conns.locked();
         for d in &mut devices {
-            d.online = conns.values().any(|c| c.key == d.key);
-            d.addr = reachable(&conns, &d.key).and_then(|c| c.addr.clone());
+            let newest = conns
+                .iter()
+                .filter(|(_, c)| c.key == d.key)
+                .max_by_key(|(id, _)| **id)
+                .map(|(_, c)| c);
+            // Asleep: not online, as far as reaching it goes.
+            d.asleep = newest.is_some_and(|c| c.asleep);
+            d.online = newest.is_some() && !d.asleep;
+            d.addr = reachable(&conns, &d.key)
+                .filter(|_| !d.asleep)
+                .and_then(|c| c.addr.clone());
         }
         devices
     }

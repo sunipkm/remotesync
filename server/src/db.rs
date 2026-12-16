@@ -187,6 +187,7 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         name: d.name.clone(),
         platform: d.platform.clone(),
         cli: d.cli,
+        asleep: false,
         status: if d.pending {
             DeviceStatus::Pending
         } else {

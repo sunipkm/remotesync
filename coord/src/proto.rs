@@ -128,6 +128,10 @@ pub struct DeviceInfo {
     /// `tunnel.rs`).
     #[serde(default)]
     pub cli: bool,
+    /// Asleep (protocol 1.2): connected to the server now and then (macOS's
+    /// dark wakes), but not reachable. `online` is false then.
+    #[serde(default)]
+    pub asleep: bool,
     pub status: DeviceStatus,
     #[serde(default)]
     pub online: bool,
@@ -222,6 +226,9 @@ pub enum ClientMsg {
         /// A terminal-only device (protocol 1.2; see [`DeviceInfo::cli`]).
         #[serde(default)]
         cli: bool,
+        /// Asleep as it connects (a dark wake; protocol 1.2).
+        #[serde(default)]
+        asleep: bool,
         /// Hex Ed25519 signature over [`HELLO_CONTEXT`] + nonce.
         proof: String,
         /// A session token from an earlier sign-in, if any.
@@ -251,6 +258,11 @@ pub enum ClientMsg {
     /// Remove a device from the account (this one included).
     Remove {
         key: String,
+    },
+    /// This device is going to sleep, or woke up (protocol 1.2): see
+    /// [`DeviceInfo::asleep`].
+    Sleeping {
+        asleep: bool,
     },
     /// Approve one of the account's pending devices (protocol 1.2).
     Approve {

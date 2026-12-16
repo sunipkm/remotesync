@@ -29,7 +29,7 @@ export function wayOf(p: Peer): string {
 
 /** A device's status line: "Online · Local: UDP", "Offline". */
 export function statusOf(p: Peer): string {
-  return p.online ? `Online · ${wayOf(p)}` : "Offline";
+  return p.online ? `Online · ${wayOf(p)}` : p.asleep ? "Sleeping" : "Offline";
 }
 
 function ms(v: number | null) {
