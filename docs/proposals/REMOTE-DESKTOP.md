@@ -12,7 +12,7 @@ Windows and Linux can be hosts; macOS, Windows and Linux can be viewers.
 
 - **A protocol designed for RemoteSync.**
   RemoteSync controls both ends, and its connections are already encrypted, authenticated per device and routed (local, punched, relay).
-  A dedicated protocol needs no pairing, no second encryption layer and no additional ports, and keeps the code under the MIT license.
+  A dedicated protocol reuses those connections, without separate pairing, a second encryption layer or additional ports, and keeps the code under the MIT license.
   Existing GameStream-based hosts and clients were considered and rejected: the established implementations are GPL-licensed, and the permissively licensed one is Linux-only and built around isolated game sessions rather than the existing desktop.
 - **The operating system's capture, codecs and input**, through permissively licensed crates:
 

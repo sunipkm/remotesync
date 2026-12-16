@@ -29,6 +29,8 @@ Apply every rule to the whole document being edited, not only to the sentence th
 - Do not explain RemoteSync by comparison with other products (Parsec, Telegram, Deskflow).
   Describe its behavior directly.
 - Use "X's own Y", "its own", "your own" extremely sparingly.
+- Do not list negatives as "no X, no Y" or "needs no X, no Y and no Z".
+  Use "without X or Y", or state what is used instead.
 
 | Drafted                                                                   | Revised                                                                                                                    |
 | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
