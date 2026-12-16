@@ -110,7 +110,7 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   of later `devices`, `contacts` and `welcome` messages; the device fills it back in. Fields at
   their default (false, 0, empty, `null`, role `both`) are left out, both ways; every such field
   was already optional in 1.1.
-  Command-line devices have capabilities (`remotesync_coord::caps`; docs/cli-devices.md):
+  Command-line devices have capabilities (`remotesync_coord::caps`; docs/proposals/cli-devices.md):
   `DeviceInfo::caps`, signed by the server with the key in `ServerInfo::caps_key`, over the exact
   JSON text of their body. `role` is derived from them, for 1.1 apps. An enrollment key gives
   `CreateKey.caps`; a key without (and devices signed in before) has none: its role and the

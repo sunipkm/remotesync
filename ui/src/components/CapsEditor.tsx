@@ -1,4 +1,4 @@
-// What a command-line device may do (docs/cli-devices.md): Basic toggles,
+// What a command-line device may do (docs/proposals/cli-devices.md): Basic toggles,
 // and Advanced for ports, Accept (who gets which) and SSH. Both edit the
 // same capabilities, so what's chosen under Basic shows under Advanced.
 

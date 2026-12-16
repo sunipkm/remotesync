@@ -95,7 +95,7 @@ This matters less on internet paths than on fast local networks, which is why lo
   - A key (`rsk_<id>_<secret>`) is created on a personal device of the account; the server receives and stores only the hash of the secret.
   - Each key has a name (at least 6 characters, unique among the account's keys), is spent by the first device that signs in with it, and expires after 1 hour to 30 days or never.
   - Failed attempts are rate-limited.
-  - A key carries capabilities; the device it signs in becomes a managed device ([cli-devices.md](cli-devices.md)).
+  - A key carries capabilities; the device it signs in becomes a managed device ([proposals/cli-devices.md](proposals/cli-devices.md)).
 - **Sessions** are revocable per device.
 - **Connection.**
   Each signed-in device maintains one WebSocket to the server (`/v1/ws`), carrying presence (online state, iroh endpoint ID, relay URL, direct addresses), the account's device list, the collaborator list and introductions.
@@ -165,7 +165,7 @@ It observes accounts, device public keys, presence and addresses, and relays cip
 3. **Collaborators** come from the server's collaborator list.
    Their devices receive contact access (chat, and file offers accepted individually).
    The list can never reduce a device of the account to contact access, nor raise a collaborator's device to full access.
-4. **Managed devices** accept only capabilities signed by the server's capability signing key (CSK), pinned at first sign-in ([cli-devices.md](cli-devices.md)).
+4. **Managed devices** accept only capabilities signed by the server's capability signing key (CSK), pinned at first sign-in ([proposals/cli-devices.md](proposals/cli-devices.md)).
 5. **Pinning.**
    Every connection, including on the local network, must present exactly the certificate the list gives for that device ID; any other certificate is rejected with a warning.
 6. **Removal.**

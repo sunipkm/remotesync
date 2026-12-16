@@ -179,7 +179,7 @@ impl Node {
         // What the other device may do here is decided by this device's own
         // record of it (from the account server), never by anything the
         // other side claims.
-        // A command-line device with capabilities (docs/cli-devices.md):
+        // A command-line device with capabilities (docs/proposals/cli-devices.md):
         // Accept decides who may reach it, and with what. Whoever it takes
         // in is served as one of its own devices, within their part (no
         // one is at it to answer an offer).
