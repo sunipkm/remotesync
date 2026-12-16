@@ -263,6 +263,24 @@ pub struct Me {
     pub port: u16,
     /// What this device may do with files: "both" | "sender" | "receiver".
     pub role: &'static str,
+    /// "macos" | "windows" | "linux-x11" | "linux-wayland": what the
+    /// privacy notice puts first.
+    pub system: &'static str,
+}
+
+/// This computer's system, and on Linux its session's kind.
+fn system() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+    {
+        "linux-wayland"
+    } else {
+        "linux-x11"
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -654,6 +672,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             short_id: short_id(node.id()),
             port,
             role: cfg.my_role().as_str(),
+            system: system(),
         },
         settings: settings(node),
         peers,

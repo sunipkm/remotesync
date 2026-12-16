@@ -4,7 +4,7 @@ export type Transport = "auto" | "quic" | "tcp";
 
 export interface Snapshot {
   /** `role`: what this device may do with files (its enrollment key's). */
-  me: { name: string; id: string; shortId: string; port: number; role: Role };
+  me: { name: string; id: string; shortId: string; port: number; role: Role; system?: "macos" | "windows" | "linux-x11" | "linux-wayland" };
   settings: Settings;
   peers: Peer[];
   transfers: Transfer[];

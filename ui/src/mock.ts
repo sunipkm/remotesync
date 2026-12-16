@@ -85,7 +85,7 @@ function snapshot(): Snapshot {
   // ?account=signIn: waiting for the browser (for screenshots).
   const signingIn = params.get("account") === "signIn";
   return {
-    me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831, role: "both" },
+    me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831, role: "both", system: "linux-wayland" },
     settings: {
       name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
       closeToTray: true, readReceipts: true, chatKeepDays: 0, transport: "auto", respectGitignore: true,

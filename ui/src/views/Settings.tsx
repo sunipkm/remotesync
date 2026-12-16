@@ -14,6 +14,8 @@ import { Seg, Switch } from "../components/Bits";
 import { ScreenLayout } from "../components/ScreenLayout";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
+import { PrivacySheet } from "../components/PrivacyNotice";
+import { setNoticeSeen } from "../lib/notice";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
 export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "about";
@@ -470,9 +472,12 @@ function serverVersion(b: { version: string; commit: string; protocol: string } 
 
 function About({ shell }: { shell: Shell }) {
   const { snap } = shell;
+  const [notice, setNotice] = useState(false);
   return (
     <Page shell={shell} title="About">
       <UpdatesSection shell={shell} />
+      <div className="set"><div className="lbl">Privacy & Security</div><div className="val"><button className="btn" onClick={() => setNotice(true)}>Show</button></div></div>
+      {notice && <PrivacySheet system={snap.me.system} close={() => setNotice(false)} accept={() => { setNoticeSeen(); setNotice(false); }} />}
       <div className="sect">Server</div>
       <div className="set"><div className="lbl">Address</div><div className="val selectable">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</div></div>
       <div className="set"><div className="lbl">Version</div><div className="val selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</div></div>
