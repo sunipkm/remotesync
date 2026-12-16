@@ -57,10 +57,10 @@ impl Rect {
             ..*self
         }
     }
-    pub(super) fn contains_y(&self, y: i32) -> bool {
+    fn contains_y(&self, y: i32) -> bool {
         (self.y..self.y + self.height).contains(&y)
     }
-    pub(super) fn contains_x(&self, x: i32) -> bool {
+    fn contains_x(&self, x: i32) -> bool {
         (self.x..self.x + self.width).contains(&x)
     }
 }
@@ -159,7 +159,7 @@ pub(super) fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
 }
 
 /// The box around `displays` (relative to their computer's desktop box).
-pub(super) fn bounding(displays: &[Rect]) -> Option<Rect> {
+fn bounding(displays: &[Rect]) -> Option<Rect> {
     let x0 = displays.iter().map(|d| d.x).min()?;
     let y0 = displays.iter().map(|d| d.y).min()?;
     let x1 = displays.iter().map(|d| d.x + d.width).max()?;

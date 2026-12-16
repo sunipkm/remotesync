@@ -240,7 +240,7 @@ impl Node {
         Ok(())
     }
 
-    pub(super) fn set_chat_status(&self, peer: &str, id: &str, status: chat::Status) {
+    fn set_chat_status(&self, peer: &str, id: &str, status: chat::Status) {
         if let Err(e) = self.chat.locked().set_status(peer, id, status) {
             log::warn!("chat: {e:#}");
         }
@@ -294,7 +294,7 @@ impl Node {
             .map_err(|e| anyhow!(describe_failure(&e, &who)))
     }
 
-    pub(super) async fn fetch_offered(
+    async fn fetch_offered(
         self: &Arc<Self>,
         peer: &str,
         id: &str,
@@ -427,7 +427,7 @@ impl Node {
         skipped
     }
 
-    pub(super) fn chat_queue(self: &Arc<Self>, peer: &str, msg: chat::Message) {
+    fn chat_queue(self: &Arc<Self>, peer: &str, msg: chat::Message) {
         if let Err(e) = self.chat.locked().add(peer, msg.clone()) {
             log::warn!("chat: {e:#}");
         }
@@ -504,7 +504,7 @@ impl Node {
 
     /// Tells `peer` which of its messages were read here (if read receipts
     /// are on); what can't be sent now goes when it's next seen.
-    pub(super) fn spawn_receipts(self: &Arc<Self>, peer: String) {
+    fn spawn_receipts(self: &Arc<Self>, peer: String) {
         if !self.config.locked().read_receipts {
             return;
         }
@@ -529,7 +529,7 @@ impl Node {
         });
     }
 
-    pub(super) async fn send_receipts(&self, peer: &str, ids: &[String]) -> Result<()> {
+    async fn send_receipts(&self, peer: &str, ids: &[String]) -> Result<()> {
         let mut s = self.connect(&Target::Device(peer.to_string())).await?;
         write_msg(
             &mut s,
@@ -560,7 +560,7 @@ impl Node {
         }
     }
 
-    pub(super) fn spawn_deliver(self: &Arc<Self>, peer: String, msg: chat::Message) {
+    fn spawn_deliver(self: &Arc<Self>, peer: String, msg: chat::Message) {
         let node = self.clone();
         self.rt.spawn(async move {
             let res = node.deliver(&peer, &msg).await;
@@ -584,11 +584,7 @@ impl Node {
     /// Delivers one message; returns its new status (`Delivered`,
     /// `Awaiting` for an attachment the receiver has to accept first, or
     /// `Waiting` if the device can't be reached now).
-    pub(super) async fn deliver(
-        self: &Arc<Self>,
-        peer: &str,
-        msg: &chat::Message,
-    ) -> Result<chat::Status> {
+    async fn deliver(self: &Arc<Self>, peer: &str, msg: &chat::Message) -> Result<chat::Status> {
         let mut s = match self.connect(&Target::Device(peer.to_string())).await {
             Ok(s) => s,
             Err(e) => {
@@ -620,7 +616,7 @@ impl Node {
         res
     }
 
-    pub(super) async fn deliver_file(
+    async fn deliver_file(
         &self,
         s: &mut Stream,
         peer: &str,
@@ -692,7 +688,7 @@ pub fn progress_key(peer: &str, id: &str) -> String {
     format!("{peer}/{id}")
 }
 
-pub(super) fn single_file_summary(size: u64) -> Summary {
+fn single_file_summary(size: u64) -> Summary {
     Summary {
         files_total: 1,
         files_transferred: 1,
@@ -756,7 +752,7 @@ pub(super) async fn receive_blob(
     let tmp = target.with_extension("remotesync-part");
     // Removes the temp file however this ends, including the future being
     // dropped on cancel/disconnect (chat attachments are simply re-sent).
-    pub(super) struct RemoveOnDrop<'a>(&'a std::path::Path, bool);
+    struct RemoveOnDrop<'a>(&'a std::path::Path, bool);
     impl Drop for RemoveOnDrop<'_> {
         fn drop(&mut self) {
             if self.1 {

@@ -45,7 +45,7 @@ fn now_ms() -> u64 {
 /// A desk as one device sends it: every device's desktop box, in the
 /// sender's frame (its own box at 0, 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Layout {
+struct Layout {
     pub desk: String,
     /// When it was last changed (Unix milliseconds; 0: never).
     pub version: u64,
@@ -59,7 +59,7 @@ pub(super) struct Layout {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Place {
+struct Place {
     pub device: String,
     pub x: i32,
     pub y: i32,
@@ -77,7 +77,7 @@ pub(super) fn newer(a: (u64, &str), b: (u64, &str)) -> bool {
 /// are `own` devices. Monitors: the sender's own from the sender, others'
 /// as already `known` here (they come from each device), else as the
 /// sender knows them. None if `me` isn't in it.
-pub(super) fn view(
+fn view(
     layout: &Layout,
     me: &str,
     known: &[Screen],
@@ -174,7 +174,7 @@ pub(super) fn desk_for(
 /// The desk to use: the one with the most devices `reachable` directly
 /// (then the one used last); with none reachable, `current` while it was
 /// used in the last [`GRACE_MS`], else none.
-pub(super) fn pick_desk(
+fn pick_desk(
     desks: &[Desk],
     reachable: impl Fn(&str) -> bool,
     current: Option<&str>,
@@ -200,7 +200,7 @@ pub(super) fn pick_desk(
 /// Desks of the same devices are one desk (each device made its own, say,
 /// before they first swapped): the latest changed stays (then the larger
 /// ID), the same one on every device. True if any went.
-pub(super) fn merge_duplicates(desks: &mut Vec<Desk>, me: &str) -> bool {
+fn merge_duplicates(desks: &mut Vec<Desk>, me: &str) -> bool {
     fn members<'a>(d: &'a Desk, me: &'a str) -> Vec<&'a str> {
         let mut m: Vec<&str> = d.screens.iter().map(|s| s.device.as_str()).collect();
         m.push(me);

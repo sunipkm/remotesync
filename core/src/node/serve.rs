@@ -101,7 +101,7 @@ impl Node {
     }
 
     /// Opens the QUIC server on `port` and takes its connections.
-    pub(super) fn serve_quic(self: &Arc<Self>, port: u16) -> Result<()> {
+    fn serve_quic(self: &Arc<Self>, port: u16) -> Result<()> {
         let endpoint = self.transports.bind_server(port)?;
         let node = self.clone();
         self.rt.spawn(async move {
@@ -450,7 +450,7 @@ impl Node {
 
     /// Returns the stream if it still needs closing, `None` once a
     /// transfer has consumed and closed it.
-    pub(super) async fn serve_pull(
+    async fn serve_pull(
         self: &Arc<Self>,
         mut stream: Stream,
         peer_id: &str,
@@ -504,7 +504,7 @@ impl Node {
         Ok(None)
     }
 
-    pub(super) async fn serve_push(
+    async fn serve_push(
         self: &Arc<Self>,
         mut tls: Stream,
         peer_id: String,
@@ -629,11 +629,7 @@ impl Node {
     /// The latest incoming transfer of `items` from `peer_id` that didn't
     /// complete: failed with something left to resume, or still marked
     /// running (its connection died without either side noticing).
-    pub(super) fn interrupted_incoming(
-        &self,
-        peer_id: &str,
-        items: &[String],
-    ) -> Option<Arc<Transfer>> {
+    fn interrupted_incoming(&self, peer_id: &str, items: &[String]) -> Option<Arc<Transfer>> {
         self.transfers
             .locked()
             .iter()
@@ -655,7 +651,7 @@ impl Node {
 
     /// Cancels a transfer that's superseded by a new connection and waits
     /// for it to wind down, so the two never write the same files.
-    pub(super) async fn stop_stale(&self, t: &Transfer) {
+    async fn stop_stale(&self, t: &Transfer) {
         if t.is_finished() {
             return;
         }
@@ -677,7 +673,7 @@ impl Node {
     /// Prompts the user, but gives up as soon as the remote side hangs up
     /// (the client sends nothing while waiting, so any read completing
     /// means the connection closed).
-    pub(super) async fn ask_unless_hangup<S: tokio::io::AsyncRead + Unpin>(
+    async fn ask_unless_hangup<S: tokio::io::AsyncRead + Unpin>(
         &self,
         stream: &mut S,
         kind: PromptKind,

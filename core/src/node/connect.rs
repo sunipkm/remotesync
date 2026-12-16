@@ -152,7 +152,7 @@ impl Node {
         })
     }
 
-    pub(super) fn remember_addr(&self, id: &str, addr: SocketAddr) {
+    fn remember_addr(&self, id: &str, addr: SocketAddr) {
         let changed = {
             let mut cfg = self.config.locked();
             match cfg.peer_mut(id) {
@@ -229,7 +229,7 @@ impl Node {
 /// How often every paired device is synced with (see `Node::sync_all`).
 pub(super) const SYNC_EVERY: Duration = Duration::from_secs(60);
 /// A device that answered a sync this recently counts as online.
-pub(super) const REACHABLE_FOR: Duration = Duration::from_secs(150);
+const REACHABLE_FOR: Duration = Duration::from_secs(150);
 
 impl Node {
     /// Answered a sync exchange recently (online even without mDNS).

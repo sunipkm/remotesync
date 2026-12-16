@@ -28,7 +28,7 @@ impl Node {
     }
 
     /// This account's other devices.
-    pub(super) fn own_devices(&self) -> Vec<String> {
+    fn own_devices(&self) -> Vec<String> {
         self.config
             .locked()
             .peers
@@ -79,7 +79,7 @@ impl Node {
         }
     }
 
-    pub(super) async fn send_chat_copy(
+    async fn send_chat_copy(
         &self,
         device: &str,
         peer: &str,
@@ -240,11 +240,7 @@ impl Node {
     /// Deletions from another of the account's devices (`from`): a
     /// conversation that device had with this one is, here, the one with
     /// `from`. Returns whether anything went.
-    pub(super) fn chat_apply_deletions_quiet(
-        &self,
-        from: &str,
-        deletions: Vec<chat::Deletion>,
-    ) -> bool {
+    fn chat_apply_deletions_quiet(&self, from: &str, deletions: Vec<chat::Deletion>) -> bool {
         let me = self.id().to_string();
         let mut store = self.chat.locked();
         let mut changed = false;
@@ -266,7 +262,7 @@ impl Node {
 
     /// Passes deletions made here on to the account's other devices; any
     /// that's offline gets them with its next catch-up.
-    pub(super) fn share_deletions(self: &Arc<Self>, deletions: Vec<chat::Deletion>) {
+    fn share_deletions(self: &Arc<Self>, deletions: Vec<chat::Deletion>) {
         if deletions.is_empty() || self.account.locked().passive {
             return;
         }
@@ -290,7 +286,7 @@ impl Node {
         }
     }
 
-    pub(super) fn chat_delete_with(
+    fn chat_delete_with(
         self: &Arc<Self>,
         devices: &[String],
         f: impl Fn(&mut chat::Store, &str) -> Result<chat::Deletion>,
