@@ -788,6 +788,18 @@ impl Node {
         natural_mouse: bool,
         natural_trackpad: bool,
     ) -> Result<()> {
+        // Whether this computer may be controlled is for whoever is at it:
+        // not changed with the keyboard and mouse of the device controlling
+        // it.
+        let controlling = self.kvm.status.locked().controlled_by.clone();
+        if let Some(by) = controlling
+            && allow_control != self.config.locked().keyboard_mouse.allow_control
+        {
+            let name = self.device_name(&by).unwrap_or(by);
+            bail!(
+                "Not while {name} controls this computer: change it with this computer's own keyboard and mouse"
+            );
+        }
         {
             let mut cfg = self.config.locked();
             cfg.keyboard_mouse.allow_control = allow_control;
@@ -1454,19 +1466,30 @@ impl Node {
         // on from there is a hand on the mouse; staying, the system settling.
         let mut drift: Option<(i32, i32)> = None;
         let mut keys_typed: u32 = 0;
+        let mut lost_said = false;
         let mut last_alive = Instant::now();
         let mut quit = self.kvm.quit.subscribe();
         self.kvm
             .receiving
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let result = loop {
-            if *quit.borrow_and_update() {
-                // Quitting: input on this computer goes back to its owner.
+            // Quitting, asleep, or control no longer allowed here (it's
+            // checked as it runs, not only as a link starts).
+            let disallowed = !self.config.locked().keyboard_mouse.allow_control;
+            if *quit.borrow_and_update() || disallowed {
+                // Input on this computer goes back to its owner.
                 if let Some(brought) = here.take() {
                     let d = desktop.clone();
                     let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
                     self.set_controlled_by(None);
-                    log::info!("keyboard and mouse: quitting, input back to {device}");
+                    log::info!(
+                        "keyboard and mouse: {}, input back to {device}",
+                        if disallowed {
+                            "control turned off here"
+                        } else {
+                            "stopping"
+                        }
+                    );
                     let clipboard = clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
                     let _ = write_frame(&mut wr, &ToSource::TakenBack { clipboard }).await;
                 }
@@ -1565,6 +1588,7 @@ impl Node {
                     .flatten();
                     here = Some(clipboard);
                     reported = None;
+                    lost_said = false;
                     placed = at.map(|p| (p, Instant::now()));
                     drift = None;
                     self.set_controlled_by(Some(device.clone()));
@@ -1599,6 +1623,14 @@ impl Node {
                     };
                     let local = (pos.0 - b.x, pos.1 - b.y);
                     let Some(on) = mine.iter().find(|d| d.contains(local)).copied() else {
+                        // Its edges can't be found from there: input would
+                        // stay. Said once per visit (see input's wayland.rs).
+                        if !lost_said {
+                            lost_said = true;
+                            log::warn!(
+                                "keyboard and mouse: the pointer at {local:?} is on none of the displays {mine:?}"
+                            );
+                        }
                         continue;
                     };
                     // Out through an edge of the display it's on, with none

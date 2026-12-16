@@ -27,8 +27,8 @@ export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean
 
 export const isServerLike = (p: Peer) => p.role !== "both";
 
-export function Switch({ on, set, label }: { on: boolean; set: (v: boolean) => void; label: string }) {
-  return <button className={`switch ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-label={label} onClick={() => set(!on)} />;
+export function Switch({ on, set, label, disabled }: { on: boolean; set: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return <button className={`switch ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => set(!on)} />;
 }
 
 export function Seg<T extends string | number>({ value, options, set, label }: {

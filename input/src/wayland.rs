@@ -488,11 +488,15 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                 shared.st().rd = Portal::Starting;
                 match start_remote_desktop(ask).await {
                     Ok((proxy, session, streams)) => {
-                        log::info!(
-                            "wayland: remote desktop portal on ({} monitors)",
-                            streams.len()
-                        );
                         let mut st = shared.st();
+                        // Both layouts: the portal's streams (where input
+                        // is placed) and the compositor's monitors (where
+                        // edges are looked for) must agree.
+                        log::info!(
+                            "wayland: remote desktop portal on: streams {:?}; monitors {:?}",
+                            streams.iter().map(|s| s.1).collect::<Vec<_>>(),
+                            st.outputs
+                        );
                         st.rd = Portal::On;
                         st.streams = streams;
                         rd = Some((proxy, session));
