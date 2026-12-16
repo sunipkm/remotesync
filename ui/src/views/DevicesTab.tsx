@@ -53,12 +53,12 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
     <>
       <div className="list-top" data-tauri-drag-region>
         <SearchBox value={q} set={setQ} placeholder="Search devices" />
-        <button className="btn round" disabled={checking} title="See which devices can be reached now" aria-label="Refresh" onClick={refresh}>
+        <button className="btn round" disabled={checking} title="Refresh availability of personal devices and collaborators." aria-label="Refresh" onClick={refresh}>
           {checking ? <span className="spinner" /> : <ArrowsClockwiseIcon size={16} />}
         </button>
       </div>
       <div className="list-scroll">
-        {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Can't reach the server. Retrying; devices on this network still work.</div>}
+        {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Server unreachable. Local devices still work.</div>}
         <div className="sect">This device</div>
         <div className="prow">
           <DevIcon p={{ online: true, name: snap.me.name }} />
@@ -121,7 +121,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           </div>
         ))}
         <button className="add-row" onClick={() => setAdding(true)}><HardDrivesIcon size={16} />Add a CLI Device…</button>
-        <div className="hint">Makes a one-time key to sign in a NAS, server or instrument.</div>
+        <div className="hint">Creates a one-time key to enroll a command-line device.</div>
       </div>
       {actionsFor && <DeviceActions shell={shell} p={actionsFor} close={() => setActions(null)} />}
       {renamingMe && meKey && (
@@ -181,7 +181,6 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
         <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
-        {p.role === "receiver" && <div className="hint">It only receives files: nothing to browse.</div>}
         {!p.contact && <KeyboardMouseSection shell={shell} p={p} />}
       </div>
       {p.key && (
@@ -255,7 +254,7 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   return (
     <Modal onClose={close} width={440}>
       <h2>Add a CLI device</h2>
-      <div className="faint">Makes a one-time key to sign in a NAS, server or instrument.</div>
+      <div className="faint">Creates a one-time key to enroll a command-line device.</div>
       <label className="field">Name
         <input value={name} placeholder="Usually the device's name, e.g. lab-nas01" data-autofocus
           onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
@@ -263,7 +262,7 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
       {name !== "" && problem && <div className="faint">{problem}</div>}
       <div className="field">Expires<Seg value={hours} options={EXPIRES} set={setHours} label="Expires" /></div>
       <div className="field">Role<Seg value={role} options={ROLES} set={setRole} label="Role" /></div>
-      <div className="faint" style={{ marginTop: 6 }}>Each key signs in one device, once.</div>
+      <div className="faint" style={{ marginTop: 6 }}>Keys are uniquely assigned to devices.</div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
         <button className="btn primary" disabled={!!problem || busy} onClick={create}>{busy ? "Creating…" : "Create Key"}</button>

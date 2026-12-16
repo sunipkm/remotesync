@@ -184,9 +184,6 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
           ))}
         </div>
       )}
-      {groups.length > 0 && !compact && <div className="hint" style={{ marginTop: 8 }}>Move across where the screens touch.</div>}
-      {mine.length === 0 && <div className="hint">Your other devices appear here once they're signed in.</div>}
-      {mine.length > 0 && groups.length === 0 && unplaced.length === 0 && <div className="hint">Your devices on this network appear here.</div>}
     </div>
   );
 }

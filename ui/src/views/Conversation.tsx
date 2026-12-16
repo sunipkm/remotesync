@@ -162,7 +162,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           <div className="placeholder">
             <div className="big"><PaperPlaneTiltIcon size={28} /></div>
             <h3>{own ? "Notes to yourself" : "No messages yet"}</h3>
-            {own && <div>Send yourself notes, links and files: they show up on all your devices.</div>}
+            {own && <div>Send yourself notes, links and files, synchronized across personal devices.</div>}
           </div>
         )}
         {messages.map((m, i) => {
@@ -195,7 +195,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
                 {showMeta && <div className="meta-line">
                   {time(m.ts)}
                   {m.outgoing && m.status === "sending" && <ClockIcon size={12} aria-label="Sending" />}
-                  {m.outgoing && m.status === "waiting" && <span title="Sent: delivered when their device is online"><CheckIcon size={12} aria-label="Sent" /></span>}
+                  {m.outgoing && m.status === "waiting" && <span title={own ? "Queued: Delivered when device comes online" : "Queued: Delivered when collaborator comes online"}><CheckIcon size={12} aria-label="Sent" /></span>}
                   {m.outgoing && m.status === "delivered" && <span title="Delivered"><ChecksIcon size={13} aria-label="Delivered" /></span>}
                   {m.outgoing && m.status === "read" && (
                     <span title="Read" style={{ color: "var(--accent)" }}><ChecksIcon size={13} weight="bold" aria-label="Read" /></span>
@@ -225,7 +225,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
         <button className="btn primary send" title="Send (Enter)" aria-label="Send" disabled={!text.trim()} onClick={send}><PaperPlaneRightIcon size={17} /></button>
       </div>
       {menu && <ContextMenu at={menu.at} items={menu.items} close={() => setMenu(null)} />}
-      {lightbox && <div className="lightbox" onClick={() => setLightbox(null)} title="Click or press Escape to close"><img src={lightbox} alt="" /></div>}
+      {lightbox && <div className="lightbox" onClick={() => setLightbox(null)}><img src={lightbox} alt="" /></div>}
     </div>
   );
 }

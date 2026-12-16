@@ -130,7 +130,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
           <input
             value={filter}
             placeholder="Filter this folder"
-            title="Type to filter this folder; press Enter to search its subfolders too"
+            title="Enter: search subfolders"
             aria-label="Filter"
             style={{ width: 260 }}
             onChange={(e) => { setFilter(e.target.value); if (search) setSearch(null); }}

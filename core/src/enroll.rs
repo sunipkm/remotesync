@@ -38,14 +38,14 @@ const LABEL: &str = "Keep running when signed out";
 #[cfg(target_os = "macos")]
 const LABEL: &str = "Keep running in the background";
 #[cfg(not(target_os = "macos"))]
-const HINT: &str = "Starts with the computer. Asks for an administrator.";
+const HINT: &str = "Requires administrator privileges.";
 #[cfg(target_os = "macos")]
-const HINT: &str = "From login, also with the app closed.";
+const HINT: &str = "From login.";
 
 #[cfg(not(target_os = "macos"))]
-const ON: &str = "RemoteSync now keeps running when you sign out";
+const ON: &str = "Runs when signed out";
 #[cfg(not(target_os = "macos"))]
-const OFF: &str = "RemoteSync now runs only while you're signed in";
+const OFF: &str = "Runs only while signed in";
 
 /// This user's unit.
 #[cfg(target_os = "linux")]
@@ -258,14 +258,14 @@ mod managed {
                     "Allow RemoteSync in System Settings → General → Login Items to finish".into(),
                 );
             }
-            Ok("RemoteSync now keeps running in the background".into())
+            Ok("Running in the background".into())
         } else {
             if status == SMAppServiceStatus::Enabled
                 || status == SMAppServiceStatus::RequiresApproval
             {
                 unsafe { service.unregisterAndReturnError() }.map_err(err)?;
             }
-            Ok("RemoteSync now runs only while the app is open".into())
+            Ok("Runs only with the app open".into())
         }
     }
 }
@@ -437,10 +437,10 @@ pub fn set(on: bool) -> Result<String> {
     }
     if on {
         plain::load()?;
-        Ok("RemoteSync now keeps running in the background".into())
+        Ok("Running in the background".into())
     } else {
         plain::unload()?;
-        Ok("RemoteSync now runs only while the app is open".into())
+        Ok("Runs only with the app open".into())
     }
 }
 
