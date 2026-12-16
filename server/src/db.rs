@@ -446,8 +446,14 @@ impl Db {
         if !body.caps.mentions(person) {
             return None;
         }
+        let ids: Vec<String> = self
+            .devices(person)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| remotesync_coord::ids::device_id(d).ok())
+            .collect();
         let theirs = caps::Body {
-            caps: body.caps.for_person(person),
+            caps: body.caps.for_person(person, &ids),
             ..body
         };
         d.caps = Some(caps::Signed::new(&theirs, |m| self.1.sign(m).to_bytes()));
@@ -1703,7 +1709,10 @@ mod tests {
         let db = Db::memory().unwrap();
         let entry = |who| Entry {
             who,
-            gets: Gets::default(),
+            gets: Gets {
+                receive: true,
+                ..Gets::default()
+            },
         };
         let caps = Caps {
             receive: true,

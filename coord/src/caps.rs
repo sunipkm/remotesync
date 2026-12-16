@@ -127,6 +127,13 @@ pub struct Caller<'a> {
     pub user: bool,
 }
 
+impl Gets {
+    /// Nothing given: for a collaborator, not even a hello.
+    pub fn is_empty(&self) -> bool {
+        *self == Gets::default()
+    }
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -182,8 +189,11 @@ impl Caps {
             Accept::Selection(entries) => entries
                 .iter()
                 .find(|e| match &e.who {
-                    // A person: their own devices.
-                    Who::Person(a) => *a == caller.account && caller.user,
+                    // A person: their own devices. A collaborator only
+                    // with something given: not even a hello otherwise.
+                    Who::Person(a) => {
+                        *a == caller.account && caller.user && (*a == sponsor || !e.gets.is_empty())
+                    }
                     // One of the sponsor's managed devices.
                     Who::Device(id) => id == caller.id && !caller.user && caller.account == sponsor,
                 })?
@@ -210,30 +220,67 @@ impl Caps {
     /// Whether the account `person` has anything here (to be shown the
     /// device): an entry, or SSH.
     pub fn mentions(&self, person: u64) -> bool {
-        self.ssh_in.contains(&person)
-            || matches!(&self.accept, Accept::Selection(es)
-                if es.iter().any(|e| e.who == Who::Person(person)))
+        self.ssh_in.contains(&person) || self.entry_for(person).is_some()
     }
 
-    /// The part `person` may know: their own entry and SSH, no one else's.
-    pub fn for_person(&self, person: u64) -> Caps {
+    /// `person`'s entry, if it gives them something.
+    fn entry_for(&self, person: u64) -> Option<&Entry> {
+        match &self.accept {
+            Accept::Any => None,
+            Accept::Selection(es) => es
+                .iter()
+                .find(|e| e.who == Who::Person(person) && !e.gets.is_empty()),
+        }
+    }
+
+    /// The part collaborator `person` may know: what their entry gives
+    /// them (within the device's own), whether they may SSH in, and which
+    /// of their devices (`theirs`, IDs) it may SSH into. Nothing of anyone
+    /// else's, nor the rest of the device's.
+    pub fn for_person(&self, person: u64, theirs: &[String]) -> Caps {
+        let gets = self.entry_for(person).map(|e| Gets {
+            receive: e.gets.receive && self.receive,
+            send: e.gets.send && self.send,
+            browse: e.gets.browse && self.browse,
+            tunnel: intersect(&e.gets.tunnel, &self.tunnel),
+            listen: intersect(&e.gets.listen, &self.listen),
+        });
+        let g = gets.clone().unwrap_or_default();
         Caps {
-            accept: match &self.accept {
-                Accept::Any => Accept::Selection(Vec::new()),
-                Accept::Selection(es) => Accept::Selection(
-                    es.iter()
-                        .filter(|e| e.who == Who::Person(person))
+            receive: g.receive,
+            send: g.send,
+            browse: g.browse,
+            tunnel: g.tunnel.clone(),
+            listen: g.listen.clone(),
+            ssh_out: match &self.ssh_out {
+                Devices::None => Devices::None,
+                out => {
+                    let ids: Vec<String> = theirs
+                        .iter()
+                        .filter(|id| out.includes(id))
                         .cloned()
-                        .collect(),
-                ),
+                        .collect();
+                    if ids.is_empty() {
+                        Devices::None
+                    } else {
+                        Devices::Only(ids)
+                    }
+                }
             },
+            accept: Accept::Selection(
+                gets.map(|gets| Entry {
+                    who: Who::Person(person),
+                    gets,
+                })
+                .into_iter()
+                .collect(),
+            ),
             ssh_in: self
                 .ssh_in
                 .iter()
                 .copied()
                 .filter(|a| *a == person)
                 .collect(),
-            ..self.clone()
         }
     }
 
@@ -416,29 +463,36 @@ mod tests {
 
     #[test]
     fn a_selection_gives_each_entry_its_part() {
-        let caps = Caps {
+        let entry = |who, gets| Entry { who, gets };
+        let mut caps = Caps {
             receive: true,
             send: true,
             browse: true,
             tunnel: vec![(8000, 8100)],
+            ssh_out: Devices::Any,
             accept: Accept::Selection(vec![
-                Entry {
-                    who: Who::Person(ALICE),
-                    gets: Gets::default(),
-                },
-                Entry {
-                    who: Who::Device("inst".into()),
-                    gets: Gets {
+                entry(
+                    Who::Person(ALICE),
+                    Gets {
+                        browse: true,
+                        tunnel: vec![(8090, 9000)],
+                        ..Gets::default()
+                    },
+                ),
+                entry(
+                    Who::Device("inst".into()),
+                    Gets {
                         receive: true,
                         tunnel: vec![(8050, 9000)],
                         ..Gets::default()
                     },
-                },
+                ),
             ]),
             ..Caps::default()
         };
-        // Alice: hello only. The sponsor isn't listed: nothing.
-        assert_eq!(caps.granted(SPONSOR, app(ALICE)), Some(Gets::default()));
+        // Alice: her part. The sponsor isn't listed: nothing.
+        let g = caps.granted(SPONSOR, app(ALICE)).unwrap();
+        assert!(g.browse && !g.receive);
         assert!(caps.granted(SPONSOR, app(SPONSOR)).is_none());
         // The sponsor's command-line device: its part, within the device's.
         let g = caps.granted(SPONSOR, cli("inst", SPONSOR)).unwrap();
@@ -446,16 +500,23 @@ mod tests {
         assert_eq!(g.tunnel, vec![(8050, 8100)]);
         // The same ID on another account's command-line device: no.
         assert!(caps.granted(SPONSOR, cli("inst", ALICE)).is_none());
-        // Only Alice's own entry is hers to see.
-        let hers = caps.for_person(ALICE);
+        // Alice is sent only her part: her entry, the device cut to it, and
+        // SSH Out to her devices only.
         assert!(caps.mentions(ALICE) && !caps.mentions(3));
-        assert_eq!(
-            hers.accept,
-            Accept::Selection(vec![Entry {
-                who: Who::Person(ALICE),
-                gets: Gets::default()
-            }])
-        );
+        let hers = caps.for_person(ALICE, &["hers".into()]);
+        assert!(hers.browse && !hers.receive && !hers.send);
+        assert_eq!(hers.tunnel, vec![(8090, 8100)]);
+        assert_eq!(hers.ssh_out, Devices::Only(vec!["hers".into()]));
+        assert!(matches!(&hers.accept, Accept::Selection(es) if es.len() == 1));
+        // An entry that gives a collaborator nothing: not even a hello,
+        // nor shown the device. The sponsor's own: a hello.
+        caps.accept = Accept::Selection(vec![
+            entry(Who::Person(ALICE), Gets::default()),
+            entry(Who::Person(SPONSOR), Gets::default()),
+        ]);
+        assert!(caps.granted(SPONSOR, app(ALICE)).is_none());
+        assert!(!caps.mentions(ALICE));
+        assert_eq!(caps.granted(SPONSOR, app(SPONSOR)), Some(Gets::default()));
     }
 
     #[test]

@@ -459,6 +459,21 @@ where
     tx
 }
 
+/// Whether the local service on `tcp` greets as an ssh server does
+/// (`SSH-`), within a moment; one that waits for the client says nothing.
+async fn speaks_ssh(tcp: &TcpStream) -> bool {
+    let mut buf = [0u8; 4];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, tcp.peek(&mut buf)).await {
+            Ok(Ok(n)) if n >= 4 => return &buf == b"SSH-",
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return false,
+            Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    false
+}
+
 /// Copies both ways between a tunnel and a TCP connection until both ends
 /// are done (one side finishing carries over as a half-close).
 async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
@@ -474,13 +489,13 @@ impl Node {
 
     /// Returns once the rules no longer allow `device`'s tunnel to `port`
     /// (`listen`: listening on it): it's then closed.
-    async fn until_refused(&self, device: &str, port: Port, listen: bool) {
+    async fn until_refused(&self, device: &str, port: Port, listen: bool, ssh: bool) {
         let mut rules = self.tunnel.rules.subscribe();
         loop {
             if rules.changed().await.is_err() {
                 return std::future::pending().await;
             }
-            if let Some(why) = self.tunnel_refusal(device, port, listen) {
+            if let Some(why) = self.refusal(device, port, listen, ssh) {
                 log::info!("tunnel: closing port {port} for {device}: {why}");
                 return;
             }
@@ -550,6 +565,12 @@ impl Node {
         let ssh = !listen
             && !port.udp
             && (port.number == 22 || crate::sshport::ports().contains(&port.number));
+        self.refusal(peer, port, listen, ssh)
+    }
+
+    /// [`Node::tunnel_refusal`], with whether it reaches the ssh server
+    /// decided (see `answer_tunnel`: a port sshd's settings don't name).
+    fn refusal(&self, peer: &str, port: Port, listen: bool, ssh: bool) -> Option<String> {
         let name = self.name();
         let (grant, ssh_ok, theirs, chosen) = {
             let cfg = self.config.locked();
@@ -652,7 +673,7 @@ impl Node {
                     log::info!("tunnel: {who} to port {port} here");
                     tokio::select! {
                         _ = udp_flow(s, socket) => {}
-                        _ = self.until_refused(&device, port, false) => {}
+                        _ = self.until_refused(&device, port, false, false) => {}
                     }
                 } else if port.number == 22 {
                     // This device's ssh, wherever it listens (see
@@ -676,7 +697,7 @@ impl Node {
                     log::info!("tunnel: {who} to ssh here");
                     tokio::select! {
                         _ = tcp_join(s, tcp) => {}
-                        _ = self.until_refused(&device, port, false) => {}
+                        _ = self.until_refused(&device, port, false, true) => {}
                     }
                 } else {
                     let tcp = match connect_local(port.number).await {
@@ -688,11 +709,22 @@ impl Node {
                             return Ok(());
                         }
                     };
+                    // An ssh server on a port its settings don't name is
+                    // still SSH, for a device with capabilities: sshd
+                    // speaks first.
+                    let managed = self.config.locked().my_caps().is_some();
+                    let ssh = managed && speaks_ssh(&tcp).await;
+                    if ssh && let Some(why) = self.refusal(&device, port, false, true) {
+                        log::info!("tunnel: refused {who} port {port} (ssh): {why}");
+                        write_frame(&mut s, &Answer::Refused(why)).await?;
+                        s.finish().await;
+                        return Ok(());
+                    }
                     write_frame(&mut s, &Answer::Ok).await?;
                     log::info!("tunnel: {who} to port {port} here");
                     tokio::select! {
                         _ = tcp_join(s, tcp) => {}
-                        _ = self.until_refused(&device, port, false) => {}
+                        _ = self.until_refused(&device, port, false, ssh) => {}
                     }
                     log::info!("tunnel: {who} to port {port} here: closed");
                 }
@@ -759,7 +791,7 @@ impl Node {
                 let mut sink = [0u8; 64];
                 tokio::select! {
                     _ = async { while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {} } => {}
-                    _ = self.until_refused(&device_for_rules, port, true) => {}
+                    _ = self.until_refused(&device_for_rules, port, true, false) => {}
                 }
                 serving.abort();
                 log::info!("tunnel: {who}'s service on port {port} here: stopped");
@@ -1689,6 +1721,29 @@ pub mod client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ssh server is told by its greeting; a service that waits for
+    /// the client isn't taken for one.
+    #[tokio::test]
+    async fn ssh_servers_are_told_by_their_greeting() {
+        async fn server(greeting: &'static [u8]) -> u16 {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = l.accept().await {
+                    let _ = c.write_all(greeting).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+            port
+        }
+        let sshd = server(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+        let http = server(b"").await;
+        let c = TcpStream::connect(("127.0.0.1", sshd)).await.unwrap();
+        assert!(speaks_ssh(&c).await);
+        let c = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
+        assert!(!speaks_ssh(&c).await);
+    }
 
     #[test]
     fn ports_read_and_write() {
