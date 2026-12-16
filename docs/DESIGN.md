@@ -1,207 +1,195 @@
-# RemoteSync connectivity design
+# RemoteSync Connectivity Design
 
-RemoteSync finds devices on the LAN by mDNS and moves data over a tuned quinn/TCP stack.
-Devices belong to accounts, Parsec-style: every device signed in to an account is one of its
-devices, and accounts that accept each other are collaborators. A
-self-hosted coordination server, hole punching and a relay let devices find each other
-anywhere without forwarded ports.
+This document is for developers working on RemoteSync.
+It describes how devices identify each other, how connections are established, and the roles of the coordination server and the relay.
+
+RemoteSync discovers devices on the local network with mDNS and transfers data over a tuned QUIC and TCP stack.
+Devices belong to accounts, as in Parsec: every device signed in to an account is a device of that account, and accounts that accept each other are collaborators.
+A self-hosted coordination server, NAT traversal and a relay allow devices to connect from any network without port forwarding.
 
 ## Crates
 
-| Crate | Path | Role |
-|---|---|---|
-| `remotesync-net` | `net/` | Transport. Our own quinn (QUIC) + TCP/TLS for LAN and `host:port`; an iroh endpoint for everything else. One `Stream` type whichever way it was reached, carrying the `PathKind` it used. |
-| `remotesync-coord` | `coord/` | Coordination protocol: wire types shared by server and client, device-ID checks, and the client that keeps a session with the server. No app logic. |
-| `remotesync-server` | `server/` | Coordination server (accounts via GitHub OAuth, devices, presence, introductions, contacts, enrollment keys) and the embedded relay. One binary, Linux aarch64 (Oracle Ampere A1). |
-| `remotesync-core` | `core/` | The app engine, with `account.rs` (sign-in, devices and collaborators from the server). |
-| `remotesync` | `src-tauri/` | Desktop app + CLI. |
-| `remotesync-cli` | `cli/` | Terminal-only client: the engine and CLI without a window. |
+| Crate                | Path         | Role                                                                                                                                                                                                                                                          |
+| -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `remotesync-net`     | `net/`       | Transport: device identity, QUIC (quinn) and TCP/TLS for the local network and explicit `host:port` addresses, an iroh endpoint for all other paths, and NAT traversal (`punch`). Every connection yields one `Stream` type, carrying the `PathKind` it used. |
+| `remotesync-coord`   | `coord/`     | Coordination protocol: wire types shared by server and client, device ID checks, capabilities, and the client that maintains a session with the server. Contains no application logic.                                                                        |
+| `remotesync-core`    | `core/`      | Application engine, including `account.rs` (sign-in, devices and collaborators from the server).                                                                                                                                                              |
+| `remotesync-input`   | `input/`     | Platform keyboard and mouse input.                                                                                                                                                                                                                            |
+| `remotesync-desktop` | `desktop/`   | Input sharing and the Windows console agent, installed into the engine by the desktop app.                                                                                                                                                                    |
+| `remotesync-server`  | `server/`    | Coordination server (accounts through GitHub OAuth, devices, presence, introductions, collaborations, enrollment keys) and the embedded relay. One binary, for Linux x86-64 and aarch64.                                                                      |
+| `remotesync`         | `src-tauri/` | Desktop app and command-line interface.                                                                                                                                                                                                                       |
+| `remotesync-cli`     | `cli/`       | Command-line client: the engine without a graphical interface.                                                                                                                                                                                                |
 
-`net` and `coord` have no dependency on `core`, so another Rust service (the planned NAS
-ingest service) can reuse them.
+`net` and `coord` do not depend on `core`, so other Rust services can reuse them.
+`core` does not depend on `input` or `desktop`, so the command-line client contains no input-sharing code.
 
 ## Identity
 
-- The device key is **Ed25519**. The device certificate (self-signed) is made
-  from it, and the **same key** is the iroh secret key. So one key proves the device on every
-  path:
-  - **Device ID** = BLAKE3 of the certificate DER (shown as `3FA9-1C07`).
-  - **Endpoint ID** (iroh) = the Ed25519 public key inside that certificate.
-- The two are bound by the certificate itself: anyone holding a device's certificate can check
-  that its public key equals the iroh endpoint that presented it. Over iroh, a peer sends its
-  certificate in `Hello`; the receiver checks `cert public key == remote endpoint ID` and
-  derives the device ID from it. No server is trusted for this mapping.
-- Known devices (`config.toml`) are the server's lists, saved: device ID, endpoint key, the
-  account it belongs to, and its last LAN addresses, so they stay reachable on the LAN while
-  the server is down.
+- Each device has an **Ed25519** key.
+  The device certificate is self-signed with it, and the same key is the iroh secret key, so one key authenticates the device on every path:
+  - **Device ID**: the BLAKE3 hash of the certificate (DER), displayed as `3FA9-1C07`.
+  - **Endpoint ID** (iroh): the Ed25519 public key in that certificate.
+- The certificate binds the two.
+  Over iroh, a peer sends its certificate in `Hello`; the receiver verifies that the certificate's public key equals the authenticated endpoint ID, and derives the device ID from the certificate.
+  No server is trusted for this mapping.
+- Known devices are the server's device and collaborator lists, stored in `state.redb`: device ID, endpoint key, account, capabilities, and last local addresses.
+  Devices therefore remain reachable on the local network while the server is unavailable.
+  User settings are stored separately, in `config.toml`.
 
-## Paths, in order
+## Paths, in Order
 
-1. **LAN**: mDNS-discovered addresses, then remembered ones, over our quinn
-   (QUIC) with TCP fallback (tuned: BBR, 8 MB UDP buffers, MTU override).
-2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): our own quinn over a scrambled
-   UDP socket (4 random bytes, then the first 32 masked with a keyed hash of them), for networks
-   that drop QUIC (iroh's discovery and paths are QUIC) and routers that change ports per
-   destination. The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`)
-   tells a device its public address and, comparing the two, whether its router keeps one port
-   for all destinations. Offers (`ClientMsg::Punch` / `ServerMsg::Punch`, forwarded under the
-   same rules as introductions) carry those; both sides then probe each other, or, when one
-   router changes ports, that side opens 256 sockets towards the other's address while the
-   other sends to 2048 random ports per round at its IP (a birthday match: about 99.9% per
-   round). The connection is kept per device (streams per operation) until it drops or idles
-   10 minutes; a failure backs off 5 minutes. Both routers changing ports: no path.
-3. **Direct** (iroh, hole-punched QUIC) to account devices and contacts the server introduced.
-4. **Relay** (iroh relay over HTTPS/WebSocket, TCP 443): when no direct path forms, or UDP is
-   blocked. iroh upgrades a relayed connection to direct in place if punching succeeds later.
+1. **Local** (LAN): addresses discovered by mDNS, then remembered addresses, over quinn (QUIC) with TCP fallback.
+2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): quinn over a scrambled UDP socket, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
+   - Scrambling prefixes 4 random bytes and masks the first 32 bytes of the packet with a keyed hash of them.
+   - The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address; comparing the two answers shows whether the router keeps one port for all destinations.
+   - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
+     Both sides then probe each other.
+   - When one router changes ports, that side opens 256 sockets towards the other's address, while the other sends to 2048 random ports per round at its IP address; a match occurs in approximately 99.9% of rounds (birthday paradox).
+   - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
+     A failure backs off for 5 minutes.
+   - When both routers change ports, no punched path is possible.
+3. **Direct** (iroh): hole-punched QUIC to devices of the account and to collaborators' devices introduced by the server.
+4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
+   iroh upgrades a relayed connection to a direct one in place if NAT traversal later succeeds.
 
-The path in use (`LAN`, `LAN-TCP`, `Punched`, `Direct`, `Relay`) is recorded on every transfer and shown in
-the UI and the log. iroh exposes the selected path (`Connection::paths()`, `is_relay()`).
+The path in use (`LAN`, `LAN-TCP`, `Punched`, `Direct`, `Relay`) is recorded with every transfer and shown in the UI and the log.
+iroh exposes the selected path through `Connection::paths()` and `is_relay()`.
 
-iroh endpoints are built with `Builder::empty()` plus our relay only (`RelayMode::Custom`) and
-an in-memory address lookup the coordination client fills: no n0 DNS, pkarr or public relays.
+iroh endpoints are built with `Builder::empty()`, the RemoteSync relay only (`RelayMode::Custom`), and an in-memory address lookup filled by the coordination client.
+No n0 DNS, pkarr or public relays are used.
 
-**Tuning on iroh paths**: windows and MTU settings carry over through iroh's
-`QuicTransportConfig`; congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic`
-switches back). iroh doesn't let us size its UDP socket buffers; on WAN paths that matters
-less than on a fast LAN, which keeps our own stack.
+**Tuning on iroh paths.**
+Window and MTU settings apply through iroh's `QuicTransportConfig`, and congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic` reverts to Cubic).
+iroh does not allow the application to size its UDP socket buffers.
+This matters less on internet paths than on fast local networks, which is why local connections use RemoteSync's quinn stack instead.
 
-## Transport on the local network
+## Transport on the Local Network
 
-- **QUIC with TCP fallback.** Both carry the same TLS 1.3 identity and protocol. If a QUIC
-  handshake does not complete within 2.5 s, the connection falls back to TCP, and that address
-  uses TCP for the following 10 minutes. *Settings → Network → Transport* can force either
-  protocol; a device set to TCP only rejects incoming QUIC, and the caller switches immediately.
-- **Tuning for lossy links** such as Wi-Fi: 8 MB UDP socket buffers (the defaults, 768 KB/9 KB on
-  macOS and 64 KB on Windows, drop bursts) and BBR congestion control. The buffer sizes granted
-  by the OS are logged.
-- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` (the sender's setting applies),
-  `REMOTESYNC_UDPBUF=<bytes>` and `REMOTESYNC_MTU=<bytes>`. `REMOTESYNC_RELAY_ONLY=1` disables
-  direct paths, for relay measurements.
-- **Performance.** QUIC avoids head-of-line blocking and survives network changes, at a higher
-  CPU cost per byte: on loopback on an Apple-silicon Mac, approximately 260 MB/s, against
-  1.1 GB/s over TCP. TCP is preferable on 10 GbE links.
-- **Peer loss** is reported as "Connection lost" within approximately 12 s over QUIC (keep-alive
-  and idle timeout) and 30 s over TCP (keepalive probes). Cancellation is signalled to the
-  other side.
+- **QUIC with TCP fallback.**
+  Both carry the same TLS 1.3 identity and protocol.
+  If a QUIC handshake does not complete within 2.5 s, the connection falls back to TCP, and that address uses TCP for the following 10 minutes.
+  *Settings → Network → Transport* can force either protocol; a device set to TCP only rejects incoming QUIC, and the caller switches immediately.
+- **Tuning for lossy links** such as Wi-Fi: 8 MB UDP socket buffers and BBR congestion control.
+  The operating system defaults (768 KB/9 KB on macOS, 64 KB on Windows) drop bursts.
+  The buffer sizes granted by the operating system are logged.
+- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` and `REMOTESYNC_MTU=<bytes>`.
+  `REMOTESYNC_RELAY_ONLY=1` disables direct paths, for relay measurements.
+- **Performance.**
+  QUIC avoids head-of-line blocking and survives network changes, at a higher CPU cost per byte: on loopback on an Apple-silicon Mac, approximately 260 MB/s, against 1.1 GB/s over TCP.
+  TCP is preferable on 10 GbE links.
+- **Peer loss** is reported as "Connection lost" within approximately 12 s over QUIC (keep-alive and idle timeout) and 30 s over TCP (keepalive probes).
+  Cancellation is signalled to the other side.
 
-## Coordination server
+## Coordination Server
 
-- **Accounts**: GitHub OAuth (web flow run by the server; the client secret stays on the
-  server). Optional restriction to members of one GitHub organisation (`read:org`, checked at
-  every sign-in and periodically). The account key is the numeric GitHub user ID (logins can be
-  renamed).
-- **Sign-in from a device**: everything runs over the device's WebSocket. The server sends a
-  nonce; the device signs it with its key (`Hello`). Without a valid session, the server sends
-  a sign-in URL (`/v1/login/<state>`, which redirects to GitHub) and pushes the result down the
-  same socket when the browser comes back: a **device session** token (stored hashed), bound
-  to that device key. The link can be opened on any device, which is how terminal-only devices
-  without a browser sign in. They can also use an **enrollment key** instead: made by one of
-  the account's devices (`rsk_<id>_<secret>`; the server receives and keeps only the secret's
-  hash), named (6+ characters, unique among the account's keys), spent by the first device that
-  signs in with it, expiring after 1 hour to 30 days or never; failed attempts slowed. Either way the device joins the account. Sessions are revocable
-  per device.
-- **Connection**: each signed-in device keeps one WebSocket to the server (`/v1/ws`), carrying
-  presence (online, iroh endpoint ID, relay URL, direct addresses), the account's device list,
-  collaborator list and introductions. Reconnects with backoff and jitter. A
-  device may hold several connections at once (the app, and a CLI command run meanwhile); the
-  newest one that published an address is the one introduced, as on the relay. One-shot CLI
-  commands connect *passively*: they don't publish presence or accept connections.
-- **Introductions**: when device A wants B (same account, or an accepted contact's device), the
-  server sends each the other's endpoint address at the same moment, so both start punching
-  together. It never introduces devices of accounts that aren't contacts.
-- **Collaborators**: account A asks B by GitHub login; the link exists once B accepts. Either
-  side can remove it. Collaborators' devices get *contact* access (chat, offers).
+- **Accounts.**
+  Users sign in through GitHub OAuth; the web flow runs on the server, and the client secret never leaves it.
+  Sign-in can be restricted to the members of one GitHub organization (`read:org`, verified at every sign-in and every 6 hours).
+  The account key is the numeric GitHub user ID, since logins can be renamed.
+- **Sign-in from a device.**
+  Sign-in runs over the device's WebSocket.
+  The server sends a nonce, which the device signs with its key (`Hello`).
+  Without a valid session, the server sends a sign-in URL (`/v1/login/<state>`, which redirects to GitHub), and delivers the result over the same socket when the browser returns: a device session token, stored hashed and bound to that device key.
+  The link can be opened on any device, which allows command-line devices without a browser to sign in.
+- **Enrollment keys** are an alternative for command-line devices.
+  - A key (`rsk_<id>_<secret>`) is created on a personal device of the account; the server receives and stores only the hash of the secret.
+  - Each key has a name (at least 6 characters, unique among the account's keys), is spent by the first device that signs in with it, and expires after 1 hour to 30 days or never.
+  - Failed attempts are rate-limited.
+  - A key carries capabilities; the device it signs in becomes a managed device ([cli-devices.md](cli-devices.md)).
+- **Sessions** are revocable per device.
+- **Connection.**
+  Each signed-in device maintains one WebSocket to the server (`/v1/ws`), carrying presence (online state, iroh endpoint ID, relay URL, direct addresses), the account's device list, the collaborator list and introductions.
+  Reconnection uses backoff with jitter.
+  A device may hold several connections at once (the app and a concurrent command); the newest connection that published an address is the one introduced.
+  One-shot commands connect passively: they do not publish presence or accept connections.
+- **Introductions.**
+  When device A requests device B (same account, or a collaborator's device), the server sends each the other's endpoint address at the same moment, so both start NAT traversal together.
+  The server never introduces devices of accounts that do not collaborate.
+- **Collaborators.**
+  Account A sends a request to B by GitHub login; the collaboration exists once B accepts.
+  Either side can end it.
+  Collaborators' devices receive contact access (chat and file offers).
 
 ## Relay
 
-- iroh-relay embedded in the server binary (its full server, which also answers the clients'
-  latency probes), with an `AccessControl` hook backed by the server's database. A device is
-  admitted when the relay handshake proves its key *and* it presents a live session token of
-  that same device (`Authorization: Bearer`). Removing a device or revoking an account
-  disconnects it from the relay at once (`RelayService::clients().disconnect`).
-- **Limit**: iroh's relay authorises *clients*, not *pairs*. Two admitted devices of accounts
-  that aren't contacts could exchange packets through it; they can't connect, because every
-  RemoteSync endpoint refuses peers it doesn't trust, and the traffic is end-to-end encrypted.
-  Refusing such pairs in the relay itself needs a small patch to iroh-relay's forwarding
-  (`server/clients.rs`, `send_packet`); not done yet.
-- The relay carries only ciphertext (QUIC/TLS 1.3 between devices).
+- The server embeds iroh-relay, which also answers the clients' latency probes, with an `AccessControl` hook backed by the server's database.
+  A device is admitted when the relay handshake proves its key and it presents a valid session token for that device (`Authorization: Bearer`).
+  Removing a device or revoking an account disconnects it from the relay immediately (`RelayService::clients().disconnect`).
+- iroh's relay authorizes clients, not pairs.
+  Two admitted devices of accounts that do not collaborate can exchange packets through it, but cannot connect: every RemoteSync endpoint rejects untrusted peers, and the traffic is end-to-end encrypted.
+  Rejecting such pairs in the relay requires a patch to iroh-relay's forwarding (`server/clients.rs`, `send_packet`), which is not implemented.
+- The relay carries only ciphertext (QUIC with TLS 1.3 between devices).
 
-## Deployment shape (one VM, one hostname)
+## Deployment
 
-Each listener is configured separately; `remotesync-server setup` puts them all on one hostname
-with one Let's Encrypt certificate:
-- **API and relay on one listener** (HTTPS, 443; `web.rs`): requests for `/relay` go to iroh's
-  relay service (`RelayService`, embedded, served as its `MaybeTlsStream`), everything else to
-  the API router; the relay's `/ping` and `/generate_204` probes are ours. iroh clients run QUIC
-  address discovery against the *relay's hostname*, so it must resolve to the VM (not proxied).
-  There is no proxied mode: the relay, address discovery and the address responder must be
-  reached directly, so a proxy in front of the API would hide nothing.
-  No proxy in front also means nothing between devices and the server can read API traffic.
-- **QUIC address discovery** (UDP 7842): must be directly reachable; tunnels don't carry UDP.
-  Without it devices can't learn their public UDP address, and most NAT pairs stay relayed. The
-  server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
-- **Admin socket** (`/run/remotesync/admin.sock`): owner-only Unix socket, never on the network.
-  `remotesync-server tui` attaches to it (JSON lines, a snapshot a second). Its actions (sign out,
-  delete, remove) go through the running server and cut devices off at once; so do the
-  command-line admin commands, which open the database themselves only when the server isn't
-  running.
-- **Database**: one [redb](https://www.redb.org) file (pure Rust, ACID), open in one process at a
-  time: the server. Text keys, JSON records; deleting an account or device cascades by hand.
+`remotesync-server setup` places all listeners on one hostname with one Let's Encrypt certificate:
 
-Setup: `docs/SERVER.md`.
+- **API and relay** (HTTPS, TCP 443; `web.rs`).
+  Requests for `/relay` go to iroh's relay service (`RelayService`, served on the same `MaybeTlsStream`); all other requests go to the API router.
+  The relay's `/ping` and `/generate_204` probes are implemented by the server.
+  iroh clients run QUIC address discovery against the relay's hostname, so the hostname must resolve to the server directly.
+- **QUIC address discovery** (UDP 7842) must be directly reachable.
+  Without it, devices cannot learn their public UDP address, and most NAT combinations remain relayed.
+  The server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
+- **Address responder** (UDP 3478 and 3479), for punched paths (see [Paths, in Order](#paths-in-order)).
+- **No proxied mode.**
+  The relay, QUIC address discovery and the address responder must be reached directly, so a proxy in front of the API would not conceal the server.
+  Without a proxy, no intermediary can read API traffic.
+- **IPv4 and IPv6.**
+  Listeners bind `[::]` as dual-stack sockets; on a host without IPv6 they bind IPv4 only.
+  IPv4 clients of a dual-stack socket appear as IPv4-mapped addresses (`::ffff:a.b.c.d`) and are converted back to IPv4 wherever the server uses a client address.
+- **Administration socket** (`/run/remotesync/admin.sock`): a Unix-domain socket accessible only to the service user and root, never exposed to the network.
+  `remotesync-server tui` connects to it and receives JSON lines, one snapshot per second.
+  Its actions, and the administrative commands, run through the server and take effect immediately; the commands open the database directly only when the server is stopped.
+- **Database**: one [redb](https://www.redb.org) file (pure Rust, ACID), opened by one process at a time.
+  Keys are text and records are JSON; deleting an account or device cascades explicitly in code.
 
-## Trust model
+Installation and administration are described in [SERVER.md](SERVER.md).
 
-Like Parsec, the server says which devices belong to which account. It sees accounts, device
-public keys, presence and addresses, and relays ciphertext; it can block or delay traffic; it
-cannot read files or chat.
+## Trust Model
 
-1. **Devices join by signing in.** Each device trusts the account's device list: every listed
-   device whose certificate matches its key (`ids::device_id`) is one of the user's own (full
-   access). So whoever controls the GitHub account or the server can add a device. A device
-   that appears after the first list is announced on the others (`UiEvent::NewDevice`), with
-   a one-click removal.
-   A device that signs in with a GitHub **code** (device flow) or a pasted **token** waits
-   (`DeviceStatus::Pending`) until one of the account's approved devices approves it, unless
-   it's the account's first: a code can be phished ("enter this code on GitHub") and any token
-   that can read the user's profile would do. Until then it's in no device's list but its own
-   (and the approving devices', marked pending; apps older than protocol 1.2 aren't shown it),
-   can't use the relay or be introduced, and may only rename itself. Only a device that both
-   sends and receives may approve (as only one may make enrollment keys): a NAS or instrument
-   signed in with a limited key lets no one in. The browser sign-in and
-   enrollment keys (made on one of the account's devices) are approved at once.
-2. **Collaborators** come from the server's contact list: their devices get contact access
-   (chat, file offers accepted each time). The list can never lower one of the user's own
-   devices to a contact, nor raise a collaborator's device.
-3. **Pinning**: every connection, LAN included, must present exactly the certificate the list
-   gives for that device ID; anything else is refused with a warning.
-4. **Removal**: removing a device revokes its sessions and relay access, and the other devices
-   drop it. A removed device (told `Denied`) forgets the account's devices and collaborators.
-5. **Offline**: the lists are kept in `config.toml`, so known devices keep working on the LAN
-   while the server is unreachable. Signing out forgets them.
+As in Parsec, the server determines which devices belong to which account.
+It observes accounts, device public keys, presence and addresses, and relays ciphertext; it can block or delay traffic, but cannot read files or messages.
 
-## Messages and offers to a person
+1. **Devices join by signing in.**
+   Each device trusts the account's device list: every listed device whose certificate matches its key (`ids::device_id`) is a device of the account, with full access.
+   Whoever controls the GitHub account or the server can therefore add a device.
+   A device that appears after the first list is announced on the account's other devices (`UiEvent::NewDevice`), with an option to remove it.
+2. **Approval.**
+   A device that signs in with a GitHub device code or a token waits (`DeviceStatus::Pending`) until a personal device of the account approves it, unless it is the account's first device.
+   A device code can be phished, and any token able to read the user's profile would suffice.
+   - Until approved, the device is listed only to itself and to the devices that can approve it (marked pending; apps older than protocol 1.2 do not show it), cannot use the relay or be introduced, and can only rename itself.
+   - Only personal devices (signed in through GitHub, without capabilities) can approve devices, create enrollment keys and change capabilities.
+     A managed device, such as a storage system or an instrument, cannot admit other devices.
+   - Browser sign-ins and enrollment keys are approved immediately.
+3. **Collaborators** come from the server's collaborator list.
+   Their devices receive contact access (chat, and file offers accepted individually).
+   The list can never reduce a device of the account to contact access, nor raise a collaborator's device to full access.
+4. **Managed devices** accept only capabilities signed by the server's capability signing key (CSK), pinned at first sign-in ([cli-devices.md](cli-devices.md)).
+5. **Pinning.**
+   Every connection, including on the local network, must present exactly the certificate the list gives for that device ID; any other certificate is rejected with a warning.
+6. **Removal.**
+   Removing a device revokes its sessions and relay access, and the account's other devices drop it.
+   A removed device (sent `Denied`) deletes its records of the account's devices and collaborators.
+7. **Offline operation.**
+   The lists are stored in `state.redb`, so known devices continue to connect on the local network while the server is unreachable.
+   Signing out deletes them.
 
-- **Chat** goes to every device of the person (a collaborator, or "My devices"), each copy
-  delivered and retried on its own; the UI shows one message.
-- **File offers** (`Target::Person`): the sender connects to all the person's devices at once
-  and offers to each; the first `Accepted` wins and the other connections are dropped, which
-  takes the prompt off those screens. All offline: fails at once ("@maya is offline"); all
-  declined: "Declined".
-- **Chat attachments offered** (large ones from a collaborator) go to every device too; the
-  first device to fetch one gets it, the sender marks the other copies delivered and refuses a
-  second fetch ("accepted on another of their devices").
+## Messages and Offers to a Person
 
-## Chat across the user's own devices
+- **Chat** messages go to every device of the recipient (a collaborator, or "My devices"); each copy is delivered and retried independently, and the UI shows one message.
+- **File offers** (`Target::Person`): the sender connects to all the recipient's devices at once and offers to each.
+  The first `Accepted` wins, and the other connections are dropped, which removes the prompt from those devices.
+  If all devices are offline, the offer fails immediately ("@maya is offline"); if all decline, it reports "Declined".
+- **Chat attachments sent as offers** (large attachments from a collaborator) also go to every device.
+  The first device to fetch one receives it; the sender marks the other copies delivered and refuses a second fetch ("accepted on another of their devices").
 
-- **Copies**: a message of a conversation with a collaborator is copied to the user's other
-  devices (`Request::ChatCopy`) once it settles (sent, received, offered, accepted,
-  declined), with its attachment if it's at most 2 MB (`chat::COPY_MEDIA_MAX`). A copy only
-  moves a message forward (`Store::merge`: an offer becomes received, never the reverse).
-- **Catch-up**: after each sync exchange with one of the user's devices, the app asks it for
-  everything since the last time (`Request::ChatCatchUp`), so a device that was off gets the
-  history (without attachments).
-- **Large attachments** are fetched from whichever of the user's devices has the file when
-  first opened (`Request::ChatMedia`).
-- Conversations between the user's own devices ("My devices") aren't copied: each device has
-  the messages it took part in.
+## Chat History Across an Account's Devices
+
+- **Copies.**
+  A message in a conversation with a collaborator is copied to the account's other devices (`Request::ChatCopy`) once it settles (sent, received, offered, accepted or declined), with its attachment if the attachment is at most 2 MB (`chat::COPY_MEDIA_MAX`).
+  A copy only advances a message's state (`Store::merge`: an offer can become received, never the reverse).
+- **Catch-up.**
+  After each sync exchange with another device of the account, the app requests all messages since the previous exchange (`Request::ChatCatchUp`), so a device that was offline receives the history, without attachments.
+- **Large attachments** are fetched, when first opened, from whichever device of the account has the file (`Request::ChatMedia`).
+- Conversations between devices of the same account ("My devices") are not copied: each device holds the messages it took part in.
