@@ -67,6 +67,8 @@ export const api = {
   account: {
     signIn: (server: string) => call<void>("account_sign_in", { server }),
     signOut: () => call<void>("account_sign_out"),
+    /** Do not disturb for `minutes` with an optional reason; `null`: no longer. */
+    setBusy: (minutes: number | null, reason: string | null) => call<void>("set_busy", { minutes, reason }),
     /** The account's away time, in minutes (all its devices). */
     setAwayMinutes: (minutes: number) => call<void>("set_away_minutes", { minutes }),
     openSignIn: () => call<void>("account_open_sign_in"),

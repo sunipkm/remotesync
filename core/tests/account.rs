@@ -807,3 +807,35 @@ async fn snapshot_with_a_transfer_not_connected_yet() {
     .unwrap();
     assert_eq!(snap.transfers.len(), 1);
 }
+
+/// Do not disturb (others see the account busy) set on one device
+/// reaches the account's others through the server, and ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn do_not_disturb_is_shared() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, server) = server().await;
+    let a = device("quiet", false);
+    let b = device("other", false);
+    sign_in(&a, &server, "6:sam").await;
+    sign_in(&b, &server, "6:sam").await;
+    until("A knows the server keeps it", || a.node.away_minutes() == 5).await;
+    a.node
+        .set_busy(Some(30), Some("  In a meeting ".into()))
+        .unwrap();
+    until("B sees Do not disturb", || {
+        b.node
+            .account
+            .locked()
+            .busy
+            .as_ref()
+            .is_some_and(|(t, r)| *t > chat::now_ms() && r.as_deref() == Some("In a meeting"))
+    })
+    .await;
+    assert!(
+        a.node.set_busy(Some(25 * 60), None).is_err(),
+        "at most 24 h"
+    );
+    a.node.set_busy(None, None).unwrap();
+    until("B sees it end", || b.node.account.locked().busy.is_none()).await;
+}

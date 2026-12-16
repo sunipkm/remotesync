@@ -20,7 +20,7 @@ export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean
   return (
     <div className="devicon" style={{ width: size, height: size }}>
       <Icon size={Math.round(size * 0.5)} />
-      <span className={`d ${p.online ? (p.away ? "warn" : "ok") : ""}`} />
+      <span className={`d ${p.online ? (p.away ? "st-away" : "st-active") : "st-offline"}`} />
     </div>
   );
 }

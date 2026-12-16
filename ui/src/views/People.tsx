@@ -84,14 +84,16 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
         )}
         {collaborators.map((person) => {
           const devices = devicesOf(person.devices);
-          const presence = presenceOf(devices);
+          const presence = presenceOf(devices, person);
           const key = `person:${person.id}`;
           return (
             <div key={person.id} className={`item ${current === key ? "sel" : ""}`} onClick={() => shell.openChat(key)}>
               <Avatar id={person.id} login={person.name} presence={presence} size={42} />
               <div className="body">
                 <div className="l1"><span className="nm">@{person.name}</span>{isAdmin(a, Number(person.id)) && <AdminBadge />}</div>
-                <div className="l2">{PRESENCE[presence]} · {plural(devices.length, "device")}</div>
+                <div className="l2">{presence === "busy"
+                  ? <><span className="st-busy-text">Busy</span>{person.busyReason ? ` · ${person.busyReason}` : ""}</>
+                  : <>{PRESENCE[presence]} · {plural(devices.length, "device")}</>}</div>
               </div>
             </div>
           );

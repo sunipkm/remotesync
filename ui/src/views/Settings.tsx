@@ -16,6 +16,8 @@ import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { PrivacySheet } from "../components/PrivacyNotice";
 import { setNoticeSeen } from "../lib/notice";
+import { DndDialog, useUntil } from "../components/Dnd";
+import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
 export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "about";
@@ -205,6 +207,22 @@ function General({ shell }: { shell: Shell }) {
   );
 }
 
+/** Do not disturb: when it ends and why, and turning it on or off. */
+function DndRow({ shell }: { shell: Shell }) {
+  const a = shell.snap.account;
+  const until = busyUntil(a);
+  useUntil(until);
+  const [ask, setAsk] = useState(false);
+  return (
+    <Row label="Do not disturb" hint={until ? `Until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : undefined}>
+      {until
+        ? <button className="btn" onClick={() => api.account.setBusy(null, null).catch(shell.fail)}>Turn Off</button>
+        : <button className="btn" onClick={() => setAsk(true)}>Turn On…</button>}
+      {ask && <DndDialog shell={shell} close={() => setAsk(false)} />}
+    </Row>
+  );
+}
+
 /** The away times offered (minutes). */
 const AWAY = [2, 5, 10, 15, 30];
 
@@ -223,6 +241,7 @@ function Account({ shell }: { shell: Shell }) {
             {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
         </div>
       </div>
+      {a.dnd && <DndRow shell={shell} />}
       {a.awayMinutes != null && (
         <Row label="Away after">
           <Seg value={a.awayMinutes} label="Away after"
@@ -246,9 +265,7 @@ function Account({ shell }: { shell: Shell }) {
             </div>
           );
         })}
-        <div className="hint">Contact them about anything to do with this server.</div>
       </>}
-      <div className="hint" style={{ paddingTop: 12 }}>CLI devices and their keys are under Devices.</div>
       <div style={{ padding: "8px 16px" }}>
         <button className="btn big danger" onClick={async () => {
           if (await api.confirm("This device leaves your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))

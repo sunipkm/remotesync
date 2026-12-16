@@ -101,3 +101,8 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   account's away time (`DeviceInfo::away`), kept with the account: `SetAwayMinutes { minutes }`,
   and `AwayMinutes { minutes }` after `Welcome` and when it changes. Older apps don't say, so
   their devices count as in use while online; older servers ignore both.
+- **1.4**: `SetBusy { until_ms, reason }` (Do not disturb until then, at most 24 h, or `None` to
+  end it; an optional reason, at most 60 characters): the server keeps it with the account, sends
+  `Busy { until_ms, reason }` to the account's devices after `Welcome` and when it changes, and
+  shows it to contacts as `Account::busy_until_ms` and `busy_reason`. Older
+  apps don't show it; older servers ignore it.

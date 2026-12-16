@@ -92,6 +92,11 @@ pub struct AccountDto {
     /// Minutes unused before devices count as away (the account's; none
     /// from servers that don't keep it).
     pub away_minutes: Option<u32>,
+    /// Do not disturb (others see the account busy): until when (Unix
+    /// milliseconds) and why; and whether the server keeps it at all.
+    pub busy_until_ms: Option<i64>,
+    pub busy_reason: Option<String>,
+    pub dnd: bool,
     pub keys: Vec<KeyDto>,
     /// An enrollment key just created here: shown once, for ten minutes.
     pub new_key: Option<NewKeyDto>,
@@ -158,6 +163,28 @@ pub struct ServerBuildDto {
     pub version: String,
     pub commit: String,
     pub protocol: String,
+}
+
+/// A Do not disturb that hasn't ended.
+fn busy_now(b: &Option<(i64, Option<String>)>) -> Option<&(i64, Option<String>)> {
+    b.as_ref().filter(|b| b.0 > crate::chat::now_ms())
+}
+
+/// Person `id`'s Do not disturb: this account's own, or a contact's (as
+/// the server lists it), if it hasn't ended.
+fn person_busy(node: &Node, id: &str) -> Option<(i64, Option<String>)> {
+    let st = node.account.locked();
+    let now = crate::chat::now_ms();
+    if st.account.as_ref().is_some_and(|a| a.id.to_string() == id) {
+        return busy_now(&st.busy).cloned();
+    }
+    let a = st
+        .contacts
+        .accepted
+        .iter()
+        .find(|c| c.account.id.to_string() == id)?;
+    let until = a.account.busy_until_ms.filter(|t| *t > now)?;
+    Some((until, a.account.busy_reason.clone()))
 }
 
 pub fn account(node: &Node) -> AccountDto {
@@ -240,6 +267,12 @@ pub fn account(node: &Node) -> AccountDto {
         blocked: st.contacts.blocked.iter().map(r).collect(),
         admins: st.admins.iter().map(r).collect(),
         away_minutes: st.away_minutes,
+        busy_until_ms: busy_now(&st.busy).map(|b| b.0),
+        busy_reason: busy_now(&st.busy).and_then(|b| b.1.clone()),
+        dnd: st
+            .info
+            .as_ref()
+            .is_some_and(|i| i.protocol >= remotesync_coord::version::Version::new(1, 4)),
         keys: st
             .keys
             .iter()
@@ -407,6 +440,9 @@ pub struct PersonDto {
     pub id: String,
     pub name: String,
     pub devices: Vec<String>,
+    /// Busy (Do not disturb) until then (Unix milliseconds), and why.
+    pub busy_until_ms: Option<i64>,
+    pub busy_reason: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -685,10 +721,15 @@ pub fn snapshot(node: &Node) -> Snapshot {
         people: cfg
             .people
             .iter()
-            .map(|p| PersonDto {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                devices: p.devices.clone(),
+            .map(|p| {
+                let busy = person_busy(node, &p.id);
+                PersonDto {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    devices: p.devices.clone(),
+                    busy_until_ms: busy.as_ref().map(|b| b.0),
+                    busy_reason: busy.and_then(|b| b.1),
+                }
             })
             .collect(),
         log: node.log.locked().iter().rev().cloned().collect(),

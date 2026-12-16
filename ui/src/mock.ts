@@ -69,7 +69,9 @@ let messages: Record<string, Message[]> = Object.fromEntries(
 // This account ("My devices") and one collaborator.
 const people = [
   { id: "7", name: "you", devices: [BRAVO, ATLAS] },
-  { id: "42", name: "maya", devices: [MAYA, MAYA_PHONE] },
+  { id: "42", name: "maya", devices: [MAYA, MAYA_PHONE],
+    // `?maya`: busy, with a reason.
+    ...(params.get("maya") !== null ? { busyUntilMs: Date.now() + 3 * 3600e3, busyReason: "In a meeting" } : {}) },
 ];
 
 /** The devices of a conversation key (a device ID, or person:<id>). */
@@ -146,6 +148,9 @@ function snapshot(): Snapshot {
       blocked: [{ accountId: 666, login: "spammer" }],
       admins: [{ accountId: 42, login: "maya" }, { accountId: 4242, login: "lab-it" }],
       awayMinutes,
+      dnd: true,
+      busyUntilMs: busy?.until ?? null,
+      busyReason: busy?.reason ?? null,
       keys: [
         { id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3, role: "receiver" },
         { id: "8a7b6c5d", fingerprint: "8A7B-6C5D", label: "render-box", expiresMs: Date.now() + 6 * 86400e3, createdMs: Date.now() - 86400e3, role: "both" },
@@ -174,6 +179,9 @@ type MockRect = { x: number; y: number; width: number; height: number };
 let speedStart = 0;
 /** The account's away time (minutes). */
 let awayMinutes = 5;
+/** Do not disturb (`?busy` to start with it on). */
+let busy: { until: number; reason: string | null } | null =
+  params.get("busy") !== null ? { until: Date.now() + 75 * 60e3, reason: params.get("busy") || null } : null;
 let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
@@ -246,6 +254,12 @@ export const mock = {
         const f = step === "latency" ? t : step === "upload" ? (t - 1) / 2.5 : (t - 3.5) / 2.5;
         const total = step === "latency" ? 10 : 10 << 20;
         return { step, done: Math.floor(Math.min(f, 1) * total), total, mbps: step === "latency" ? 0 : 212.5, latencyMs: step === "latency" ? 12.4 : 38 } as T;
+      }
+      case "set_busy": {
+        const minutes = args.minutes as number | null;
+        busy = minutes ? { until: Date.now() + minutes * 60e3, reason: (args.reason as string | null) ?? null } : null;
+        push();
+        return undefined as T;
       }
       case "set_away_minutes":
         awayMinutes = args.minutes as number;

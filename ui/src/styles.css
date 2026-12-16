@@ -122,7 +122,7 @@ a:hover { text-decoration: underline; }
 .list-col.narrow { width: 64px !important; }
 .list-col.narrow .search, .list-col.narrow .sect, .list-col.narrow .item .body, .list-col.narrow .item .meta,
 .list-col.narrow .banner .grow, .list-col.narrow .banner .pill, .list-col.narrow .banner .banner-x { display: none; }
-.list-col.narrow .list-top { justify-content: center; padding-left: 0; padding-right: 0; }
+.list-col.narrow .list-top { justify-content: center; padding-left: 0; padding-right: 0; flex-direction: column; gap: 6px; }
 .list-col.narrow .item { justify-content: center; margin: 2px 6px; padding: 6px 0; }
 .list-col.narrow .banner { justify-content: center; margin: 4px 6px; padding: 9px 0; position: relative; }
 .list-col.narrow .rail-badge { display: flex; }
@@ -181,8 +181,8 @@ a:hover { text-decoration: underline; }
 .banner .grow { min-width: 0; }
 .devicon { position: relative; width: 38px; height: 38px; border-radius: 11px; background: var(--raised); color: var(--dim); display: flex; align-items: center; justify-content: center; flex: none; }
 .devicon .d { position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px; border-radius: 50%; background: var(--faint); border: 2px solid var(--surface); }
-.devicon .d.ok { background: var(--ok); }
-.devicon .d.warn { background: var(--warn); }
+.devicon .d.st-active { background: var(--st-active); }
+.devicon .d.st-away { background: var(--st-away); }
 .add-row { margin: 8px 12px 4px; height: 38px; border-radius: 11px; border: 0; background: var(--raised); width: calc(100% - 24px);
   display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; color: var(--accent); cursor: pointer; }
 .add-row:hover { background: var(--raised-hover); }
@@ -193,8 +193,9 @@ a:hover { text-decoration: underline; }
   display: inline-flex; align-items: center; justify-content: center; font-weight: 600; }
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
 .avatar-dot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--faint); border: 2px solid var(--surface); }
-.avatar-dot.ok { background: var(--ok); }
-.avatar-dot.warn { background: var(--warn); }
+.avatar-dot.st-active { background: var(--st-active); }
+.avatar-dot.st-away { background: var(--st-away); }
+.avatar-dot.st-busy { background: var(--st-busy); }
 .admin-badge { display: inline-block; margin-left: 2px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
   text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent); line-height: 15px; flex: none; }
 .role-badge { font-size: 11px; color: var(--dim); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; font-weight: 500; flex: none; white-space: nowrap; }
@@ -455,3 +456,28 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .notice-list ul { padding-left: 18px; }
 .notice-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 16px; background: none; border: 0; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; border-radius: 10px; min-height: 44px; }
 .notice-row:hover { background: var(--raised); }
+
+/* Status colours: the same in both themes. */
+:root { --st-active: #4ca65e; --st-away: #d29922; --st-busy: #d15b59; --st-offline: #767d89; }
+.st-busy-text { color: var(--st-busy); }
+
+/* Your notes (the self chat), at the head of the chat list: the bookmark
+   is your status as others see it. */
+.self-chat { position: relative; flex: none; width: 38px; height: 38px; margin: 0 -2px 0 2px; padding: 2px; border: 0; border-radius: 50%; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.self-chat.sel { box-shadow: 0 0 0 2px var(--accent); }
+.self-mark { position: absolute; right: -3px; bottom: -4px; overflow: visible; transition: color 0.6s ease; }
+.self-mark path { stroke: var(--surface); stroke-width: 28px; paint-order: stroke; stroke-linejoin: round; }
+.self-mark.st-active { color: var(--st-active); } .self-mark.st-away { color: var(--st-away); }
+.self-mark.st-busy { color: var(--st-busy); } .self-mark.st-offline { color: var(--st-offline); }
+.self-count { position: absolute; top: -4px; right: -6px; }
+
+/* Do not disturb: a moon, struck through while it's on. */
+.dnd { flex: none; position: relative; color: var(--dim); }
+.dnd.on { color: var(--st-busy); }
+.dnd > svg:first-child { transition: color 0.45s ease; }
+.dnd-slash { position: absolute; inset: 7px; width: auto; height: auto; overflow: visible; pointer-events: none; }
+.dnd-slash line { stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset 0.45s ease; }
+.dnd-slash line.gap { stroke: var(--raised); stroke-width: 5.5; }
+.dnd.on .dnd-slash line { stroke-dashoffset: 0; }
+.modal .field .dnd-time { display: flex; align-items: center; gap: 6px; }
+.modal .field .dnd-time input { width: 64px; text-align: center; font-variant-numeric: tabular-nums; }

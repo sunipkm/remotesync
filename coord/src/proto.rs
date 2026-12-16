@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 3),
+    current: Version::new(1, 4),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -41,7 +41,18 @@ pub struct Account {
     /// whom its users can reach out to. Admins can't be blocked.
     #[serde(default)]
     pub admin: bool,
+    /// Busy until then (Unix milliseconds; protocol 1.4): its user asked
+    /// not to be disturbed. Unset, or past, when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_until_ms: Option<i64>,
+    /// Why, if they said (protocol 1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_reason: Option<String>,
 }
+
+/// The longest one can be busy for at a time, and the longest reason.
+pub const BUSY_MAX_MS: i64 = 24 * 3600 * 1000;
+pub const BUSY_REASON_MAX: usize = 60;
 
 /// Service accounts' IDs start here, far above GitHub's, and still below
 /// 2^53 so JavaScript holds them exactly.
@@ -284,6 +295,15 @@ pub enum ClientMsg {
     SetAwayMinutes {
         minutes: u32,
     },
+    /// Do not disturb until then (Unix milliseconds, at most
+    /// [`BUSY_MAX_MS`] ahead), or no longer (`None`); others see the
+    /// account busy (protocol 1.4).
+    SetBusy {
+        until_ms: Option<i64>,
+        /// Why, optionally (at most [`BUSY_REASON_MAX`] characters).
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// Approve one of the account's pending devices (protocol 1.2).
     Approve {
         key: String,
@@ -413,6 +433,13 @@ pub enum ServerMsg {
     AwayMinutes {
         minutes: u32,
     },
+    /// The account's Do not disturb (see [`ClientMsg::SetBusy`]): after
+    /// `Welcome`, and whenever it changes (protocol 1.4).
+    Busy {
+        until_ms: Option<i64>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// The accounts tagged as the server's admins (after `Welcome`, and
     /// whenever that changes).
     Admins {
@@ -454,9 +481,9 @@ mod tests {
             }
         );
         let info: ServerInfo =
-            serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1,"relay_url":null}"#)
+            serde_json::from_str(r#"{"protocol":"1.4","protocol_min_major":1,"relay_url":null}"#)
                 .unwrap();
-        assert_eq!(info.protocol, Version::new(1, 3));
+        assert_eq!(info.protocol, Version::new(1, 4));
         assert_eq!(
             PROTOCOL.agree(Window {
                 current: info.protocol,

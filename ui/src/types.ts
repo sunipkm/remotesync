@@ -73,6 +73,10 @@ export interface AccountState {
   admins: AccountRef[];
   /** Minutes unused before devices count as away (none: the server doesn't keep it). */
   awayMinutes?: number | null;
+  /** Do not disturb: until when (Unix ms) and why; whether the server keeps it. */
+  busyUntilMs?: number | null;
+  busyReason?: string | null;
+  dnd?: boolean;
   keys: EnrollKey[];
   /** An enrollment key just created here; shown once, for ten minutes. */
   newKey: NewKey | null;
@@ -177,6 +181,9 @@ export interface Person {
   /** GitHub login. */
   name: string;
   devices: string[];
+  /** Busy (Do not disturb) until then (Unix ms), and why. */
+  busyUntilMs?: number | null;
+  busyReason?: string | null;
 }
 
 export interface Transfer {
