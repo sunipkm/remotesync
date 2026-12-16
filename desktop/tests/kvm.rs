@@ -4,7 +4,7 @@
 //! has two monitors of different heights (declared over its display, see
 //! [`Monitors`]: Xvfb can't make real ones). Needs Xvfb:
 //!
-//!     cargo test -p remotesync-core --test kvm -- --ignored
+//!     cargo test -p remotesync-desktop --test kvm -- --ignored
 
 #![cfg(target_os = "linux")]
 // Test code: unwrap, expect and panic say what failed.
@@ -208,7 +208,7 @@ async fn sign_in(node: &Arc<Node>, server: &str, who: &str) {
 }
 
 #[test]
-#[ignore = "needs Xvfb: cargo test -p remotesync-core --test kvm -- --ignored"]
+#[ignore = "needs Xvfb: cargo test -p remotesync-desktop --test kvm -- --ignored"]
 fn pointer_crosses_to_the_other_device_and_back() {
     let _sharer_x = Xvfb::start(SHARER, "1280x800x24");
     let _receiver_x = Xvfb::start(RECEIVER, "1920x1080x24");
