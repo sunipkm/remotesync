@@ -60,6 +60,7 @@ The sheet it opens has the same title.
 - **Virtual keyboard and pointer:** the package permits the signed-in user to create virtual input devices (a udev rule for `/dev/uinput`).
   Any program run by that user can use them to type and click, including on the lock screen.
   RemoteSync uses them so that other devices can unlock this computer.
+  The login screen, shown before a user signs in, does not accept input from other devices.
 - **Clipboard:** RemoteSync reads and writes the clipboard of every application, not only the application in the foreground.
 - **Sharing this keyboard and mouse:**
   - On GNOME and KDE, the desktop requests permission each time RemoteSync starts.
