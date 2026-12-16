@@ -285,7 +285,7 @@ Collaborators see you as Active when any of your devices is active.
 
 | Setting                        | Location                   | Platforms      | Effect                                                                                    |
 | ------------------------------ | -------------------------- | -------------- | ----------------------------------------------------------------------------------------- |
-| Start when you log in          | *Settings → General*       | All            | Starts in the tray at sign-in (`remotesync autostart on`)                                 |
+| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                   |
 | Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                              |
 | Keep running when signed out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; requires administrator approval once |
 | Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                  |

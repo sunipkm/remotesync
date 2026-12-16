@@ -49,6 +49,7 @@ Apply every rule to the whole document being edited, not only to the sentence th
 - Define a key term with its abbreviation at first use, then use the abbreviation: "Capability Signing Key (CSK)".
 - Use "peer" for the other end of a connection, not "side".
 - Use "sign in", not "log in".
+  Quote UI labels exactly as the app shows them, and match the surrounding text to the label ("Start when you log in": "starts at login").
 - Pronouns must have one clear referent; repeat the noun if in doubt.
 
 | Drafted                                              | Revised                                                   |
