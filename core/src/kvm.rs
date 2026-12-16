@@ -44,7 +44,7 @@ use tokio::sync::mpsc;
 use crate::Locked;
 use crate::node::Node;
 use crate::service::{Flow, ServiceConn, Who};
-use crate::transport::{Kind, PathProbe};
+use crate::transport::{PathProbe, Reach};
 
 pub const SERVICE: &str = "remotesync.input/1";
 /// How often the sharing side looks at the pointer.
@@ -471,11 +471,13 @@ struct Link {
 pub enum LinkStatus {
     /// Not reachable now.
     Offline,
-    /// `path`: the connection's kind as transfers report it ("QUIC",
-    /// "TCP", "direct").
+    /// `path`: where the device is ("local": the only kind used).
     Connected { path: String },
     /// Only reachable through the relay, which this doesn't use.
     RelayOnly,
+    /// Reachable, but not on a local network (a VPN's counts): keyboard
+    /// and mouse sharing is for devices used together.
+    NotLocal,
     /// The device said no (sharing not allowed there, or it can't inject).
     Refused { why: String },
 }
@@ -958,7 +960,7 @@ impl Node {
                     .links
                     .locked()
                     .get(&device)
-                    .is_some_and(|l| !l.tx.is_closed() && l.probe.kind() != Kind::Relay);
+                    .is_some_and(|l| !l.tx.is_closed() && l.probe.reach() == Reach::Local);
                 if !live && self.kvm.linking.locked().insert(device.clone()) {
                     self.kvm.links.locked().remove(&device);
                     let node = self.clone();
@@ -989,13 +991,22 @@ impl Node {
             }
         };
         let probe = stream.probe();
-        if probe.kind() == Kind::Relay {
-            self.link_failed(
-                &device,
-                LinkStatus::RelayOnly,
-                "only through the relay".into(),
-            );
-            return;
+        match probe.reach() {
+            Reach::Local => {}
+            Reach::Relay => {
+                return self.link_failed(
+                    &device,
+                    LinkStatus::RelayOnly,
+                    "only through the relay".into(),
+                );
+            }
+            Reach::Internet => {
+                return self.link_failed(
+                    &device,
+                    LinkStatus::NotLocal,
+                    format!("not on a local network ({})", probe.kind()),
+                );
+            }
         }
         let (mut rd, mut wr) = tokio::io::split(stream);
         match read_frame::<_, ToSource>(&mut rd).await {
@@ -1029,7 +1040,11 @@ impl Node {
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<ToTarget>();
         self.kvm.failures.locked().remove(&device);
-        log::info!("keyboard and mouse link to {device}: {}", probe.kind());
+        log::info!(
+            "keyboard and mouse link to {device}: {} ({})",
+            probe.reach(),
+            probe.kind()
+        );
         self.kvm.links.locked().insert(
             device.clone(),
             Link {
@@ -1040,7 +1055,7 @@ impl Node {
         self.set_link_status(
             &device,
             LinkStatus::Connected {
-                path: probe.kind().to_string(),
+                path: probe.reach().to_string(),
             },
         );
         let mut writer = tokio::spawn(async move {
@@ -1103,7 +1118,7 @@ impl Node {
             .links
             .locked()
             .get(device)
-            .is_some_and(|l| !l.tx.is_closed() && l.probe.kind() != Kind::Relay)
+            .is_some_and(|l| !l.tx.is_closed() && l.probe.reach() == Reach::Local)
     }
 
     /// Input was handed to `device`: its answer is awaited.

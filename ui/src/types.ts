@@ -22,7 +22,7 @@ export interface Snapshot {
 }
 
 /** A neighbour's link: `path` as transfers report it (QUIC, TCP, direct). */
-export type KmLink = { state: "offline" } | { state: "connected"; path: string } | { state: "relayOnly" } | { state: "refused"; why: string };
+export type KmLink = { state: "offline" } | { state: "connected"; path: string } | { state: "relayOnly" } | { state: "notLocal" } | { state: "refused"; why: string };
 
 /** Keyboard and mouse sharing: settings and what's going on. */
 export interface KeyboardMouse {

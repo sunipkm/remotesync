@@ -80,8 +80,9 @@ unless changed) with the latency while each runs, over the path transfers take.
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 
-Each device shows how it's reached: **Local** (this network), **Internet** (a direct path) or
-**Relay** (through the server, in amber: slower). **Test** (on each of your devices) tries the
+Each device shows how it's reached: **Local** (a private address: this network, or a VPN both
+devices are on), **Internet** (a direct path across the internet) or **Relay** (through the
+server, in amber: slower). **Test** (on each of your devices) tries the
 ways in that order and shows the first that works. The internet ways are tried only when the
 device is online (connected to the server). It takes at most 20 seconds, the app stays usable
 meanwhile, and a device can be tested once a minute.
@@ -245,7 +246,8 @@ refuses them while locked (on COSMIC, for 15 seconds after it locks; then the ke
   one piece. The pointer leaves through any monitor edge with nothing of its own computer
   beyond, so a device can sit beside one monitor or in the gap below a shorter one.
 - Only between your own devices, never a collaborator's, and only over direct connections
-  (*Local* or *Internet*): never through the relay.
+  on a local network (*Local*: the same network, or a VPN both are on), never across the
+  internet or through the relay.
 - A device takes input from your others only with *Settings → Keyboard and mouse → Allow control
   from my devices* turned on.
 - Keys go as physical keys, so each computer types with its own keyboard layout.

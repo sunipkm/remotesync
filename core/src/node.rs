@@ -1290,14 +1290,15 @@ impl Node {
         Ok(stream)
     }
 
-    /// How device `id` was last reached, either way: `local`, `internet`
-    /// (a direct path) or `relay`. None if it hasn't been.
+    /// How device `id` was last reached, either way: `local` (a private
+    /// address, a VPN's included), `internet` (a public one) or `relay`.
+    /// None if it hasn't been.
     pub fn path_to(&self, id: &str) -> Option<&'static str> {
-        use remotesync_net::transport::Kind;
-        Some(match self.paths.locked().get(id)?.kind() {
-            Kind::Quic | Kind::Tcp => "local",
-            Kind::Punched | Kind::Direct => "internet",
-            Kind::Relay => "relay",
+        use remotesync_net::transport::Reach;
+        Some(match self.paths.locked().get(id)?.reach() {
+            Reach::Local => "local",
+            Reach::Internet => "internet",
+            Reach::Relay => "relay",
         })
     }
 
