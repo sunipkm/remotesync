@@ -15,6 +15,9 @@ log = "0.4"
 arboard = { version = "3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Wayland's clipboard directly (data control): a Wayland app's copy isn't
+# always on XWayland's (COSMIC hands it over only to a focused X window).
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 x11rb = { version = "0.14", features = ["xtest", "xkb", "randr", "screensaver"] }
 # Wayland: the remote desktop and input capture portals, libei, xdg-output.
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture", "remote_desktop", "screencast"] }
