@@ -218,7 +218,7 @@ attach them. Enter sends; Shift+Enter starts a new line.
 ## Keyboard and mouse
 
 One computer's keyboard and mouse can work your other devices, as with Deskflow (formerly
-Synergy). In *Settings → Keyboard and mouse*, arrange your devices' screens around this one the
+Synergy). In *Settings → Keyboard and Mouse*, arrange your devices' screens around this one the
 way your system's display settings arrange monitors: each is its screen's size, dragged (mouse
 or touch) to where it sits on your desk, and lands flush against another. Moving the pointer past
 an edge where another screen touches yours takes the keyboard and mouse there, at the same point,
@@ -231,7 +231,7 @@ and its pointer reappears just inside the edge it left by.
 **Screens stay on while you use the desk**: working on one device, you may be reading another's
 screen, so while any device at the desk is used (or input crosses between them), the others keep
 their displays on, and a display gone dark wakes as the pointer arrives. *Settings → Keyboard and
-mouse → Keep screens on while I use this desk* turns it off for a device. A MacBook with its lid
+Mouse → Keep screens on while I use this desk* turns it off for a device. A MacBook with its lid
 closed still sleeps.
 
 **Ctrl + Shift + Alt + Super** (the Windows or Command key) held together always brings your
@@ -254,14 +254,14 @@ refuses them while locked (on COSMIC, for 15 seconds after it locks; then the ke
 - Only between your own devices, never a collaborator's, and only over direct connections
   on a local network (*Local*: the same network, or a VPN both are on), never across the
   internet or through the relay.
-- A device takes input from your others only with *Settings → Keyboard and mouse → Allow control
+- A device takes input from your others only with *Settings → Remote Access → Allow control
   from my devices* turned on.
 - Keys go as physical keys, so each computer types with its own keyboard layout.
 - *Natural scrolling on other devices* sets the scroll direction for the devices this keyboard
   and mouse are working, separately for a mouse and a trackpad, whatever this computer uses for
   itself. (On X11 and Windows, trackpad scrolling counts as mouse: they don't say which it is.)
 - macOS asks for *Accessibility* (to type and move the pointer) and *Input Monitoring* (to lend
-  its keyboard and mouse): *Settings → Keyboard and mouse → Allow…*.
+  its keyboard and mouse): *Settings → Keyboard and Mouse → Allow…*.
 - Wayland works through the desktop's portals (GNOME 45 or later; any desktop with the input
   capture and remote desktop portals). Being controlled needs remote desktop access, asked once
   (*Allow…*). Sharing this keyboard and mouse asks each time RemoteSync starts (the portal can't
@@ -484,7 +484,7 @@ refuses at the handshake. See [docs/DESIGN.md](docs/DESIGN.md) for the details.
   the device ID. All traffic is TLS 1.3 with mutual authentication.
 - **Your devices** can browse, search and pull from your **shared folders**, push into
   writable ones and mirror (`--delete`). By default your home folder is shared and writable;
-  change this under *Settings → Shared folders*.
+  change this under *Settings → Shared Folders*.
 - **Collaborators** can chat with you and send you files, but can't see your files. Every
   transfer from them is an offer you accept, and you choose where it goes; they never delete
   anything.

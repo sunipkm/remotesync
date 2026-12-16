@@ -344,6 +344,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .modal.sheet { width: 100% !important; max-width: 520px; border-radius: 18px 18px 0 0; padding: 18px 18px 20px; gap: 8px; }
 .modal h2 { font-size: 16px; font-weight: 600; margin: 0 0 2px; }
 .modal .body { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+/* Sections keep their height: in a short window the body scrolls as one,
+   rather than each list squeezed to a sliver with a scrollbar of its own. */
+.modal .body > * { flex-shrink: 0; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .modal .field { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; color: var(--dim); }
 .modal .field input { width: 100%; }

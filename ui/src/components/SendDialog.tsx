@@ -6,6 +6,8 @@ import type { Shell } from "../App";
 import type { Target } from "../types";
 import { defaultView, type ViewOpts } from "../lib/arrange";
 import { RemoteBrowser } from "./RemoteBrowser";
+import { statusOf } from "./ConnTest";
+import { PRESENCE, presenceOf } from "../lib/presence";
 import { Modal } from "./Modal";
 
 const sameTarget = (a?: Target, b?: Target) =>
@@ -63,13 +65,14 @@ export function SendDialog(props: {
   const options: { target: Target; name: string; sub: string; online: boolean }[] = iSend ? [
     ...snap.peers.filter((p) => !p.contact && p.role !== "sender").map((p) => ({
       target: { device: p.id }, name: p.name, online: p.online,
-      sub: p.lan ? "On this network" : p.online ? "Online" : "Offline",
+      sub: statusOf(p),
     })),
     ...snap.people.filter((p) => p.id !== snap.account.id).map((p) => {
-      const online = snap.peers.filter((d) => p.devices.includes(d.id) && d.online);
+      const devices = snap.peers.filter((d) => p.devices.includes(d.id));
+      const presence = presenceOf(devices);
       return {
-        target: { person: p.id }, name: `@${p.name}`, online: online.length > 0,
-        sub: online.length ? `Online on ${online.map((d) => d.name).join(", ")}` : "Offline",
+        target: { person: p.id }, name: `@${p.name}`, online: presence !== "offline",
+        sub: PRESENCE[presence],
       };
     }),
   ] : [];

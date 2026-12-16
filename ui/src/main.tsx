@@ -29,7 +29,7 @@ if (!import.meta.env.DEV) {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {/* The screen arrangement's own window (Settings → Keyboard and mouse). */}
+    {/* The screen arrangement's own window (Settings → Keyboard and Mouse). */}
     {new URLSearchParams(location.search).get("window") === "arrange" ? <ArrangeWindow /> : <App />}
   </React.StrictMode>,
 );

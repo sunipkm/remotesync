@@ -196,7 +196,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
 }
 
 /** Keyboard and mouse sharing with one of the account's other devices:
- *  its link, and the way to the arrangement (Settings → Keyboard and mouse). */
+ *  its link, and the way to the arrangement (Settings → Keyboard and Mouse). */
 function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
   const km = shell.snap.keyboardMouse;
   const st = km.status;
