@@ -301,9 +301,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 /* ── transfers ─────────────────────────────────────────── */
 .bar { height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; margin-top: 6px; }
 .bar > div { height: 100%; background: var(--grad); border-radius: 2px; transition: width 0.2s; }
-.speed-run { display: flex; align-items: center; gap: 10px; flex: 2; min-width: 0; }
-.speed-run .bar { flex: 1; margin-top: 0; min-width: 80px; }
-.speed-run span { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.speed-run .bar { height: 8px; border-radius: 4px; margin-top: 0; }
+.speed-run .bar > div { border-radius: 4px; }
+.speed-head, .speed-nums { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.speed-nums { font-size: 13px; min-height: 18px; }
 .bar.ok > div { background: var(--ok); } .bar.warn > div { background: var(--warn); } .bar.danger > div { background: var(--danger); }
 
 /* ── general ───────────────────────────────────────────── */

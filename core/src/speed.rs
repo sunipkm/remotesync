@@ -43,6 +43,8 @@ pub struct Progress {
     pub total: u64,
     /// The step's speed so far (upload and download).
     pub mbps: f64,
+    /// The last round trip (ms), if one came back in this step.
+    pub latency_ms: Option<f64>,
 }
 
 struct Run {
@@ -60,6 +62,7 @@ impl Run {
             done: 0,
             total,
             mbps: 0.0,
+            latency_ms: None,
         };
         *self.started.locked() = Instant::now();
         *self.moved.locked() = Instant::now();
@@ -174,8 +177,10 @@ impl Pinger {
             }
         };
         tokio::time::timeout(Duration::from_secs(10), mine).await??;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
         *self.run.moved.locked() = Instant::now();
-        Ok(t.elapsed().as_secs_f64() * 1000.0)
+        self.run.progress.locked().latency_ms = Some(ms);
+        Ok(ms)
     }
 
     /// Pings every [`LOADED_EVERY`] until `done` resolves; its output and
@@ -343,10 +348,14 @@ impl Node {
 /// A running test, on one line, for the CLI.
 pub fn progress_line(p: &Progress) -> String {
     let pct = p.done as f64 * 100.0 / p.total.max(1) as f64;
+    let lat = p
+        .latency_ms
+        .map(|ms| format!("  {ms:.0} ms"))
+        .unwrap_or_default();
     match p.step {
-        "latency" => format!("Latency  {}/{}", p.done, p.total),
+        "latency" => format!("Latency  {}/{}{lat}", p.done, p.total),
         step => format!(
-            "{}{}  {pct:5.1}%  {:.0} Mbit/s",
+            "{}{}  {pct:5.1}%  {:.0} Mbit/s{lat}",
             step[..1].to_uppercase(),
             &step[1..],
             p.mbps

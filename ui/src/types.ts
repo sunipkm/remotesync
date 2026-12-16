@@ -105,7 +105,7 @@ export interface SpeedTest {
 }
 
 /** A running speed test: `done` of `total` pings (latency) or bytes. */
-export interface SpeedProgress { step: "latency" | "upload" | "download"; done: number; total: number; mbps: number }
+export interface SpeedProgress { step: "latency" | "upload" | "download"; done: number; total: number; mbps: number; latencyMs: number | null }
 
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";

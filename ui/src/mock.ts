@@ -241,7 +241,7 @@ export const mock = {
         const step = t < 1 ? "latency" : t < 3.5 ? "upload" : "download";
         const f = step === "latency" ? t : step === "upload" ? (t - 1) / 2.5 : (t - 3.5) / 2.5;
         const total = step === "latency" ? 10 : 10 << 20;
-        return { step, done: Math.floor(Math.min(f, 1) * total), total, mbps: step === "latency" ? 0 : 212.5 } as T;
+        return { step, done: Math.floor(Math.min(f, 1) * total), total, mbps: step === "latency" ? 0 : 212.5, latencyMs: step === "latency" ? 12.4 : 38 } as T;
       }
       case "speed_cancel":
         speedCancelled = true;
