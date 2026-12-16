@@ -71,6 +71,28 @@ mod tests {
         assert!(!info.hard);
     }
 
+    /// A server listening on IPv6 and IPv4 at once tells an IPv4 client its
+    /// IPv4 address, not the mapped `::ffff:a.b.c.d` its socket sees.
+    #[tokio::test]
+    async fn whoami_on_a_dual_stack_socket_answers_ipv4() {
+        let Ok(s) = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None) else {
+            return; // no IPv6 here
+        };
+        s.set_only_v6(false).unwrap();
+        if s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())
+            .is_err()
+        {
+            return;
+        }
+        s.set_nonblocking(true).unwrap();
+        let server = UdpSocket::from_std(s.into()).unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(serve_whoami(server));
+        let me = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = SocketAddr::from(([127, 0, 0, 1], port));
+        assert_eq!(whoami(&me, at).await.unwrap(), me.local_addr().unwrap());
+    }
+
     #[tokio::test]
     async fn two_sides_punch_through() {
         let a = sockets(false).unwrap();

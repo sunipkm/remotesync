@@ -4,8 +4,9 @@
 
 # One hostname, pointing straight at this machine ("DNS only" on Cloudflare),
 # and one port: the API, and the relay at /relay, with one certificate.
+# [::] listens on IPv6 and IPv4; on a host without IPv6, on IPv4 only.
 public_url = "https://sync.example.org"
-listen = "0.0.0.0:443"
+listen = "[::]:443"
 cert = "/etc/remotesync/tls/fullchain.pem"
 key = "/etc/remotesync/tls/privkey.pem"
 database = "/var/lib/remotesync/server.db"
@@ -35,11 +36,11 @@ org = "my-lab"
 # the API's listener (no `listen` here).
 url = "https://sync.example.org"
 # A listener of its own instead (with the API behind a proxy):
-# listen = "0.0.0.0:443"
+# listen = "[::]:443"
 # cert = "/etc/remotesync/tls/fullchain.pem"
 # key = "/etc/remotesync/tls/privkey.pem"
 # QUIC address discovery, needed for hole punching. Open UDP 7842.
-quic_listen = "0.0.0.0:7842"
+quic_listen = "[::]:7842"
 # Per-device relay bandwidth (bytes/s); about 100 Mbit/s here. Omit for none.
 client_rate = 12500000
 

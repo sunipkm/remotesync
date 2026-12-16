@@ -34,7 +34,12 @@ pub async fn serve_whoami(sock: UdpSocket) -> Result<()> {
             && let Some(txid) = payload.get(..8)
         {
             let mut p = txid.to_vec();
-            p.extend(encode_addr(from));
+            // On a dual-stack socket an IPv4 client shows as ::ffff:a.b.c.d;
+            // it's told its IPv4 address.
+            p.extend(encode_addr(SocketAddr::new(
+                from.ip().to_canonical(),
+                from.port(),
+            )));
             let _ = sock.send_to(&control(YOU_ARE, &p), from).await;
         }
     }

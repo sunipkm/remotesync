@@ -1,48 +1,53 @@
 # RemoteSync server
 
 This document is for system administrators deploying the RemoteSync coordination and relay server.
-It covers installation, authentication, the data the server stores, and administration.
+It covers installation, authentication, information stored on the server, and administration.
 
 ## Overview
 
 `remotesync-server` is a single program that provides the coordination service (sign-in, device registry, presence and introductions) and the relay.
 All services share one hostname, in this document `sync.example.org`.
 Devices connect directly to each other when possible; the relay carries traffic only when no direct path exists.
+The server listens on IPv4 and, where the host has it, IPv6.
 
-| Port       | Protocol | Purpose                                               |
-| ---------- | -------- | ----------------------------------------------------- |
-| 80         | TCP      | Certificate issuance and renewal (Let's Encrypt)      |
-| 443        | TCP      | API (WebSocket) and relay, with one certificate       |
-| 7842       | UDP      | QUIC address discovery, for NAT traversal             |
-| 3478, 3479 | UDP      | Address responder, for RemoteSync's own NAT traversal |
+| Port       | Protocol | Purpose                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| 80         | TCP      | Certificate issuance and renewal (Let's Encrypt)     |
+| 443        | TCP      | API (WebSocket) and relay, with one certificate      |
+| 7842       | UDP      | QUIC address discovery, for NAT traversal            |
+| 3478, 3479 | UDP      | Address responder, for more aggressive NAT traversal |
 
 ## Requirements
 
-| Item             | Requirement                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------- |
-| Operating system | Debian 12 or later, or Ubuntu 22.04 or later (x86-64 or aarch64)                      |
-| Resources        | 1 vCPU and 1 GB of memory are sufficient; the server process uses approximately 20 MB |
-| Network          | A public IPv4 address, with the ports above reachable from the internet               |
-| DNS              | A hostname with an A record pointing to the server                                    |
-| GitHub           | A GitHub OAuth application, and optionally a GitHub organization to restrict sign-in  |
+| Item             | Requirement                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| Operating system | Debian 12 or later, or Ubuntu 22.04 or later (x86-64 or aarch64)                                              |
+| Resources        | 1 vCPU and 1 GB of memory are sufficient; the server process uses approximately 20 MB                         |
+| Network          | A public IPv4 address, and preferably a public IPv6 address, with the ports above reachable from the internet |
+| DNS              | A hostname with an A record, and an AAAA record if the server has an IPv6 address                             |
+| GitHub           | A GitHub OAuth application, and optionally a GitHub organization to restrict sign-in                          |
 
 > [!NOTE]
 > Oracle Cloud's *Always Free* tier is used as the example platform in this document (shape VM.Standard.A1.Flex, Ubuntu 24.04).
 > Always Free instances that remain idle for 7 days can be reclaimed by Oracle.
-> Upgrading the account to pay-as-you-go is recommended: Always Free resources remain free of charge, and idle reclamation no longer applies.
+> Upgrading the account to pay-as-you-go is recommended: Always Free resources remain free of charge, and idle reclamation no longer applies (you can set your budget to a negligible amount).
 
 ## Installation
 
 ### 1. Virtual machine
 
 Create the virtual machine with a public IPv4 address.
+Assigning a public IPv6 address as well is recommended: devices on IPv6-only networks then reach the server directly.
+On Oracle Cloud, enable IPv6 on the virtual cloud network and the subnet, add a route for `::/0` to the internet gateway, and assign an IPv6 address to the instance's network interface.
+Confirm that the operating system has configured the address with `ip -6 addr show scope global`.
 Enabling automatic security updates is recommended: `sudo apt install unattended-upgrades`.
 
 ### 2. DNS and firewall
 
-1. Create an A record for `sync.example.org` pointing to the server's public IP address.
+1. Create an A record for `sync.example.org` pointing to the server's public IPv4 address, and an AAAA record pointing to its IPv6 address if it has one.
+   An AAAA record alone is not sufficient: devices on IPv4-only networks could not reach the server.
    If the domain uses Cloudflare, set the record to *DNS only*: devices must reach the server directly.
-2. In the cloud provider's firewall (on Oracle Cloud, the subnet's security list), allow inbound TCP 80 and 443 and UDP 7842, 3478 and 3479 from any address.
+2. In the cloud provider's firewall (on Oracle Cloud, the subnet's security list), allow inbound TCP 80 and 443 and UDP 7842, 3478 and 3479 from any address, over IPv4 and IPv6.
    Restricting inbound TCP 22 (SSH) to administrators' addresses is recommended.
    The server's own firewall rules are configured by `setup`.
 
@@ -74,13 +79,14 @@ The package installs the program, the systemd service and certbot, and creates t
 It then:
 
 1. verifies that the hostname resolves;
-2. opens the required ports in the server's own firewall, if one is active (Oracle's Ubuntu images reject all inbound traffic except SSH);
+2. opens the required ports in the server's own firewall, for IPv4 and IPv6, if one is active (Oracle's Ubuntu images reject all inbound traffic except SSH);
 3. obtains the certificate with certbot, with a hook that copies each renewal to `/etc/remotesync/tls/` and restarts the server;
 4. writes `/etc/remotesync/server.toml` and the GitHub client secret, and starts the service;
 5. opens the administration screen.
 
 Run `sudo remotesync-server setup` again to change any setting; empty secrets keep the saved values.
 `/usr/share/doc/remotesync-server/server.example.toml` documents every setting.
+The listeners are set to `[::]`, which accepts IPv6 and IPv4; on a host without IPv6 the server listens on IPv4 only.
 
 | Task      | Command                                                 |
 | --------- | ------------------------------------------------------- |
@@ -304,7 +310,7 @@ sudo systemctl start remotesync-server
 
 ## Hardening checklist
 
-- [ ] Inbound traffic is limited to TCP 80 and 443, UDP 7842, 3478 and 3479, and SSH from administrators' addresses.
+- [ ] Inbound traffic is limited to TCP 80 and 443, UDP 7842, 3478 and 3479, and SSH from administrators' addresses, over both IPv4 and IPv6.
 - [ ] `[github] org` is set if the server serves one organization, and the OAuth application is approved there.
 - [ ] Token expiration is disabled on the OAuth application.
 - [ ] Secret files are `0640 root:remotesync` and the database is `0600` (set by the package and `setup`).
