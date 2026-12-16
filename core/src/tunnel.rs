@@ -482,6 +482,11 @@ async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
 }
 
 impl Node {
+    /// Told when the rules (capabilities, collaborators) may have changed.
+    pub(crate) fn tunnel_rules(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tunnel.rules.subscribe()
+    }
+
     /// Who may tunnel here may have changed: open tunnels check again.
     pub(crate) fn tunnel_rules_changed(&self) {
         self.tunnel.rules.send_modify(|n| *n = n.wrapping_add(1));
