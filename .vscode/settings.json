@@ -1,0 +1,9 @@
+{
+  // Markdown in this repository has one sentence per line, written by hand
+  // (CONTRIBUTING.md); a formatter would join and rewrap lines.
+  "[markdown]": {
+    "editor.formatOnSave": false,
+    "editor.formatOnPaste": false,
+    "editor.formatOnType": false
+  }
+}

@@ -88,6 +88,8 @@ Apply every rule to the whole document being edited, not only to the sentence th
   Split compound sentences rather than chaining clauses with "and … and".
 - **No line starts with a lowercase word**, such as a product name (iroh, macOS).
   Reword the sentence so it begins with a capital; do not join it onto the previous line.
+- Do not run a Markdown formatter over documents: formatters join and rewrap lines.
+  The repository's `.vscode/settings.json` disables formatting of Markdown in VS Code.
 - Inside list items, continuation sentences are indented to the item's text.
 - Check grammar, including subject-verb agreement and punctuation (no doubled periods).
 
