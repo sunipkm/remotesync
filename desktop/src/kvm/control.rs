@@ -7,13 +7,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use remotesync_input::Desktop;
 
-use crate::Locked;
-use crate::node::Node;
-use crate::service::{Flow, Who};
+use remotesync_core::Locked;
+use remotesync_core::service::{Flow, Who};
 
 use super::*;
 
-impl Node {
+impl Kvm {
     /// Whether keyboard and mouse sharing's desktop still works here (see
     /// `desktop.rs`: a daemon restarts for a new session otherwise).
     pub(crate) fn desktop_working(&self) -> bool {
@@ -32,36 +31,38 @@ impl Node {
         }
         // An arrangement from before desks becomes the first desk.
         let migrated = {
-            let mut cfg = self.config.locked();
-            layout::migrate(&mut cfg.keyboard_mouse, self.id())
+            let mut cfg = self.node.config.locked();
+            layout::migrate(&mut cfg.keyboard_mouse, self.node.id())
         };
         if migrated {
-            let _ = self.save_config();
+            let _ = self.node.save_config();
         }
         let me = Arc::downgrade(self);
-        self.register_service(SERVICE, Flow::Both, Who::Own, move |conn| {
-            let me = me.clone();
-            async move {
-                if let Some(node) = me.upgrade()
-                    && let Err(e) = node.receive_input(conn).await
-                {
-                    log::info!("keyboard and mouse: {e:#}");
+        self.node
+            .register_service(SERVICE, Flow::Both, Who::Own, move |conn| {
+                let me = me.clone();
+                async move {
+                    if let Some(node) = me.upgrade()
+                        && let Err(e) = node.receive_input(conn).await
+                    {
+                        log::info!("keyboard and mouse: {e:#}");
+                    }
                 }
-            }
-        });
+            });
         let me = Arc::downgrade(self);
-        self.register_service(layout::SERVICE, Flow::Both, Who::Own, move |conn| {
-            let me = me.clone();
-            async move {
-                if let Some(node) = me.upgrade()
-                    && let Err(e) = node.answer_layout(conn).await
-                {
-                    log::debug!("arrangement: {e:#}");
+        self.node
+            .register_service(layout::SERVICE, Flow::Both, Who::Own, move |conn| {
+                let me = me.clone();
+                async move {
+                    if let Some(node) = me.upgrade()
+                        && let Err(e) = node.answer_layout(conn).await
+                    {
+                        log::debug!("arrangement: {e:#}");
+                    }
                 }
-            }
-        });
+            });
         let node = self.clone();
-        self.rt.spawn(async move { node.keep_layout().await });
+        self.node.rt.spawn(async move { node.keep_layout().await });
         self.start_desk_awake();
         {
             let mut st = self.kvm.status.locked();
@@ -78,7 +79,7 @@ impl Node {
         let (tx, rx) = std_mpsc::channel();
         *self.kvm.events.locked() = Some(tx);
         let node = self.clone();
-        self.rt.spawn(async move { node.keep_links().await });
+        self.node.rt.spawn(async move { node.keep_links().await });
         let node = self.clone();
         let _ = std::thread::Builder::new()
             .name("keyboard-mouse".into())
@@ -122,7 +123,7 @@ impl Node {
 
     /// Uses `desktop` for keyboard and mouse sharing instead of this
     /// computer's own (tests: a virtual display per node). Before
-    /// [`Node::start_keyboard_mouse`]; false if it's too late.
+    /// [`Kvm::start_keyboard_mouse`]; false if it's too late.
     pub fn use_input_desktop(&self, desktop: Arc<dyn Desktop>) -> bool {
         self.kvm.desktop.set(Ok(desktop)).is_ok()
     }
@@ -152,8 +153,8 @@ impl Node {
     /// was last used in, or a new one.
     pub fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
         {
-            let mut cfg = self.config.locked();
-            if cfg.relation(device) != Some(crate::config::Relation::Device) {
+            let mut cfg = self.node.config.locked();
+            if cfg.relation(device) != Some(remotesync_core::config::Relation::Device) {
                 bail!("only this account's own devices can share a keyboard and mouse");
             }
             let active = self.kvm.active.locked().clone();
@@ -167,7 +168,7 @@ impl Node {
                     .find(|s| s.device == device && s.displays != default_displays())
                     .map(|s| s.displays.clone())
             });
-            let id = layout::desk_for(km, active.as_deref(), device, at.is_some(), self.id());
+            let id = layout::desk_for(km, active.as_deref(), device, at.is_some(), self.node.id());
             let Some(id) = id else {
                 return Ok(()); // taking out what isn't arranged
             };
@@ -205,18 +206,18 @@ impl Node {
             self.layout_edited(desk);
             *self.kvm.active.locked() = Some(id);
         }
-        self.save_config()?;
+        self.node.save_config()?;
         self.forget_unarranged();
-        self.notify();
+        self.node.notify();
         Ok(())
     }
 
     /// Keep this screen on while another device at the desk is used (or
     /// let it sleep on its own timer).
     pub fn set_keep_screens_on(&self, on: bool) -> Result<()> {
-        self.config.locked().keyboard_mouse.let_screens_sleep = !on;
-        self.save_config()?;
-        self.notify();
+        self.node.config.locked().keyboard_mouse.let_screens_sleep = !on;
+        self.node.save_config()?;
+        self.node.notify();
         Ok(())
     }
 
@@ -231,21 +232,21 @@ impl Node {
         // it.
         let controlling = self.kvm.status.locked().controlled_by.clone();
         if let Some(by) = controlling
-            && allow_control != self.config.locked().keyboard_mouse.allow_control
+            && allow_control != self.node.config.locked().keyboard_mouse.allow_control
         {
-            let name = self.device_name(&by).unwrap_or(by);
+            let name = self.node.device_name(&by).unwrap_or(by);
             bail!(
                 "Not while {name} controls this computer: change it with this computer's own keyboard and mouse"
             );
         }
         {
-            let mut cfg = self.config.locked();
+            let mut cfg = self.node.config.locked();
             cfg.keyboard_mouse.allow_control = allow_control;
             cfg.keyboard_mouse.natural_scrolling_mouse = natural_mouse;
             cfg.keyboard_mouse.natural_scrolling_trackpad = natural_trackpad;
         }
-        self.save_config()?;
-        self.notify();
+        self.node.save_config()?;
+        self.node.notify();
         Ok(())
     }
 }

@@ -6,7 +6,7 @@
 //!
 //!     cargo test -p remotesync-core --test kvm -- --ignored
 
-#![cfg(all(target_os = "linux", feature = "desktop"))]
+#![cfg(target_os = "linux")]
 // Test code: unwrap, expect and panic say what failed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,6 +19,7 @@ use remotesync_core::account::Status;
 use remotesync_core::config::Relation;
 use remotesync_core::kvm::LinkStatus;
 use remotesync_core::node::Node;
+use remotesync_desktop::kvm::Kvm;
 use remotesync_input::{Access, Bounds, Capture, Desktop, Event, around, confine, open_x11};
 use remotesync_server::{App, auth, config, db::Db};
 
@@ -160,6 +161,7 @@ async fn server() -> (remotesync_server::Running, String) {
 }
 
 fn device(name: &str, dir: &tempfile::TempDir) -> Arc<Node> {
+    remotesync_desktop::install();
     let node = Node::new(dir.path().to_path_buf(), tokio::runtime::Handle::current()).unwrap();
     {
         let mut cfg = node.config.locked();
@@ -232,12 +234,20 @@ async fn run() {
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let sharer = device("sharer", &da);
     let receiver = device("receiver", &db);
-    assert!(sharer.use_input_desktop(Arc::from(open_x11(SHARER).unwrap())));
+    assert!(
+        Kvm::of(&sharer)
+            .unwrap()
+            .use_input_desktop(Arc::from(open_x11(SHARER).unwrap()))
+    );
     let monitors = Monitors {
         inner: open_x11(RECEIVER).unwrap(),
         displays: vec![LEFT, RIGHT],
     };
-    assert!(receiver.use_input_desktop(Arc::new(monitors)));
+    assert!(
+        Kvm::of(&receiver)
+            .unwrap()
+            .use_input_desktop(Arc::new(monitors))
+    );
     sign_in(&sharer, &url, "1:ann").await;
     sign_in(&receiver, &url, "1:ann").await;
     let rid = receiver.id().to_string();

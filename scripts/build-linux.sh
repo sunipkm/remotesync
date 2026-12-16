@@ -55,7 +55,7 @@ fi
 if $tests; then
   step "Tests"
   if $cli_only; then
-    cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-core -p remotesync-server
+    cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-core -p remotesync-desktop -p remotesync-server
   else
     npm test
     cargo test --locked --workspace

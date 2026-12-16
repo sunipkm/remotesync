@@ -18,6 +18,59 @@ pub enum Edge {
     Bottom,
 }
 
+pub const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+
+impl Edge {
+    /// Whether (x, y) is on this edge of the display `r`.
+    pub fn holds(self, r: &Rect, (x, y): (i32, i32)) -> bool {
+        match self {
+            Edge::Left => x <= r.x,
+            Edge::Right => x >= r.x + r.width - 1,
+            Edge::Top => y <= r.y,
+            Edge::Bottom => y >= r.y + r.height - 1,
+        }
+    }
+
+    /// One step out through this edge from (x, y).
+    pub fn beyond(self, (x, y): (i32, i32)) -> (i32, i32) {
+        match self {
+            Edge::Left => (x - 1, y),
+            Edge::Right => (x + 1, y),
+            Edge::Top => (x, y - 1),
+            Edge::Bottom => (x, y + 1),
+        }
+    }
+
+    /// Whether moving by (dx, dy) pushes out through this edge.
+    pub fn outward(self, dx: i32, dy: i32) -> bool {
+        match self {
+            Edge::Left => dx < 0,
+            Edge::Right => dx > 0,
+            Edge::Top => dy < 0,
+            Edge::Bottom => dy > 0,
+        }
+    }
+}
+
+impl Rect {
+    pub fn contains(&self, (x, y): (i32, i32)) -> bool {
+        self.contains_x(x) && self.contains_y(y)
+    }
+    pub fn at(&self, (dx, dy): (i32, i32)) -> Rect {
+        Rect {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..*self
+        }
+    }
+    pub fn contains_y(&self, y: i32) -> bool {
+        (self.y..self.y + self.height).contains(&y)
+    }
+    pub fn contains_x(&self, x: i32) -> bool {
+        (self.x..self.x + self.width).contains(&x)
+    }
+}
+
 /// A display (monitor): its top-left corner and size, in pointer units.
 /// Relative to its computer's desktop box (the box around its displays) in
 /// [`Screen::displays`], or placed in the arrangement.
@@ -29,7 +82,7 @@ pub struct Rect {
     pub height: i32,
 }
 
-pub(super) fn default_displays() -> Vec<Rect> {
+pub fn default_displays() -> Vec<Rect> {
     vec![Rect {
         x: 0,
         y: 0,

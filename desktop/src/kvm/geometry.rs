@@ -12,64 +12,11 @@ const REARM: i32 = 10;
 /// Screens this close count as touching (layout units).
 const TOUCH: i32 = 2;
 
-pub(super) const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
-
-impl Edge {
-    /// Whether (x, y) is on this edge of the display `r`.
-    pub(super) fn holds(self, r: &Rect, (x, y): (i32, i32)) -> bool {
-        match self {
-            Edge::Left => x <= r.x,
-            Edge::Right => x >= r.x + r.width - 1,
-            Edge::Top => y <= r.y,
-            Edge::Bottom => y >= r.y + r.height - 1,
-        }
-    }
-
-    /// One step out through this edge from (x, y).
-    pub(super) fn beyond(self, (x, y): (i32, i32)) -> (i32, i32) {
-        match self {
-            Edge::Left => (x - 1, y),
-            Edge::Right => (x + 1, y),
-            Edge::Top => (x, y - 1),
-            Edge::Bottom => (x, y + 1),
-        }
-    }
-
-    /// Whether moving by (dx, dy) pushes out through this edge.
-    pub(super) fn outward(self, dx: i32, dy: i32) -> bool {
-        match self {
-            Edge::Left => dx < 0,
-            Edge::Right => dx > 0,
-            Edge::Top => dy < 0,
-            Edge::Bottom => dy > 0,
-        }
-    }
-}
-
-impl Rect {
-    pub(super) fn contains(&self, (x, y): (i32, i32)) -> bool {
-        self.contains_x(x) && self.contains_y(y)
-    }
-    pub(super) fn at(&self, (dx, dy): (i32, i32)) -> Rect {
-        Rect {
-            x: self.x + dx,
-            y: self.y + dy,
-            ..*self
-        }
-    }
-    fn contains_y(&self, y: i32) -> bool {
-        (self.y..self.y + self.height).contains(&y)
-    }
-    fn contains_x(&self, x: i32) -> bool {
-        (self.x..self.x + self.width).contains(&x)
-    }
-}
-
 /// Where the pointer goes when it leaves the display `from` through `edge`
 /// at `at` (all in the arrangement's coordinates): the display beyond (its
 /// key in `displays`) and the point it enters at, just inside that
 /// display's facing edge. None if no display touches that edge there.
-pub(super) fn crossing<K: Clone>(
+pub(crate) fn crossing<K: Clone>(
     from: &Rect,
     edge: Edge,
     (gx, gy): (i32, i32),
@@ -100,7 +47,7 @@ pub(super) fn crossing<K: Clone>(
 /// `mine`'s edges that one of `others` touches (arrangement coordinates,
 /// this computer's desktop box at 0, 0), in desktop coordinates (`b`: the
 /// desktop box).
-pub(super) fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
+pub(crate) fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
     let mut out = Vec::new();
     for r in mine {
         let display = Bounds {
@@ -176,7 +123,7 @@ fn bounding(displays: &[Rect]) -> Option<Rect> {
 /// monitors replacing a guess, say): how far to move it so that a right or
 /// bottom edge that touched one of `others` still does. (A left or top
 /// edge stays where it is anyway.)
-pub(super) fn keep_touching(
+pub(crate) fn keep_touching(
     at: (i32, i32),
     old: &[Rect],
     new: &[Rect],
@@ -210,7 +157,7 @@ pub(super) fn keep_touching(
 /// Whether the pointer is within [`REARM`] of an edge of a display with
 /// none of this computer's beyond (where it could leave). Unknown
 /// (Wayland, away from the barriers): no.
-pub(super) fn near_outer_edge(desktop: &dyn Desktop) -> bool {
+pub(crate) fn near_outer_edge(desktop: &dyn Desktop) -> bool {
     let (Some((b, mine)), Ok((px, py))) = (local_displays(desktop), desktop.pointer()) else {
         return false;
     };
@@ -230,7 +177,7 @@ pub(super) fn near_outer_edge(desktop: &dyn Desktop) -> bool {
     })
 }
 
-pub(super) fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
+pub(crate) fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
     let displays = desktop.displays().ok()?;
     let b = remotesync_input::around(&displays)?;
     let local = displays

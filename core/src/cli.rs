@@ -744,7 +744,10 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         #[cfg(windows)]
         Some(Cmd::Service { cmd }) => crate::winservice::command(cmd),
         #[cfg(windows)]
-        Some(Cmd::Agent) => crate::winservice::run_agent(),
+        Some(Cmd::Agent) => match crate::desktop::part() {
+            Some(p) => p.run_agent(),
+            None => Err(anyhow::anyhow!("no console agent in this build")),
+        },
         Some(Cmd::Rss { args }) => crate::rss::main(args),
         Some(Cmd::Completions { shell }) => {
             crate::docs::completions(own_command(), shell, &mut std::io::stdout());

@@ -265,9 +265,8 @@ pub struct Node {
     chat_swept: Mutex<Option<std::time::Instant>>,
     /// When each device's connection was last tested (see `conntest.rs`).
     pub(crate) conn_tests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
-    /// Keyboard and mouse sharing (see `kvm/`).
-    #[cfg(feature = "desktop")]
-    pub(crate) kvm: crate::kvm::State,
+    /// Keyboard and mouse sharing, from the desktop crate (see `kvm/`).
+    pub(crate) sharing: std::sync::OnceLock<Arc<dyn crate::kvm::Sharing>>,
     pub(crate) tunnel: crate::tunnel::State,
     /// A terminal-only device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
@@ -294,11 +293,10 @@ impl Node {
             identity.server_config(&alpns)?,
             identity.client_config(&alpns)?,
         )?;
-        Ok(Arc::new_cyclic(|me| Node {
+        let node = Arc::new_cyclic(|me| Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
-            #[cfg(feature = "desktop")]
-            kvm: Default::default(),
+            sharing: Default::default(),
             tunnel: Default::default(),
             punched: Default::default(),
             asleep: Default::default(),
@@ -328,7 +326,11 @@ impl Node {
             services: Default::default(),
             next_id: AtomicU64::new(1),
             account: Default::default(),
-        }))
+        });
+        if let Some(part) = crate::desktop::part() {
+            let _ = node.sharing.set(part.sharing(&node));
+        }
+        Ok(node)
     }
 
     pub fn id(&self) -> &str {

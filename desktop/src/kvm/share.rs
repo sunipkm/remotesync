@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use remotesync_input::{Desktop, Event};
 
-use crate::Locked;
-use crate::node::Node;
+use remotesync_core::Locked;
 
 use super::*;
 
@@ -28,12 +27,12 @@ const CLIPBOARD_MAX: usize = 1 << 20;
 /// How often the sharing side looks at the pointer.
 const POLL: Duration = Duration::from_millis(8);
 
-pub(super) fn clipboard_to_send() -> Option<String> {
+pub(crate) fn clipboard_to_send() -> Option<String> {
     crate::console::clipboard_text().filter(|t| !t.is_empty() && t.len() <= CLIPBOARD_MAX)
 }
 
 /// Where input is, on the sharing side.
-pub(super) enum Where {
+pub(crate) enum Where {
     Here,
     /// On `device`, with the capture that keeps it from this desktop;
     /// `home`: where the pointer comes back if input is taken back over
@@ -62,12 +61,12 @@ fn come_back(desktop: &Arc<dyn Desktop>, now: &mut Where, at: (i32, i32)) -> boo
 }
 
 /// The key for this computer in the arrangement's lookups.
-pub(super) const ME: &str = "";
+pub(crate) const ME: &str = "";
 
-impl Node {
+impl Kvm {
     /// The sharing side: watches the pointer, moves input to the screen
     /// beyond the edge it reaches, and follows it from device to device.
-    pub(super) fn watch(self: Arc<Self>, events: std_mpsc::Receiver<(String, ToSource)>) {
+    pub(crate) fn watch(self: Arc<Self>, events: std_mpsc::Receiver<(String, ToSource)>) {
         let Ok(desktop) = self.kvm.desktop() else {
             self.kvm
                 .released
@@ -92,7 +91,7 @@ impl Node {
                     come_back(&desktop, &mut now, home);
                     self.set_controlling(None);
                 }
-                crate::desktop::session_ended(&self);
+                remotesync_core::desktop::session_ended(&self.node);
             }
             // Quitting: input comes back here, and stays.
             if *self.kvm.quit.borrow() {
@@ -167,11 +166,11 @@ impl Node {
                 }
                 log::info!(
                     "keyboard and mouse: {} through its {edge:?} edge at ({x}, {y}) to {}",
-                    crate::identity::short_id(&device),
+                    remotesync_core::identity::short_id(&device),
                     if next == ME {
                         "here".to_string()
                     } else {
-                        crate::identity::short_id(&next).to_string()
+                        remotesync_core::identity::short_id(&next).to_string()
                     }
                 );
                 if next == ME {
@@ -305,7 +304,7 @@ impl Node {
             return None;
         }
         let (natural_mouse, natural_trackpad) = {
-            let cfg = self.config.locked();
+            let cfg = self.node.config.locked();
             (
                 cfg.keyboard_mouse.natural_scrolling_mouse,
                 cfg.keyboard_mouse.natural_scrolling_trackpad,
@@ -410,7 +409,7 @@ impl Node {
         }
         log::info!(
             "keyboard and mouse: to {} through the {edge:?} edge at {local:?}",
-            crate::identity::short_id(&device)
+            remotesync_core::identity::short_id(&device)
         );
         self.set_controlling(Some(device.clone()));
         Some(Where::Away {
@@ -431,14 +430,14 @@ impl Node {
         {
             log::info!(
                 "keyboard and mouse: {keys} keys sent to {}",
-                crate::identity::short_id(&was)
+                remotesync_core::identity::short_id(&was)
             );
         }
-        self.notify();
+        self.node.notify();
     }
 
-    pub(super) fn set_controlled_by(&self, device: Option<String>) {
+    pub(crate) fn set_controlled_by(&self, device: Option<String>) {
         self.kvm.status.locked().controlled_by = device;
-        self.notify();
+        self.node.notify();
     }
 }

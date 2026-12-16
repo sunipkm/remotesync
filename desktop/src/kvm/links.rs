@@ -5,17 +5,16 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::Locked;
-use crate::node::Node;
-use crate::service::Flow;
-use crate::transport::{Kind, Reach};
+use remotesync_core::Locked;
+use remotesync_core::service::Flow;
+use remotesync_core::transport::{Kind, Reach};
 
 use super::*;
 
 /// How often links to the arranged devices are (re)made.
 const RELINK: Duration = Duration::from_secs(5);
 
-impl Node {
+impl Kvm {
     /// A link attempt failed: shows `status`, and logs `why` the first time.
     fn link_failed(&self, device: &str, status: LinkStatus, why: String) {
         // A link that's up stays shown as up.
@@ -45,7 +44,7 @@ impl Node {
             != Some(s);
         if changed {
             self.choose_desk();
-            self.notify();
+            self.node.notify();
         }
     }
 
@@ -66,7 +65,7 @@ impl Node {
             .map(|l| l.1)
             .unwrap_or_default();
         let changed = {
-            let mut cfg = self.config.locked();
+            let mut cfg = self.node.config.locked();
             let mut changed = false;
             for desk in &mut cfg.keyboard_mouse.desks {
                 let Some(i) = desk.screens.iter().position(|s| s.device == device) else {
@@ -100,14 +99,14 @@ impl Node {
             changed
         };
         if changed {
-            let _ = self.save_config();
-            self.notify();
+            let _ = self.node.save_config();
+            self.node.notify();
         }
     }
 
     /// Keeps a link open to each device in any desk while it's reachable
     /// directly (which also tells which desk is in use).
-    pub(super) async fn keep_links(self: Arc<Self>) {
+    pub(crate) async fn keep_links(self: Arc<Self>) {
         loop {
             // Asleep: no links until awake.
             if *self.kvm.quit.borrow() {
@@ -171,7 +170,7 @@ impl Node {
     /// Makes a link to `device`. `upgrade`: one is up over TCP; this
     /// replaces it only if it gets UDP.
     async fn open_link(self: Arc<Self>, device: String, upgrade: bool) {
-        let stream = match self.open_service(&device, SERVICE, Flow::Both).await {
+        let stream = match self.node.open_service(&device, SERVICE, Flow::Both).await {
             Ok(s) if upgrade && (s.kind() == Kind::Tcp || self.link_in_use(&device)) => {
                 log::debug!("keyboard and mouse link to {device}: still TCP");
                 return;
@@ -179,7 +178,7 @@ impl Node {
             Ok(s) => s,
             Err(_) if upgrade => return,
             Err(e) => {
-                let status = match e.downcast_ref::<crate::service::Rejected>() {
+                let status = match e.downcast_ref::<remotesync_core::service::Rejected>() {
                     // An older RemoteSync, without keyboard and mouse sharing.
                     Some(r) if r.0.starts_with("no service") => LinkStatus::Refused {
                         why: "Too old: update RemoteSync there".into(),
@@ -311,7 +310,7 @@ impl Node {
         }
     }
 
-    pub(super) fn send_to(&self, device: &str, m: ToTarget) -> bool {
+    pub(crate) fn send_to(&self, device: &str, m: ToTarget) -> bool {
         self.kvm
             .links
             .locked()
@@ -321,7 +320,7 @@ impl Node {
 
     /// Whether `device` can take input now: linked, not by the relay, and
     /// not cooling down after it didn't answer.
-    pub(super) fn reachable(&self, device: &str) -> bool {
+    pub(crate) fn reachable(&self, device: &str) -> bool {
         if self
             .kvm
             .cool
@@ -339,7 +338,7 @@ impl Node {
     }
 
     /// Input was handed to `device`: its answer is awaited.
-    pub(super) fn handed_to(&self, device: &str) {
+    pub(crate) fn handed_to(&self, device: &str) {
         let now = Instant::now();
         self.kvm.heard.locked().insert(device.to_string(), now);
         self.kvm.entered.locked().insert(device.to_string(), now);
@@ -347,7 +346,7 @@ impl Node {
 
     /// Every display in the arrangement, placed, with its computer's key:
     /// this computer's ([`ME`], its desktop box at 0, 0) first, `mine`.
-    pub(super) fn arrangement(&self, mine: &[Rect]) -> Vec<(String, Rect)> {
+    pub(crate) fn arrangement(&self, mine: &[Rect]) -> Vec<(String, Rect)> {
         let mut all: Vec<(String, Rect)> = mine.iter().map(|d| (ME.to_string(), *d)).collect();
         for s in &self.arranged_screens() {
             all.extend(
@@ -360,7 +359,7 @@ impl Node {
     }
 
     /// Where `device`'s desktop box is in the arrangement ([`ME`]: 0, 0).
-    pub(super) fn placement(&self, device: &str) -> Option<(i32, i32)> {
+    pub(crate) fn placement(&self, device: &str) -> Option<(i32, i32)> {
         if device == ME {
             return Some((0, 0));
         }

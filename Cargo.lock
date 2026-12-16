@@ -6126,6 +6126,7 @@ dependencies = [
  "objc2-foundation",
  "remotesync-coord",
  "remotesync-core",
+ "remotesync-desktop",
  "semver",
  "serde",
  "serde_json",
@@ -6198,7 +6199,6 @@ dependencies = [
  "rcgen",
  "redb",
  "remotesync-coord",
- "remotesync-input",
  "remotesync-net",
  "remotesync-server",
  "reqwest",
@@ -6220,6 +6220,25 @@ dependencies = [
  "windows-sys 0.101.0",
  "winreg",
  "zbus 6.6.0",
+]
+
+[[package]]
+name = "remotesync-desktop"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "log",
+ "postcard",
+ "remotesync-coord",
+ "remotesync-core",
+ "remotesync-input",
+ "remotesync-server",
+ "reqwest",
+ "rustls",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

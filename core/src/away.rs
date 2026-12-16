@@ -23,20 +23,14 @@ use crate::node::Node;
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// Whether no one has used this computer for `threshold`.
-#[cfg(feature = "desktop")]
 fn idle_for(threshold: Duration) -> bool {
-    crate::console::idle_for(threshold) == Some(true)
-}
-
-#[cfg(not(feature = "desktop"))]
-fn idle_for(_threshold: Duration) -> bool {
-    false
+    crate::desktop::part().and_then(|p| p.idle_for(threshold)) == Some(true)
 }
 
 impl Node {
     /// Starts following whether this computer is in use (apps only).
     pub fn watch_away(self: &Arc<Self>) {
-        if self.cli.load(Ordering::Relaxed) || !cfg!(feature = "desktop") {
+        if self.cli.load(Ordering::Relaxed) || crate::desktop::part().is_none() {
             return;
         }
         let me = Arc::downgrade(self);
