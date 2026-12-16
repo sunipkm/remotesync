@@ -8,7 +8,7 @@ import { Seg } from "./Bits";
 import { ANY_PORT, parsePorts, portsText } from "../lib/caps";
 
 type Flag = "receive" | "send" | "browse" | "ssh_in";
-const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"], ["ssh_in", "SSH in"]];
+const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"], ["ssh_in", "SSH In"]];
 
 function Chip({ on, set, children }: { on: boolean; set: (v: boolean) => void; children: string }) {
   return <button type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => set(!on)}>{children}</button>;
@@ -73,20 +73,20 @@ export function CapsEditor({ caps, set, devices }: {
       <div className="chips">
         {FLAGS.map(([k, label]) => <Chip key={k} on={!!caps[k]} set={(v) => set({ ...caps, [k]: v })}>{label}</Chip>)}
         {mode === "basic" && <>
-          <Chip on={sshOut !== "none"} set={(v) => set({ ...caps, ssh_out: v ? "any" : "none" })}>SSH out</Chip>
-          <Chip on={!!caps.tunnel?.length} set={(v) => set({ ...caps, tunnel: v ? [ANY_PORT] : [] })}>Listening ports</Chip>
+          <Chip on={sshOut !== "none"} set={(v) => set({ ...caps, ssh_out: v ? "any" : "none" })}>SSH Out</Chip>
+          <Chip on={!!caps.tunnel?.length} set={(v) => set({ ...caps, tunnel: v ? [ANY_PORT] : [] })}>Listening Ports</Chip>
         </>}
       </div>
       {mode === "advanced" && <>
-        <PortsField label="Listening ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
-        <PortsField label="Incoming ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
-        <div className="field">SSH out
-          <Seg value={sshOutMode} options={[["none", "None"], ["any", "Any"], ["some", "Selection"]]} label="SSH out"
+        <PortsField label="Listening Ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
+        <PortsField label="Incoming Ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
+        <div className="field">SSH Out
+          <Seg value={sshOutMode} options={[["none", "None"], ["any", "Any"], ["some", "Selection"]]} label="SSH Out"
             set={(m) => set({ ...caps, ssh_out: m === "some" ? { only: typeof sshOut === "object" ? sshOut.only : [] } : m })} />
           {typeof sshOut === "object" && <Pick ids={sshOut.only} devices={devices} set={(only) => set({ ...caps, ssh_out: { only } })} />}
         </div>
-        <div className="field">Reached by
-          <Seg value={caps.from ? "some" : "any"} options={[["any", "Any"], ["some", "Selection"]]} label="Reached by"
+        <div className="field">Reached By
+          <Seg value={caps.from ? "some" : "any"} options={[["any", "Any"], ["some", "Selection"]]} label="Reached By"
             set={(m) => set({ ...caps, from: m === "some" ? caps.from ?? [] : null })} />
           {caps.from && <Pick ids={caps.from} devices={devices} set={(from) => set({ ...caps, from })} />}
         </div>

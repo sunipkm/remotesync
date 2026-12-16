@@ -150,8 +150,8 @@ function General({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="General" edit={d}>
       <div className="set col">
-        <div className="lbl">Device name</div>
-        <input value={d.s.name} className={d.s.name.trim() ? "" : "invalid"} aria-label="Device name" onChange={(e) => d.set("name", e.target.value)} />
+        <div className="lbl">Device Name</div>
+        <input value={d.s.name} className={d.s.name.trim() ? "" : "invalid"} aria-label="Device Name" onChange={(e) => d.set("name", e.target.value)} />
       </div>
       <div className="set col">
         <div className="lbl">Downloads</div>
@@ -167,7 +167,7 @@ function General({ shell }: { shell: Shell }) {
           set={(t) => { setTheme(t); setThemeState(t); }} />
       </Row>
       <div className="set col">
-        <div className="lbl">Accent color <span className="faint">· {preset ? preset[0] : "Custom"}</span></div>
+        <div className="lbl">Accent Color <span className="faint">· {preset ? preset[0] : "Custom"}</span></div>
         <div className="swatches">
           {ACCENTS.map(([name, c]) => (
             <button key={c} className={`swatch ${preset?.[1] === c ? "on" : ""}`} style={{ background: c }} title={name} aria-label={name}
@@ -196,7 +196,7 @@ function General({ shell }: { shell: Shell }) {
               onClick={() => api.setIntegration(true).then(shell.toast, shell.fail)}>Install</button>}
       </Row>
       {cliTool?.available && (
-        <Row label="Command line" hint={cliTool.stale ? "This version's man pages need linking." : "Completions and man pages."}>
+        <Row label="Command Line" hint={cliTool.stale ? "This version's man pages need linking." : "Completions and man pages."}>
           {cliTool.stale && <button className="btn small primary" onClick={() => cli(true)}>Update</button>}
           {cliTool.installed
             ? <button className="btn small" onClick={() => cli(false)}>Remove</button>
@@ -214,7 +214,7 @@ function DndRow({ shell }: { shell: Shell }) {
   useUntil(until);
   const [ask, setAsk] = useState(false);
   return (
-    <Row label="Do not disturb" hint={until ? `Until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : undefined}>
+    <Row label="Do Not Disturb" hint={until ? `Until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : undefined}>
       {until
         ? <button className="btn" onClick={() => api.account.setBusy(null, null).catch(shell.fail)}>Turn Off</button>
         : <button className="btn" onClick={() => setAsk(true)}>Turn On…</button>}
@@ -282,7 +282,7 @@ function ChatStorage() {
   useEffect(() => { api.chatStorage().then(setUse).catch(() => setError(true)); }, []);
   if (!use && !error) return null;
   return (
-    <Row label="Space used" hint={use ? `Messages ${bytes(use.messages)} · received attachments ${bytes(use.attachments)}` : undefined}>
+    <Row label="Space Used" hint={use ? `Messages ${bytes(use.messages)} · received attachments ${bytes(use.attachments)}` : undefined}>
       <div className="val">{use ? bytes(use.messages + use.attachments) : "Couldn't be measured"}</div>
     </Row>
   );
@@ -292,8 +292,8 @@ function Chat({ shell }: { shell: Shell }) {
   const d = useDraft(shell);
   return (
     <Page shell={shell} title="Chat" edit={d}>
-      <Row label="Read receipts">
-        <Switch on={d.s.readReceipts} set={(v) => d.set("readReceipts", v)} label="Read receipts" />
+      <Row label="Read Receipts">
+        <Switch on={d.s.readReceipts} set={(v) => d.set("readReceipts", v)} label="Read Receipts" />
       </Row>
       <Row label="Keep messages" hint="Older messages are deleted on this device only.">
         <select value={d.s.chatKeepDays} aria-label="Keep messages" onChange={(e) => d.set("chatKeepDays", Number(e.target.value))}>
@@ -347,8 +347,8 @@ function Network({ shell }: { shell: Shell }) {
           className={portOk(d.s.port) ? "" : "invalid"} aria-label="Port"
           onChange={(e) => d.set("port", Number(e.target.value.replace(/\D/g, "").slice(0, 5)))} />
       </Row>
-      <Row label="Local connection">
-        <Seg<Transport> value={d.s.transport} options={[["auto", "Automatic"], ["quic", "UDP only"], ["tcp", "TCP only"]]} label="Local connection"
+      <Row label="Local Connection">
+        <Seg<Transport> value={d.s.transport} options={[["auto", "Automatic"], ["quic", "UDP only"], ["tcp", "TCP only"]]} label="Local Connection"
           set={(v) => d.set("transport", v)} />
       </Row>
       <Row label="Server">
@@ -378,19 +378,19 @@ function RemoteAccess({ shell }: { shell: Shell }) {
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
-      <div className="sect">SSH and tunnels</div>
-      <Row label="SSH and tunnels" hint={t.allow ? undefined : "Lets personal devices remotely access this device over SSH."}>
-        <Switch on={t.allow} label="SSH and tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
+      <div className="sect">SSH and Tunnels</div>
+      <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Lets personal devices remotely access this device over SSH."}>
+        <Switch on={t.allow} label="SSH and Tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
       </Row>
       {t.allow && <>
-        <Row label="Listening ports" hint="Personal devices can connect to services on these ports.">
+        <Row label="Listening Ports" hint="Personal devices can connect to services on these ports.">
           <PortList shell={shell} listen={false} now={t.connect} />
         </Row>
-        <Row label="Incoming ports" hint="Access services on a remote device bound to an incoming port.">
+        <Row label="Incoming Ports" hint="Access services on a remote device bound to an incoming port.">
           <PortList shell={shell} listen now={t.listen} />
         </Row>
       </>}
-      <Row label="SSH entries" hint="Devices configured as SSH hosts with <name>.rs.internal.">
+      <Row label="SSH Entries" hint="Devices configured as SSH hosts with <name>.rs.internal.">
         <button className="btn" onClick={async () => {
           try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
         }}>Set up</button>
@@ -431,12 +431,12 @@ function PortList({ shell, listen, now }: { shell: Shell; listen: boolean; now: 
   const save = (v: string) => api.setTunnelPorts(listen, v).catch(shell.fail);
   return (
     <div className="vstack" style={{ gap: 6, alignItems: "flex-end" }}>
-      <Seg<"none" | "any" | "list"> value={chosen} label={listen ? "Incoming ports" : "Listening ports"}
+      <Seg<"none" | "any" | "list"> value={chosen} label={listen ? "Incoming Ports" : "Listening Ports"}
         options={[["none", "None"], ["any", "Any"], ["list", "Selection"]]}
         set={(v) => { setChosen(v); if (v !== "list") save(v); else if (text.trim()) save(text); }} />
       {chosen === "list" && (
         <input value={text} placeholder="22, 5432, 8000-8100" style={{ width: 200 }}
-          aria-label={listen ? "Incoming ports" : "Listening ports"}
+          aria-label={listen ? "Incoming Ports" : "Listening Ports"}
           onChange={(e) => setText(e.target.value)}
           onBlur={() => { if (text.trim()) save(text); }}
           onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
@@ -503,7 +503,7 @@ function About({ shell }: { shell: Shell }) {
       <div className="set"><div className="lbl">Version</div><div className="val selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</div></div>
       <div className="sect">This device</div>
       <div className="set col"><div className="lbl">Device ID</div><div className="mono selectable wrap-anywhere dim" style={{ fontSize: 11.5 }}>{snap.me.id}</div></div>
-      <div className="set"><div className="lbl">Source code</div><div className="val"><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div></div>
+      <div className="set"><div className="lbl">Source Code</div><div className="val"><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div></div>
       <div className="set"><div className="lbl">License</div><div className="val">MIT</div></div>
     </Page>
   );
