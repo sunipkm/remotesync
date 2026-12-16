@@ -259,6 +259,13 @@ and its pointer reappears just inside the edge it left by.
   device still switches desktops on a three-finger swipe. To stop that, set *Settings →
   Bluetooth & devices → Touchpad → Three-finger gestures* to *Nothing*.
 
+**Sleep.** A computer going to sleep tells your other devices first (macOS, Windows and Linux),
+so they show it **Sleeping** rather than online, don't hand it the keyboard and mouse, and don't
+wait on connections to it; input on it goes back where it came from. Brief wakes for the network
+(a Mac's "dark wakes" with the lid closed) don't count as awake. Separately, a computer handed the
+keyboard and mouse answers at once; if it doesn't (asleep, gone), input comes straight back and
+its edges are left alone for a few seconds.
+
 ## SSH and port forwarding
 
 RemoteSync can carry ssh, scp, sftp and rsync, and forward ports between your devices: over the

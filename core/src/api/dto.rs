@@ -99,6 +99,7 @@ pub struct AccountDeviceDto {
     pub name: String,
     pub platform: String,
     pub online: bool,
+    pub asleep: bool,
     pub last_seen_ms: i64,
     pub is_me: bool,
     /// Waits for approval (signed in with a GitHub code or token).
@@ -210,6 +211,7 @@ pub fn account(node: &Node) -> AccountDto {
                 name: d.name.clone(),
                 platform: d.platform.clone(),
                 online: d.online,
+                asleep: d.asleep,
                 last_seen_ms: d.last_seen_ms,
                 is_me: d.key == me,
                 pending: d.status == remotesync_coord::proto::DeviceStatus::Pending,
@@ -289,6 +291,8 @@ pub struct PeerDto {
     pub short_id: String,
     pub name: String,
     pub online: bool,
+    /// It said it's asleep (see `sleep.rs`): not online, whatever else.
+    pub asleep: bool,
     /// On this network (found over mDNS): connections go straight over
     /// the LAN.
     pub lan: bool,
@@ -497,13 +501,16 @@ pub fn snapshot(node: &Node) -> Snapshot {
         .iter()
         .map(|p| {
             let lan = disc.contains_key(&p.id);
+            let asleep = node.device_asleep(&p.id);
             PeerDto {
                 id: p.id.clone(),
                 short_id: short_id(&p.id),
                 name: p.name.clone(),
                 // On the LAN, answered a sync (see Node::sync_all), or
                 // online on the account.
-                online: lan || node.is_reachable(&p.id) || node.online_via_account(&p.id),
+                online: !asleep
+                    && (lan || node.is_reachable(&p.id) || node.online_via_account(&p.id)),
+                asleep,
                 lan,
                 contact: p.relation == crate::config::Relation::Contact,
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),

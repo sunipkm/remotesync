@@ -958,6 +958,7 @@ fn run_primary(
     node.start_account();
     node.start_keyboard_mouse();
     node.start_tunnels();
+    node.watch_power();
     node.start_renames();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
@@ -1458,7 +1459,9 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 }
                 for id in &person.devices {
                     let name = node.device_name(id).unwrap_or_default();
-                    let state = if node.discovered.locked().contains_key(id) {
+                    let state = if node.device_asleep(id) {
+                        "asleep"
+                    } else if node.discovered.locked().contains_key(id) {
                         "on this network"
                     } else if node.online_via_account(id) || node.is_reachable(id) {
                         "online"

@@ -201,6 +201,7 @@ impl Node {
                 name: self.name(),
                 platform: platform(),
                 cli: self.cli.load(std::sync::atomic::Ordering::Relaxed),
+                asleep: self.asleep.clone(),
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
                 login_with: st.login_with.take(),
@@ -850,6 +851,18 @@ impl Node {
     }
 
     /// Whether the server says this device is online now.
+    /// Whether device `id` said it's asleep (see `sleep.rs`).
+    pub fn device_asleep(&self, id: &str) -> bool {
+        let Some(key) = self.remote_key(id) else {
+            return false;
+        };
+        self.account
+            .locked()
+            .devices
+            .iter()
+            .any(|d| d.key == key && d.asleep)
+    }
+
     pub fn online_via_account(&self, id: &str) -> bool {
         let Some(key) = self.remote_key(id) else {
             return false;

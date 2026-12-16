@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod keymap;
+pub mod power;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -719,3 +719,37 @@ async fn devices_punch_a_path_of_their_own() {
     assert_eq!(t.idle.samples, 10);
     assert!(t.idle.median_ms > 0.0);
 }
+
+/// A device going to sleep says so (see `sleep.rs`): the others show it
+/// asleep, not online, and a connection to it fails at once; awake again,
+/// it's reached as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sleeping_devices_say_so() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, server) = server().await;
+    let a = device("sleepy", false);
+    let b = device("awake", false);
+    sign_in(&a, &server, "6:sam").await;
+    sign_in(&b, &server, "6:sam").await;
+    let a_id = a.node.id().to_string();
+    until("A online for B", || b.node.online_via_account(&a_id)).await;
+
+    a.node.set_asleep(true);
+    until("B sees A asleep", || b.node.device_asleep(&a_id)).await;
+    assert!(!b.node.online_via_account(&a_id));
+    let started = std::time::Instant::now();
+    let e = b.node.list(&a_id, "").await.unwrap_err();
+    assert!(e.to_string().contains("asleep"), "{e:#}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "at once, not after a timeout"
+    );
+
+    a.node.set_asleep(false);
+    until("B sees A awake", || {
+        !b.node.device_asleep(&a_id) && b.node.online_via_account(&a_id)
+    })
+    .await;
+    b.node.list(&a_id, "").await.unwrap();
+}

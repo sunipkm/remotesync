@@ -118,6 +118,7 @@ fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -
             name: name.into(),
             platform: "test".into(),
             cli: false,
+            asleep: Default::default(),
             session: None,
             enroll_key,
             login_with: None,

@@ -355,6 +355,13 @@ impl Node {
         }
     }
 
+    /// Closes every kept connection (going to sleep).
+    pub(crate) fn drop_punched(&self) {
+        for (_, k) in self.punched.kept.locked().drain() {
+            k.conn.close(0u32.into(), b"asleep");
+        }
+    }
+
     /// Whether a punched connection to `id` is kept now.
     pub fn has_punched(&self, id: &str) -> bool {
         self.punched

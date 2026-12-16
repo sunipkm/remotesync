@@ -135,6 +135,8 @@ export interface Peer {
   shortId: string;
   name: string;
   online: boolean;
+  /** It said it's asleep: not reachable until it wakes. */
+  asleep?: boolean;
   /** On this network: connections go straight over the LAN. */
   lan: boolean;
   /** A collaborator's device: chat and file offers only, no browsing. */

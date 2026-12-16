@@ -48,6 +48,7 @@ mod tests {
             name: "a".into(),
             platform: String::new(),
             cli: false,
+            asleep: false,
             status: DeviceStatus::Approved,
             online: false,
             addr: None,

@@ -77,6 +77,12 @@ const ALIVE_EVERY: Duration = Duration::from_secs(1);
 /// A sharer that hears nothing for this long from the device its input
 /// is on takes it back.
 const SILENT_FOR: Duration = Duration::from_secs(3);
+/// A receiver that answers input arriving at once (newer ones: an `Alive`
+/// right away) must answer within this; else input comes straight back.
+const ENTER_ACK: Duration = Duration::from_millis(250);
+/// After input came back from a device that didn't answer, its edges are
+/// left alone this long (not swallowing the pointer again and again).
+const COOL_DOWN: Duration = Duration::from_secs(5);
 /// A screen whose size isn't known yet.
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 
@@ -505,6 +511,12 @@ pub struct State {
     started: std::sync::atomic::AtomicBool,
     /// When each arranged device was last heard from (the sharing side).
     heard: Mutex<HashMap<String, Instant>>,
+    /// When input was handed to a device, until it answers.
+    entered: Mutex<HashMap<String, Instant>>,
+    /// Devices that answered input arriving at once (see [`ENTER_ACK`]).
+    quick: Mutex<std::collections::HashSet<String>>,
+    /// Devices left alone until then (see [`COOL_DOWN`]).
+    cool: Mutex<HashMap<String, Instant>>,
     /// The arrangement changed here: send it to the other devices.
     layout_changed: tokio::sync::Notify,
     /// The desk in use (its ID), if any.
@@ -678,6 +690,19 @@ impl Node {
         }
         // Let the last messages leave before the process does.
         std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// Asleep: input goes back where it belongs, links end, and none are
+    /// made again until awake (see `sleep.rs`).
+    pub(crate) fn pause_keyboard_mouse(&self, paused: bool) {
+        self.kvm.quit.send_replace(paused);
+        if paused {
+            self.kvm.links.locked().clear();
+        } else {
+            self.kvm
+                .released
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// Uses `desktop` for keyboard and mouse sharing instead of this
@@ -863,6 +888,11 @@ impl Node {
     /// directly (which also tells which desk is in use).
     async fn keep_links(self: Arc<Self>) {
         loop {
+            // Asleep: no links until awake.
+            if *self.kvm.quit.borrow() {
+                tokio::time::sleep(RELINK).await;
+                continue;
+            }
             self.choose_desk();
             let devices = self.desk_members();
             for device in devices {
@@ -968,6 +998,13 @@ impl Node {
                 .heard
                 .locked()
                 .insert(device.clone(), Instant::now());
+            // The answer to input handed over: in time, it's a device that
+            // answers at once.
+            if let Some(t) = self.kvm.entered.locked().remove(&device)
+                && t.elapsed() <= ENTER_ACK
+            {
+                self.kvm.quick.locked().insert(device.clone());
+            }
             if let Some(tx) = self.kvm.events.locked().as_ref() {
                 let _ = tx.send((device.clone(), m));
             }
@@ -985,13 +1022,30 @@ impl Node {
             .is_some_and(|l| l.tx.send(m).is_ok())
     }
 
-    /// Whether `device` can take input now: linked, and not by the relay.
+    /// Whether `device` can take input now: linked, not by the relay, and
+    /// not cooling down after it didn't answer.
     fn reachable(&self, device: &str) -> bool {
+        if self
+            .kvm
+            .cool
+            .locked()
+            .get(device)
+            .is_some_and(|until| Instant::now() < *until)
+        {
+            return false;
+        }
         self.kvm
             .links
             .locked()
             .get(device)
             .is_some_and(|l| !l.tx.is_closed() && l.probe.kind() != Kind::Relay)
+    }
+
+    /// Input was handed to `device`: its answer is awaited.
+    fn handed_to(&self, device: &str) {
+        let now = Instant::now();
+        self.kvm.heard.locked().insert(device.to_string(), now);
+        self.kvm.entered.locked().insert(device.to_string(), now);
     }
 
     /// Every display in the arrangement, placed, with its computer's key:
@@ -1122,7 +1176,7 @@ impl Node {
                 } else {
                     *target.locked() = next.clone();
                     let clipboard = clipboard.or_else(clipboard_to_send);
-                    self.kvm.heard.locked().insert(next.clone(), Instant::now());
+                    self.handed_to(&next);
                     self.send_to(
                         &next,
                         ToTarget::Enter {
@@ -1165,9 +1219,27 @@ impl Node {
                         .locked()
                         .get(device)
                         .is_none_or(|t| t.elapsed() > SILENT_FOR);
-                    if silent {
+                    // A device that answers at once didn't: asleep, or gone.
+                    let unanswered = self.kvm.quick.locked().contains(device.as_str())
+                        && self
+                            .kvm
+                            .entered
+                            .locked()
+                            .get(device.as_str())
+                            .is_some_and(|t| t.elapsed() > ENTER_ACK);
+                    if unanswered {
+                        log::info!("keyboard and mouse: {device} didn't answer, input back here");
+                    } else if silent {
                         log::info!("keyboard and mouse: {device} went quiet, input back here");
                     }
+                    if silent || unanswered {
+                        self.kvm.entered.locked().remove(device.as_str());
+                        self.kvm
+                            .cool
+                            .locked()
+                            .insert(device.clone(), Instant::now() + COOL_DOWN);
+                    }
+                    let silent = silent || unanswered;
                     let gone = silent || !self.kvm.links.locked().contains_key(device);
                     if gone || capture.ended() {
                         if !gone {
@@ -1284,10 +1356,7 @@ impl Node {
             }
         };
         *warned = false;
-        self.kvm
-            .heard
-            .locked()
-            .insert(device.clone(), Instant::now());
+        self.handed_to(&device);
         let entered = self.send_to(
             &device,
             ToTarget::Enter {
@@ -1465,6 +1534,11 @@ impl Node {
             };
             match m {
                 ToTarget::Enter { x, y, clipboard } => {
+                    // At once: the sharer gives input back if this doesn't
+                    // come (see ENTER_ACK).
+                    if let Err(e) = write_frame(&mut wr, &ToSource::Alive).await {
+                        break Err(e);
+                    }
                     if let Some(text) = &clipboard {
                         crate::console::set_clipboard_text(text);
                     }

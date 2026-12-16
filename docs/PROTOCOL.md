@@ -92,6 +92,8 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   `Approve { key }` (the account's first device excepted); only 1.2 apps are shown pending
   devices. `ServerInfo::punch_ports` and `Punch { key | from, offer }` set up direct paths of
   the devices' own (scrambled UDP; see `docs/DESIGN.md`); a device that doesn't answer (older)
-  is simply reached through iroh.
+  is simply reached through iroh. `Sleeping { asleep }` (and `Hello.asleep`, for a dark wake's
+  reconnection) marks a device asleep: `DeviceInfo::asleep`, and `online` false, so older apps
+  just see it offline.
   Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
   app asking it for a code gets a link instead.
