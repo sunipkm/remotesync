@@ -56,6 +56,7 @@ mod tests {
             last_seen_ms: 0,
             role: Default::default(),
             caps: None,
+            user: false,
         };
         assert_eq!(device_id(&d).unwrap(), id.id);
         d.key = "00".repeat(32);

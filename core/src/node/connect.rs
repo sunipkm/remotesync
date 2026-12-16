@@ -261,6 +261,8 @@ impl Node {
         s.finish().await;
         self.mark_reachable(peer);
         if self.config.locked().is_own_device(peer)
+            && self.config.locked().my_caps().is_none()
+            && !self.config.locked().is_managed(peer)
             && !self.account.locked().passive
             && let Err(e) = self.catch_up_chat(peer).await
         {

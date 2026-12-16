@@ -116,13 +116,15 @@ pub struct Gets {
     pub listen: Vec<Ports>,
 }
 
-/// A device reaching one with capabilities, as its own record of it says.
+/// A device reaching one with capabilities, as the server lists it (never
+/// as the caller says).
 #[derive(Debug, Clone, Copy)]
 pub struct Caller<'a> {
     pub id: &'a str,
     pub account: u64,
-    /// A command-line device.
-    pub cli: bool,
+    /// One of its person's own devices: signed in through GitHub, without
+    /// capabilities. Otherwise a managed device (signed in with a key).
+    pub user: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -170,7 +172,7 @@ impl Caps {
     pub fn granted(&self, sponsor: u64, caller: Caller) -> Option<Gets> {
         let gets = match &self.accept {
             // The sponsor's app devices, with everything.
-            Accept::Any => (caller.account == sponsor && !caller.cli).then(|| Gets {
+            Accept::Any => (caller.account == sponsor && caller.user).then(|| Gets {
                 receive: true,
                 send: true,
                 browse: true,
@@ -180,10 +182,10 @@ impl Caps {
             Accept::Selection(entries) => entries
                 .iter()
                 .find(|e| match &e.who {
-                    // A person: their app devices.
-                    Who::Person(a) => *a == caller.account && !caller.cli,
-                    // One of the sponsor's command-line devices.
-                    Who::Device(id) => id == caller.id && caller.cli && caller.account == sponsor,
+                    // A person: their own devices.
+                    Who::Person(a) => *a == caller.account && caller.user,
+                    // One of the sponsor's managed devices.
+                    Who::Device(id) => id == caller.id && !caller.user && caller.account == sponsor,
                 })?
                 .gets
                 .clone(),
@@ -198,9 +200,11 @@ impl Caps {
     }
 
     /// Whether `caller` may SSH in: the sponsor's devices always; the
-    /// collaborators in `ssh_in`, from their app devices.
+    /// collaborators in `ssh_in`, from their own devices. No one, for a
+    /// device that doesn't know its sponsor (0).
     pub fn ssh_allowed(&self, sponsor: u64, caller: Caller) -> bool {
-        caller.account == sponsor || (!caller.cli && self.ssh_in.contains(&caller.account))
+        sponsor != 0
+            && (caller.account == sponsor || (caller.user && self.ssh_in.contains(&caller.account)))
     }
 
     /// Whether the account `person` has anything here (to be shown the
@@ -382,7 +386,7 @@ mod tests {
         Caller {
             id: "app",
             account,
-            cli: false,
+            user: true,
         }
     }
 
@@ -390,7 +394,7 @@ mod tests {
         Caller {
             id,
             account,
-            cli: true,
+            user: false,
         }
     }
 
@@ -467,5 +471,7 @@ mod tests {
         // Their app devices only.
         assert!(!caps.ssh_allowed(SPONSOR, cli("hers", ALICE)));
         assert!(!caps.ssh_allowed(SPONSOR, app(3)));
+        // A device that can't tell its sponsor: no one.
+        assert!(!caps.ssh_allowed(0, app(0)));
     }
 }

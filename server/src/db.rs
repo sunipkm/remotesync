@@ -127,6 +127,20 @@ struct DeviceRec {
     /// When they were last set (Unix ms).
     #[serde(default)]
     caps_ms: i64,
+    /// Signed in through GitHub as the account's person (not with an
+    /// enrollment key). Unset for devices registered before this was
+    /// kept: see [`DeviceRec::is_user`].
+    #[serde(default)]
+    user: Option<bool>,
+}
+
+impl DeviceRec {
+    /// One of the person's own devices: signed in through GitHub. Before
+    /// this was kept: devices with the full role and no capabilities.
+    fn is_user(&self) -> bool {
+        self.user
+            .unwrap_or(self.caps.is_none() && self.role == Role::Both)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +274,7 @@ fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> 
         last_seen_ms: d.last_seen_ms,
         role,
         caps,
+        user: d.is_user(),
     }
 }
 
@@ -790,12 +805,26 @@ impl Db {
                 if d.account != account {
                     return Ok(Registered::OtherAccount);
                 }
-                // Signed in again with a key: what the key gives now.
-                if let Some(g) = gives.filter(|g| (g.role, &g.caps) != (d.role, &d.caps)) {
-                    d.role = g.role;
-                    d.caps = g.caps;
-                    d.caps_ms = now_ms();
-                    put(&mut t, key, &d)?;
+                // Signed in again: with a key, what the key gives now (a
+                // key without capabilities never takes them away); through
+                // GitHub, the person's own device.
+                match gives {
+                    Some(g) => {
+                        let caps = g.caps.or_else(|| d.caps.clone());
+                        let role = caps.as_ref().map_or(g.role, Caps::role);
+                        if (role, &caps, d.user) != (d.role, &d.caps, Some(false)) {
+                            d.role = role;
+                            d.caps_ms = now_ms();
+                            d.caps = caps;
+                            d.user = Some(false);
+                            put(&mut t, key, &d)?;
+                        }
+                    }
+                    None if d.user != Some(true) => {
+                        d.user = Some(true);
+                        put(&mut t, key, &d)?;
+                    }
+                    None => {}
                 }
                 return Ok(Registered::Ok(Box::new(self.info(key, &d))));
             }
@@ -817,6 +846,7 @@ impl Db {
                 pending,
                 cli: false,
                 caps_ms: now_ms(),
+                user: Some(gives.is_none()),
                 caps: gives.and_then(|g| g.caps),
             };
             put(&mut t, key, &d)?;
@@ -838,6 +868,42 @@ impl Db {
                 _ => Ok(false),
             }
         })
+    }
+
+    /// Takes `person` out of the capabilities of `owner`'s devices (Accept
+    /// entries, SSH In): the collaboration ended. Whether any changed.
+    pub fn prune_person(&self, owner: u64, person: u64) -> Result<bool> {
+        use remotesync_coord::caps::{Accept, Who};
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let mut changed = false;
+            for (key, mut d) in all::<DeviceRec>(&t)? {
+                let Some(c) = d.caps.as_mut().filter(|_| d.account == owner) else {
+                    continue;
+                };
+                let before = c.clone();
+                c.ssh_in.retain(|a| *a != person);
+                if let Accept::Selection(es) = &mut c.accept {
+                    es.retain(|e| e.who != Who::Person(person));
+                }
+                if *c != before {
+                    d.caps_ms = now_ms();
+                    put(&mut t, &key, &d)?;
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })
+    }
+
+    /// The IDs of `account`'s managed devices (signed in with a key).
+    pub fn managed_ids(&self, account: u64) -> Result<Vec<String>> {
+        Ok(self
+            .read_all::<DeviceRec>(DEVICES)?
+            .into_iter()
+            .filter(|(_, d)| d.account == account && !d.is_user())
+            .filter_map(|(k, d)| remotesync_coord::ids::device_id(&self.info(&k, &d)).ok())
+            .collect())
     }
 
     /// Sets device `key`'s capabilities: the account it's on, if it has

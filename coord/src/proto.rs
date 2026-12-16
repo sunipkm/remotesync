@@ -171,8 +171,14 @@ pub struct DeviceInfo {
     pub role: Role,
     /// A command-line device's capabilities, signed by the server
     /// (protocol 1.2; see [`crate::caps`]). `role` is derived from them.
+    /// A device that has them is a managed device (an instrument).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<crate::caps::Signed>,
+    /// Signed in as its account's person, through GitHub (protocol 1.2):
+    /// one of their own devices, which can be a sponsor. Never one signed
+    /// in with an enrollment key. Set by the server, not by the device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,6 +578,7 @@ mod tests {
             last_seen_ms: 0,
             role: Role::Both,
             caps: None,
+            user: false,
         }
     }
 

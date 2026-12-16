@@ -373,9 +373,11 @@ pub struct PeerDto {
     pub role: &'static str,
     /// A command-line device's capabilities, checked (see `config.rs`).
     pub caps: Option<remotesync_coord::caps::Caps>,
-    /// This device may change them: it's the device's sponsor (a full
-    /// device of its account) or an admin's.
+    /// This device may change them: one of the sponsor's personal devices
+    /// (signed in through GitHub, no capabilities of its own).
     pub caps_editable: bool,
+    /// Listed, but not signed by this server's key: shown, never edited.
+    pub caps_unverified: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -569,15 +571,11 @@ pub fn snapshot(node: &Node) -> Snapshot {
     let cfg = node.config.locked().clone();
     let disc = node.discovered.locked().clone();
     let port = node.listen_port.locked().unwrap_or(cfg.port);
-    // Sponsor: a full device of the account (as the server checks); or an
-    // admin, for any command-line device.
-    let admin = node
-        .account
-        .locked()
-        .account
-        .as_ref()
-        .is_some_and(|a| a.admin);
-    let sponsor = cfg.my_role() == remotesync_coord::proto::Role::Both;
+    // The sponsor: a personal device of the account (as the server
+    // checks). Admins' edits to other accounts' devices wait for a view
+    // with their whole capabilities (collaborators see only their part).
+    let sponsor =
+        cfg.my_caps().is_none() && node.account.locked().me.as_ref().is_some_and(|m| m.user);
 
     let peers = cfg
         .peers
@@ -606,9 +604,12 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),
                 key: p.key.clone(),
                 role: p.role.as_str(),
-                caps: cfg.caps_of(&p.id),
-                caps_editable: (p.caps.is_some() || node.device_cli(&p.id))
-                    && (admin || (sponsor && p.relation == crate::config::Relation::Device)),
+                caps: cfg.caps_of(&p.id).filter(|_| !cfg.caps_unverified(&p.id)),
+                caps_editable: sponsor
+                    && p.relation == crate::config::Relation::Device
+                    && !p.user
+                    && !cfg.caps_unverified(&p.id),
+                caps_unverified: cfg.caps_unverified(&p.id),
             }
         })
         .collect();

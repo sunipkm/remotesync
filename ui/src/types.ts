@@ -194,6 +194,8 @@ export interface Peer {
   caps?: Caps | null;
   /** This device may change them (their sponsor, or an admin). */
   capsEditable?: boolean;
+  /** Listed, but not signed by this server's key: never edited. */
+  capsUnverified?: boolean;
 }
 
 /** A folder on this computer, for the built-in picker. */

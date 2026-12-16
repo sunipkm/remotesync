@@ -856,6 +856,10 @@ impl App {
                         continue;
                     }
                     if let ClientMsg::RevokeKey { id } = &msg {
+                        if let Err(e) = self.sponsor_device(account, key) {
+                            send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
+                            continue;
+                        }
                         self.db.revoke_key(account, id)?;
                         self.push_keys(account);
                         continue;
@@ -949,6 +953,7 @@ impl App {
                 }
             }
             ClientMsg::SetBusy { until_ms, reason } => {
+                self.sponsor_device(account, key)?;
                 let now = crate::db::now_ms();
                 if let Some(t) = until_ms
                     && (t <= now || t > now + remotesync_coord::proto::BUSY_MAX_MS)
@@ -970,6 +975,7 @@ impl App {
                 self.push_to_contacts(account);
             }
             ClientMsg::SetAwayMinutes { minutes } => {
+                self.sponsor_device(account, key)?;
                 if !(1..=remotesync_coord::proto::AWAY_MINUTES_MAX).contains(&minutes) {
                     bail!(
                         "the away time is 1 to {} minutes",
@@ -985,11 +991,7 @@ impl App {
                 }
             }
             ClientMsg::Approve { key: target } => {
-                // As for making enrollment keys: a device limited to
-                // sending or receiving (a NAS, an instrument) lets no one in.
-                if self.own_device(account, key)?.role != Role::Both {
-                    bail!("Only a device with send/receive permissions can approve new devices");
-                }
+                self.sponsor_device(account, key)?;
                 let d = self.own_device(account, &target)?;
                 if self.db.approve_device(account, &target)? {
                     log::info!(
@@ -1003,20 +1005,23 @@ impl App {
                 }
             }
             ClientMsg::SetCaps { key: target, caps } => {
-                caps.check()?;
-                let Some((owner, _)) = self.db.device(&target)? else {
+                let Some((owner, d)) = self.db.device(&target)? else {
                     bail!("No such device");
                 };
-                let admin = self.db.account(account)?.is_some_and(|a| a.admin);
-                // Its sponsor (a full device of its account, not itself;
-                // service accounts have none) or an admin.
+                let admin = self.db.account(account)?.is_some_and(|a| a.admin)
+                    && self
+                        .own_device(account, key)
+                        .is_ok_and(|d| d.user && d.caps.is_none());
+                // Its sponsor (a personal device of its account; service
+                // accounts have none) or an admin's personal device.
                 let sponsor = owner == account
                     && !Account::is_service(owner)
-                    && target != key
-                    && self.own_device(account, key)?.role == Role::Both;
+                    && self.sponsor_device(account, key).is_ok();
                 if !admin && !sponsor {
                     bail!("Only the device's sponsor or an admin can change its capabilities");
                 }
+                let id = remotesync_coord::ids::device_id(&d)?;
+                self.check_caps(owner, &id, &caps)?;
                 match self.db.set_caps(&target, caps)? {
                     Some(owner) => {
                         log::info!("{} set the capabilities of {}", &key[..8], &target[..8]);
@@ -1027,10 +1032,15 @@ impl App {
                 }
             }
             ClientMsg::Remove { key: target } => {
+                // Itself, or (from a personal device) another of the account's.
+                if target != key {
+                    self.sponsor_device(account, key)?;
+                }
                 self.own_device(account, &target)?;
                 self.remove_device(account, &target, "This device was removed from the account")?;
             }
             ClientMsg::Invite { login } => {
+                self.sponsor_device(account, key)?;
                 let login = login.trim().trim_start_matches('@');
                 let other = self
                     .db
@@ -1044,6 +1054,7 @@ impl App {
                 account: from,
                 accept,
             } => {
+                self.sponsor_device(account, key)?;
                 if !self.db.answer(account, from, accept)? {
                     bail!("no such invitation");
                 }
@@ -1055,17 +1066,18 @@ impl App {
                 bail!("enrollment keys are handled on the connection")
             }
             ClientMsg::RemoveContact { account: other } => {
+                self.sponsor_device(account, key)?;
                 self.db.remove_contact(account, other)?;
-                self.push_contacts(account);
-                self.push_contacts(other);
+                self.collaboration_ended(account, other);
             }
             ClientMsg::Block { account: other } => {
+                self.sponsor_device(account, key)?;
                 self.db.block(account, other)?;
-                self.push_contacts(account);
                 // They only see the collaboration end, not the block.
-                self.push_contacts(other);
+                self.collaboration_ended(account, other);
             }
             ClientMsg::Unblock { account: other } => {
+                self.sponsor_device(account, key)?;
                 self.db.unblock(account, other)?;
                 self.push_contacts(account);
             }
@@ -1101,10 +1113,7 @@ impl App {
         if Account::is_service(account) {
             bail!("Server administrator assigns service account keys");
         }
-        match self.db.device(me)? {
-            Some((_, d)) if d.status == DeviceStatus::Approved && d.role == Role::Both => {}
-            _ => bail!("Only a device with send/receive permissions can create enrollment keys"),
-        }
+        self.sponsor_device(account, me)?;
         if !keys::valid_id(id) || !keys::valid_hash(hash) {
             bail!("malformed enrollment key");
         }
@@ -1128,6 +1137,64 @@ impl App {
         if let Ok(keys) = self.db.keys(account) {
             self.send_account(account, &ServerMsg::Keys { keys });
         }
+    }
+
+    /// Device `key` is one of the person's own (signed in through GitHub,
+    /// no capabilities, approved): only such a device manages the account
+    /// (devices, keys, capabilities, collaborators).
+    fn sponsor_device(&self, account: u64, key: &str) -> Result<()> {
+        let d = self.own_device(account, key)?;
+        if !(d.user && d.caps.is_none() && d.status == DeviceStatus::Approved) {
+            bail!("Only a personal device can do that");
+        }
+        Ok(())
+    }
+
+    /// Checks capabilities `caps` for a device of account `owner` with ID
+    /// `target`: entries name the owner or its collaborators, and the
+    /// owner's other managed devices; SSH In only collaborators.
+    fn check_caps(
+        &self,
+        owner: u64,
+        target: &str,
+        caps: &remotesync_coord::caps::Caps,
+    ) -> Result<()> {
+        use remotesync_coord::caps::{Accept, Who};
+        caps.check()?;
+        let collaborators: HashSet<u64> = self
+            .db
+            .contacts(owner)?
+            .0
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        let managed = self.db.managed_ids(owner)?;
+        let entries = match &caps.accept {
+            Accept::Any => &[][..],
+            Accept::Selection(es) => es,
+        };
+        if entries.len() > 100 || caps.ssh_in.len() > 100 {
+            bail!("Too many entries");
+        }
+        if caps.tunnel.len() + caps.listen.len() > 64
+            || entries
+                .iter()
+                .any(|e| e.gets.tunnel.len() + e.gets.listen.len() > 64)
+        {
+            bail!("Too many port ranges");
+        }
+        for e in entries {
+            match &e.who {
+                Who::Person(a) if *a == owner || collaborators.contains(a) => {}
+                Who::Person(_) => bail!("Not a collaborator"),
+                Who::Device(id) if id != target && managed.contains(id) => {}
+                Who::Device(_) => bail!("Not one of this account's command-line devices"),
+            }
+        }
+        if caps.ssh_in.iter().any(|a| !collaborators.contains(a)) {
+            bail!("Not a collaborator");
+        }
+        Ok(())
     }
 
     fn own_device(&self, account: u64, key: &str) -> Result<DeviceInfo> {
@@ -1618,6 +1685,20 @@ impl App {
             invites_out,
             blocked: self.db.blocked(account)?,
         })
+    }
+
+    /// `a` and `b` no longer collaborate: each is taken out of the other's
+    /// devices' capabilities, and both hear.
+    fn collaboration_ended(&self, a: u64, b: u64) {
+        for (owner, person) in [(a, b), (b, a)] {
+            match self.db.prune_person(owner, person) {
+                Ok(true) => self.push_devices(owner),
+                Ok(false) => {}
+                Err(e) => log::error!("capabilities: {e:#}"),
+            }
+        }
+        self.push_contacts(a);
+        self.push_contacts(b);
     }
 
     fn push_contacts(&self, account: u64) {

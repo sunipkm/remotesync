@@ -165,11 +165,30 @@ impl Node {
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Personal device access only".into())
                 }
+                // A device without capabilities: a managed device uses
+                // tunnels and its own kind of services, not RemoteSync's
+                // (keyboard and mouse, desks, renaming).
+                (Some(_), Some(_))
+                    if grant == Grant::Usual
+                        && cfg.is_managed(&peer_id)
+                        && name.starts_with("remotesync.") =>
+                {
+                    Some("Not allowed".into())
+                }
                 (Some(_), Some(_)) if rename => None,
                 (Some(_), Some(_)) if grant == Grant::Refused => Some("Not allowed".into()),
-                (Some(s), Some(_)) => flow_allowed(&cfg, &peer_id, s.flow)
-                    .err()
-                    .map(|e| e.to_string()),
+                // Within what its Accept entry gives.
+                (Some(s), Some(_)) => match &grant {
+                    Grant::Gets(g)
+                        if (matches!(s.flow, Flow::Receive | Flow::Both) && !g.receive)
+                            || (matches!(s.flow, Flow::Send | Flow::Both) && !g.send) =>
+                    {
+                        Some("Not allowed".into())
+                    }
+                    _ => flow_allowed(&cfg, &peer_id, s.flow)
+                        .err()
+                        .map(|e| e.to_string()),
+                },
             };
             let name = cfg
                 .peer(&peer_id)

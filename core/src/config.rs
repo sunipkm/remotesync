@@ -73,9 +73,10 @@ pub struct Peer {
     /// (see [`Config::caps_of`]).
     #[serde(default)]
     pub caps: Option<caps::Signed>,
-    /// A command-line device (as the account server lists it).
+    /// Signed in through GitHub as its account's person (as the account
+    /// server lists it): one of their own devices, not a managed one.
     #[serde(default)]
-    pub cli: bool,
+    pub user: bool,
 }
 
 /// What a device may do here, by this device's Accept.
@@ -389,8 +390,37 @@ impl Config {
         Some(caps::Caller {
             id: peer,
             account: p.account,
-            cli: p.cli,
+            user: p.user && p.caps.is_none(),
         })
+    }
+
+    /// Whether `peer` is a managed device (signed capabilities listed for
+    /// it): on a device without capabilities, it may not browse, chat or
+    /// use the desktop's services (docs/cli-devices.md).
+    pub fn is_managed(&self, peer: &str) -> bool {
+        self.peer(peer).is_some_and(|p| p.caps.is_some())
+    }
+
+    /// Whether `peer`'s capabilities are listed but fail the server's
+    /// signature check (shown, never edited).
+    pub fn caps_unverified(&self, peer: &str) -> bool {
+        self.peer(peer).is_some_and(|p| {
+            p.caps.as_ref().is_some_and(|s| {
+                self.caps_key()
+                    .and_then(|k| s.open(&k).ok())
+                    .filter(|b| Some(b.device.as_str()) == p.key.as_deref())
+                    .is_none()
+            })
+        })
+    }
+
+    /// Whether `peer` is on this device's sponsor's account (this device
+    /// having capabilities).
+    pub fn is_sponsors(&self, peer: &str) -> bool {
+        match (self.mine(), self.peer(peer)) {
+            (Some((_, sponsor)), Some(p)) => sponsor != 0 && p.account == sponsor,
+            _ => false,
+        }
     }
 
     /// What `peer` gets here, by this device's Accept (see

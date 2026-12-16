@@ -8,11 +8,18 @@ import type { Peer } from "../types";
 import { DevIcon, RoleBadge } from "./Bits";
 import { ConnTestSheet, DeviceStatus, useConnTest } from "./ConnTest";
 import { Modal, TextDialog } from "./Modal";
+import { granted } from "../lib/caps";
 
 /** Whether this device may browse `p` (it gives files out, this one takes them). */
-export const canBrowse = (shell: Shell, p: Peer) => !p.contact && shell.snap.me.role !== "sender" && p.role !== "receiver";
+/** A device with capabilities: what it gives this one (its Accept). */
+const grant = (shell: Shell, p: Peer) => granted(p.caps!, p.person, shell.snap.account.id);
+export const canBrowse = (shell: Shell, p: Peer) => p.caps
+  ? !!grant(shell, p)?.browse && !!grant(shell, p)?.send && shell.snap.me.role !== "sender"
+  : !p.contact && shell.snap.me.role !== "sender" && p.role !== "receiver";
 /** Whether this device may send to `p`. */
-export const canSendTo = (shell: Shell, p: Peer) => shell.snap.me.role !== "receiver" && p.role !== "sender";
+export const canSendTo = (shell: Shell, p: Peer) => p.caps
+  ? !!grant(shell, p)?.receive && shell.snap.me.role !== "receiver"
+  : shell.snap.me.role !== "receiver" && p.role !== "sender";
 
 export function DeviceActions({ shell, p, close }: { shell: Shell; p: Peer; close: () => void }) {
   const [renaming, setRenaming] = useState(false);
