@@ -97,12 +97,11 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   just see it offline.
   Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
   app asking it for a code gets a link instead.
-- **1.3**: `Away { away }` (and `Hello.away`) says a device's user hasn't used it for the
-  account's away time (`DeviceInfo::away`), kept with the account: `SetAwayMinutes { minutes }`,
-  and `AwayMinutes { minutes }` after `Welcome` and when it changes. Older apps don't say, so
-  their devices count as in use while online; older servers ignore both.
-- **1.4**: `SetBusy { until_ms, reason }` (Do not disturb until then, at most 24 h, or `None` to
-  end it; an optional reason, at most 60 characters): the server keeps it with the account, sends
-  `Busy { until_ms, reason }` to the account's devices after `Welcome` and when it changes, and
-  shows it to contacts as `Account::busy_until_ms` and `busy_reason`. Older
-  apps don't show it; older servers ignore it.
+  `Away { away }` (and `Hello.away`) says a device's user hasn't used it for the account's away
+  time (`DeviceInfo::away`), kept with the account: `SetAwayMinutes { minutes }`, and
+  `AwayMinutes { minutes }` after `Welcome` and when it changes. Apps that don't say count as in
+  use while online. `SetBusy { until_ms, reason }` (Do not disturb until then, at most 24 h, or
+  `None` to end it; an optional reason, at most 60 characters): the server keeps it with the
+  account, sends `Busy { until_ms, reason }` to the account's devices after `Welcome` and when it
+  changes, and shows it to contacts as `Account::busy_until_ms` and `busy_reason`. A server that
+  sends neither `AwayMinutes` nor `Busy` doesn't keep them: apps then don't offer them.

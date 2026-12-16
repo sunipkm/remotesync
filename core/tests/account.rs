@@ -819,7 +819,10 @@ async fn do_not_disturb_is_shared() {
     let b = device("other", false);
     sign_in(&a, &server, "6:sam").await;
     sign_in(&b, &server, "6:sam").await;
-    until("A knows the server keeps it", || a.node.away_minutes() == 5).await;
+    until("A knows the server keeps it", || {
+        a.node.account.locked().busy_kept
+    })
+    .await;
     a.node
         .set_busy(Some(30), Some("  In a meeting ".into()))
         .unwrap();
