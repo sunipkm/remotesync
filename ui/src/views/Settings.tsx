@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -20,7 +20,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "about";
+export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -35,6 +35,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
+    ...(a.id !== null && isAdmin(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["about", "About", "Version, server", <InfoIcon size={18} />],
   ];
   return (
@@ -126,8 +127,26 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "remote": return <RemoteAccess shell={shell} />;
     case "input": return <KeyboardMouse shell={shell} />;
     case "folders": return <Folders shell={shell} />;
+    case "managed": return <ManagedDevices shell={shell} />;
     case "about": return <About shell={shell} />;
   }
+}
+
+/** To an admin: every managed device on the server, as name@sponsor. */
+function ManagedDevices({ shell }: { shell: Shell }) {
+  const list = shell.snap.account.managed;
+  return (
+    <Page shell={shell} title="Managed Devices">
+      {list.length === 0 ? <div className="hint">None</div> : list.map((d) => (
+        <div key={d.key} className="set clickable" onClick={() => shell.open({ kind: "managedCaps", key: d.key })}>
+          <TerminalWindowIcon size={18} />
+          <div className="lbl">{d.name}<span className="faint">@{d.sponsor}</span></div>
+          <div className="val">{d.online ? "Online" : "Offline"}</div>
+          <CaretRightIcon size={15} color="var(--faint)" />
+        </div>
+      ))}
+    </Page>
+  );
 }
 
 function General({ shell }: { shell: Shell }) {

@@ -102,6 +102,9 @@ pub struct State {
     pub contacts: Contacts,
     /// The accounts tagged as the server's admins.
     pub admins: Vec<Account>,
+    /// To an admin: every managed device on the server, by account (see
+    /// `ServerMsg::Managed`).
+    pub managed: Vec<remotesync_coord::proto::Contact>,
     /// The account's away time, in minutes, as the server said (none from
     /// older servers).
     pub away_minutes: Option<u32>,
@@ -440,6 +443,11 @@ impl Node {
         })
     }
 
+    /// Takes a managed device over, as an admin: it moves to this account.
+    pub fn take_over_device(&self, key: &str) -> Result<()> {
+        self.send_server(ClientMsg::TakeOver { key: key.into() })
+    }
+
     /// Sets a command-line device's capabilities (as its sponsor; see
     /// docs/cli-devices.md). `key`: the device's key on the account.
     pub fn set_device_caps(&self, key: &str, caps: remotesync_coord::caps::Caps) -> Result<()> {
@@ -582,6 +590,10 @@ impl Node {
                 }
             }
             ServerMsg::Keys { keys } => self.account.locked().keys = keys,
+            ServerMsg::Managed { accounts } => {
+                self.account.locked().managed = accounts;
+                self.notify();
+            }
             ServerMsg::Admins { admins } => {
                 {
                     let mut st = self.account.locked();

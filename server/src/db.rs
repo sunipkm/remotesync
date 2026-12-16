@@ -942,6 +942,66 @@ impl Db {
         })
     }
 
+    /// Every managed device (with capabilities), by account.
+    pub fn managed(&self) -> Result<Vec<(u64, Vec<DeviceInfo>)>> {
+        let mut by: std::collections::BTreeMap<u64, Vec<DeviceInfo>> = Default::default();
+        for (k, d) in self.read_all::<DeviceRec>(DEVICES)? {
+            if d.caps.is_some() {
+                by.entry(d.account).or_default().push(self.info(&k, &d));
+            }
+        }
+        Ok(by.into_iter().collect())
+    }
+
+    /// Moves managed device `key` to account `to` (an admin taking it
+    /// over), with its sessions; its capabilities keep only what's valid
+    /// there: `to` and its collaborators (`collaborators`), and `to`'s own
+    /// managed devices (`managed`, IDs). The account it was on.
+    pub fn move_device(
+        &self,
+        key: &str,
+        to: u64,
+        collaborators: &[u64],
+        managed: &[String],
+    ) -> Result<u64> {
+        use remotesync_coord::caps::{Accept, Who};
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let Some(mut d) = get::<DeviceRec>(&t, key)? else {
+                bail!("No such device");
+            };
+            let Some(c) = d.caps.as_mut() else {
+                bail!("Only managed devices are taken over");
+            };
+            let from = d.account;
+            if from == to {
+                bail!("It's on this account already");
+            }
+            let devices = all::<DeviceRec>(&t)?;
+            if Db::name_taken(&devices, to, key, &d.name, true) {
+                bail!("Device name in use on this account");
+            }
+            if let Accept::Selection(es) = &mut c.accept {
+                es.retain(|e| match &e.who {
+                    Who::Person(a) => *a == to || collaborators.contains(a),
+                    Who::Device(id) => managed.contains(id),
+                });
+            }
+            c.ssh_in.retain(|a| collaborators.contains(a));
+            d.account = to;
+            d.caps_ms = now_ms();
+            put(&mut t, key, &d)?;
+            let mut s = w.open_table(SESSIONS)?;
+            for (h, mut r) in all::<SessionRec>(&s)? {
+                if r.device == key {
+                    r.account = to;
+                    put(&mut s, &h, &r)?;
+                }
+            }
+            Ok(from)
+        })
+    }
+
     /// Takes `person` out of the capabilities of `owner`'s devices (Accept
     /// entries, SSH In): the collaboration ended. Whether any changed.
     pub fn prune_person(&self, owner: u64, person: u64) -> Result<bool> {

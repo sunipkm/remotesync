@@ -92,6 +92,7 @@ export const api = {
     /** A key for one device, valid `hours` (0: until used or revoked). */
     createKey: (name: string, hours: number, caps: Caps) => call<void>("account_create_key", { name, hours, caps }),
     setCaps: (key: string, caps: Caps) => call<void>("set_device_caps", { key, caps }),
+    takeOver: (key: string) => call<void>("take_over_device", { key }),
     revokeKey: (id: string) => call<void>("account_revoke_key", { id }),
     clearNewKey: () => call<void>("account_clear_new_key"),
   },

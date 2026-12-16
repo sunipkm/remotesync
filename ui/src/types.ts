@@ -65,6 +65,8 @@ export interface AccountState {
   org: string | null;
   devices: AccountDevice[];
   contacts: AccountContact[];
+  /** To an admin: every managed device on the server. */
+  managed: ManagedDevice[];
   invitesIn: AccountRef[];
   invitesOut: AccountRef[];
   /** Accounts blocked: their requests are dropped. */
@@ -95,6 +97,9 @@ export interface AccountDevice {
   role: Role;
 }
 
+/** A managed device, as an admin sees it: its sponsor and whole
+ *  capabilities (none if they don't check). */
+export interface ManagedDevice { key: string; shortId: string; name: string; sponsor: string; sponsorId: number; online: boolean; caps: Caps | null }
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
 /** The ways of reaching a device, in the order the test tries them. */

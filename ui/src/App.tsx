@@ -8,7 +8,7 @@ import type { Snapshot, Target } from "./types";
 import { ChatList } from "./views/ChatList";
 import { Conversation } from "./views/Conversation";
 import { People } from "./views/People";
-import { CapsPage, DevicePage, DevicesTab, NewKeyDialog, NewKeyPage } from "./views/DevicesTab";
+import { CapsPage, DevicePage, DevicesTab, ManagedCapsPage, NewKeyDialog, NewKeyPage } from "./views/DevicesTab";
 import { TransferPage, TransfersList } from "./views/Transfers";
 import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Settings";
 import { BrowsePage } from "./views/Browse";
@@ -31,6 +31,8 @@ export type Route =
   | { kind: "caps"; id: string }
   /** A new CLI device key: its capabilities first. */
   | { kind: "newKey"; name: string; hours: number }
+  /** To an admin: a managed device's capabilities (any account's). */
+  | { kind: "managedCaps"; key: string }
   | { kind: "transfer"; id: number }
   | { kind: "settings"; page: SettingsPage }
   | { kind: "browse"; peer: string | null };
@@ -152,6 +154,7 @@ export default function App() {
         setRoute(prevRoute);
         if (!prevRoute) setDetail(false);
       } else if (r?.kind === "caps") setRoute({ kind: "device", id: r.id });
+      else if (r?.kind === "managedCaps") setRoute({ kind: "settings", page: "managed" });
       else setDetail(false);
     });
   }, [guarded, prevRoute]);
@@ -340,7 +343,7 @@ export default function App() {
     chat: shown?.kind === "chat" ? shown.key : null,
     device: shown?.kind === "device" || shown?.kind === "caps" ? shown.id : null,
     transfer: shown?.kind === "transfer" ? shown.id : null,
-    settings: shown?.kind === "settings" ? shown.page : null,
+    settings: shown?.kind === "settings" ? shown.page : shown?.kind === "managedCaps" ? "managed" : null,
   };
 
   const main = !shown ? (
@@ -355,6 +358,7 @@ export default function App() {
   ) : shown.kind === "device" ? <DevicePage key={shown.id} shell={shell} id={shown.id} />
     : shown.kind === "caps" ? <CapsPage key={shown.id} shell={shell} id={shown.id} />
     : shown.kind === "newKey" ? <NewKeyPage key={shown.name} shell={shell} name={shown.name} hours={shown.hours} />
+    : shown.kind === "managedCaps" ? <ManagedCapsPage key={shown.key} shell={shell} devKey={shown.key} />
     : shown.kind === "transfer" ? <TransferPage shell={shell} id={shown.id} />
     : shown.kind === "settings" ? <SettingsPageView key={shown.page} shell={shell} page={shown.page} />
     : shown.kind === "browse" ? <BrowsePage shell={shell} peer={shown.peer} />

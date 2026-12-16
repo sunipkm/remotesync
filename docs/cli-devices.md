@@ -189,8 +189,12 @@ All of it is part of 1.2, which is unreleased.
 - Command-line devices show a terminal icon, and no keyboard and mouse
   arrangement (done).
 - A device's page shows its capabilities, on a page of their own. For its
-  sponsor and admins: editing them, and Accept and SSH In (person or
-  device, and what each gets).
+  sponsor: editing them, and Accept and SSH In (person or device, and what
+  each gets).
+- For admins, Settings → Managed Devices lists every managed device on the
+  server as `name@sponsor`; each opens its whole capabilities, to edit, and
+  Take Over (it moves to the admin's account; only capabilities valid there
+  are kept).
 - The new-key dialog with Basic and Advanced (§2).
 - In a terminal, for the sponsor: `remotesync device caps <device> …` and
   `remotesync device accept <device> <person> …`.

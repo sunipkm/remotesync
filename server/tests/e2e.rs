@@ -479,6 +479,61 @@ async fn sign_in_introduce_relay_and_remove() {
     let why = a.wait(refused).await;
     assert!(why.contains("Not a collaborator"), "{why}");
 
+    // ── An admin takes a managed device over ──
+    // Charlie (account 2) enrolls one.
+    c.client.send(ClientMsg::CreateKey {
+        id: "4a4b4c4d".into(),
+        label: "charlies-box".into(),
+        hours: 1,
+        hash: remotesync_coord::keys::hash("s6"),
+        role: Role::Both,
+        caps: Some(Caps::preset(Role::Receiver)),
+    });
+    c.wait(|m| matches!(m, ServerMsg::KeyCreated { .. }).then_some(()))
+        .await;
+    let mut boxed = start_device_with_key(&public, "charlies-box", Some("rsk_4a4b4c4d_s6".into()));
+    boxed
+        .wait(|m| matches!(m, ServerMsg::Welcome { .. }).then_some(()))
+        .await;
+    let bk = boxed.key();
+    // Ann becomes an admin: her personal device is sent the managed ones.
+    running
+        .app
+        .admin(remotesync_server::admin::Request::SetAdmin {
+            account: 1,
+            admin: true,
+        })
+        .unwrap();
+    a.wait(|m| match m {
+        ServerMsg::Managed { accounts } => accounts
+            .iter()
+            .any(|c| c.account.id == 2 && c.devices.iter().any(|d| d.key == bk))
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    // The device itself can't take anything over; Ann can.
+    t.client.send(ClientMsg::TakeOver { key: bk.clone() });
+    let why = t.wait(refused).await;
+    assert!(why.contains("personal device"), "{why}");
+    a.client.send(ClientMsg::TakeOver { key: bk.clone() });
+    // It comes back on Ann's account.
+    let back_on = boxed
+        .wait(|m| match m {
+            ServerMsg::Welcome { account, .. } => Some(account.id),
+            _ => None,
+        })
+        .await;
+    assert_eq!(back_on, 1);
+    // Charlie no longer sponsors it.
+    c.client.send(ClientMsg::SetCaps {
+        key: bk.clone(),
+        caps: Caps::preset(Role::Both),
+    });
+    let why = c.wait(refused).await;
+    assert!(why.contains("sponsor"), "{why}");
+    boxed.client.stop();
+
     // ── The administrator: a service account, and a key for it ──
     use remotesync_server::admin::Request;
     let made = running
