@@ -17,6 +17,10 @@ name = "remotesync_core"
 # `remotesync tui`: the terminal screen (the app and the CLI have it; a
 # program embedding the engine needn't).
 tui = ["dep:ratatui", "dep:crossterm"]
+# macOS: "Keep running in the background" as an SMAppService agent rather
+# than a plain launch agent: for builds signed with a Developer ID (see
+# enroll.rs; without one, launchd kills it after each update).
+macos-managed-agent = []
 
 [dependencies]
 ratatui = { version = "0.30", optional = true }

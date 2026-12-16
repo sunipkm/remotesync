@@ -173,6 +173,7 @@ if $install; then
   # requirement, and macOS would kill it ("crashed"). The new app registers
   # it again as it starts. Then the running app (it stays in the tray).
   launchctl bootout "gui/$(id -u)/com.sunipkm.remotesync.agent" 2>/dev/null || true
+  launchctl bootout "gui/$(id -u)/com.sunipkm.remotesync.daemon" 2>/dev/null || true
   pkill -x remotesync 2>/dev/null || true
   rm -rf /Applications/RemoteSync.app
   ditto "$app" /Applications/RemoteSync.app
