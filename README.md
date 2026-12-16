@@ -7,12 +7,6 @@ through home routers, carrier-grade NAT and university or lab networks, with no 
 forward and no addresses to type. They connect directly where the networks allow, through
 your own relay otherwise.
 
-RemoteSync is a fork of [FileSync](https://github.com/sunipkm/filesync) by the same author:
-it keeps FileSync's transfers, sync and chat, and replaces pairing with accounts, a
-self-hosted coordination server, hole punching and a relay. It installs and runs next to
-FileSync without sharing anything with it (its own port, data folder, identifiers and
-mDNS name). The two apps' protocols are separate.
-
 - **Your devices**: every machine signed in to your account. Browse and pull from their
   shared folders, push into them, mirror folders, and chat with yourself across them.
 - **Collaborators**: add people by GitHub username; once they accept, you can chat and send
@@ -883,8 +877,7 @@ file, upload) would remove that, without changing the app.
 
 ## Credits
 
-RemoteSync started as a fork of [FileSync](https://github.com/sunipkm/filesync). Connections
-anywhere use [iroh](https://github.com/n0-computer/iroh) (MIT/Apache-2.0) for hole punching and
+Connections anywhere use [iroh](https://github.com/n0-computer/iroh) (MIT/Apache-2.0) for hole punching and
 the relay.
 
 The UI font is [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1), bundled in

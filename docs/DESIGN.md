@@ -1,8 +1,8 @@
 # RemoteSync connectivity design
 
-RemoteSync keeps FileSync's transport (mDNS on the LAN, the tuned quinn/TCP stack), transfers
-and access rules, and replaces pairing with accounts, Parsec-style: every device signed in to
-an account is one of its devices, and accounts that accept each other are collaborators. A
+RemoteSync finds devices on the LAN by mDNS and moves data over a tuned quinn/TCP stack.
+Devices belong to accounts, Parsec-style: every device signed in to an account is one of its
+devices, and accounts that accept each other are collaborators. A
 self-hosted coordination server, hole punching and a relay let devices find each other
 anywhere without forwarded ports.
 
@@ -13,7 +13,7 @@ anywhere without forwarded ports.
 | `remotesync-net` | `net/` | Transport. Our own quinn (QUIC) + TCP/TLS for LAN and `host:port`; an iroh endpoint for everything else. One `Stream` type whichever way it was reached, carrying the `PathKind` it used. |
 | `remotesync-coord` | `coord/` | Coordination protocol: wire types shared by server and client, device-ID checks, and the client that keeps a session with the server. No app logic. |
 | `remotesync-server` | `server/` | Coordination server (accounts via GitHub OAuth, devices, presence, introductions, contacts, enrollment keys) and the embedded relay. One binary, Linux aarch64 (Oracle Ampere A1). |
-| `remotesync-core` | `core/` | The app engine, as in FileSync, plus `account.rs` (sign-in, devices and collaborators from the server). |
+| `remotesync-core` | `core/` | The app engine, with `account.rs` (sign-in, devices and collaborators from the server). |
 | `remotesync` | `src-tauri/` | Desktop app + CLI. |
 | `remotesync-cli` | `cli/` | Terminal-only client: the engine and CLI without a window. |
 
@@ -22,10 +22,10 @@ ingest service) can reuse them.
 
 ## Identity
 
-- The device key is **Ed25519**. The device certificate (self-signed, as in FileSync) is made
+- The device key is **Ed25519**. The device certificate (self-signed) is made
   from it, and the **same key** is the iroh secret key. So one key proves the device on every
   path:
-  - **Device ID** = BLAKE3 of the certificate DER, as in FileSync (shown as `3FA9-1C07`).
+  - **Device ID** = BLAKE3 of the certificate DER (shown as `3FA9-1C07`).
   - **Endpoint ID** (iroh) = the Ed25519 public key inside that certificate.
 - The two are bound by the certificate itself: anyone holding a device's certificate can check
   that its public key equals the iroh endpoint that presented it. Over iroh, a peer sends its
@@ -38,7 +38,7 @@ ingest service) can reuse them.
 ## Paths, in order
 
 1. **LAN**: mDNS-discovered addresses, then remembered ones, over our quinn
-   (QUIC) with TCP fallback (unchanged from FileSync; tuned: BBR, 8 MB UDP buffers, MTU override).
+   (QUIC) with TCP fallback (tuned: BBR, 8 MB UDP buffers, MTU override).
 2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): our own quinn over a scrambled
    UDP socket (4 random bytes, then the first 32 masked with a keyed hash of them), for networks
    that drop QUIC (iroh's discovery and paths are QUIC) and routers that change ports per
@@ -91,7 +91,7 @@ less than on a fast LAN, which keeps our own stack.
   server sends each the other's endpoint address at the same moment, so both start punching
   together. It never introduces devices of accounts that aren't contacts.
 - **Collaborators**: account A asks B by GitHub login; the link exists once B accepts. Either
-  side can remove it. Collaborators' devices get FileSync's *contact* access (chat, offers).
+  side can remove it. Collaborators' devices get *contact* access (chat, offers).
 
 ## Relay
 

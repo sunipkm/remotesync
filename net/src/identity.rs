@@ -136,7 +136,7 @@ pub fn validate(cert_pem: &str, key_pem: &str) -> Result<String> {
         Err(_) => bail!("the private key doesn't belong to the certificate"),
     }
     if cert_public_key(cert.as_ref()).is_none() {
-        bail!("not an Ed25519 identity (RemoteSync needs one; FileSync identities can't be used)");
+        bail!("not an Ed25519 identity (RemoteSync needs one)");
     }
     signing_key(key_pem)?;
     Ok(fingerprint(&cert))
