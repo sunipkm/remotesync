@@ -1,4 +1,4 @@
-// Capabilities of command-line devices (docs/proposals/cli-devices.md): reading and
+// Capabilities of command-line devices (docs/CAPABILITIES.md): reading and
 // writing port lists, and a short summary.
 
 import type { Caps, Gets, Ports } from "../types";

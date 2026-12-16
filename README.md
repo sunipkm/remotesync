@@ -91,16 +91,17 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the complete model.
 
 ## Documentation
 
-| Document                                   | Contents                                                                            |
-| ------------------------------------------ | ----------------------------------------------------------------------------------- |
-| [docs/GUIDE.md](docs/GUIDE.md)             | User guide                                                                          |
-| [docs/SECURITY.md](docs/SECURITY.md)       | Security and trust model                                                            |
-| [docs/SERVER.md](docs/SERVER.md)           | Server installation and administration                                              |
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Building, code conventions, testing and releases                                    |
-| [docs/DESIGN.md](docs/DESIGN.md)           | Connectivity design                                                                 |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md)       | Protocol versioning                                                                 |
-| [docs/proposals/](docs/proposals/)         | Designs not yet fully implemented, such as the capabilities of command-line devices |
-| [CONTRIBUTING.md](CONTRIBUTING.md)         | Code conventions and documentation style                                            |
+| Document                                     | Contents                                         |
+| -------------------------------------------- | ------------------------------------------------ |
+| [docs/GUIDE.md](docs/GUIDE.md)               | User guide                                       |
+| [docs/SECURITY.md](docs/SECURITY.md)         | Security and trust model                         |
+| [docs/SERVER.md](docs/SERVER.md)             | Server installation and administration           |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)   | Building, code conventions, testing and releases |
+| [docs/DESIGN.md](docs/DESIGN.md)             | Connectivity design                              |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md)         | Protocol versioning                              |
+| [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | Capabilities of managed command-line devices     |
+| [docs/proposals/](docs/proposals/)           | Designs not yet implemented                      |
+| [CONTRIBUTING.md](CONTRIBUTING.md)           | Code conventions and documentation style         |
 
 ## Building
 

@@ -1,4 +1,4 @@
-//! What may be done with a command-line device (docs/proposals/cli-devices.md): its
+//! What may be done with a command-line device (docs/CAPABILITIES.md): its
 //! capabilities, set by its sponsor (the account it's on) or an admin,
 //! held and signed by the server. Each device checks the capabilities of
 //! the device reaching it, and its own, from the signed copy.

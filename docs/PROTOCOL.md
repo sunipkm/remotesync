@@ -145,7 +145,7 @@ JSON message names below are the values of the `t` field.
 - Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
   Every such field was already optional in 1.1.
 
-*Capabilities of command-line devices* (`remotesync_coord::caps`; see [proposals/cli-devices.md](proposals/cli-devices.md))
+*Capabilities of command-line devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
 
 - `DeviceInfo::caps` carries a managed device's capabilities, signed by the server with the key in `ServerInfo::caps_key`, over the exact JSON text of their body.
   The signed body names the device's account, which is its sponsor.

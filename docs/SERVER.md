@@ -243,11 +243,11 @@ rsadmin key create nasd --name spectrometer-1 --role sender
 `key create` prints the key once; the server stores only its hash.
 On the device, run `remotesync login https://sync.example.org --key rsk_…`, then start the service with `sudo systemctl enable --now remotesync@$USER`.
 
-| Option    | Meaning                                                                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--name`  | Name of the key, unique among the account's keys (at least 6 characters)                                                                         |
-| `--hours` | Validity of the unused key, in hours (default 24; `0`: until used or revoked)                                                                    |
-| `--role`  | Capability preset: `sender` (send only), `receiver` (receive only) or `both` (default); see [proposals/cli-devices.md](proposals/cli-devices.md) |
+| Option    | Meaning                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--name`  | Name of the key, unique among the account's keys (at least 6 characters)                                                       |
+| `--hours` | Validity of the unused key, in hours (default 24; `0`: until used or revoked)                                                  |
+| `--role`  | Capability preset: `sender` (send only), `receiver` (receive only) or `both` (default); see [CAPABILITIES.md](CAPABILITIES.md) |
 
 `<account>` is a GitHub login, a service account's name, or an account ID (as listed by `accounts`).
 If a GitHub login equals a service account's name, use the ID.

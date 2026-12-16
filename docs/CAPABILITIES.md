@@ -1,0 +1,133 @@
+# Capabilities of Managed Devices
+
+This document is intended for developers and administrators working with command-line devices.
+It defines the capabilities of managed devices, who sets them, how the server signs them, and how devices enforce them.
+Streams, a related feature that is not yet implemented, are described in [proposals/streams.md](proposals/streams.md).
+
+## Overview
+
+A command-line device signed in with an enrollment key is a **managed device**.
+Its **capabilities** define the operations other devices may perform on it.
+
+- The **sponsor** is the account that created the enrollment key; it sets the capabilities.
+  A server administrator can override them, or take the device over.
+- The **server** stores the capabilities and signs them with its capability signing key (CSK).
+  Each device verifies the signature of every set of capabilities it uses.
+- **Accept** determines which callers receive which capabilities.
+  **SSH In** separately determines which collaborators may connect over SSH.
+
+Devices signed in through GitHub (browser, device code or token) are **personal devices**, and have no capabilities.
+Devices signed in with an enrollment key created before capabilities existed also have none: their role and their local settings apply, as before.
+
+## Capabilities
+
+| Capability      | Field     | Permits                                                                          |
+| --------------- | --------- | -------------------------------------------------------------------------------- |
+| Receive         | `receive` | Taking files in: pushes and accepted offers                                      |
+| Send            | `send`    | Sending files out: pushes and offers                                             |
+| Browse          | `browse`  | Listing and reading the device's shared folders                                  |
+| Listening Ports | `tunnel`  | Connections from other devices to the listed ports on the device                 |
+| Incoming Ports  | `listen`  | Opening the listed ports on the device, forwarded back to the caller             |
+| SSH Out         | `ssh_out` | SSH from the device to other devices: *None*, *Any*, or a *Selection* of devices |
+
+- **Hello** is the minimum an accepted caller receives: the greeting, the reachability check and the connection and speed tests.
+  It is not a capability and cannot be disabled; a caller that is not accepted receives nothing.
+- Managed devices do not support chat.
+- Only the sponsor can rename a managed device.
+- **Roles** are presets of capabilities, and are still reported to 1.1 apps: `both` is Receive, Send and Browse; `sender` is Send; `receiver` is Receive.
+
+## Names
+
+- A managed device's name is unique within its account.
+  Names are compared as host labels, so `Lab NAS` and `lab-nas` are the same name; the server rejects a sign-in or rename that would repeat a name.
+- A collaborator's device is always addressed as `name@sponsor`, in every command including `rss` (`rss [user@]lab-nas@bob`).
+  In SSH, it is `name.sponsor.rs.internal`.
+  An unqualified name refers to a device of the user's account.
+
+## Who Sets Capabilities
+
+- **The sponsor**, from any of its personal devices.
+  A device signed in with an enrollment key is never a sponsor, whatever its capabilities.
+- **Server administrators** (accounts tagged by the server operator) can change the capabilities of any managed device, overriding the sponsor.
+  They can also take a device over: it moves to the administrator's account, the administrator becomes its sponsor, and only capabilities valid on that account are kept.
+- **The device itself** cannot widen its capabilities; its local settings can only narrow them.
+
+**Creating an enrollment key** requires a name, an expiry, and capabilities:
+
+1. The key's capabilities page opens with *Basic* and *Advanced* views and nothing selected.
+   A selection under *Basic* sets the corresponding capabilities under *Advanced*.
+2. **Import** copies the capabilities of another managed device, to replicate a configuration.
+   Entries that name the device being edited are dropped.
+   Nothing is saved until *Save* or *Create Key*.
+3. The server rejects a key with empty capabilities.
+   `remotesync account key create --role` creates a key with the role's preset.
+
+## Signing and Storage
+
+- The server stores each managed device's capabilities and signs them with the CSK (Ed25519) over the exact JSON text of their body.
+  The body names the device, its account (the sponsor) and the time of issue.
+- Devices receive the CSK's public key (`ServerInfo::caps_key`) and pin it at first sign-in.
+- The server sends capabilities whenever they change, and with every device list.
+- Each device stores the signed capabilities of the devices it deals with in `state.redb`.
+  A modified copy fails verification and is ignored.
+- **Operation without the server.**
+  The last signed capabilities remain valid for 7 days without confirmation from the server.
+  After that, a managed device accepts no caller, SSH included, until the server confirms its capabilities again.
+- **Replacing the CSK.**
+  `remotesync-server rotate-caps-key` replaces the key; the previous key signs the new one (`ServerInfo::caps_handover`), so devices accept it.
+  A key not signed by the pinned key, such as after the loss of the server's database, is not accepted until the device signs in again.
+- A user with root access on a device can still modify its program.
+  The protection for other devices is that each device verifies every caller.
+
+## Accept
+
+- **Any**: all of the sponsor's app devices, with all of the device's capabilities.
+  The sponsor's command-line devices are not included.
+- **Selection**: no caller until entries are added.
+  Each entry receives a subset of the device's capabilities:
+  - **a person**, including the sponsor: that person's app devices, including devices added later.
+    Other people must be collaborators of the sponsor;
+  - **one of the sponsor's command-line devices**, by name.
+
+  For example: the sponsor receives Receive and Browse; `instrument-1` receives Receive; a collaborator receives Send.
+- A collaborator's entry must grant at least one capability; a collaborator is never granted Hello alone.
+- Command-line devices reach a managed device only through entries, and only the sponsor's devices, one by one.
+  A collaborator's command-line devices never do.
+- The server sends each person only the entries that apply to them.
+  A managed device that does not accept a person is not listed to that person.
+- Removing an entry, or ending the collaboration, closes open connections immediately.
+
+## SSH
+
+SSH is independent of Accept: Accept neither grants nor blocks SSH.
+
+- **The sponsor** can always connect over SSH, from any of its devices.
+- **SSH In** lists the collaborators who may also connect; the list is empty by default.
+  There is no option for all collaborators.
+- If the caller is a managed device, its SSH Out must name this device.
+- The port on which the device's SSH server listens is treated as SSH, even if Listening Ports include it.
+  A local service is recognized as an SSH server by its greeting (`SSH-`).
+  SSH authentication still applies.
+
+## Enforcement
+
+- **The reached device decides.**
+  It checks the caller's Accept entry, or SSH In for SSH, before any operation starts, and refuses with a short reason.
+- **The caller checks first**, so that the UI does not offer operations that would be refused.
+- SSH Out is checked by both devices: the target refuses a caller whose SSH Out does not name it.
+- No device relies on another device's claim about its permissions; only signed capabilities are used.
+- Transfers and tunnels in progress stop when the capabilities that permitted them are removed.
+- A collaborator's push to a managed device always goes to its download folder, and never deletes files.
+
+## Protocol
+
+Capabilities are part of version 1.2 of the device-to-server protocol: `DeviceInfo::caps`, `ServerInfo::caps_key` and `caps_handover`, `create_key.caps`, `set_caps`, `managed` and `take_over`.
+See [PROTOCOL.md](PROTOCOL.md#device-to-server).
+
+## User Interface
+
+- Command-line devices are shown with a terminal icon, and have no keyboard and mouse arrangement.
+- A device's page opens its capabilities on a separate page.
+  The sponsor can edit them there, including Accept and SSH In.
+- Server administrators see every managed device on the server under *Settings → Managed Devices*, as `name@sponsor`.
+  Each opens its complete capabilities for editing, with **Take Over**.
