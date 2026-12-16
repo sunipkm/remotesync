@@ -112,10 +112,13 @@ pub struct Config {
     pub respect_gitignore: bool,
     #[serde(default)]
     pub shares: Vec<Share>,
-    #[serde(default)]
+    /// The devices this one knows (kept in `state.redb`; read from here
+    /// only to move them there).
+    #[serde(default, skip_serializing)]
     pub peers: Vec<Peer>,
-    /// This account and each collaborator, with their devices.
-    #[serde(default)]
+    /// This account and each collaborator, with their devices (in
+    /// `state.redb`, like `peers`).
+    #[serde(default, skip_serializing)]
     pub people: Vec<Person>,
     /// The account this device is signed in to, if any. The session token
     /// lives apart, in `session.token`.
@@ -134,18 +137,19 @@ pub struct Config {
 pub struct AccountConfig {
     /// The coordination server, e.g. `https://sync.example.org`.
     pub server: String,
-    /// GitHub login and numeric ID, once signed in.
-    #[serde(default)]
+    /// GitHub login and numeric ID, once signed in. This and the rest
+    /// below come from the server: kept in `state.redb` (see `state.rs`).
+    #[serde(default, skip_serializing)]
     pub login: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub id: Option<u64>,
     /// The account's device list arrived here at least once, so devices
     /// that appear from now on are new (and announced).
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub listed: bool,
     /// What this device may do with files: the role of the enrollment key
     /// that signed it in (from the account server).
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub role: Role,
 }
 
@@ -210,7 +214,17 @@ impl Config {
         let path = home.join(CONFIG_FILE);
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+                let mut cfg: Config =
+                    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+                let older = !cfg.peers.is_empty()
+                    || !cfg.people.is_empty()
+                    || cfg.account.as_ref().is_some_and(|a| a.id.is_some());
+                // Lists from before state.redb: moved there, and out of
+                // config.toml.
+                if !crate::state::load(home, &mut cfg)? && older {
+                    cfg.save(home)?;
+                }
+                Ok(cfg)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let cfg = Config::default();
@@ -229,7 +243,7 @@ impl Config {
         let tmp = home.join(format!("{CONFIG_FILE}.tmp"));
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, home.join(CONFIG_FILE))?;
-        Ok(())
+        crate::state::save(home, self)
     }
 
     pub fn peer(&self, id: &str) -> Option<&Peer> {

@@ -39,6 +39,7 @@ pub mod sleep;
 pub mod speed;
 pub mod sshkey;
 pub mod sshport;
+pub mod state;
 pub mod sync;
 pub mod term;
 #[cfg(feature = "tui")]
