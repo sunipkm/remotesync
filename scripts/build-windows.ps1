@@ -4,7 +4,7 @@
   and the terminal-only client (remotesync-cli), with checksums.
 
 .DESCRIPTION
-    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-Install] [-SkipTests]
+    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-Install] [-SkipTests] [-KeepOld]
 
   Prerequisites: Rust (MSVC toolchain) with the Visual Studio Build Tools
   "Desktop development with C++" workload, and Node.js 20+. WebView2 is
@@ -22,9 +22,11 @@
   Run the built installer silently afterwards.
 .PARAMETER SkipTests
   Skip the Rust and frontend tests.
+.PARAMETER KeepOld
+  Keep earlier builds' installers in dist\ (by default only this one's stay).
 #>
 [CmdletBinding()]
-param([switch]$Install, [switch]$SkipTests)
+param([switch]$Install, [switch]$SkipTests, [switch]$KeepOld)
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -67,6 +69,10 @@ npx tauri build --bundles nsis --config $conf; Check "tauri build"
 Remove-Item $conf -ErrorAction SilentlyContinue
 $setup = Get-ChildItem "target\release\bundle\nsis\*-setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $setup) { throw "no NSIS installer was built" }
+if (-not $KeepOld) {
+  # Only this build's installer (and its checksums) in dist\.
+  Get-ChildItem $dist -Filter "RemoteSync_*-setup.*" | Remove-Item -Force
+}
 $zip = Join-Path $dist ([IO.Path]::ChangeExtension($setup.Name, ".zip"))
 Compress-Archive -Path $setup.FullName -DestinationPath $zip -Force
 # The bare installer too: it's the update file (the updater runs it).

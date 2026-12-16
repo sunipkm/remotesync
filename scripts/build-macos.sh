@@ -22,11 +22,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-install=false; tests=true
+install=false; tests=true; keep_old=false
 for a in "$@"; do
   case "$a" in
     --install) install=true ;;
     --skip-tests) tests=false ;;
+    --keep-old) keep_old=true ;; # keep earlier builds' DMGs and updates in dist/
     --dmg) ;; # the DMG is always built now; accepted for old habits
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
@@ -139,6 +140,9 @@ fi
 hdiutil detach -quiet "$mnt"
 trap - EXIT
 security delete-keychain "$build_keychain" 2>/dev/null || true
+# Only this build's DMG and update (and their checksums) in dist/.
+$keep_old || rm -f dist/RemoteSync_*.dmg dist/RemoteSync_*.dmg.sha256 \
+  dist/RemoteSync_*.app.tar.gz dist/RemoteSync_*.app.tar.gz.sha256
 cp "$dmg" dist/
 
 # The update file: the app itself, gzipped (the updater swaps it in place).

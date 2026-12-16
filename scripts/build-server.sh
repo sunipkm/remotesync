@@ -7,6 +7,7 @@
 #   scripts/build-server.sh --arch x86_64    # for an x86-64 server instead
 #   scripts/build-server.sh --skip-tests
 #   scripts/build-server.sh --no-deb         # just the binary
+#   scripts/build-server.sh --keep-old       # keep earlier builds' packages in dist/
 #
 # The .deb needs cargo-deb (cargo install cargo-deb).
 # Builds with `cross` (cargo install cross; needs Docker or Podman) in an
@@ -17,12 +18,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-arch=aarch64; tests=true; deb=true
+arch=aarch64; tests=true; deb=true; keep_old=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch=${2:?--arch needs aarch64 or x86_64}; shift ;;
     --skip-tests) tests=false ;;
     --no-deb) deb=false ;;
+    --keep-old) keep_old=true ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -88,6 +90,11 @@ if $deb; then
   fi
   step "Package"
   # Already built (and stripped) above.
+  # Only this build's package for this architecture (and its checksum).
+  if ! $keep_old; then
+    case "$arch" in aarch64) debarch=arm64 ;; *) debarch=amd64 ;; esac
+    rm -f dist/remotesync-server_*_"$debarch".deb dist/remotesync-server_*_"$debarch".deb.sha256
+  fi
   pkg=$(cargo deb -p remotesync-server --no-build --no-strip "${deb_target[@]}" --output dist/ | tail -1)
   files+=("$(basename "$pkg")")
 fi
