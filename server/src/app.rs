@@ -84,7 +84,7 @@ pub fn issue_key(
         &name,
         &keys::hash(&secret),
         expires,
-        remotesync_coord::caps::Caps::preset(role),
+        crate::db::KeyGives::role(role),
     )?;
     let key = format!("rsk_{id}_{secret}");
     let until = match hours {
@@ -583,7 +583,7 @@ impl App {
         };
         log::info!(
             "enrollment key used for account {account} ({})",
-            caps.role().as_str()
+            caps.role.as_str()
         );
         crate::stats::Counters::bump(&self.stats.counters.enrollments);
         let new = NewDevice {
@@ -601,7 +601,7 @@ impl App {
         ws: &mut WebSocket,
         account: u64,
         new: &NewDevice<'_>,
-        caps: Option<remotesync_coord::caps::Caps>,
+        caps: Option<crate::db::KeyGives>,
         pending: bool,
     ) -> Result<Option<(String, u64)>> {
         let key = new.key;
@@ -1087,10 +1087,13 @@ impl App {
             bail!("not a key request");
         };
         let hours = *hours;
-        let caps = caps
-            .clone()
-            .unwrap_or_else(|| remotesync_coord::caps::Caps::preset(*role));
-        caps.check()?;
+        let gives = match caps {
+            Some(c) => {
+                c.check()?;
+                crate::db::KeyGives::caps(c.clone())
+            }
+            None => crate::db::KeyGives::role(*role),
+        };
         if Account::is_service(account) {
             bail!("Server administrator assigns service account keys");
         }
@@ -1111,7 +1114,7 @@ impl App {
             h => crate::db::now_ms() + i64::from(h.min(24 * 30)) * 3_600_000,
         };
         self.db
-            .create_key(id, account, &label, hash, expires, caps)?;
+            .create_key(id, account, &label, hash, expires, gives)?;
         log::info!("enrollment key {id} ({label}) created by {}", &me[..8]);
         self.push_keys(account);
         Ok(ServerMsg::KeyCreated { id: id.into() })

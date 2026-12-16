@@ -324,8 +324,7 @@ impl Node {
                 server,
                 login: None,
                 id: None,
-                listed: false,
-                role: Default::default(),
+                ..Default::default()
             });
         }
         self.save_config()?;
@@ -407,7 +406,13 @@ impl Node {
     /// until used or revoked). This device makes the secret and sends the
     /// server only its hash; once the server confirms, the key is in
     /// `State::new_key`.
-    pub fn create_enroll_key(&self, name: &str, hours: u32, role: Role) -> Result<()> {
+    pub fn create_enroll_key(
+        &self,
+        name: &str,
+        hours: u32,
+        role: Role,
+        caps: Option<remotesync_coord::caps::Caps>,
+    ) -> Result<()> {
         use remotesync_coord::keys;
         let name = keys::name(name).map_err(|e| anyhow!(e))?;
         let (id, secret) = {
@@ -428,7 +433,17 @@ impl Node {
             label: name,
             hours,
             role,
-            caps: None,
+            caps,
+        })
+    }
+
+    /// Sets a command-line device's capabilities (as its sponsor; see
+    /// docs/cli-devices.md). `key`: the device's key on the account.
+    pub fn set_device_caps(&self, key: &str, caps: remotesync_coord::caps::Caps) -> Result<()> {
+        caps.check()?;
+        self.send_server(ClientMsg::SetCaps {
+            key: key.into(),
+            caps,
         })
     }
 
@@ -504,6 +519,18 @@ impl Node {
                         a.login = Some(account.login.clone());
                         a.id = Some(account.id);
                         a.role = me.role;
+                        a.key = Some(me.key.clone());
+                        a.caps = me.caps.clone();
+                        // The server's key for capabilities: the first it
+                        // gave, kept (another is never taken on its word).
+                        match (&a.caps_key, &info.caps_key) {
+                            (None, Some(k)) => a.caps_key = Some(k.clone()),
+                            (Some(mine), Some(k)) if mine != k => log::warn!(
+                                "the server signs capabilities with a new key: \
+                                 keeping the one it gave first"
+                            ),
+                            _ => {}
+                        }
                     }
                 }
                 let _ = self.save_config();
@@ -711,6 +738,7 @@ impl Node {
             }
             if let (Some(me), Some(a)) = (&st.me, cfg.account.as_mut()) {
                 a.role = me.role;
+                a.caps = me.caps.clone();
             }
             let mut mine = Vec::new();
             for d in &devices {
@@ -735,6 +763,7 @@ impl Node {
                         p.relation = Relation::Device;
                         p.account = account.id;
                         p.role = d.role;
+                        p.caps = d.caps.clone();
                     }
                     None => {
                         cfg.peers.push(Peer {
@@ -744,6 +773,7 @@ impl Node {
                             key: Some(d.key.clone()),
                             account: account.id,
                             role: d.role,
+                            caps: d.caps.clone(),
                             ..Default::default()
                         });
                         if listed_before {
@@ -821,6 +851,7 @@ impl Node {
                             p.key = Some(d.key.clone());
                             p.account = c.account.id;
                             p.role = d.role;
+                            p.caps = d.caps.clone();
                         }
                         None => cfg.peers.push(Peer {
                             id,
@@ -829,6 +860,7 @@ impl Node {
                             key: Some(d.key.clone()),
                             account: c.account.id,
                             role: d.role,
+                            caps: d.caps.clone(),
                             ..Default::default()
                         }),
                     }

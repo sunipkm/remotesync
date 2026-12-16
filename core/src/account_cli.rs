@@ -271,7 +271,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         }
         AccountCmd::Key { cmd } => match cmd {
             KeyCmd::Create { name, hours, role } => {
-                node.create_enroll_key(&name, hours, role)?;
+                node.create_enroll_key(&name, hours, role, None)?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let new = loop {
                     if let Some(k) = node.account.locked().new_key.take() {

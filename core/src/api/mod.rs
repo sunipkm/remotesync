@@ -497,7 +497,8 @@ fn account_create_key(node: &Arc<Node>, name: String, hours: u32, role: Option<S
         Some(r) => r.parse()?,
         None => Default::default(),
     };
-    node.create_enroll_key(&name, hours, role).map_err(plain)
+    node.create_enroll_key(&name, hours, role, None)
+        .map_err(plain)
 }
 
 fn account_revoke_key(node: &Arc<Node>, id: String) -> Res<()> {

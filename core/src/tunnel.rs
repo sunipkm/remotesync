@@ -523,6 +523,42 @@ impl Node {
     /// Why a tunnel from `peer` to `port` (`listen`: listening on it)
     /// isn't allowed here, if it isn't.
     fn tunnel_refusal(&self, peer: &str, port: Port, listen: bool) -> Option<String> {
+        // Port 22 means the ssh server, wherever it listens (sshport.rs).
+        let ssh = !listen
+            && !port.udp
+            && (port.number == 22 || crate::sshport::ports().contains(&port.number));
+        let name = self.name();
+        let (mine, theirs, chosen) = {
+            let cfg = self.config.locked();
+            (cfg.my_caps(), cfg.caps_of(peer), cfg.tunnel.chosen)
+        };
+        // A command-line device that may only SSH to some devices.
+        if ssh && theirs.is_some_and(|c| !c.ssh_out.includes(self.id())) {
+            return Some(format!("SSH from that device to {name} isn't allowed"));
+        }
+        // A command-line device's capabilities decide; its own settings,
+        // once chosen, can only narrow them.
+        if let Some(mine) = mine {
+            let ok = if ssh {
+                mine.ssh_in
+            } else if listen {
+                remotesync_coord::caps::covers(&mine.listen, port.number)
+            } else {
+                remotesync_coord::caps::covers(&mine.tunnel, port.number)
+            };
+            if !ok {
+                return Some(if ssh {
+                    format!("SSH into {name} isn't allowed")
+                } else if listen {
+                    format!("Listening on port {port} isn't allowed there")
+                } else {
+                    format!("Port {port} isn't allowed there")
+                });
+            }
+            if !chosen {
+                return None;
+            }
+        }
         let allowed =
             self.config.locked().tunnel.allow || (self.cli_default() && self.is_app_device(peer));
         if !allowed {

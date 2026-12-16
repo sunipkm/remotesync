@@ -463,13 +463,13 @@ async fn service_account_roles_services_and_transfer_events() {
         .open_service(&inst_id, "test.ingest/1", Flow::Send)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("only receives"), "{e:#}");
+    assert!(format!("{e:#}").contains("doesn't send"), "{e:#}");
     let e = inst
         .node
         .open_service(&nas_id, "test.ingest/1", Flow::Receive)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("only sends"), "{e:#}");
+    assert!(format!("{e:#}").contains("doesn't take files in"), "{e:#}");
 
     // Files: the instrument pushes, the NAS hears what arrived.
     let ended: Arc<std::sync::Mutex<Vec<TransferEnded>>> = Default::default();
@@ -616,7 +616,7 @@ async fn signs_in_with_a_code_or_a_github_token() {
     // A device limited to sending (signed in with a key) can't let it in.
     first
         .node
-        .create_enroll_key("sender-box", 1, remotesync_coord::proto::Role::Sender)
+        .create_enroll_key("sender-box", 1, remotesync_coord::proto::Role::Sender, None)
         .unwrap();
     let mut secret = None;
     until("the key", || {

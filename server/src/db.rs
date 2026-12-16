@@ -120,21 +120,13 @@ struct DeviceRec {
     cli: bool,
     /// Its capabilities (see `remotesync_coord::caps`): from its
     /// enrollment key, then as its sponsor or an admin sets them. Unset
-    /// for devices signed in before capabilities (their role's preset).
+    /// for devices signed in before capabilities, and app devices: their
+    /// role and their own settings decide, as before.
     #[serde(default)]
     caps: Option<Caps>,
     /// When they were last set (Unix ms).
     #[serde(default)]
     caps_ms: i64,
-}
-
-impl DeviceRec {
-    /// Its capabilities, if it has any: command-line devices.
-    fn caps(&self) -> Option<Caps> {
-        self.caps
-            .clone()
-            .or_else(|| self.cli.then(|| Caps::preset(self.role)))
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,9 +155,24 @@ struct KeyRec {
     caps: Option<Caps>,
 }
 
-impl KeyRec {
-    fn caps(&self) -> Caps {
-        self.caps.clone().unwrap_or_else(|| Caps::preset(self.role))
+/// What an enrollment key gives the device it signs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyGives {
+    pub role: Role,
+    /// Unset for keys made before capabilities: the role alone, as before.
+    pub caps: Option<Caps>,
+}
+
+impl KeyGives {
+    pub fn role(role: Role) -> KeyGives {
+        KeyGives { role, caps: None }
+    }
+
+    pub fn caps(caps: Caps) -> KeyGives {
+        KeyGives {
+            role: caps.role(),
+            caps: Some(caps),
+        }
     }
 }
 
@@ -225,9 +232,8 @@ fn involves(pair: &str, account: u64) -> Option<u64> {
 
 fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> DeviceInfo {
     use ed25519_dalek::Signer;
-    let caps = d.caps();
-    let role = caps.as_ref().map_or(d.role, Caps::role);
-    let caps = caps.map(|caps| {
+    let role = d.caps.as_ref().map_or(d.role, Caps::role);
+    let caps = d.caps.clone().map(|caps| {
         let body = caps::Body {
             device: key.to_string(),
             caps,
@@ -753,7 +759,7 @@ impl Db {
         account: u64,
         new: &NewDevice<'_>,
         max_devices: usize,
-        caps: Option<Caps>,
+        gives: Option<KeyGives>,
         pending: bool,
     ) -> Result<Registered> {
         let key = new.key;
@@ -763,10 +769,10 @@ impl Db {
                 if d.account != account {
                     return Ok(Registered::OtherAccount);
                 }
-                // Signed in again with a key: the key's capabilities now.
-                if let Some(caps) = caps.filter(|c| d.caps.as_ref() != Some(c)) {
-                    d.role = caps.role();
-                    d.caps = Some(caps);
+                // Signed in again with a key: what the key gives now.
+                if let Some(g) = gives.filter(|g| (g.role, &g.caps) != (d.role, &d.caps)) {
+                    d.role = g.role;
+                    d.caps = g.caps;
                     d.caps_ms = now_ms();
                     put(&mut t, key, &d)?;
                 }
@@ -786,11 +792,11 @@ impl Db {
                 platform: new.platform.into(),
                 created_ms: now_ms(),
                 last_seen_ms: 0,
-                role: caps.as_ref().map_or(Role::Both, Caps::role),
+                role: gives.as_ref().map_or(Role::Both, |g| g.role),
                 pending,
                 cli: false,
                 caps_ms: now_ms(),
-                caps,
+                caps: gives.and_then(|g| g.caps),
             };
             put(&mut t, key, &d)?;
             Ok(Registered::Ok(Box::new(self.info(key, &d))))
@@ -821,7 +827,9 @@ impl Db {
             let Some(mut d) = get::<DeviceRec>(&t, key)? else {
                 return Ok(None);
             };
-            if d.caps().is_none() {
+            // Command-line devices only (signed in with a key before
+            // capabilities, they get some now).
+            if d.caps.is_none() && !d.cli {
                 return Ok(None);
             }
             d.role = caps.role();
@@ -961,7 +969,7 @@ impl Db {
         label: &str,
         hash: &str,
         expires_ms: i64,
-        caps: Caps,
+        gives: KeyGives,
     ) -> Result<()> {
         let now = now_ms();
         self.write(|w| {
@@ -987,8 +995,8 @@ impl Db {
                     hash: hash.into(),
                     expires_ms,
                     created_ms: now,
-                    role: caps.role(),
-                    caps: Some(caps),
+                    role: gives.role,
+                    caps: gives.caps,
                 },
             )
         })
@@ -1008,24 +1016,21 @@ impl Db {
             list.sort_by_key(|(_, k)| k.created_ms);
             Ok(list
                 .into_iter()
-                .map(|(id, k)| {
-                    let caps = k.caps();
-                    KeyInfo {
-                        id,
-                        label: k.label,
-                        expires_ms: k.expires_ms,
-                        created_ms: k.created_ms,
-                        role: caps.role(),
-                        caps: Some(caps),
-                    }
+                .map(|(id, k)| KeyInfo {
+                    id,
+                    label: k.label,
+                    expires_ms: k.expires_ms,
+                    created_ms: k.created_ms,
+                    role: k.role,
+                    caps: k.caps,
                 })
                 .collect())
         })
     }
 
     /// Spends the key `rsk_<id>_<secret>`: it signs in this one device,
-    /// and is gone. Returns its account and the capabilities it gives.
-    pub fn use_key(&self, key: &str) -> Result<Option<(u64, Caps)>> {
+    /// and is gone. Returns its account and what it gives.
+    pub fn use_key(&self, key: &str) -> Result<Option<(u64, KeyGives)>> {
         let Some((id, secret)) = remotesync_coord::keys::parse(key) else {
             return Ok(None);
         };
@@ -1038,7 +1043,13 @@ impl Db {
                 return Ok(None);
             }
             t.remove(id)?;
-            Ok(Some((k.account, k.caps())))
+            Ok(Some((
+                k.account,
+                KeyGives {
+                    role: k.role,
+                    caps: k.caps,
+                },
+            )))
         })
     }
 
@@ -1478,9 +1489,9 @@ mod tests {
             Registered::Ok(d) => d.role,
             _ => panic!("not registered"),
         };
-        assert_eq!(r("i1", Some(Caps::preset(Role::Sender))), Role::Sender);
+        assert_eq!(r("i1", Some(KeyGives::role(Role::Sender))), Role::Sender);
         assert_eq!(r("i1", None), Role::Sender, "a browser sign-in keeps it");
-        assert_eq!(r("i1", Some(Caps::preset(Role::Both))), Role::Both);
+        assert_eq!(r("i1", Some(KeyGives::role(Role::Both))), Role::Both);
         assert_eq!(r("i2", None), Role::Both);
     }
 
@@ -1493,8 +1504,14 @@ mod tests {
             tunnel: vec![(8080, 8080)],
             ..Caps::default()
         };
-        db.register_device(1, &dev("c1", "sink"), 4, Some(caps.clone()), false)
-            .unwrap();
+        db.register_device(
+            1,
+            &dev("c1", "sink"),
+            4,
+            Some(KeyGives::caps(caps.clone())),
+            false,
+        )
+        .unwrap();
         db.register_device(1, &dev("a1", "laptop"), 4, None, false)
             .unwrap();
         let listed = |key: &str| db.device(key).unwrap().unwrap().1;
@@ -1643,13 +1660,13 @@ mod tests {
             "lab-nas01",
             &h("sec"),
             now_ms() + 60_000,
-            Caps::preset(Role::Sender),
+            KeyGives::role(Role::Sender),
         )
         .unwrap();
         assert_eq!(db.use_key("rsk_1d1d1d1d_wrong").unwrap(), None);
         assert_eq!(
             db.use_key("rsk_1d1d1d1d_sec").unwrap(),
-            Some((1, Caps::preset(Role::Sender)))
+            Some((1, KeyGives::role(Role::Sender)))
         );
         // One device: the key is spent.
         assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), None, "single use");
@@ -1661,7 +1678,7 @@ mod tests {
             "Lab-Box",
             &h("s2"),
             0,
-            Caps::preset(Role::Both),
+            KeyGives::role(Role::Both),
         )
         .unwrap();
         assert!(
@@ -1671,7 +1688,7 @@ mod tests {
                 "lab-box",
                 &h("s3"),
                 0,
-                Caps::preset(Role::Both)
+                KeyGives::role(Role::Both)
             )
             .is_err()
         );
@@ -1682,7 +1699,7 @@ mod tests {
                 "other-box",
                 &h("s3"),
                 0,
-                Caps::preset(Role::Both)
+                KeyGives::role(Role::Both)
             )
             .is_err()
         );
@@ -1692,7 +1709,7 @@ mod tests {
             "lab-box",
             &h("s4"),
             0,
-            Caps::preset(Role::Both),
+            KeyGives::role(Role::Both),
         )
         .expect("another account may use the name");
         // No expiry (0): listed, good once.
@@ -1704,7 +1721,7 @@ mod tests {
         );
         assert_eq!(
             db.use_key("rsk_2d2d2d2d_s2").unwrap(),
-            Some((1, Caps::preset(Role::Both)))
+            Some((1, KeyGives::role(Role::Both)))
         );
         // An expired key is refused and dropped; its name is free again.
         db.create_key(
@@ -1713,7 +1730,7 @@ mod tests {
             "old-box",
             &h("s5"),
             now_ms() - 1,
-            Caps::preset(Role::Both),
+            KeyGives::role(Role::Both),
         )
         .unwrap();
         assert_eq!(db.use_key("rsk_5d5d5d5d_s5").unwrap(), None);
@@ -1724,7 +1741,7 @@ mod tests {
             "old-box",
             &h("s6"),
             0,
-            Caps::preset(Role::Both),
+            KeyGives::role(Role::Both),
         )
         .unwrap();
         db.invite(1, 2).unwrap();
