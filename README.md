@@ -229,8 +229,9 @@ it, its own don't cross its edges; moving its own mouse takes it back: the other
 and its pointer reappears just inside the edge it left by.
 
 **Screens stay on while you use the desk**: working on one device, you may be reading another's
-screen, so while any device at the desk is used (or input crosses between them), the others keep
-their displays on, and a display gone dark wakes as the pointer arrives. *Settings → Keyboard and
+screen, so while any device at the desk is in use (used within your away time, or input crosses
+between them), the others keep their displays on, and a display gone dark wakes as the pointer
+arrives. *Settings → Keyboard and
 Mouse → Keep screens on while I use this desk* turns it off for a device. A MacBook with its lid
 closed still sleeps.
 
