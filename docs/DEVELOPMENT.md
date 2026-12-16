@@ -87,7 +87,7 @@ It runs fmt, clippy and the build scripts on each platform.
 ## macOS code signing
 
 Without a certificate, the app is ad-hoc signed.
-macOS then blocks it on first launch (allowed under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different application, so Accessibility and Input Monitoring permissions must be granted again after every update.
+On first launch, macOS then blocks it (allowed under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different application, so Accessibility and Input Monitoring permissions must be granted again after every update.
 
 A code-signing certificate preserves permissions across builds.
 A self-signed certificate is sufficient; an Apple *Developer ID* additionally enables notarization, which removes the first-launch prompt.
