@@ -1,6 +1,6 @@
 # Command-line devices: capabilities, sharing and streams
 
-Design, for review. Steps 1–4 of §10 are built; the rest isn't. The
+Design, for review. Steps 1–5 of §10 are built; streams (step 6) aren't. The
 questions and answers that led to it are in the appendix, unchanged.
 
 ## Summary
@@ -79,10 +79,20 @@ SSH is apart (§5).
   and keep it.
 - The server sends changes as they're made; a device asks for its rules when
   it starts.
-- A device keeps its signed rules on disk. An edited file fails the check and
-  is ignored. Without the server, the last rules hold, for up to 7 days.
-- Devices show each other their signed rules as they connect, so each can
-  check the other's even while the server is down.
+- A device keeps its signed rules on disk (`state.redb`), and the signed
+  rules of the devices it deals with, as the server lists them. An edited
+  copy fails the check and is ignored. Without the server, the last rules
+  hold for up to 7 days; then the device takes no one in, SSH included,
+  until the server confirms them again.
+- Rules change only through the server, so devices don't show each other
+  theirs: each already has the others' from the server's lists. A device
+  it was never told about is refused.
+- **A new key.** The server's administrator changes it with
+  `remotesync-server rotate-caps-key`: the old key vouches for the new one,
+  devices follow, and the server signs with it from its next restart. A
+  key nothing vouches for (a lost database) isn't followed: until a device
+  signs in again (the person, or a new enrollment key), capabilities
+  signed with it aren't believed.
 - Someone with root on a device can still change its program. What protects
   the others is that each device checks the device reaching it.
 
@@ -200,8 +210,8 @@ Each step its own commits, with tests, usable on its own.
 4. **Accept and SSH In:** entries per person or device, collaborators
    included; renaming for the sponsor only; no chat on command-line
    devices.
-5. **Signed rules on disk**, and shown between devices (working without the
-   server).
+5. **Signed rules on disk** (working without the server for 7 days), and
+   a new signing key, vouched for by the old.
 6. **Streams:** the service, the `datastor`-layout writer, the sender's
    on-disk queue and acknowledgements.
 

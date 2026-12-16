@@ -253,6 +253,7 @@ impl App {
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
             caps_key: Some(remotesync_net::remote::hex(&db.caps_key())),
+            caps_handover: db.caps_handover(),
             version: crate::VERSION.into(),
             commit: crate::COMMIT.into(),
         };
@@ -1352,6 +1353,15 @@ impl App {
                     .backup_into(&crate::db::backups_dir(&self.cfg.database), keep)?;
                 log::info!("admin: backed up to {}", b.path.display());
                 Ok(backup_message(&b))
+            }
+            Request::RotateCapsKey => {
+                let key = self.db.rotate_caps_key()?;
+                log::info!("admin: new key for capabilities {}", &key[..16]);
+                Ok(format!(
+                    "New key for capabilities: {}…, vouched for by the old one. \
+                     Restart the server to use it",
+                    &key[..16]
+                ))
             }
             Request::CreateService { name } => {
                 let a = self.db.create_service_account(&name)?;

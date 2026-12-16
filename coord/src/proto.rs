@@ -224,6 +224,10 @@ pub struct ServerInfo {
     /// 1.2; see [`crate::caps`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps_key: Option<String>,
+    /// The previous key vouching for `caps_key`, after the server's
+    /// administrator changed it (protocol 1.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps_handover: Option<crate::caps::Handover>,
     /// The server's release version (since 1.1; empty from older servers).
     #[serde(default)]
     pub version: String,

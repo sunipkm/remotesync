@@ -17,8 +17,9 @@ use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo, Role, 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The database, and the key capabilities are signed with (kept in it).
-pub struct Db(Database, ed25519_dalek::SigningKey);
+/// The database, the key capabilities are signed with (kept in it), and
+/// the previous key's word for it, if it was changed.
+pub struct Db(Database, ed25519_dalek::SigningKey, Option<caps::Handover>);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -54,6 +55,8 @@ const BANS: Def = TableDefinition::new("bans");
 const META: Def = TableDefinition::new("meta");
 /// The seed of the key capabilities are signed with (hex).
 const CAPS_SEED: &str = "caps_seed";
+/// The previous key's word for the current one (see `caps::Handover`).
+const CAPS_HANDOVER: &str = "caps_handover";
 const ALL: [Def; 9] = [
     ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS, META,
 ];
@@ -399,7 +402,12 @@ impl Db {
         }
         w.commit()?;
         let seed = Db::caps_seed(&db)?;
-        Ok(Db(db, ed25519_dalek::SigningKey::from_bytes(&seed)))
+        let handover = get::<caps::Handover>(&db.begin_read()?.open_table(META)?, CAPS_HANDOVER)?;
+        Ok(Db(
+            db,
+            ed25519_dalek::SigningKey::from_bytes(&seed),
+            handover,
+        ))
     }
 
     /// The signing key's seed, made the first time.
@@ -428,6 +436,37 @@ impl Db {
     /// The public key capabilities are signed with.
     pub fn caps_key(&self) -> [u8; 32] {
         self.1.verifying_key().to_bytes()
+    }
+
+    /// The previous key's word for the current one, if it was changed.
+    pub fn caps_handover(&self) -> Option<caps::Handover> {
+        self.2.clone()
+    }
+
+    /// Makes a new key for capabilities, vouched for by the one stored
+    /// now; the server signs with it once restarted. Its public key (hex).
+    pub fn rotate_caps_key(&self) -> Result<String> {
+        use ed25519_dalek::Signer;
+        self.write(|w| {
+            let mut t = w.open_table(META)?;
+            let old = get::<String>(&t, CAPS_SEED)?
+                .and_then(|h| remotesync_coord::ids::parse_hex(&h).ok())
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .ok_or_else(|| anyhow::anyhow!("no key to change"))?;
+            let old = ed25519_dalek::SigningKey::from_bytes(&old);
+            let mut seed = [0u8; 32];
+            getrandom::fill(&mut seed)
+                .map_err(|e| anyhow::anyhow!("no randomness from the OS: {e}"))?;
+            let new = ed25519_dalek::SigningKey::from_bytes(&seed)
+                .verifying_key()
+                .to_bytes();
+            let handover = caps::Handover::new(old.verifying_key().to_bytes(), &new, |m| {
+                old.sign(m).to_bytes()
+            });
+            put(&mut t, CAPS_SEED, &remotesync_net::remote::hex(&seed))?;
+            put(&mut t, CAPS_HANDOVER, &handover)?;
+            Ok(remotesync_net::remote::hex(&new))
+        })
     }
 
     fn info(&self, key: &str, d: &DeviceRec) -> DeviceInfo {
@@ -1665,6 +1704,25 @@ mod tests {
         let again = d.caps.unwrap().open(&db.caps_key()).unwrap();
         assert_eq!(again.caps, more);
         assert!(again.issued_ms >= body.issued_ms);
+    }
+
+    #[test]
+    fn a_new_capabilities_key_is_vouched_for_by_the_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        let old = {
+            let db = Db::open(&path).unwrap();
+            assert!(db.caps_handover().is_none());
+            let old = db.caps_key();
+            db.rotate_caps_key().unwrap();
+            // Signs with the old one until restarted.
+            assert_eq!(db.caps_key(), old);
+            old
+        };
+        let db = Db::open(&path).unwrap();
+        let new = db.caps_key();
+        assert_ne!(new, old);
+        assert!(db.caps_handover().unwrap().vouches(&old, &new));
     }
 
     #[test]

@@ -82,6 +82,9 @@ enum Cmd {
     /// Make a service account: for machines (instruments, a NAS) that sign
     /// in only with enrollment keys you create, never through GitHub.
     Service { name: String },
+    /// Change the key capabilities are signed with (the old one vouches
+    /// for it, so devices follow); used from the next restart.
+    RotateCapsKey,
     /// Enrollment keys: each signs in one device of an account, with a role.
     Key {
         #[command(subcommand)]
@@ -255,6 +258,13 @@ fn main() -> Result<()> {
             println!("Lifted the ban on account {id}.");
         }
         Cmd::Bans => print_bans(&db.bans()?),
+        Cmd::RotateCapsKey => {
+            let key = db.rotate_caps_key()?;
+            println!(
+                "New key for capabilities: {}…, vouched for by the old one (the server isn't running).",
+                &key[..16]
+            );
+        }
         Cmd::TagAdmin { login, remove } => {
             let a = db.set_admin(find(&db, &login)?.id, !remove)?;
             println!(
@@ -319,6 +329,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
     // Replies printed as they are.
     let plain = match cmd {
         Cmd::Service { name } => Some(Request::CreateService { name: name.clone() }),
+        Cmd::RotateCapsKey => Some(Request::RotateCapsKey),
         Cmd::Ban { login } => Some(Request::Ban {
             account: find(login)?.id,
         }),
@@ -407,6 +418,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         | Cmd::Ban { .. }
         | Cmd::Unban { .. }
         | Cmd::Bans
+        | Cmd::RotateCapsKey
         | Cmd::TagAdmin { .. } => {
             bail!("answered above")
         }

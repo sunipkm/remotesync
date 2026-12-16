@@ -48,6 +48,8 @@ pub struct AccountFacts {
     pub caps: Option<remotesync_coord::caps::Signed>,
     #[serde(default)]
     pub caps_key: Option<String>,
+    #[serde(default)]
+    pub caps_confirmed_ms: i64,
 }
 
 impl AccountFacts {
@@ -60,6 +62,7 @@ impl AccountFacts {
             key: a.key.clone(),
             caps: a.caps.clone(),
             caps_key: a.caps_key.clone(),
+            caps_confirmed_ms: a.caps_confirmed_ms,
         }
     }
 
@@ -71,6 +74,7 @@ impl AccountFacts {
         a.key = self.key.clone();
         a.caps = self.caps.clone();
         a.caps_key = self.caps_key.clone();
+        a.caps_confirmed_ms = self.caps_confirmed_ms;
     }
 }
 
