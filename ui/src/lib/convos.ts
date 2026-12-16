@@ -28,7 +28,7 @@ export function conversations(snap: Snapshot): Convo[] {
   const singles = snap.peers
     .filter((d) => !grouped.has(d.id))
     .map((d) => ({ key: d.id, name: d.name, person: null, devices: [d] }));
-  return [...people, ...singles].map((c) => ({ ...c, online: c.devices.some((d) => d.online), presence: presenceOf(c.devices) }));
+  return [...people, ...singles].map((c) => ({ ...c, online: c.devices.some((d) => d.online), presence: presenceOf(c.devices, c.person) }));
 }
 
 /** The conversation a device's messages belong to. */

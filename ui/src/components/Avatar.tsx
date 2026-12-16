@@ -2,7 +2,7 @@
 // it contacts GitHub), else their initial, with an online dot on the corner.
 
 import { useState } from "react";
-import type { Presence } from "../lib/presence";
+import { TONE, type Presence } from "../lib/presence";
 
 /** Service accounts' IDs start here (no GitHub account, no avatar). */
 const SERVICE_BASE = 2 ** 52;
@@ -28,8 +28,8 @@ export function Avatar({ id, login, online, presence, size = 28 }: {
             onError={() => setFailed(true)} />
         : <span aria-hidden="true">{initial}</span>}
       {presence !== undefined
-        ? <span className={`avatar-dot ${presence === "active" ? "ok" : presence === "away" ? "warn" : ""}`} />
-        : online !== undefined && <span className={`avatar-dot ${online ? "ok" : ""}`} />}
+        ? <span className={`avatar-dot ${TONE[presence]}`} />
+        : online !== undefined && <span className={`avatar-dot ${online ? "st-active" : ""}`} />}
     </span>
   );
 }

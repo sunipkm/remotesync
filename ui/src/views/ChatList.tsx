@@ -11,9 +11,30 @@ import { DevIcon, RoleBadge, SearchBox, matches } from "../components/Bits";
 import { ContextMenu, type MenuItem } from "../components/Menu";
 import { conversations, summary, type Convo } from "../lib/convos";
 import { PrivacyBanner } from "../components/PrivacyNotice";
+import { BookmarkSimpleIcon } from "@phosphor-icons/react";
+import { DndButton, useUntil } from "../components/Dnd";
+import { TONE, busyUntil } from "../lib/presence";
 import { time } from "../lib/format";
 
 /** A conversation's picture: the person's, or the device's. */
+/** Your notes to yourself (the self chat): your picture, with a bookmark
+ *  in your status's colour as others see it, and its unread count. */
+function SelfChat({ shell, current, mine, convo }: { shell: Shell; current: string | null; mine: string; convo?: Convo }) {
+  const a = shell.snap.account;
+  useUntil(busyUntil(a));
+  if (!convo) return null;
+  const { unread } = summary(shell.snap, convo);
+  const presence = busyUntil(a) ? "busy" : convo.presence;
+  return (
+    <button className={`self-chat ${current === mine ? "sel" : ""}`} title="My devices" aria-label="My devices"
+      onClick={() => shell.openChat(mine)}>
+      <Avatar id={a.id} login={a.login ?? "?"} size={34} />
+      <BookmarkSimpleIcon size={15} weight="fill" className={`self-mark ${TONE[presence]}`} />
+      {unread > 0 && <span className="count self-count">{unread}</span>}
+    </button>
+  );
+}
+
 export function ConvoMark({ convo, size }: { convo: Convo; size: number }) {
   return convo.person
     ? <Avatar id={convo.person.id} login={convo.person.name} presence={convo.presence} size={size} />
@@ -34,12 +55,11 @@ export function useConvoOrder(shell: Shell) {
   const all = conversations(snap);
   const mine = `person:${snap.account.id}`;
   const lastTs = (c: Convo) => summary(snap, c).last?.ts ?? null;
-  const top = all.filter((c) => c.key === mine);
   const pins = shell.pinned.flatMap((k) => all.filter((c) => c.key === k && c.key !== mine));
   const rest = all
     .filter((c) => c.key !== mine && !shell.pinned.includes(c.key) && lastTs(c) !== null)
     .sort((a, b) => (lastTs(b) ?? 0) - (lastTs(a) ?? 0));
-  return { all, mine, top, pins, rest };
+  return { all, mine, pins, rest };
 }
 
 export function ChatList({ shell, current, narrow }: { shell: Shell; current: string | null; narrow: boolean }) {
@@ -47,7 +67,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
   const a = snap.account;
   const [q, setQ] = useState("");
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; key: string } | null>(null);
-  const { all, mine, top, pins, rest } = useConvoOrder(shell);
+  const { all, mine, pins, rest } = useConvoOrder(shell);
   // Searching also finds people without a chat yet.
   const found = q.trim() ? all.filter((c) => matches(q, c.name, ...c.devices.map((d) => d.name))) : null;
   const active = snap.transfers.filter((t) => t.state === "waiting" || t.state === "running");
@@ -97,7 +117,9 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
   return (
     <>
       <div className="list-top" data-tauri-drag-region>
+        <SelfChat shell={shell} current={current} mine={mine} convo={all.find((x) => x.key === mine)} />
         <SearchBox value={q} set={setQ} placeholder="Search" />
+        <DndButton shell={shell} />
         <button className="btn round narrow-search" title="Search" aria-label="Search" onClick={() => shell.setNarrow(false)}>
           <MagnifyingGlassIcon size={17} />
         </button>
@@ -143,8 +165,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
           </div>
         ) : (
           <>
-            {(top.length > 0 || pins.length > 0) && <div className="sect">Pinned</div>}
-            {top.map(row)}
+            {pins.length > 0 && <div className="sect">Pinned</div>}
             {pins.map(row)}
             {rest.length > 0 && <div className="sect">Chats</div>}
             {rest.map(row)}

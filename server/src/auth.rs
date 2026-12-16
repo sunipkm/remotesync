@@ -273,7 +273,7 @@ impl GitHub {
             id: u.id,
             login: u.login,
             name: u.name,
-            admin: false,
+            ..Default::default()
         })
     }
 

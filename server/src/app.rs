@@ -512,6 +512,8 @@ impl App {
             },
         )
         .await?;
+        let (until_ms, reason) = self.db.busy(account)?;
+        send(ws, &ServerMsg::Busy { until_ms, reason }).await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -927,6 +929,27 @@ impl App {
                     self.push_devices(account);
                     self.push_to_contacts(account);
                 }
+            }
+            ClientMsg::SetBusy { until_ms, reason } => {
+                let now = crate::db::now_ms();
+                if let Some(t) = until_ms
+                    && (t <= now || t > now + remotesync_coord::proto::BUSY_MAX_MS)
+                {
+                    bail!("Do not disturb lasts up to 24 hours");
+                }
+                let reason = reason
+                    .map(|r| {
+                        r.trim()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(remotesync_coord::proto::BUSY_REASON_MAX)
+                            .collect::<String>()
+                    })
+                    .filter(|r| !r.is_empty());
+                self.db.set_busy(account, until_ms, reason.clone())?;
+                let reason = reason.filter(|_| until_ms.is_some());
+                self.send_account(account, &ServerMsg::Busy { until_ms, reason });
+                self.push_to_contacts(account);
             }
             ClientMsg::SetAwayMinutes { minutes } => {
                 if !(1..=remotesync_coord::proto::AWAY_MINUTES_MAX).contains(&minutes) {

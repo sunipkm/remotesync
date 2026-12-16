@@ -79,6 +79,11 @@ struct AccountRec {
     /// the default).
     #[serde(default)]
     away_minutes: Option<u32>,
+    /// Do not disturb until then (Unix milliseconds).
+    #[serde(default)]
+    busy_until_ms: Option<i64>,
+    #[serde(default)]
+    busy_reason: Option<String>,
 }
 
 /// An account due a membership re-check.
@@ -219,6 +224,11 @@ fn account_of(id: u64, a: &AccountRec) -> Account {
         login: a.login.clone(),
         name: a.name.clone(),
         admin: a.admin,
+        busy_until_ms: a.busy_until_ms.filter(|t| *t > now_ms()),
+        busy_reason: a
+            .busy_reason
+            .clone()
+            .filter(|_| a.busy_until_ms.is_some_and(|t| t > now_ms())),
     }
 }
 
@@ -363,6 +373,8 @@ impl Db {
                     tried_ms: 0,
                     admin: false,
                     away_minutes: None,
+                    busy_until_ms: None,
+                    busy_reason: None,
                 },
             };
             if let Some(gh) = gh {
@@ -416,6 +428,22 @@ impl Db {
             .read::<AccountRec>(ACCOUNTS, &id.to_string())?
             .and_then(|a| a.away_minutes)
             .unwrap_or(remotesync_coord::proto::AWAY_MINUTES))
+    }
+
+    /// The account's Do not disturb (its end, ahead, and reason).
+    pub fn busy(&self, id: u64) -> Result<(Option<i64>, Option<String>)> {
+        Ok(self
+            .read::<AccountRec>(ACCOUNTS, &id.to_string())?
+            .filter(|a| a.busy_until_ms.is_some_and(|t| t > now_ms()))
+            .map(|a| (a.busy_until_ms, a.busy_reason))
+            .unwrap_or_default())
+    }
+
+    pub fn set_busy(&self, id: u64, until: Option<i64>, reason: Option<String>) -> Result<()> {
+        self.update_account(id, |a| {
+            a.busy_until_ms = until;
+            a.busy_reason = reason.filter(|_| until.is_some());
+        })
     }
 
     pub fn set_away_minutes(&self, id: u64, minutes: u32) -> Result<()> {
@@ -484,6 +512,8 @@ impl Db {
                     tried_ms: 0,
                     admin: false,
                     away_minutes: None,
+                    busy_until_ms: None,
+                    busy_reason: None,
                 },
             )?;
             Ok(Account {

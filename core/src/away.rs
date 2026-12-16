@@ -88,3 +88,34 @@ impl Node {
         self.send_server(ClientMsg::SetAwayMinutes { minutes })
     }
 }
+
+impl Node {
+    /// Do not disturb for `minutes` (others see the account busy), with an
+    /// optional reason; or no longer (`None`).
+    pub fn set_busy(&self, minutes: Option<u32>, reason: Option<String>) -> Result<()> {
+        use remotesync_coord::proto::{BUSY_MAX_MS, BUSY_REASON_MAX};
+        let server_has_it = self
+            .account
+            .locked()
+            .info
+            .as_ref()
+            .is_some_and(|i| i.protocol >= remotesync_coord::version::Version::new(1, 4));
+        if !server_has_it {
+            bail!("the server doesn't keep Do not disturb: update it");
+        }
+        let until_ms = match minutes {
+            Some(m) => {
+                let ms = i64::from(m) * 60_000;
+                if ms <= 0 || ms > BUSY_MAX_MS {
+                    bail!("Do not disturb lasts up to 24 hours");
+                }
+                Some(crate::chat::now_ms() + ms)
+            }
+            None => None,
+        };
+        let reason = reason
+            .map(|r| r.trim().chars().take(BUSY_REASON_MAX).collect::<String>())
+            .filter(|r| !r.is_empty());
+        self.send_server(ClientMsg::SetBusy { until_ms, reason })
+    }
+}
