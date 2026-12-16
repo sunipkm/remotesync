@@ -6193,12 +6193,14 @@ dependencies = [
  "core-graphics",
  "foreign-types",
  "futures-util",
+ "libc",
  "log",
  "reis",
  "serde",
  "tokio",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows-sys 0.61.2",
  "x11rb 0.14.0",
  "zbus 6.6.0",
@@ -8752,6 +8754,19 @@ dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-wlr"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb04e52f7836d7c7976c78ca0250d61e33873c34156a2a1fc9474828ec268234"
+dependencies = [
+ "bitflags 2.13.2",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 
