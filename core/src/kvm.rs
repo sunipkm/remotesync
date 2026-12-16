@@ -522,6 +522,9 @@ pub struct State {
     quick: Mutex<std::collections::HashSet<String>>,
     /// Devices left alone until then (see [`COOL_DOWN`]).
     cool: Mutex<HashMap<String, Instant>>,
+    /// Each device's displays as it last said (said once per link, so a
+    /// device added to a desk while linked takes them from here).
+    said: Mutex<HashMap<String, Vec<Rect>>>,
     /// The escape keys were pressed while this computer's input was
     /// elsewhere (see [`ESCAPE`]): it comes back.
     escape: std::sync::atomic::AtomicBool,
@@ -767,6 +770,15 @@ impl Node {
             }
             let active = self.kvm.active.locked().clone();
             let km = &mut cfg.keyboard_mouse;
+            // Its displays as known: as it said them on its link, else as
+            // another desk has them; the placeholder only if neither.
+            let known = self.kvm.said.locked().get(device).cloned().or_else(|| {
+                km.desks
+                    .iter()
+                    .flat_map(|d| d.screens.iter())
+                    .find(|s| s.device == device && s.displays != default_displays())
+                    .map(|s| s.displays.clone())
+            });
             let id = layout::desk_for(km, active.as_deref(), device, at.is_some(), self.id());
             let Some(id) = id else {
                 return Ok(()); // taking out what isn't arranged
@@ -780,6 +792,11 @@ impl Node {
                 (Some((x, y)), Some(s)) => {
                     s.x = x;
                     s.y = y;
+                    if s.displays == default_displays()
+                        && let Some(k) = known
+                    {
+                        s.displays = k;
+                    }
                 }
                 (Some((x, y)), None) => {
                     desk.left.retain(|d| d != device);
@@ -787,7 +804,7 @@ impl Node {
                         device: device.to_string(),
                         x,
                         y,
-                        displays: default_displays(),
+                        displays: known.unwrap_or_else(default_displays),
                     });
                 }
                 (None, _) => {
@@ -873,6 +890,10 @@ impl Node {
         if displays.is_empty() {
             return;
         }
+        self.kvm
+            .said
+            .locked()
+            .insert(device.to_string(), displays.clone());
         let mine = self
             .kvm
             .desktop()
@@ -1022,14 +1043,22 @@ impl Node {
                 path: probe.kind().to_string(),
             },
         );
-        let writer = tokio::spawn(async move {
+        let mut writer = tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 if write_frame(&mut wr, &m).await.is_err() {
                     break;
                 }
             }
         });
-        while let Ok(m) = read_frame::<_, ToSource>(&mut rd).await {
+        loop {
+            // The writer ends when the link is let go here (the device
+            // left every desk): this ends too, so a new link can be made;
+            // the other side may never close it.
+            let m = tokio::select! {
+                m = read_frame::<_, ToSource>(&mut rd) => m,
+                _ = &mut writer => break,
+            };
+            let Ok(m) = m else { break };
             self.kvm
                 .heard
                 .locked()

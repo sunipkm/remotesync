@@ -324,6 +324,41 @@ async fn run() {
     })
     .await;
 
+    // Taken out and put back while linked (it says its displays once per
+    // link): it keeps the displays it said, not the placeholder.
+    let displays_of = |n: &Arc<Node>, id: &str| {
+        n.arranged_screens()
+            .into_iter()
+            .find(|s| s.device == id)
+            .map(|s| s.displays)
+    };
+    let said = displays_of(&sharer, &rid).unwrap();
+    assert_eq!(said.len(), 2, "{said:?}");
+    sharer.place_screen(&rid, None).unwrap();
+    sharer.place_screen(&rid, Some((1280, 0))).unwrap();
+    until("the receiver back in a desk", || {
+        displays_of(&sharer, &rid).is_some()
+    })
+    .await;
+    assert_eq!(displays_of(&sharer, &rid).unwrap(), said);
+    until("the receiver uses the desk again", || {
+        receiver
+            .arranged_screens()
+            .first()
+            .is_some_and(|s| s.device == sid)
+    })
+    .await;
+    until("the links again", || {
+        matches!(
+            sharer.keyboard_mouse_status().links.get(&rid),
+            Some(LinkStatus::Connected { .. })
+        ) && matches!(
+            receiver.keyboard_mouse_status().links.get(&sid),
+            Some(LinkStatus::Connected { .. })
+        )
+    })
+    .await;
+
     let mouse = open_x11(SHARER).unwrap();
     let screen = open_x11(RECEIVER).unwrap();
     let on_receiver =
