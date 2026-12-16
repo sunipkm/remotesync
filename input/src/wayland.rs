@@ -12,6 +12,10 @@
 //!   without that portal (COSMIC, wlroots): edge strips instead
 //!   ([`strips`]).
 //!
+//! With one monitor, input from elsewhere goes through a virtual keyboard
+//! and pointer instead ([`uinput`]), where the system allows it: those
+//! reach the lock screen, which the portal's input doesn't.
+//!
 //! The monitors' layout comes from the compositor (xdg-output), in the
 //! same logical coordinates the portals use. Where the pointer is, is known
 //! only while it's at a barrier, or while input injected here moves it:
@@ -37,6 +41,7 @@ use tokio::sync::mpsc;
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Exit, Side, around, confine, keymap};
 
 mod strips;
+mod uinput;
 
 /// One wheel notch.
 const NOTCH: i32 = 120;
@@ -48,6 +53,8 @@ const UNCLAIMED: Duration = Duration::from_millis(150);
 /// How long where input put the pointer counts as where it is: this
 /// computer's own mouse moves it unseen.
 const PLACED_FOR: Duration = Duration::from_secs(1);
+/// Making the virtual keyboard and pointer is tried again after this.
+const UINPUT_RETRY: Duration = Duration::from_secs(60);
 /// How often the monitors' layout is read again.
 const OUTPUTS_EVERY: Duration = Duration::from_secs(3);
 
@@ -105,6 +112,49 @@ struct St {
     strips: Option<Arc<strips::Strips>>,
     /// The compositor went away (the session ended).
     gone: bool,
+    /// The virtual keyboard and pointer (one monitor only), preferred to
+    /// the portal for input from elsewhere: it reaches the lock screen.
+    uinput: Option<uinput::Uinput>,
+    /// The monitor making them was last tried for, and when (tried again
+    /// when that changes, or a while after failing).
+    uinput_tried: Option<(Bounds, Instant)>,
+}
+
+impl St {
+    /// The virtual devices for the monitors now: made for one monitor
+    /// (again if it changed), dropped for several.
+    fn sync_uinput(&mut self) {
+        let one = match self.outputs.as_slice() {
+            [one] => *one,
+            _ => {
+                if self.uinput.take().is_some() {
+                    log::info!("wayland: several monitors: input through the portal");
+                }
+                self.uinput_tried = None;
+                return;
+            }
+        };
+        if self.uinput.as_ref().is_some_and(|u| u.monitor == one)
+            || self
+                .uinput_tried
+                .is_some_and(|(m, t)| m == one && t.elapsed() < UINPUT_RETRY)
+        {
+            return;
+        }
+        let retry = self.uinput_tried.is_some_and(|(m, _)| m == one);
+        self.uinput_tried = Some((one, Instant::now()));
+        self.uinput = None;
+        match uinput::Uinput::new(one) {
+            Ok(u) => {
+                log::info!("wayland: input through a virtual keyboard and pointer");
+                self.uinput = Some(u);
+            }
+            Err(e) if !retry => log::info!(
+                "wayland: no virtual keyboard and pointer ({e:#}): input through the portal"
+            ),
+            Err(_) => {}
+        }
+    }
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -175,7 +225,11 @@ impl WaylandDesktop {
     pub fn open() -> Result<WaylandDesktop> {
         let outputs = outputs::read().context("reading the monitors from the compositor")?;
         let shared = Arc::new(Shared::default());
-        shared.st().outputs = outputs;
+        {
+            let mut st = shared.st();
+            st.outputs = outputs;
+            st.sync_uinput();
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         {
             let shared = shared.clone();
@@ -252,12 +306,22 @@ impl WaylandDesktop {
 
     /// Where the pointer can go: the monitors, in the layout's units.
     fn layout(st: &St) -> Vec<Bounds> {
+        if st.uinput.is_some() {
+            return st.outputs.clone();
+        }
         Self::targets(st).into_iter().map(|t| t.0).collect()
     }
 
     /// Moves the pointer to (x, y) (onto the nearest monitor the portal
     /// allows).
     fn place(&self, st: &mut St, x: i32, y: i32) -> Result<(i32, i32)> {
+        if let Some(u) = st.uinput.as_mut() {
+            let (x, y) = u.monitor.clamp(x, y);
+            u.place(x, y)?;
+            st.pos = Some((x, y));
+            st.placed = Some(Instant::now());
+            return Ok((x, y));
+        }
         if st.rd != Portal::On {
             bail!("not allowed to move the pointer here yet");
         }
@@ -314,7 +378,7 @@ impl Desktop for WaylandDesktop {
 
     fn inject(&self, event: &Event) -> Result<(i32, i32)> {
         let mut st = self.shared.st();
-        if st.rd != Portal::On {
+        if st.rd != Portal::On && st.uinput.is_none() {
             bail!("not allowed to inject input here yet");
         }
         let here = match st.pos {
@@ -340,7 +404,15 @@ impl Desktop for WaylandDesktop {
                 } else {
                     st.buttons.remove(&code);
                 }
-                self.send(Cmd::Button { code, down });
+                match st.uinput.as_mut() {
+                    Some(u) => u.button(code, down)?,
+                    None => self.send(Cmd::Button { code, down }),
+                }
+            }
+            Event::Wheel { dx, dy, .. } if st.uinput.is_some() => {
+                if let Some(u) = st.uinput.as_mut() {
+                    u.wheel(dx, dy)?;
+                }
             }
             Event::Wheel { dx, dy, trackpad } => {
                 if trackpad {
@@ -378,7 +450,10 @@ impl Desktop for WaylandDesktop {
                     } else {
                         st.keys.remove(&code);
                     }
-                    self.send(Cmd::Key { code, down });
+                    match st.uinput.as_mut() {
+                        Some(u) => u.key(code, down)?,
+                        None => self.send(Cmd::Key { code, down }),
+                    }
                 }
             }
         }
@@ -388,11 +463,25 @@ impl Desktop for WaylandDesktop {
 
     fn release_all(&self) {
         let mut st = self.shared.st();
-        for code in std::mem::take(&mut st.keys) {
-            self.send(Cmd::Key { code, down: false });
-        }
-        for code in std::mem::take(&mut st.buttons) {
-            self.send(Cmd::Button { code, down: false });
+        let keys = std::mem::take(&mut st.keys);
+        let buttons = std::mem::take(&mut st.buttons);
+        match st.uinput.as_mut() {
+            Some(u) => {
+                for code in keys {
+                    let _ = u.key(code, false);
+                }
+                for code in buttons {
+                    let _ = u.button(code, false);
+                }
+            }
+            None => {
+                for code in keys {
+                    self.send(Cmd::Key { code, down: false });
+                }
+                for code in buttons {
+                    self.send(Cmd::Button { code, down: false });
+                }
+            }
         }
         st.wheel = (0, 0);
         st.pos = None;
@@ -423,7 +512,7 @@ impl Desktop for WaylandDesktop {
     fn access(&self) -> Access {
         let st = self.shared.st();
         Access {
-            inject: st.rd == Portal::On,
+            inject: st.rd == Portal::On || st.uinput.is_some(),
             capture: !matches!(st.ic, Portal::Failed(_)),
         }
     }
@@ -444,7 +533,8 @@ impl Desktop for WaylandDesktop {
     }
 
     fn locked(&self) -> bool {
-        crate::lock::is_locked()
+        // The virtual devices reach the lock screen: input stays.
+        self.shared.st().uinput.is_none() && crate::lock::is_locked()
     }
 
     fn set_exits(&self, exits: &[Exit]) {
@@ -562,7 +652,9 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                     if let Ok(Ok(o)) = tokio::task::spawn_blocking(outputs::read).await
                         && !o.is_empty()
                     {
-                        shared.st().outputs = o;
+                        let mut st = shared.st();
+                        st.outputs = o;
+                        st.sync_uinput();
                     }
                 }
                 continue;

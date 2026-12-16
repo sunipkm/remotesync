@@ -1,0 +1,4 @@
+# Lets RemoteSync, run by whoever is signed in at this computer, make a
+# virtual keyboard and pointer: input from your other devices reaches every
+# screen, the lock screen included (as Sunshine's rule does).
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660", TAG+="uaccess"
