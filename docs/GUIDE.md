@@ -262,7 +262,7 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 | Windows       | Input reaches elevated programs only with *Keep running when signed out* (see [Background Operation](#background-operation))                                                                                |
 | Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later); sharing must be confirmed each time RemoteSync starts; a controlled Wayland computer cannot reclaim control with its local mouse |
 | Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer                                                                                        |
-| Login screens | On Linux, the login screen shown before a user signs in does not accept input from other computers                                                                                                          |
+| Login screens | On Linux, the login screen shown before a user logs in does not accept input from other computers                                                                                                          |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.

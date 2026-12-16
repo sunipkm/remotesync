@@ -33,7 +33,7 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
     "Input from other devices reaches the lock screen, so the password can be typed from another computer.",
   ] },
   { system: "linux-wayland", title: "Linux (Wayland)", items: [
-    "**Virtual keyboard and pointer:** the package permits the signed-in user to create virtual input devices. Any program run by that user can use them to type and click, including on the lock screen. RemoteSync uses them so that other devices can unlock this computer. The login screen, shown before a user signs in, does not accept input from other devices.",
+    "**Virtual keyboard and pointer:** the package permits the logged-in user to create virtual input devices. Any program run by that user can use them to type and click, including on the lock screen. RemoteSync uses them so that other devices can unlock this computer.",
     "**Clipboard:** RemoteSync reads and writes the clipboard of every application, not only the application in the foreground.",
     ["**Sharing this keyboard and mouse:**", [
       "On GNOME and KDE, the desktop requests permission each time RemoteSync starts.",

@@ -48,7 +48,7 @@ Apply every rule to the whole document being edited, not only to the sentence th
 - Add the qualifier that removes ambiguity.
 - Define a key term with its abbreviation at first use, then use the abbreviation: "Capability Signing Key (CSK)".
 - Use "peer" for the other end of a connection, not "side".
-- Use "sign in", not "log in".
+- Use "sign in" and "sign out" for remote accounts (RemoteSync, GitHub), and "log in" and "log out" for the operating system session on the device: "sign in with GitHub", "before the user logs in".
   Quote UI labels exactly as the app shows them, and match the surrounding text to the label ("Start when you log in": "starts at login").
 - Pronouns must have one clear referent; repeat the noun if in doubt.
 

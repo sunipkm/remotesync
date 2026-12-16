@@ -62,7 +62,7 @@ A Wayland program cannot observe or move the pointer, or take the keyboard and m
   Their input reaches the lock screen, which input through the remote desktop portal does not.
   The pointer is absolute over the monitor, in logical pixels, without acceleration.
   Compositors map such a device differently with several monitors, so it is used with one monitor only.
-  Access to `/dev/uinput` is granted by the package's udev rule (`packaging/linux/60-remotesync-uinput.rules`) to the user signed in at the computer (`uaccess`), and the package loads the module.
+  Access to `/dev/uinput` is granted by the package's udev rule (`packaging/linux/60-remotesync-uinput.rules`) to the user logged in at the computer (`uaccess`), and the package loads the module.
 - The monitor layout comes from the compositor (xdg-output), in the logical coordinates the portals use.
 
 ### Windows Console Agent
@@ -150,7 +150,7 @@ The app, running in the user's session, hands the session's environment to the d
 
 - On Wayland with several monitors, a computer whose screen locks while it is controlled returns the keyboard and mouse, and refuses them while locked.
 - The lock state on Linux comes from logind's `LockedHint` of the user's active graphical session (set by GNOME's and KDE's lock screens), polled in the background, and from that session's `Lock` signal, which COSMIC's lock screen uses; nothing reports the end of a COSMIC lock, so the state is held for a period.
-- On Linux, the login screen shown before a user signs in does not accept input from other computers.
+- On Linux, the login screen shown before a user logs in does not accept input from other computers.
 
 ## Testing
 
