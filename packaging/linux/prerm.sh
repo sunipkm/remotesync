@@ -1,6 +1,9 @@
 #!/bin/sh
-# Before RemoteSync is removed (not upgraded: dpkg says "upgrade", rpm 1):
-# stop and disable every user's service.
+# Before RemoteSync is removed (not upgraded: dpkg says "upgrade", rpm 1;
+# and not replaced by remotesync-cli, which runs the same services: dpkg
+# says "remove in-favour remotesync-cli"): stop and disable every user's
+# service.
+[ "${2:-}" = in-favour ] && exit 0
 case "$1" in
 remove | 0)
   [ -L /usr/bin/rss ] && rm -f /usr/bin/rss

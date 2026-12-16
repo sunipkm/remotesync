@@ -86,7 +86,7 @@ cli_uninstall() {
 }
 
 cli_install() {
-  [ -x /usr/bin/remotesync ] && die "the RemoteSync app is installed here: it has the command line too, and runs from boot with Settings -> Keep running when signed out"
+  [ -x /usr/bin/remotesync ] && die "RemoteSync is installed here from a package (the app or remotesync-cli): update it with your package manager"
   case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=aarch64 ;;

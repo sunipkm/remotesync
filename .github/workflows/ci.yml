@@ -8,6 +8,8 @@ name: ci
 # version (see README, "Releases and updates"):
 #   v<version>         the apps, remotesync-cli and the library crates
 #     Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
+#     Linux aarch64 and x86-64: remotesync-cli as a .deb (Debian 12/13,
+#                    Ubuntu 22.04 and later)
 #     macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
 #     Windows        the NSIS installer (zipped, and bare), and remotesync-cli
 #     then a GitHub release with the latest.json the app's updater reads,
@@ -203,6 +205,36 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # remotesync-cli as a .deb for Linux aarch64 and x86-64: built with cross
+  # in an old-glibc image (Cross.toml) like the server, so one package runs
+  # on Debian 12 and 13 and Ubuntu 22.04 and later. Released with the apps.
+  cli:
+    if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        # All history and tags: the version is derived from them
+        # (build-support/commit.rs).
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross,cargo-deb
+      # Tested and linted by the build job (the whole workspace).
+      - name: Build
+        run: scripts/build-cli.sh --arch ${{ matrix.arch }} --skip-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotesync-cli-deb-${{ matrix.arch }}
+          path: dist/remotesync-cli_*.deb*
+          if-no-files-found: error
+
   # Publishes a tag's builds as a GitHub release, with the signed update
   # files the app installs itself (see README, "Releases and updates").
   # Only after checking that the tag is signed by the release GPG key and
@@ -210,7 +242,7 @@ jobs:
   # of the "release" environment, which admits only v* tags: a branch or
   # pull request can't reach it.
   release:
-    needs: [build]
+    needs: [build, cli]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release

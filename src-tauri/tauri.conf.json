@@ -55,6 +55,8 @@
     },
     "linux": {
       "deb": {
+        "conflicts": ["remotesync-cli"],
+        "replaces": ["remotesync-cli"],
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
           "/usr/lib/udev/rules.d/60-remotesync-uinput.rules": "../packaging/linux/60-remotesync-uinput.rules",

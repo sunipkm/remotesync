@@ -18,3 +18,35 @@ remotesync-core = { workspace = true, features = ["tui"] }
 
 [lints]
 workspace = true
+
+# The Debian/Ubuntu package (scripts/build-cli.sh, CI on v* tags): the
+# command line as `remotesync` with `rss`, the per-user service, man pages
+# and completions, as `install.sh --cli` sets it up. The app's package
+# (remote-sync) has all of this too, so only one of the two can be installed.
+[package.metadata.deb]
+name = "remotesync-cli"
+maintainer = "Sunip K. Mukherjee"
+section = "net"
+priority = "optional"
+# Explicit (the binary is cross-compiled; see Cross.toml for the glibc).
+depends = "libc6 (>= 2.31), libgcc-s1"
+conflicts = "remote-sync"
+replaces = "remote-sync"
+extended-description = """\
+RemoteSync without a window, for servers, NAS boxes and SSH sessions: \
+send files, sync folders, tunnels and rss. Sign in with \
+`remotesync login <server> --key rsk_...`, then keep it running from boot \
+with `sudo systemctl enable --now remotesync@$USER`."""
+maintainer-scripts = "../packaging/cli/debian/"
+assets = [
+    ["target/release/remotesync-cli", "usr/bin/remotesync", "755"],
+    ["../packaging/linux/remotesync@.service", "usr/lib/systemd/system/", "644"],
+    # Made by `remotesync gen-docs target/gen-cli` (scripts/build-cli.sh).
+    ["../target/gen-cli/man/*.1", "usr/share/man/man1/", "644"],
+    ["../target/gen-cli/completions/remotesync.bash", "usr/share/bash-completion/completions/remotesync", "644"],
+    ["../target/gen-cli/completions/_remotesync", "usr/share/zsh/vendor-completions/", "644"],
+    ["../target/gen-cli/completions/remotesync.fish", "usr/share/fish/vendor_completions.d/", "644"],
+    ["../target/gen-cli/completions/rss.bash", "usr/share/bash-completion/completions/rss", "644"],
+    ["../target/gen-cli/completions/_rss", "usr/share/zsh/vendor-completions/", "644"],
+    ["../target/gen-cli/completions/rss.fish", "usr/share/fish/vendor_completions.d/", "644"],
+]

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Before remotesync-cli is removed (not upgraded, and not replaced by the
+# app's package, which runs the same services): stop and disable every
+# user's service, and take `rss` away.
+set -e
+#DEBHELPER#
+if [ "$1" = remove ] && [ "${2:-}" != in-favour ]; then
+  [ -L /usr/bin/rss ] && rm -f /usr/bin/rss
+  if [ -d /run/systemd/system ]; then
+    for link in /etc/systemd/system/*.wants/remotesync@*.service; do
+      [ -L "$link" ] || continue
+      systemctl disable --now "$(basename "$link")" >/dev/null 2>&1 || true
+    done
+  fi
+fi
+exit 0
