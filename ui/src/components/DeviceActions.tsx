@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer } from "../types";
 import { DevIcon, RoleBadge } from "./Bits";
-import { ConnTestSheet, statusOf, useConnTest } from "./ConnTest";
+import { ConnTestSheet, DeviceStatus, useConnTest } from "./ConnTest";
 import { Modal, TextDialog } from "./Modal";
 
 /** Whether this device may browse `p` (it gives files out, this one takes them). */
@@ -36,7 +36,7 @@ export function DeviceActions({ shell, p, close }: { shell: Shell; p: Peer; clos
         <DevIcon p={p} size={40} />
         <div className="vstack">
           <span className="hstack" style={{ gap: 6, fontWeight: 600, fontSize: 15 }}>{p.name}<RoleBadge role={p.role} /></span>
-          <span className="faint">{statusOf(p)}</span>
+          <span className="faint"><DeviceStatus p={p} /></span>
         </div>
       </div>
       {key && <button className="btn block" onClick={() => setRenaming(true)}><PencilSimpleIcon size={17} />Rename</button>}

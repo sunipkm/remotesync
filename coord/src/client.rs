@@ -29,6 +29,8 @@ pub struct Config {
     pub cli: bool,
     /// Asleep now (said again as it reconnects during a dark wake).
     pub asleep: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Away now (said again as it reconnects).
+    pub away: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Session token from an earlier sign-in.
     pub session: Option<String>,
     /// Enrollment key to sign in with when there's no session (terminal
@@ -211,6 +213,7 @@ async fn session(
                 platform: cfg.platform.clone(),
                 cli: cfg.cli,
                 asleep: cfg.asleep.load(std::sync::atomic::Ordering::Relaxed),
+                away: cfg.away.load(std::sync::atomic::Ordering::Relaxed),
                 proof: hex(&identity.sign(&signed)?),
                 session: cfg.session.clone(),
                 enroll_key: cfg.enroll_key.clone(),

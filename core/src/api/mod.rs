@@ -51,6 +51,11 @@ async fn test_connection(node: &Arc<Node>, device_id: String) -> Res<crate::conn
     node.test_connection(&device_id).await.map_err(plain)
 }
 
+/// Sets the account's away time (all its devices), in minutes.
+fn set_away_minutes(node: &Arc<Node>, minutes: u32) -> Res<()> {
+    node.set_away_minutes(minutes).map_err(plain)
+}
+
 /// The speed test running to `device_id`, if one is.
 fn speed_progress(_node: &Arc<Node>, device_id: String) -> Res<Option<crate::speed::Progress>> {
     Ok(crate::speed::progress(&device_id))
@@ -594,6 +599,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "speed_test" => speed_test(device_id: String, mb: u64).await;
         "speed_progress" => speed_progress(device_id: String);
         "speed_cancel" => speed_cancel(device_id: String);
+        "set_away_minutes" => set_away_minutes(minutes: u32);
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);
         "pull" => pull(peer: String, paths: Vec<String>, dest: String, delete: bool, include_ignored: bool);

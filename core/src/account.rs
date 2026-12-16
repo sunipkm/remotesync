@@ -102,6 +102,9 @@ pub struct State {
     pub contacts: Contacts,
     /// The accounts tagged as the server's admins.
     pub admins: Vec<Account>,
+    /// The account's away time, in minutes, as the server said (none from
+    /// older servers).
+    pub away_minutes: Option<u32>,
     client: Option<Client>,
     remote: Option<Remote>,
     /// Keys allowed to connect over iroh (account devices, contacts).
@@ -202,6 +205,7 @@ impl Node {
                 platform: platform(),
                 cli: self.cli.load(std::sync::atomic::Ordering::Relaxed),
                 asleep: self.asleep.clone(),
+                away: self.away.clone(),
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
                 login_with: st.login_with.take(),
@@ -544,6 +548,10 @@ impl Node {
                 }
                 self.notify();
             }
+            ServerMsg::AwayMinutes { minutes } => {
+                self.account.locked().away_minutes = Some(minutes);
+                self.notify();
+            }
             ServerMsg::KeyCreated { id } => {
                 let mut st = self.account.locked();
                 if let Some((secret, name)) = st.pending_keys.remove(&id) {
@@ -850,17 +858,31 @@ impl Node {
             .map(|d| d.key.clone())
     }
 
-    /// Whether the server says this device is online now.
+    /// Device `id` as the server lists it: one of the account's, or a
+    /// contact's.
+    fn listed_device(&self, id: &str) -> Option<DeviceInfo> {
+        let key = self.remote_key(id)?;
+        let st = self.account.locked();
+        st.devices
+            .iter()
+            .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
+            .find(|d| d.key == key)
+            .cloned()
+    }
+
+    /// Whether device `id`'s user is away (see `away.rs`).
+    pub fn device_away(&self, id: &str) -> bool {
+        self.listed_device(id).is_some_and(|d| d.away)
+    }
+
+    /// Whether device `id` is terminal-only (`remotesync-cli`).
+    pub fn device_cli(&self, id: &str) -> bool {
+        self.listed_device(id).is_some_and(|d| d.cli)
+    }
+
     /// Whether device `id` said it's asleep (see `sleep.rs`).
     pub fn device_asleep(&self, id: &str) -> bool {
-        let Some(key) = self.remote_key(id) else {
-            return false;
-        };
-        self.account
-            .locked()
-            .devices
-            .iter()
-            .any(|d| d.key == key && d.asleep)
+        self.listed_device(id).is_some_and(|d| d.asleep)
     }
 
     pub fn online_via_account(&self, id: &str) -> bool {

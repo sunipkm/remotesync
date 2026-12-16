@@ -7,7 +7,7 @@ import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
-import { ConnTestSheet, statusOf, useConnTest } from "../components/ConnTest";
+import { ConnTestSheet, DeviceStatus, useConnTest } from "../components/ConnTest";
 import { SpeedButton } from "../components/SpeedTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
@@ -96,7 +96,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
             <DevIcon p={p} server={p.role !== "both"} />
             <div className="body">
               <div className="l1"><span className="nm">{p.name}</span><RoleBadge role={p.role} /></div>
-              <div className="l2">{statusOf(p)}</div>
+              <div className="l2"><DeviceStatus p={p} /></div>
             </div>
             <div className="acts-r" style={{ display: "flex", gap: 6 }} onClick={(e) => e.stopPropagation()}>
               <button className="btn round" title={`More for ${p.name}`} aria-label={`More for ${p.name}`} onClick={() => setActions(p.id)}>⋯</button>
@@ -167,7 +167,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         <div className="hero">
           <DevIcon p={p} size={72} server={p.role !== "both"} />
           <div className="nm">{p.name}<RoleBadge role={p.role} /></div>
-          <div className="faint">{statusOf(p)}</div>
+          <div className="faint"><DeviceStatus p={p} /></div>
           <div className="pill-acts">
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
             <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
@@ -178,7 +178,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
           </div>
         </div>
         <div className="sect">Device</div>
-        <div className="set"><div className="lbl">Status</div><div className="val">{statusOf(p)}</div></div>
+        <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
         <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {p.role === "receiver" && <div className="hint">It only receives files: nothing to browse.</div>}

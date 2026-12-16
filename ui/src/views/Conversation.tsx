@@ -16,15 +16,15 @@ import { ContextMenu, Menu, type MenuItem } from "../components/Menu";
 import { summary, type Convo } from "../lib/convos";
 import { bytes, day, plural, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
+import { PRESENCE, devicePresence } from "../lib/presence";
 import { ConvoMark } from "./ChatList";
 
 export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; convo: Convo; own: boolean; infoOpen: boolean }) {
   const { snap } = shell;
   const peer = convo.key;
-  const onlineDevices = convo.devices.filter((d) => d.online);
   const status = convo.person
-    ? `${onlineDevices.length ? `Online on ${onlineDevices.map((d) => d.name).join(", ")}` : "Offline"} · ${plural(convo.devices.length, "device")}`
-    : convo.online ? "Online" : "Offline";
+    ? `${PRESENCE[convo.presence]} · ${plural(convo.devices.length, "device")}`
+    : devicePresence(convo.devices[0]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [text, setText] = useState("");

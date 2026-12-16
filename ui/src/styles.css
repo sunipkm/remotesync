@@ -182,6 +182,7 @@ a:hover { text-decoration: underline; }
 .devicon { position: relative; width: 38px; height: 38px; border-radius: 11px; background: var(--raised); color: var(--dim); display: flex; align-items: center; justify-content: center; flex: none; }
 .devicon .d { position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px; border-radius: 50%; background: var(--faint); border: 2px solid var(--surface); }
 .devicon .d.ok { background: var(--ok); }
+.devicon .d.warn { background: var(--warn); }
 .add-row { margin: 8px 12px 4px; height: 38px; border-radius: 11px; border: 0; background: var(--raised); width: calc(100% - 24px);
   display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 500; color: var(--accent); cursor: pointer; }
 .add-row:hover { background: var(--raised-hover); }
@@ -193,6 +194,7 @@ a:hover { text-decoration: underline; }
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
 .avatar-dot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--faint); border: 2px solid var(--surface); }
 .avatar-dot.ok { background: var(--ok); }
+.avatar-dot.warn { background: var(--warn); }
 .admin-badge { display: inline-block; margin-left: 2px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
   text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent); line-height: 15px; flex: none; }
 .role-badge { font-size: 11px; color: var(--dim); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; font-weight: 500; flex: none; white-space: nowrap; }

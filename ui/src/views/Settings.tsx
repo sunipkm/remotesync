@@ -25,7 +25,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const online = a.status === "online";
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
-    ["account", "Account", "Sign out, server admins", <UserIcon size={18} />],
+    ["account", "Account", "Away, sign out, server admins", <UserIcon size={18} />],
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
@@ -203,6 +203,9 @@ function General({ shell }: { shell: Shell }) {
   );
 }
 
+/** The away times offered (minutes). */
+const AWAY = [2, 5, 10, 15, 30];
+
 function Account({ shell }: { shell: Shell }) {
   const a = shell.snap.account;
   const run = async (f: () => Promise<unknown>, done?: string) => {
@@ -218,6 +221,13 @@ function Account({ shell }: { shell: Shell }) {
             {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
         </div>
       </div>
+      {a.awayMinutes != null && (
+        <Row label="Away after">
+          <Seg value={a.awayMinutes} label="Away after"
+            options={AWAY.map((m) => [m, `${m} min`] as [number, string])}
+            set={(m) => run(() => api.account.setAwayMinutes(m))} />
+        </Row>
+      )}
       {a.admins.length > 0 && <>
         <div className="sect">Server admins</div>
         {a.admins.map((x) => {

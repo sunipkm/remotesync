@@ -75,6 +75,10 @@ struct AccountRec {
     /// Tagged as one of the server's admins.
     #[serde(default)]
     admin: bool,
+    /// Minutes unused before the account's devices count as away (unset:
+    /// the default).
+    #[serde(default)]
+    away_minutes: Option<u32>,
 }
 
 /// An account due a membership re-check.
@@ -190,6 +194,7 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         platform: d.platform.clone(),
         cli: d.cli,
         asleep: false,
+        away: false,
         status: if d.pending {
             DeviceStatus::Pending
         } else {
@@ -357,6 +362,7 @@ impl Db {
                     checked_ms: now,
                     tried_ms: 0,
                     admin: false,
+                    away_minutes: None,
                 },
             };
             if let Some(gh) = gh {
@@ -402,6 +408,18 @@ impl Db {
             }
             Ok(())
         })
+    }
+
+    /// The account's away time, in minutes.
+    pub fn away_minutes(&self, id: u64) -> Result<u32> {
+        Ok(self
+            .read::<AccountRec>(ACCOUNTS, &id.to_string())?
+            .and_then(|a| a.away_minutes)
+            .unwrap_or(remotesync_coord::proto::AWAY_MINUTES))
+    }
+
+    pub fn set_away_minutes(&self, id: u64, minutes: u32) -> Result<()> {
+        self.update_account(id, |a| a.away_minutes = Some(minutes))
     }
 
     pub fn account(&self, id: u64) -> Result<Option<Account>> {
@@ -465,6 +483,7 @@ impl Db {
                     checked_ms: now,
                     tried_ms: 0,
                     admin: false,
+                    away_minutes: None,
                 },
             )?;
             Ok(Account {

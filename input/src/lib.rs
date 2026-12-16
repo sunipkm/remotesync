@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod idle;
 pub mod keymap;
 pub mod power;
 

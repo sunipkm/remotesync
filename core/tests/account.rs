@@ -753,3 +753,30 @@ async fn sleeping_devices_say_so() {
     .await;
     b.node.list(&a_id, "").await.unwrap();
 }
+
+/// Away (see `away.rs`): the account's other devices see it, and the away
+/// time set on one device reaches the others through the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn away_and_its_time_are_shared() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, server) = server().await;
+    let a = device("idle", false);
+    let b = device("busy", false);
+    sign_in(&a, &server, "6:sam").await;
+    sign_in(&b, &server, "6:sam").await;
+    let a_id = a.node.id().to_string();
+    until("A online for B", || b.node.online_via_account(&a_id)).await;
+    until("the default away time", || b.node.away_minutes() == 5).await;
+    assert!(!b.node.device_away(&a_id));
+
+    a.node.set_away(true);
+    until("B sees A away", || b.node.device_away(&a_id)).await;
+    assert!(b.node.online_via_account(&a_id), "away is still online");
+    a.node.set_away(false);
+    until("B sees A back", || !b.node.device_away(&a_id)).await;
+
+    a.node.set_away_minutes(15).unwrap();
+    until("B hears the new away time", || b.node.away_minutes() == 15).await;
+    assert!(a.node.set_away_minutes(0).is_err());
+}
