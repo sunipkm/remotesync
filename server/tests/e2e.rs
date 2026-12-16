@@ -407,10 +407,11 @@ async fn sign_in_introduce_relay_and_remove() {
         .await;
     assert!(reason.contains("enrollment key"), "{reason}");
     assert_eq!(me.0.role, Role::Sender, "the key's role");
-    // A sender can't make keys (nor can any device of a service account).
+    // A device signed in with a key can't make keys (nor can any device
+    // of a service account): only personal devices.
     t.client.send(create("2a2b2c2d", "lab-nas-2", "s4"));
     let why = t.wait(refused).await;
-    assert!(why.contains("send/receive permissions"), "{why}");
+    assert!(why.contains("personal device"), "{why}");
 
     // ── Capabilities: the key's, signed by the server ──
     use remotesync_coord::caps::Caps;
@@ -425,7 +426,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // Not changed by the device itself, nor by another account...
     let more = Caps {
         send: true,
-        ssh_in: vec![9],
+        receive: true,
         ..Caps::default()
     };
     let tk = t.key();
@@ -454,6 +455,29 @@ async fn sign_in_introduce_relay_and_remove() {
         })
         .await;
     assert_eq!(now, more);
+    // Sending and receiving doesn't make it a sponsor: no keys, no
+    // capabilities for itself, no approving.
+    t.client.send(create("3a3b3c3d", "lab-nas-3", "s5"));
+    let why = t.wait(refused).await;
+    assert!(why.contains("personal device"), "{why}");
+    t.client.send(set());
+    let why = t.wait(refused).await;
+    assert!(why.contains("sponsor"), "{why}");
+    // Entries name the account or its collaborators only.
+    a.client.send(ClientMsg::SetCaps {
+        key: tk.clone(),
+        caps: Caps {
+            accept: remotesync_coord::caps::Accept::Selection(vec![
+                remotesync_coord::caps::Entry {
+                    who: remotesync_coord::caps::Who::Person(2),
+                    gets: Default::default(),
+                },
+            ]),
+            ..more.clone()
+        },
+    });
+    let why = a.wait(refused).await;
+    assert!(why.contains("Not a collaborator"), "{why}");
 
     // ── The administrator: a service account, and a key for it ──
     use remotesync_server::admin::Request;

@@ -285,6 +285,9 @@ pub struct State {
     next: AtomicU64,
     /// This process keeps the ssh entries (the app or daemon).
     keeps_ssh: std::sync::atomic::AtomicBool,
+    /// Bumped when who may tunnel here may have changed (capabilities,
+    /// collaborators): open tunnels check again (see `until_refused`).
+    rules: tokio::sync::watch::Sender<u64>,
 }
 
 async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<()> {
@@ -464,6 +467,26 @@ async fn tcp_join(stream: Stream, mut tcp: TcpStream) {
 }
 
 impl Node {
+    /// Who may tunnel here may have changed: open tunnels check again.
+    pub(crate) fn tunnel_rules_changed(&self) {
+        self.tunnel.rules.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Returns once the rules no longer allow `device`'s tunnel to `port`
+    /// (`listen`: listening on it): it's then closed.
+    async fn until_refused(&self, device: &str, port: Port, listen: bool) {
+        let mut rules = self.tunnel.rules.subscribe();
+        loop {
+            if rules.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            if let Some(why) = self.tunnel_refusal(device, port, listen) {
+                log::info!("tunnel: closing port {port} for {device}: {why}");
+                return;
+            }
+        }
+    }
+
     /// This process is the app or daemon: it keeps the ssh entries (see
     /// [`Node::devices_changed`]).
     pub fn keep_ssh_entries(&self) {
@@ -627,7 +650,10 @@ impl Node {
                     let socket = udp_local(port.number).await?;
                     write_frame(&mut s, &Answer::Ok).await?;
                     log::info!("tunnel: {who} to port {port} here");
-                    udp_flow(s, socket).await;
+                    tokio::select! {
+                        _ = udp_flow(s, socket) => {}
+                        _ = self.until_refused(&device, port, false) => {}
+                    }
                 } else if port.number == 22 {
                     // This device's ssh, wherever it listens (see
                     // `sshport.rs`).
@@ -648,7 +674,10 @@ impl Node {
                     };
                     write_frame(&mut s, &Answer::Ok).await?;
                     log::info!("tunnel: {who} to ssh here");
-                    tcp_join(s, tcp).await;
+                    tokio::select! {
+                        _ = tcp_join(s, tcp) => {}
+                        _ = self.until_refused(&device, port, false) => {}
+                    }
                 } else {
                     let tcp = match connect_local(port.number).await {
                         Ok(t) => t,
@@ -661,11 +690,15 @@ impl Node {
                     };
                     write_frame(&mut s, &Answer::Ok).await?;
                     log::info!("tunnel: {who} to port {port} here");
-                    tcp_join(s, tcp).await;
+                    tokio::select! {
+                        _ = tcp_join(s, tcp) => {}
+                        _ = self.until_refused(&device, port, false) => {}
+                    }
                     log::info!("tunnel: {who} to port {port} here: closed");
                 }
             }
             Open::Listen { port, lan, id } => {
+                let device_for_rules = device.clone();
                 if let Some(why) = self.tunnel_refusal(&device, port, true) {
                     log::info!("tunnel: refused {who} listening on {port}: {why}");
                     write_frame(&mut s, &Answer::Refused(why)).await?;
@@ -721,9 +754,13 @@ impl Node {
                     "tunnel: {who}'s service on port {port} here{}",
                     if lan { " (open to the network)" } else { "" }
                 );
-                // Until the forward ends (the stream closes).
+                // Until the forward ends (the stream closes), or the rules
+                // no longer allow it.
                 let mut sink = [0u8; 64];
-                while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {}
+                tokio::select! {
+                    _ = async { while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {} } => {}
+                    _ = self.until_refused(&device_for_rules, port, true) => {}
+                }
                 serving.abort();
                 log::info!("tunnel: {who}'s service on port {port} here: stopped");
             }

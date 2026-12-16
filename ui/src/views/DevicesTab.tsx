@@ -12,7 +12,7 @@ import { SpeedButton } from "../components/SpeedTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
-import { count, isEmpty } from "../lib/caps";
+import { count, isEmpty, normalize } from "../lib/caps";
 import { CapsEditor } from "../components/CapsEditor";
 import { CONNECTION } from "./Transfers";
 
@@ -182,10 +182,10 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         <div className="sect">Device</div>
         <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
         {!p.caps && <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>}
-        {(p.caps || p.capsEditable) && (
+        {(p.caps || p.capsEditable || p.capsUnverified) && (
           <div className="set clickable" onClick={() => shell.open({ kind: "caps", id: p.id })}>
             <div className="lbl">Capabilities</div>
-            <div className="val">{p.caps ? count(p.caps) : "Not set"}</div>
+            <div className="val">{p.capsUnverified ? "Not verified" : p.caps ? count(p.caps) : "Not set"}</div>
             <CaretRightIcon size={15} color="var(--faint)" />
           </div>
         )}
@@ -348,7 +348,7 @@ function ImportCaps({ shell, except, pick, close }: {
 
 /** The capabilities page: a device's (a level below its page), or a new
  *  key's (before it's made). Import copies another device's. */
-function CapsView({ shell, title, start, editable, except, saveLabel, save, back }: {
+function CapsView({ shell, title, start, editable, except, saveLabel, save, back, requireSome = false, note }: {
   shell: Shell;
   title: string;
   start: Caps;
@@ -359,6 +359,10 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
   /** Saves; then the page is left. */
   save: (c: Caps) => Promise<void>;
   back: () => void;
+  /** A new key: not made without capabilities. */
+  requireSome?: boolean;
+  /** Shown above the editor (e.g. why it can't be edited). */
+  note?: string;
 }) {
   const [caps, setCaps] = useState<Caps>(start);
   const [busy, setBusy] = useState(false);
@@ -369,10 +373,10 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
     return () => shell.setLeaveGuard(null);
   }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async () => {
-    if (busy || isEmpty(caps)) return;
+    if (busy || (requireSome && isEmpty(caps))) return;
     setBusy(true);
     try {
-      await save(caps);
+      await save(normalize(caps));
       shell.setLeaveGuard(null);
       back();
     } catch (e) {
@@ -389,13 +393,14 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
         {editable && <button className="btn" onClick={() => setImporting(true)}>Import</button>}
       </div>
       <div className="info-scroll">
+        {note && <div className="hint" style={{ padding: "8px 16px 0" }}>{note}</div>}
         <fieldset className="plain" disabled={!editable} style={{ padding: "4px 16px" }}>
           <CapsEditor caps={caps} set={setCaps} {...pickable(shell, except)} />
         </fieldset>
       </div>
       {editable && (
         <div className="actions-foot">
-          <button className="btn primary" disabled={!dirty || busy || isEmpty(caps)} onClick={run}>{busy ? "Saving…" : saveLabel}</button>
+          <button className="btn primary" disabled={(!dirty && !requireSome) || busy || (requireSome && isEmpty(caps))} onClick={run}>{busy ? "Saving…" : saveLabel}</button>
         </div>
       )}
       {importing && <ImportCaps shell={shell} except={except} pick={setCaps} close={() => setImporting(false)} />}
@@ -413,6 +418,7 @@ export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
   return (
     <CapsView shell={shell} title={`Capabilities · ${p.name}`} start={start} editable={!!p.capsEditable && !!p.key}
       except={p.id} saveLabel="Save" back={() => shell.open({ kind: "device", id })}
+      note={p.capsUnverified ? "Not signed by this server: not used, and can't be changed here." : undefined}
       save={(c) => api.account.setCaps(p.key!, c)} />
   );
 }
@@ -420,7 +426,7 @@ export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
 /** A new key's capabilities: the key is made with them, never without. */
 export function NewKeyPage({ shell, name, hours }: { shell: Shell; name: string; hours: number }) {
   return (
-    <CapsView shell={shell} title={`Capabilities · ${name}`} start={{}} editable saveLabel="Create Key"
+    <CapsView shell={shell} title={`Capabilities · ${name}`} start={{}} editable saveLabel="Create Key" requireSome
       back={shell.back} save={(c) => api.account.createKey(name, hours, c)} />
   );
 }

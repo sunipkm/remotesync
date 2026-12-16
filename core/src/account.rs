@@ -547,8 +547,14 @@ impl Node {
                 self.log(format!("Signed in as @{}", account.login));
                 self.ensure_remote(&info).await?;
             }
-            ServerMsg::Devices { devices } => self.account_devices(devices),
-            ServerMsg::Contacts { contacts } => self.account_contacts(contacts),
+            ServerMsg::Devices { devices } => {
+                self.account_devices(devices);
+                self.tunnel_rules_changed();
+            }
+            ServerMsg::Contacts { contacts } => {
+                self.account_contacts(contacts);
+                self.tunnel_rules_changed();
+            }
             ServerMsg::Punch { from, offer } => self.punch_offer(from, offer),
             ServerMsg::Introduce { addr, .. } => {
                 if let Some(r) = self.account.locked().remote.clone() {
@@ -767,7 +773,7 @@ impl Node {
                         p.account = account.id;
                         p.role = d.role;
                         p.caps = d.caps.clone();
-                        p.cli = d.cli;
+                        p.user = d.user;
                     }
                     None => {
                         cfg.peers.push(Peer {
@@ -778,7 +784,7 @@ impl Node {
                             account: account.id,
                             role: d.role,
                             caps: d.caps.clone(),
-                            cli: d.cli,
+                            user: d.user,
                             ..Default::default()
                         });
                         if listed_before {
@@ -857,7 +863,7 @@ impl Node {
                             p.account = c.account.id;
                             p.role = d.role;
                             p.caps = d.caps.clone();
-                            p.cli = d.cli;
+                            p.user = d.user;
                         }
                         None => cfg.peers.push(Peer {
                             id,
@@ -867,7 +873,7 @@ impl Node {
                             account: c.account.id,
                             role: d.role,
                             caps: d.caps.clone(),
-                            cli: d.cli,
+                            user: d.user,
                             ..Default::default()
                         }),
                     }

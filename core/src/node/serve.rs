@@ -160,7 +160,7 @@ impl Node {
             crate::protocol::read_request(&mut stream),
         )
         .await??;
-        let req = match first {
+        let mut req = match first {
             Some(Msg::Request(r)) => r,
             Some(other) => bail!("expected a request, got {other:?}"),
             // A newer device's request: say what this one speaks.
@@ -190,14 +190,9 @@ impl Node {
         };
         let own = relation == Some(Relation::Device);
         let known = relation.is_some();
-        let caps_refuse = match &grant {
-            crate::config::Grant::Usual => None,
-            // Services decide for themselves (SSH is apart from Accept;
-            // the sponsor renames).
-            _ if matches!(req, Request::Service { .. }) => None,
-            crate::config::Grant::Refused => Some("Not allowed"),
-            crate::config::Grant::Gets(g) => match &req {
-                Request::ChatText { .. }
+        let chat = matches!(
+            req,
+            Request::ChatText { .. }
                 | Request::ChatRead { .. }
                 | Request::ChatFile { .. }
                 | Request::ChatFetch { .. }
@@ -205,7 +200,24 @@ impl Node {
                 | Request::ChatCopy { .. }
                 | Request::ChatCatchUp { .. }
                 | Request::ChatDeleted { .. }
-                | Request::ChatMedia { .. } => Some("No chat on this device"),
+                | Request::ChatMedia { .. }
+        );
+        let browsing = matches!(
+            req,
+            Request::List { .. } | Request::Search { .. } | Request::Pull { .. }
+        );
+        let managed = self.config.locked().is_managed(&peer_id);
+        let caps_refuse = match &grant {
+            // A device without capabilities: a managed device (an
+            // instrument) may push files here, never chat or browse.
+            crate::config::Grant::Usual if managed && (chat || browsing) => Some("Not allowed"),
+            crate::config::Grant::Usual => None,
+            // Services decide for themselves (SSH is apart from Accept;
+            // the sponsor renames).
+            _ if matches!(req, Request::Service { .. }) => None,
+            crate::config::Grant::Refused => Some("Not allowed"),
+            crate::config::Grant::Gets(g) => match &req {
+                _ if chat => Some("No chat on this device"),
                 Request::List { .. } | Request::Search { .. } if !g.browse => {
                     Some("Not allowed: browsing")
                 }
@@ -218,6 +230,15 @@ impl Node {
             reject(&mut stream, why).await?;
             stream.finish().await;
             return Ok(());
+        }
+        // Files from someone else's device (a collaborator Accept takes
+        // in) land in the download folder, never mirrored with delete.
+        if matches!(grant, crate::config::Grant::Gets(_))
+            && !self.config.locked().is_sponsors(&peer_id)
+            && let Request::Push(offer) = &mut req
+        {
+            offer.dest = None;
+            offer.delete = false;
         }
         let role_refuses = {
             let cfg = self.config.locked();

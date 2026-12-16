@@ -543,6 +543,14 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             assert!(e.contains("browsing"), "{e}");
             // Bob isn't accepted: he isn't even shown the nas.
             assert!(bob.config.locked().peer(&nid).is_none());
+            // The nas (a managed device) can't browse the laptop.
+            let e = format!(
+                "{:#}",
+                nas.list(laptop.id(), "")
+                    .await
+                    .expect_err("not its to browse")
+            );
+            assert!(e.contains("Not allowed"), "{e}");
 
             // A Selection: Bob gets the port and SSH; Ann's devices aren't
             // listed, so nothing but SSH (the sponsor always may).
@@ -576,29 +584,76 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                     assert!(!e.to_string().contains("allowed"), "{e:#}");
                 }
             }
-            // ...but for a collaborator not named in SSH In.
+            // An open tunnel closes once its entry is gone.
+            let mut open = bob.tunnel_to(&nid, echo).await.unwrap();
+            let caps = set(Caps {
+                accept: Accept::Selection(vec![]),
+                ..caps
+            });
+            until("the nas has them", || has(&caps)).await;
+            let closed = tokio::time::timeout(Duration::from_secs(10), async {
+                let mut b = [0u8; 8];
+                loop {
+                    match open.read(&mut b).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await;
+            assert!(closed.is_ok(), "the tunnel stayed open");
+            // ...but for a collaborator not named in SSH In (still shown the
+            // nas: hello only).
             let caps = set(Caps {
                 ssh_in: vec![],
+                accept: Accept::Selection(vec![Entry {
+                    who: Who::Person(2),
+                    gets: Gets::default(),
+                }]),
                 ..caps
             });
             until("the nas has them", || has(&caps)).await;
             let e = refused(bob.tunnel_to(&nid, 22).await.map(|_| ()));
             assert!(e.contains("SSH into"), "{e}");
 
+            // The collaboration ends: Bob leaves its SSH In.
+            let caps = set(Caps {
+                ssh_in: vec![2],
+                ..caps
+            });
+            until("the nas has them", || has(&caps)).await;
+            laptop.remove_contact_account(2).unwrap();
+            until("Bob is out of it", || {
+                nas.config
+                    .locked()
+                    .my_caps()
+                    .is_some_and(|c| c.ssh_in.is_empty())
+            })
+            .await;
+            let caps = set(Caps {
+                accept: Accept::Selection(vec![Entry {
+                    who: Who::Person(1),
+                    gets: Gets::default(),
+                }]),
+                ssh_in: vec![],
+                ..caps
+            });
+            until("the nas has them", || has(&caps)).await;
+
             // Its own record, edited, isn't believed: no one gets anything.
             assert!(matches!(
-                nas.config.locked().grant(bob.id()),
+                nas.config.locked().grant(laptop.id()),
                 remotesync_core::config::Grant::Gets(_)
             ));
             {
                 let mut cfg = nas.config.locked();
                 let a = cfg.account.as_mut().unwrap();
                 let s = a.caps.as_mut().unwrap();
-                assert!(s.body.contains(&format!("{echo}")));
-                s.body = s.body.replace(&format!("{echo}"), "1");
+                assert!(s.body.contains("selection"));
+                s.body = s.body.replace("selection", "any");
             }
             assert_eq!(
-                nas.config.locked().grant(bob.id()),
+                nas.config.locked().grant(laptop.id()),
                 remotesync_core::config::Grant::Refused
             );
         });

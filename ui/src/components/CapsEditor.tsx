@@ -30,9 +30,10 @@ function PortsField({ label, value, set }: { label: string; value: Caps["tunnel"
   const mode = shown === "" ? "none" : shown === "any" ? "any" : "selection";
   const [chosen, setChosen] = useState<"none" | "any" | "selection">(mode);
   const [text, setText] = useState(mode === "selection" ? shown : "");
-  // Changed elsewhere (Basic): shown here.
+  // Changed elsewhere (Basic): shown here. A Selection still being typed
+  // (nothing in it yet) stays a Selection.
   useEffect(() => {
-    setChosen(mode);
+    if (!(chosen === "selection" && mode === "none")) setChosen(mode);
     if (mode === "selection") setText(shown);
   }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
   const parsed = parsePorts(text);
@@ -43,7 +44,8 @@ function PortsField({ label, value, set }: { label: string; value: Caps["tunnel"
           setChosen(m);
           if (m === "none") set([]);
           else if (m === "any") set([ANY_PORT]);
-          else if (typeof parsed !== "string" && parsed.length) set(parsed);
+          // A Selection is what's typed: nothing yet is no ports.
+          else set(typeof parsed === "string" ? [] : parsed);
         }} />
       {chosen === "selection" && <>
         <input value={text} placeholder="22, 8000-8100" aria-label={label} className={typeof parsed === "string" ? "invalid" : ""}
@@ -135,6 +137,9 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
                 set={(gets) => setEntries(entries.map((x, j) => (j === i ? { ...x, gets } : x)))}
                 remove={() => setEntries(entries.filter((_, j) => j !== i))} />
             ))}
+            {people.some((p) => p.sponsor) && !entries.some((e) => "person" in e.who && people.some((p) => p.sponsor && p.id === (e.who as { person: number }).person)) && (
+              <span className="faint">My devices aren't accepted.</span>
+            )}
             <div className="chips">
               {pickable.filter((p) => !entries.some((e) => same(e.who, p.who))).map((p) => (
                 <button key={JSON.stringify(p.who)} type="button" className="chip add" onClick={() => setEntries([...entries, { who: p.who, gets: {} }])}>+ {p.name}</button>
@@ -143,10 +148,14 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
           </>}
         </div>
         <div className="field">SSH In
-          {collaborators.length === 0 ? <span className="faint">No collaborators</span> : (
+          {collaborators.length === 0 && sshIn.length === 0 ? <span className="faint">No collaborators</span> : (
             <div className="chips">
               {collaborators.map((p) => (
                 <Chip key={p.id} on={sshIn.includes(p.id)} set={(on) => set({ ...caps, ssh_in: on ? [...sshIn, p.id] : sshIn.filter((x) => x !== p.id) })}>{p.name}</Chip>
+              ))}
+              {/* No longer collaborators: shown, to take off. */}
+              {sshIn.filter((id) => !collaborators.some((p) => p.id === id)).map((id) => (
+                <Chip key={id} on set={() => set({ ...caps, ssh_in: sshIn.filter((x) => x !== id) })}>{`#${id}`}</Chip>
               ))}
             </div>
           )}
