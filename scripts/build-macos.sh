@@ -168,7 +168,11 @@ step "Checksums"
 
 if $install; then
   step "Installing"
-  # Stops the running copy (which keeps running in the tray when closed).
+  # Stops the background agent first, the launchd way: killed, launchd
+  # would start it again from the new app under the old build's code
+  # requirement, and macOS would kill it ("crashed"). The new app registers
+  # it again as it starts. Then the running app (it stays in the tray).
+  launchctl bootout "gui/$(id -u)/com.sunipkm.remotesync.agent" 2>/dev/null || true
   pkill -x remotesync 2>/dev/null || true
   rm -rf /Applications/RemoteSync.app
   ditto "$app" /Applications/RemoteSync.app

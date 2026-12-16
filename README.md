@@ -295,7 +295,7 @@ RemoteSync can carry ssh, scp, sftp and rsync, and forward ports between your de
 LAN, a direct connection or the relay, end to end encrypted either way. RemoteSync doesn't log
 you in: the other device's own `sshd` does, as usual.
 
-On the device to reach, turn it on: *Settings → Remote access → SSH and tunnels*, or
+On the device to reach, turn it on: *Settings → Remote Access → SSH and tunnels*, or
 
 ```sh
 remotesync tunnel allow on        # your other devices may reach port 22 here

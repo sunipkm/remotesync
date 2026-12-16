@@ -1087,8 +1087,15 @@ fn restart_older_agent(home: &std::path::Path) {
     if matches!(&theirs, Some(Ok(b)) if *b == ours) || theirs.is_none() {
         return;
     }
-    log::info!("RemoteSync's background agent runs an older build: restarting it");
-    let _ = ipc::request(home, &ipc::IpcRequest::Quit);
+    log::info!("RemoteSync's background agent runs an older build: registering it again");
+    // Not just asked to quit: launchd would start it again under the old
+    // build's code requirement, and macOS kills it ("crashed"). Registered
+    // again, it comes back from this build. Asked to quit as well, should
+    // registering fail.
+    if let Err(e) = crate::enroll::repair() {
+        log::warn!("registering RemoteSync's service again: {e:#}");
+        let _ = ipc::request(home, &ipc::IpcRequest::Quit);
+    }
     // launchd may wait up to 10 s (its throttle) before starting it again.
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(500));

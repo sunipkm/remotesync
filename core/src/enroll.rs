@@ -190,6 +190,7 @@ pub fn repair() -> Result<()> {
     let (Some(bundle), Some(service)) = (agent::bundle(), agent::service()) else {
         bail!("this copy of RemoteSync has no background agent");
     };
+    use objc2_service_management::SMAppServiceStatus;
     let _ = std::process::Command::new(LSREGISTER)
         .arg("-f")
         .arg(&bundle)
@@ -198,6 +199,16 @@ pub fn repair() -> Result<()> {
         anyhow::anyhow!("{}", e.localizedDescription())
     };
     unsafe { service.unregisterAndReturnError() }.map_err(err)?;
+    // Registered again at once, the old record (the old build's code
+    // requirement, the old bundle) stays: launchd then kills the new
+    // program, or can't find it. Off for good first, then a moment.
+    for _ in 0..50 {
+        if unsafe { service.status() } != SMAppServiceStatus::Enabled {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
     unsafe { service.registerAndReturnError() }.map_err(err)?;
     Ok(())
 }
