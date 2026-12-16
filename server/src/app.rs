@@ -78,7 +78,14 @@ pub fn issue_key(
         0 => 0,
         h => crate::db::now_ms() + i64::from(h) * 3_600_000,
     };
-    db.create_key(&id, account, &name, &keys::hash(&secret), expires, role)?;
+    db.create_key(
+        &id,
+        account,
+        &name,
+        &keys::hash(&secret),
+        expires,
+        remotesync_coord::caps::Caps::preset(role),
+    )?;
     let key = format!("rsk_{id}_{secret}");
     let until = match hours {
         0 => "until it's used or revoked".to_string(),
@@ -245,6 +252,7 @@ impl App {
                 .and_then(|r| r.quic_listen)
                 .map(|a| a.port()),
             github_org: provider.org().map(String::from),
+            caps_key: Some(remotesync_net::remote::hex(&db.caps_key())),
             version: crate::VERSION.into(),
             commit: crate::COMMIT.into(),
         };
@@ -561,7 +569,7 @@ impl App {
         name: &str,
         platform: &str,
     ) -> Result<Option<(String, u64)>> {
-        let Some((account, role)) = self.db.use_key(enroll_key.trim())? else {
+        let Some((account, caps)) = self.db.use_key(enroll_key.trim())? else {
             // Don't make guessing fast.
             tokio::time::sleep(Duration::from_secs(2)).await;
             send(
@@ -575,7 +583,7 @@ impl App {
         };
         log::info!(
             "enrollment key used for account {account} ({})",
-            role.as_str()
+            caps.role().as_str()
         );
         crate::stats::Counters::bump(&self.stats.counters.enrollments);
         let new = NewDevice {
@@ -584,7 +592,7 @@ impl App {
             name,
             platform,
         };
-        self.register(ws, account, &new, Some(role), false).await
+        self.register(ws, account, &new, Some(caps), false).await
     }
 
     /// Adds the device to the account and starts a session.
@@ -593,7 +601,7 @@ impl App {
         ws: &mut WebSocket,
         account: u64,
         new: &NewDevice<'_>,
-        role: Option<Role>,
+        caps: Option<remotesync_coord::caps::Caps>,
         pending: bool,
     ) -> Result<Option<(String, u64)>> {
         let key = new.key;
@@ -602,7 +610,7 @@ impl App {
         } else {
             self.cfg.limits.devices_per_account
         };
-        match self.db.register_device(account, new, max, role, pending)? {
+        match self.db.register_device(account, new, max, caps, pending)? {
             Registered::Ok(d) if d.status == DeviceStatus::Pending => {
                 log::info!("{} waits for approval on account {account}", &key[..8]);
             }
@@ -994,6 +1002,30 @@ impl App {
                     self.push_to_contacts(account);
                 }
             }
+            ClientMsg::SetCaps { key: target, caps } => {
+                caps.check()?;
+                let Some((owner, _)) = self.db.device(&target)? else {
+                    bail!("No such device");
+                };
+                let admin = self.db.account(account)?.is_some_and(|a| a.admin);
+                // Its sponsor (a full device of its account, not itself;
+                // service accounts have none) or an admin.
+                let sponsor = owner == account
+                    && !Account::is_service(owner)
+                    && target != key
+                    && self.own_device(account, key)?.role == Role::Both;
+                if !admin && !sponsor {
+                    bail!("Only the device's sponsor or an admin can change its capabilities");
+                }
+                match self.db.set_caps(&target, caps)? {
+                    Some(owner) => {
+                        log::info!("{} set the capabilities of {}", &key[..8], &target[..8]);
+                        self.push_devices(owner);
+                        self.push_to_contacts(owner);
+                    }
+                    None => bail!("Only command-line devices have capabilities"),
+                }
+            }
             ClientMsg::Remove { key: target } => {
                 self.own_device(account, &target)?;
                 self.remove_device(account, &target, "This device was removed from the account")?;
@@ -1049,11 +1081,16 @@ impl App {
             hours,
             hash,
             role,
+            caps,
         } = msg
         else {
             bail!("not a key request");
         };
-        let (hours, role) = (*hours, *role);
+        let hours = *hours;
+        let caps = caps
+            .clone()
+            .unwrap_or_else(|| remotesync_coord::caps::Caps::preset(*role));
+        caps.check()?;
         if Account::is_service(account) {
             bail!("Server administrator assigns service account keys");
         }
@@ -1074,7 +1111,7 @@ impl App {
             h => crate::db::now_ms() + i64::from(h.min(24 * 30)) * 3_600_000,
         };
         self.db
-            .create_key(id, account, &label, hash, expires, role)?;
+            .create_key(id, account, &label, hash, expires, caps)?;
         log::info!("enrollment key {id} ({label}) created by {}", &me[..8]);
         self.push_keys(account);
         Ok(ServerMsg::KeyCreated { id: id.into() })

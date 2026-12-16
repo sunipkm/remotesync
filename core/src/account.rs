@@ -428,6 +428,7 @@ impl Node {
             label: name,
             hours,
             role,
+            caps: None,
         })
     }
 

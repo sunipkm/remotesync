@@ -26,6 +26,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-websockets = { version = "0.13.3", features = ["client", "ring", "rustls-webpki-roots", "fastrand"] }
 
 [dev-dependencies]
+ed25519-dalek = "2"
 tempfile = "3.27.0"
 
 [lints]
