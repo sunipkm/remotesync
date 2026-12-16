@@ -42,7 +42,7 @@ Two components are exceptions:
 ## Trust in the server
 
 The coordination server and relay are self-hosted; no third-party services are used.
-As with Parsec, the server and the user's GitHub account determine which devices belong to the user.
+The server and the user's GitHub account determine which devices belong to the user.
 
 An operator in control of the server can:
 

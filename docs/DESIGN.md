@@ -1,10 +1,10 @@
 # RemoteSync Connectivity Design
 
-This document is for developers working on RemoteSync.
+This document is intended for developers working on RemoteSync.
 It describes how devices identify each other, how connections are established, and the roles of the coordination server and the relay.
 
-RemoteSync discovers devices on the local network with mDNS and transfers data over a tuned QUIC and TCP stack.
-Devices belong to accounts, as in Parsec: every device signed in to an account is a device of that account, and accounts that accept each other are collaborators.
+RemoteSync discovers devices on the local network with [mDNS](https://www.rfc-editor.org/rfc/rfc6762) and transfers data over a tuned QUIC and TCP stack.
+Devices are associated with accounts: every device signed in to an account is a device of that account, and accounts that accept each other are collaborators.
 A self-hosted coordination server, NAT traversal and a relay allow devices to connect from any network without port forwarding.
 
 ## Crates
@@ -43,24 +43,24 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
    - Scrambling prefixes 4 random bytes and masks the first 32 bytes of the packet with a keyed hash of them.
    - The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address; comparing the two answers shows whether the router keeps one port for all destinations.
    - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
-     Both sides then probe each other.
-   - When one router changes ports, that side opens 256 sockets towards the other's address, while the other sends to 2048 random ports per round at its IP address; a match occurs in approximately 99.9% of rounds (birthday paradox).
+     Both peers then probe each other.
+   - When one router changes ports, that peer opens 256 sockets towards the other peer's address, while the other peer sends to 2048 random ports per round at its IP address; a match occurs in approximately 99.9% of rounds (birthday paradox).
    - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
      A failure backs off for 5 minutes.
    - When both routers change ports, no punched path is possible.
 3. **Direct** (iroh): hole-punched QUIC to devices of the account and to collaborators' devices introduced by the server.
 4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
-   iroh upgrades a relayed connection to a direct one in place if NAT traversal later succeeds.
+   A relayed connection is upgraded to a direct one in place if NAT traversal later succeeds.
 
 The path in use (`LAN`, `LAN-TCP`, `Punched`, `Direct`, `Relay`) is recorded with every transfer and shown in the UI and the log.
-iroh exposes the selected path through `Connection::paths()` and `is_relay()`.
+The selected path is available from iroh's `Connection::paths()` and `is_relay()`.
 
-iroh endpoints are built with `Builder::empty()`, the RemoteSync relay only (`RelayMode::Custom`), and an in-memory address lookup filled by the coordination client.
+Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only (`RelayMode::Custom`), and an in-memory address lookup filled by the coordination client.
 No n0 DNS, pkarr or public relays are used.
 
 **Tuning on iroh paths.**
 Window and MTU settings apply through iroh's `QuicTransportConfig`, and congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic` reverts to Cubic).
-iroh does not allow the application to size its UDP socket buffers.
+The application cannot size iroh's UDP socket buffers.
 This matters less on internet paths than on fast local networks, which is why local connections use RemoteSync's quinn stack instead.
 
 ## Transport on the Local Network
@@ -78,12 +78,12 @@ This matters less on internet paths than on fast local networks, which is why lo
   QUIC avoids head-of-line blocking and survives network changes, at a higher CPU cost per byte: on loopback on an Apple-silicon Mac, approximately 260 MB/s, against 1.1 GB/s over TCP.
   TCP is preferable on 10 GbE links.
 - **Peer loss** is reported as "Connection lost" within approximately 12 s over QUIC (keep-alive and idle timeout) and 30 s over TCP (keepalive probes).
-  Cancellation is signalled to the other side.
+  Cancellation is signalled to the peer.
 
 ## Coordination Server
 
 - **Accounts.**
-  Users sign in through GitHub OAuth; the web flow runs on the server, and the client secret never leaves it.
+  Users sign in through GitHub OAuth; the web flow runs on the server, and the client secret is never sent to devices.
   Sign-in can be restricted to the members of one GitHub organization (`read:org`, verified at every sign-in and every 6 hours).
   The account key is the numeric GitHub user ID, since logins can be renamed.
 - **Sign-in from a device.**
@@ -107,7 +107,7 @@ This matters less on internet paths than on fast local networks, which is why lo
   The server never introduces devices of accounts that do not collaborate.
 - **Collaborators.**
   Account A sends a request to B by GitHub login; the collaboration exists once B accepts.
-  Either side can end it.
+  Either account can end it.
   Collaborators' devices receive contact access (chat and file offers).
 
 ## Relay
@@ -127,7 +127,7 @@ This matters less on internet paths than on fast local networks, which is why lo
 - **API and relay** (HTTPS, TCP 443; `web.rs`).
   Requests for `/relay` go to iroh's relay service (`RelayService`, served on the same `MaybeTlsStream`); all other requests go to the API router.
   The relay's `/ping` and `/generate_204` probes are implemented by the server.
-  iroh clients run QUIC address discovery against the relay's hostname, so the hostname must resolve to the server directly.
+  Clients run iroh's QUIC address discovery against the relay's hostname, so the hostname must resolve to the server directly.
 - **QUIC address discovery** (UDP 7842) must be directly reachable.
   Without it, devices cannot learn their public UDP address, and most NAT combinations remain relayed.
   The server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
@@ -148,7 +148,7 @@ Installation and administration are described in [SERVER.md](SERVER.md).
 
 ## Trust Model
 
-As in Parsec, the server determines which devices belong to which account.
+The server determines which devices belong to which account.
 It observes accounts, device public keys, presence and addresses, and relays ciphertext; it can block or delay traffic, but cannot read files or messages.
 
 1. **Devices join by signing in.**
