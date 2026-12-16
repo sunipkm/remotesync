@@ -83,7 +83,8 @@ Enrollment keys are created on one of your devices (*Devices → Add a CLI Devic
 - A key expires after 1 hour to 30 days, or does not expire.
   Keys are revoked under *Settings*, or with `remotesync account key revoke <fingerprint>`.
 
-A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to join*, or `remotesync account approve <name>`). Approve only devices you have signed in yourself, as device codes are susceptible to phishing.
+A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to join*, or `remotesync account approve <name>`).
+Approve only devices you have signed in yourself, as device codes are susceptible to phishing.
 
 To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` or `remotesync service on`.
 
@@ -121,7 +122,8 @@ See [SERVER.md](SERVER.md#service-accounts-and-keys).
 
 ## File transfer and synchronization
 
-Files are sent by dropping them on the window, from the tray menu, with *Send with RemoteSync* in the file manager, or with `remotesync push`. Every transfer behaves like `rsync -a`:
+Files are sent by dropping them on the window, from the tray menu, with *Send with RemoteSync* in the file manager, or with `remotesync push`.
+Every transfer behaves like `rsync -a`:
 
 | Stage        | Behavior                                                                                  |
 | ------------ | ----------------------------------------------------------------------------------------- |
@@ -138,10 +140,12 @@ Explicitly selected files and folders are always sent.
 *Include ignored files*, or `--include-ignored`, disables the rules for one transfer.
 
 **Destination.**
-Files sent to a device's default download folder are never overwritten; a second `photo.jpg` is saved as `photo (2).jpg`. Files sent to an explicit folder (`--to`) are updated in place.
+Files sent to a device's default download folder are never overwritten; a second `photo.jpg` is saved as `photo (2).jpg`.
+Files sent to an explicit folder (`--to`) are updated in place.
 
 **Shared folders.**
-Your devices can browse, read and write the folders you share (*Settings → Shared Folders*, or `remotesync share`). The home folder is shared by default.
+Your devices can browse, read and write the folders you share (*Settings → Shared Folders*, or `remotesync share`).
+The home folder is shared by default.
 
 **Collaborators** cannot access your files.
 Files they send are offers, which you accept and direct to a folder of your choice.
@@ -285,7 +289,8 @@ On a headless computer, `remotesync daemon` runs without a window; `remotesync p
 
 ## Command-line interface
 
-The app binary also provides the command-line interface (`remotesync --help`). When the app or daemon is running, commands use its connections; otherwise they run standalone.
+The app binary also provides the command-line interface (`remotesync --help`).
+When the app or daemon is running, commands use its connections; otherwise they run standalone.
 
 - **`remotesync tui`** displays devices, transfers, offers and chats in the terminal.
 - **macOS**: *Settings → General → Command line* adds `remotesync` to the `PATH`.

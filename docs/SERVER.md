@@ -51,7 +51,8 @@ Enabling automatic security updates is recommended: `sudo apt install unattended
 1. In GitHub, open *Settings → Developer settings → OAuth Apps → New OAuth App*.
    Create the application under the organization if sign-in is to be restricted to its members.
 2. Set the homepage URL to `https://sync.example.org` and the authorization callback URL to `https://sync.example.org/v1/oauth/github`.
-3. Select **Enable Device Flow**, which allows sign-in from a terminal with a device code (`rss auth login`). Without it, terminals can sign in only through a browser link, a token or an enrollment key.
+3. Select **Enable Device Flow**, which allows sign-in from a terminal with a device code (`rss auth login`).
+   Without it, terminals can sign in only through a browser link, a token or an enrollment key.
 4. Generate a client secret.
 5. Opt out of user token expiration on the application's page.
    See [Authentication and access](#authentication-and-access) for the reason.
@@ -98,10 +99,12 @@ curl -s -o /dev/null -w "%{http_code}\n" https://sync.example.org/ping    # 200 
 journalctl -u remotesync-server -f
 ```
 
-Sign in from the app with the server address `https://sync.example.org`, or with `remotesync login https://sync.example.org`. The server log then records `sign-in: @<login>` and `online: <device>`.
+Sign in from the app with the server address `https://sync.example.org`, or with `remotesync login https://sync.example.org`.
+The server log then records `sign-in: @<login>` and `online: <device>`.
 
 `https://sync.example.org/` is the server's public page.
-It describes RemoteSync, states who can sign in, and links to the latest release and the installation script (`curl -fsSL https://sync.example.org/install | sh`). Downloads are served from the GitHub repository set in `releases` (default `sunipkm/remotesync`; `""` disables downloads).
+It describes RemoteSync, states who can sign in, and links to the latest release and the installation script (`curl -fsSL https://sync.example.org/install | sh`).
+Downloads are served from the GitHub repository set in `releases` (default `sunipkm/remotesync`; `""` disables downloads).
 The server does not host any files.
 
 ### Reverse proxy
@@ -278,7 +281,8 @@ The database is one [redb](https://www.redb.org) file, `/var/lib/remotesync/serv
 The configuration and certificates are recreated by `setup` and certbot.
 If the database is lost, every device must sign in again and collaborators must be added again; devices that already know each other continue to connect on the local network.
 
-`rsadmin backup` copies the database, while the server runs, to `/var/lib/remotesync/backups/server-<UTC time>.redb`. `--keep N` deletes all but the newest N copies.
+`rsadmin backup` copies the database, while the server runs, to `/var/lib/remotesync/backups/server-<UTC time>.redb`.
+`--keep N` deletes all but the newest N copies.
 A systemd timer creates a backup monthly and keeps 12 (`systemctl list-timers remotesync-server-backup`).
 
 > [!NOTE]
