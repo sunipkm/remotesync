@@ -462,3 +462,104 @@ fn terminal_only_devices_let_app_devices_in() {
             assert!(e.to_string().contains("doesn't allow tunnels"), "{e:#}");
         });
 }
+
+/// A command-line device's capabilities (docs/cli-devices.md), set by its
+/// sponsor, decide what reaches it: which ports, browsing, which devices.
+#[test]
+fn capabilities_decide_what_reaches_a_command_line_device() {
+    use remotesync_coord::caps::Caps;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let (_server, url) = server().await;
+            let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+            let laptop = device("laptop", &dirs[0]);
+            let nas = device("nas", &dirs[1]);
+            nas.cli.store(true, std::sync::atomic::Ordering::Relaxed);
+            for n in [&laptop, &nas] {
+                sign_in(n, &url, "1:ann").await;
+            }
+            let nid = nas.id().to_string();
+            until("they know each other", || {
+                laptop.account.locked().devices.len() == 2
+                    && nas.config.locked().relation(laptop.id()) == Some(Relation::Device)
+            })
+            .await;
+            for n in [&laptop, &nas] {
+                n.start_tunnels();
+            }
+            let echo = tcp_echo("nas:").await;
+            let other = tcp_echo("other:").await;
+            let nas_key = laptop
+                .account
+                .locked()
+                .devices
+                .iter()
+                .find(|d| d.name == "nas")
+                .unwrap()
+                .key
+                .clone();
+
+            // Its sponsor (the laptop) sets them: one port, nothing else.
+            let caps = Caps {
+                tunnel: vec![(echo, echo)],
+                ..Caps::default()
+            };
+            laptop.set_device_caps(&nas_key, caps.clone()).unwrap();
+            until("the nas has them, checked", || {
+                nas.config.locked().my_caps() == Some(caps.clone())
+                    && laptop.config.locked().caps_of(&nid) == Some(caps.clone())
+            })
+            .await;
+
+            let mut t = laptop.tunnel_to(&nid, echo).await.unwrap();
+            t.write_all(b"hi").await.unwrap();
+            let mut buf = [0u8; 16];
+            let n = t.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"nas:hi");
+            let e = laptop
+                .tunnel_to(&nid, other)
+                .await
+                .map(|_| ())
+                .expect_err("a port it wasn't given");
+            assert!(e.to_string().contains("isn't allowed"), "{e:#}");
+            let e = laptop
+                .tunnel_to(&nid, 22)
+                .await
+                .map(|_| ())
+                .expect_err("no ssh-in");
+            assert!(e.to_string().contains("SSH into"), "{e:#}");
+            let e = laptop.list(&nid, "").await.expect_err("no browsing");
+            assert!(format!("{e:#}").contains("browsing"), "{e:#}");
+
+            // Only the devices it names may reach it.
+            let named = Caps {
+                from: Some(vec!["someone-else".into()]),
+                ..caps
+            };
+            laptop.set_device_caps(&nas_key, named.clone()).unwrap();
+            until("the nas has them", || {
+                nas.config.locked().my_caps() == Some(named.clone())
+            })
+            .await;
+            let e = laptop
+                .tunnel_to(&nid, echo)
+                .await
+                .map(|_| ())
+                .expect_err("not named");
+            assert!(e.to_string().contains("Not allowed"), "{e:#}");
+
+            // Its own record, edited, isn't believed: nothing is allowed.
+            {
+                let mut cfg = nas.config.locked();
+                let a = cfg.account.as_mut().unwrap();
+                let s = a.caps.as_mut().unwrap();
+                s.body = s.body.replace("someone-else", laptop.id());
+            }
+            assert_eq!(nas.config.locked().my_caps(), Some(Caps::default()));
+        });
+}

@@ -359,7 +359,7 @@ async fn sign_in_introduce_relay_and_remove() {
         hours: 1,
         hash: remotesync_coord::keys::hash(secret),
         role: Role::Sender,
-        caps: None,
+        caps: Some(remotesync_coord::caps::Caps::preset(Role::Sender)),
     };
     let refused = |m: &ServerMsg| match m {
         ServerMsg::Error { message } => Some(message.clone()),

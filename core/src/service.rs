@@ -157,9 +157,11 @@ impl Node {
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Personal device access only".into())
                 }
-                (Some(s), Some(_)) => flow_allowed(&cfg, &peer_id, s.flow)
-                    .err()
-                    .map(|e| e.to_string()),
+                (Some(s), Some(_)) => cfg.shuts_out(&peer_id).map(String::from).or_else(|| {
+                    flow_allowed(&cfg, &peer_id, s.flow)
+                        .err()
+                        .map(|e| e.to_string())
+                }),
             };
             let name = cfg
                 .peer(&peer_id)

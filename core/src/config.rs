@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use remotesync_coord::caps::{self, Caps};
 use remotesync_coord::proto::Role;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,10 @@ pub struct Peer {
     /// What it may do with files (from the account server).
     #[serde(default)]
     pub role: Role,
+    /// A command-line device's capabilities, as the server signed them
+    /// (see [`Config::caps_of`]).
+    #[serde(default)]
+    pub caps: Option<caps::Signed>,
 }
 
 /// A person: an account (this device's own, or a collaborator's) and its
@@ -133,7 +138,7 @@ pub struct Config {
 }
 
 /// Where this device's account lives.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AccountConfig {
     /// The coordination server, e.g. `https://sync.example.org`.
     pub server: String,
@@ -151,6 +156,17 @@ pub struct AccountConfig {
     /// that signed it in (from the account server).
     #[serde(default, skip_serializing)]
     pub role: Role,
+    /// This device's key (hex), as the server lists it.
+    #[serde(default, skip_serializing)]
+    pub key: Option<String>,
+    /// This device's capabilities, if it's a command-line device, as the
+    /// server signed them (see [`Config::my_caps`]).
+    #[serde(default, skip_serializing)]
+    pub caps: Option<caps::Signed>,
+    /// The key the server signs capabilities with (hex): the first one
+    /// it gave, kept.
+    #[serde(default, skip_serializing)]
+    pub caps_key: Option<String>,
 }
 
 fn yes() -> bool {
@@ -271,11 +287,14 @@ impl Config {
 
     /// Files may go from this device to `peer`: this one sends, it receives.
     pub fn may_send_to(&self, peer: &str) -> Result<()> {
-        if !self.my_role().sends() {
-            bail!("this device only receives files");
+        if !self.my_caps().map_or(self.my_role().sends(), |c| c.send) {
+            bail!("this device doesn't send files");
         }
-        if !self.role_of(peer).receives() {
-            bail!("that device only sends files");
+        if !self
+            .caps_of(peer)
+            .map_or(self.role_of(peer).receives(), |c| c.receive)
+        {
+            bail!("that device doesn't take files in");
         }
         Ok(())
     }
@@ -283,13 +302,60 @@ impl Config {
     /// Files may come from `peer` to this device: it sends, this one
     /// receives.
     pub fn may_take_from(&self, peer: &str) -> Result<()> {
-        if !self.my_role().receives() {
-            bail!("this device only sends files");
+        if !self
+            .my_caps()
+            .map_or(self.my_role().receives(), |c| c.receive)
+        {
+            bail!("this device doesn't take files in");
         }
-        if !self.role_of(peer).sends() {
-            bail!("that device only receives files");
+        if !self
+            .caps_of(peer)
+            .map_or(self.role_of(peer).sends(), |c| c.send)
+        {
+            bail!("that device doesn't send files");
         }
         Ok(())
+    }
+
+    /// The server's key for capabilities.
+    fn caps_key(&self) -> Option<[u8; 32]> {
+        let hex = self.account.as_ref()?.caps_key.as_deref()?;
+        remotesync_coord::ids::parse_hex(hex).ok()?.try_into().ok()
+    }
+
+    /// Signed capabilities, checked: the server's signature, for `device`
+    /// (its key). Listed but not checkable: nothing allowed.
+    fn checked(&self, signed: Option<&caps::Signed>, device: Option<&str>) -> Option<Caps> {
+        let signed = signed?;
+        let body = self
+            .caps_key()
+            .and_then(|k| signed.open(&k).ok())
+            .filter(|b| Some(b.device.as_str()) == device);
+        Some(body.map(|b| b.caps).unwrap_or_default())
+    }
+
+    /// This device's capabilities, if it has any (a command-line device);
+    /// app devices have none and follow the usual rules.
+    pub fn my_caps(&self) -> Option<Caps> {
+        let a = self.account.as_ref()?;
+        self.checked(a.caps.as_ref(), a.key.as_deref())
+    }
+
+    /// A known device's capabilities, if it has any.
+    pub fn caps_of(&self, id: &str) -> Option<Caps> {
+        let p = self.peer(id)?;
+        self.checked(p.caps.as_ref(), p.key.as_deref())
+    }
+
+    /// Why `peer` may not reach this device at all, if it may not: this
+    /// device's capabilities name the devices that may.
+    pub fn shuts_out(&self, peer: &str) -> Option<&'static str> {
+        (!self.my_caps().is_none_or(|c| c.lets_in(peer))).then_some("Not allowed")
+    }
+
+    /// Why this device's shares may not be listed or read, if not.
+    pub fn browse_refused(&self) -> Option<&'static str> {
+        (!self.my_caps().is_none_or(|c| c.browse)).then_some("Not allowed: browsing")
     }
 
     /// One of this account's other devices (full access).
@@ -361,7 +427,7 @@ mod relation_tests {
         assert!(cfg.may_send_to("inst").is_err());
         // A receiver gives nothing out, even to a device that does both.
         let why = cfg.may_send_to("lab").unwrap_err().to_string();
-        assert!(why.contains("only receives"), "{why}");
+        assert!(why.contains("doesn't send"), "{why}");
         assert!(cfg.may_take_from("lab").is_ok());
         // As a sender itself: only out, and never to another sender.
         if let Some(a) = cfg.account.as_mut() {

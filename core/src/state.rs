@@ -42,6 +42,12 @@ pub struct AccountFacts {
     pub id: Option<u64>,
     pub listed: bool,
     pub role: Role,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub caps: Option<remotesync_coord::caps::Signed>,
+    #[serde(default)]
+    pub caps_key: Option<String>,
 }
 
 impl AccountFacts {
@@ -51,6 +57,9 @@ impl AccountFacts {
             id: a.id,
             listed: a.listed,
             role: a.role,
+            key: a.key.clone(),
+            caps: a.caps.clone(),
+            caps_key: a.caps_key.clone(),
         }
     }
 
@@ -59,6 +68,9 @@ impl AccountFacts {
         a.id = self.id;
         a.listed = self.listed;
         a.role = self.role;
+        a.key = self.key.clone();
+        a.caps = self.caps.clone();
+        a.caps_key = self.caps_key.clone();
     }
 }
 
@@ -203,6 +215,7 @@ mod tests {
             id: Some(7),
             listed: true,
             role: Role::Receiver,
+            ..Default::default()
         });
         let text = toml::to_string_pretty(&OldConfig(&old)).unwrap();
         std::fs::write(home.join("config.toml"), text).unwrap();

@@ -184,6 +184,22 @@ impl Node {
         let known = relation.is_some();
         // Roles (from the enrollment keys, as the account server lists
         // them): whether files may go out to it, or come in from it.
+        // A command-line device's capabilities (see `config.rs`): which
+        // devices may reach it at all, and whether its shares are read.
+        let caps_refuse = {
+            let cfg = self.config.locked();
+            let browsing = matches!(
+                req,
+                Request::List { .. } | Request::Search { .. } | Request::Pull { .. }
+            );
+            cfg.shuts_out(&peer_id)
+                .or_else(|| cfg.browse_refused().filter(|_| browsing))
+        };
+        if let Some(why) = caps_refuse {
+            reject(&mut stream, why).await?;
+            stream.finish().await;
+            return Ok(());
+        }
         let role_refuses = {
             let cfg = self.config.locked();
             match &req {
