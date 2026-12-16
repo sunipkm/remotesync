@@ -228,11 +228,12 @@ it, its own don't cross its edges; moving its own mouse takes it back: the other
 and its pointer reappears just inside the edge it left by.
 
 **Ctrl + Shift + Alt + Super** (the Windows or Command key) held together always brings your
-keyboard and mouse back to the computer they belong to, whatever the other one does. A Linux computer
-on Wayland whose screen locks while it's being used from another sends the keyboard and mouse
-back, and refuses them while locked (on COSMIC, for 15 seconds after it locks; then the keys
-above): Wayland lock screens ignore input from elsewhere. Windows and X11 lock screens take it,
-so you can type the password from the other computer.
+keyboard and mouse back to the computer they belong to, whatever the other one does. Windows and X11 lock screens
+take input from the other computer, so you can type the password from there. On Wayland, a
+computer with one monitor does too: input arrives through a virtual keyboard and pointer, which
+the package allows for whoever is signed in (as Sunshine's does). Otherwise a Wayland computer
+whose screen locks while it's being used from another sends the keyboard and mouse back, and
+refuses them while locked (on COSMIC, for 15 seconds after it locks; then the keys above).
 
 - Each place you use your devices together gets its own arrangement (a desk): a laptop can sit
   with the desktop at work and with the one at home. The desk in use is the one whose devices

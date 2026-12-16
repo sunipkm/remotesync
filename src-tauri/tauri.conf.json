@@ -57,6 +57,8 @@
       "deb": {
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/lib/udev/rules.d/60-remotesync-uinput.rules": "../packaging/linux/60-remotesync-uinput.rules",
+          "/usr/lib/modules-load.d/remotesync-uinput.conf": "../packaging/linux/remotesync-uinput.conf",
           "/usr/share/man/man1": "../target/gen/man",
           "/usr/share/bash-completion/completions/remotesync": "../target/gen/completions/remotesync.bash",
           "/usr/share/zsh/vendor-completions/_remotesync": "../target/gen/completions/_remotesync",
@@ -71,6 +73,8 @@
       "rpm": {
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/lib/udev/rules.d/60-remotesync-uinput.rules": "../packaging/linux/60-remotesync-uinput.rules",
+          "/usr/lib/modules-load.d/remotesync-uinput.conf": "../packaging/linux/remotesync-uinput.conf",
           "/usr/share/man/man1": "../target/gen/man",
           "/usr/share/bash-completion/completions/remotesync": "../target/gen/completions/remotesync.bash",
           "/usr/share/zsh/site-functions/_remotesync": "../target/gen/completions/_remotesync",
