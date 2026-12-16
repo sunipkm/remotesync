@@ -34,6 +34,13 @@ export function isEmpty(c: Caps): boolean {
     && !c.tunnel?.length && !c.listen?.length;
 }
 
+/** How many are given: "4", or "None". */
+export function count(c: Caps): string {
+  const n = [c.receive, c.send, c.browse, c.ssh_in, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length, !!c.from]
+    .filter(Boolean).length;
+  return n ? `${n}` : "None";
+}
+
 /** "Receive · Browse · SSH in · Ports 8080". */
 export function summary(c: Caps, name: (id: string) => string): string {
   const out: string[] = [];

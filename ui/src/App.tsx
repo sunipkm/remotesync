@@ -8,7 +8,7 @@ import type { Snapshot, Target } from "./types";
 import { ChatList } from "./views/ChatList";
 import { Conversation } from "./views/Conversation";
 import { People } from "./views/People";
-import { DevicePage, DevicesTab, NewKeyDialog } from "./views/DevicesTab";
+import { CapsPage, DevicePage, DevicesTab, NewKeyDialog } from "./views/DevicesTab";
 import { TransferPage, TransfersList } from "./views/Transfers";
 import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Settings";
 import { BrowsePage } from "./views/Browse";
@@ -27,6 +27,8 @@ export type Tab = "chats" | "people" | "devices" | "transfers" | "settings";
 export type Route =
   | { kind: "chat"; key: string }
   | { kind: "device"; id: string }
+  /** A command-line device's capabilities, a level below its page. */
+  | { kind: "caps"; id: string }
   | { kind: "transfer"; id: number }
   | { kind: "settings"; page: SettingsPage }
   | { kind: "browse"; peer: string | null };
@@ -143,10 +145,12 @@ export default function App() {
 
   const back = useCallback(() => {
     guarded(() => {
-      if (routeRef.current?.kind === "browse") {
+      const r = routeRef.current;
+      if (r?.kind === "browse") {
         setRoute(prevRoute);
         if (!prevRoute) setDetail(false);
-      } else setDetail(false);
+      } else if (r?.kind === "caps") setRoute({ kind: "device", id: r.id });
+      else setDetail(false);
     });
   }, [guarded, prevRoute]);
 
@@ -332,7 +336,7 @@ export default function App() {
   const prompt = snap.prompts.find((p) => !later.has(p.id));
   const current = {
     chat: shown?.kind === "chat" ? shown.key : null,
-    device: shown?.kind === "device" ? shown.id : null,
+    device: shown?.kind === "device" || shown?.kind === "caps" ? shown.id : null,
     transfer: shown?.kind === "transfer" ? shown.id : null,
     settings: shown?.kind === "settings" ? shown.page : null,
   };
@@ -347,6 +351,7 @@ export default function App() {
   ) : shown.kind === "chat" && convo ? (
     <Conversation key={convo.key} shell={shell} convo={convo} own={convo.key === mine} infoOpen={infoShown} />
   ) : shown.kind === "device" ? <DevicePage key={shown.id} shell={shell} id={shown.id} />
+    : shown.kind === "caps" ? <CapsPage key={shown.id} shell={shell} id={shown.id} />
     : shown.kind === "transfer" ? <TransferPage shell={shell} id={shown.id} />
     : shown.kind === "settings" ? <SettingsPageView key={shown.page} shell={shell} page={shown.page} />
     : shown.kind === "browse" ? <BrowsePage shell={shell} peer={shown.peer} />
