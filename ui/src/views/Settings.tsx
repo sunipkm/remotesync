@@ -30,7 +30,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["account", "Account", "Away, sign out, server admins", <UserIcon size={18} />],
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
-    ["remote", "Remote access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
+    ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
     ["input", "Keyboard and mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ["about", "About", "Version, server", <InfoIcon size={18} />],
@@ -350,7 +350,7 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   const [service, setService] = useState<ServiceState | null>(null);
   useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
   return (
-    <Page shell={shell} title="Remote access">
+    <Page shell={shell} title="Remote Access">
       <div className="sect">Keyboard and mouse</div>
       <Row label="Allow control from my devices" hint={st.controlledBy ? "Change it from this computer" : undefined}>
         <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from my devices"
