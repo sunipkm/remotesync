@@ -42,9 +42,10 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct TunnelDto {
     pub allow: bool,
-    /// Ports others may reach here (`22`, `udp/53`).
+    /// Listening ports: what they may connect to here (`22`, `udp/53`,
+    /// `8000-8100`, `any`; none when empty).
     pub connect: Vec<String>,
-    /// Ports others may listen on here.
+    /// Incoming ports: what they may attach theirs to here.
     pub listen: Vec<String>,
 }
 

@@ -205,8 +205,8 @@ export const api = {
     call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null }),
   writeSshConfig: () => call<string>("write_ssh_config"),
   setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
-  /** Adds or removes a port (`5432`, `udp/53`) devices may reach here, or listen on. */
-  tunnelPort: (listen: boolean, port: string, add: boolean) => call<void>("tunnel_port", { listen, port, add }),
+  /** Sets the listening ports here (or, `listen`, the incoming ones): "none", "any", or "22, 5432, 8000-8100". */
+  setTunnelPorts: (listen: boolean, ports: string) => call<void>("set_tunnel_ports", { listen, ports }),
   setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),

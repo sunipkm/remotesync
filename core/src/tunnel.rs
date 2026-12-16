@@ -99,6 +99,126 @@ impl<'de> Deserialize<'de> for Port {
     }
 }
 
+/// Which ports a list allows (in the settings): one (`22`, `udp/53`), a
+/// range (`8000-8100`, `udp/5000-5010`), or any, TCP or UDP (`any`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PortRule {
+    Any,
+    Range { udp: bool, from: u16, to: u16 },
+}
+
+impl PortRule {
+    pub fn allows(&self, p: Port) -> bool {
+        match *self {
+            PortRule::Any => true,
+            PortRule::Range { udp, from, to } => udp == p.udp && (from..=to).contains(&p.number),
+        }
+    }
+}
+
+impl From<Port> for PortRule {
+    fn from(p: Port) -> PortRule {
+        PortRule::Range {
+            udp: p.udp,
+            from: p.number,
+            to: p.number,
+        }
+    }
+}
+
+impl fmt::Display for PortRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            PortRule::Any => f.write_str("any"),
+            PortRule::Range { udp, from, to } => {
+                if udp {
+                    f.write_str("udp/")?;
+                }
+                if from == to {
+                    write!(f, "{from}")
+                } else {
+                    write!(f, "{from}-{to}")
+                }
+            }
+        }
+    }
+}
+
+impl FromStr for PortRule {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<PortRule> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("any") {
+            return Ok(PortRule::Any);
+        }
+        let (proto, range) = match s.split_once('/') {
+            Some((p, r)) => (Some(p), r),
+            None => (None, s),
+        };
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        let at = |n: &str| -> Result<Port> {
+            match proto {
+                Some(p) => format!("{p}/{}", n.trim()).parse(),
+                None => n.trim().parse(),
+            }
+        };
+        let (from, to) = (at(a)?, at(b)?);
+        if from.number > to.number {
+            bail!("{s:?}: the range is backwards");
+        }
+        Ok(PortRule::Range {
+            udp: from.udp,
+            from: from.number,
+            to: to.number,
+        })
+    }
+}
+
+impl Serialize for PortRule {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for PortRule {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<PortRule, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// A list as typed: `none`, `any`, or ports and ranges, commas between
+/// (`22, 5432, 8000-8100, udp/53`).
+pub fn parse_port_list(s: &str) -> Result<Vec<PortRule>> {
+    let s = s.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut rules: Vec<PortRule> = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let r: PortRule = part.parse()?;
+        if !rules.contains(&r) {
+            rules.push(r);
+        }
+    }
+    if rules.contains(&PortRule::Any) {
+        rules = vec![PortRule::Any];
+    }
+    Ok(rules)
+}
+
+/// A list as text: `none`, `any`, or `22, 8000-8100`.
+pub fn port_list_text(l: &[PortRule]) -> String {
+    if l.is_empty() {
+        "none".into()
+    } else {
+        l.iter()
+            .map(PortRule::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 /// The settings, in `config.toml` (`[tunnel]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TunnelSettings {
@@ -109,19 +229,21 @@ pub struct TunnelSettings {
     /// for a terminal-only device then.
     #[serde(default)]
     pub chosen: bool,
-    /// Ports on this device's localhost they may reach.
+    /// Listening ports: on this device's localhost, something listens
+    /// there for them to connect to (ssh on 22 unless changed).
     #[serde(default = "default_connect")]
-    pub connect: Vec<Port>,
-    /// Ports this device may listen on for them (their services shown
-    /// here).
+    pub connect: Vec<PortRule>,
+    /// Incoming ports: this device may open them for them, each attached
+    /// to a port of theirs (their services shown here).
     #[serde(default)]
-    pub listen: Vec<Port>,
+    pub listen: Vec<PortRule>,
 }
 
-fn default_connect() -> Vec<Port> {
-    vec![Port {
+fn default_connect() -> Vec<PortRule> {
+    vec![PortRule::Range {
         udp: false,
-        number: 22,
+        from: 22,
+        to: 22,
     }]
 }
 
@@ -425,7 +547,7 @@ impl Node {
         let cfg = self.config.locked();
         let t = &cfg.tunnel;
         let list = if listen { &t.listen } else { &t.connect };
-        if !list.contains(&port) {
+        if !list.iter().any(|r| r.allows(port)) {
             return Some(if listen {
                 format!("Listening on port {port} isn't allowed there")
             } else {
@@ -736,9 +858,9 @@ impl Node {
         Ok(rule)
     }
 
-    /// `remotesync tunnel allow`/`deny`: `on`/`off`, ports (`5432`,
-    /// `udp/53`), and `listen` before ports to listen on. The settings
-    /// after, as text.
+    /// `remotesync tunnel allow`/`deny`: `on`/`off`, listening ports
+    /// (`5432`, `udp/53`, `8000-8100`, `any`), and `incoming` (or
+    /// `listen`) before incoming ports. The settings after, as text.
     pub fn tunnel_settings(&self, what: &[String], allow: bool) -> Result<String> {
         {
             let mut cfg = self.config.locked();
@@ -748,17 +870,22 @@ impl Node {
                 match w.as_str() {
                     "on" => (t.allow, t.chosen) = (true, true),
                     "off" => (t.allow, t.chosen) = (false, true),
-                    "listen" => listen = true,
+                    "listen" | "incoming" => listen = true,
                     p => {
-                        let port: Port = p.parse()?;
+                        let rules = parse_port_list(p)?;
                         let list = if listen {
                             &mut t.listen
                         } else {
                             &mut t.connect
                         };
-                        list.retain(|x| *x != port);
-                        if allow {
-                            list.push(port);
+                        for rule in rules {
+                            list.retain(|x| *x != rule);
+                            if allow && !list.contains(&PortRule::Any) {
+                                if rule == PortRule::Any {
+                                    list.clear();
+                                }
+                                list.push(rule);
+                            }
                         }
                     }
                 }
@@ -781,23 +908,34 @@ impl Node {
         } else {
             "off"
         };
-        let list = |l: &[Port]| {
-            if l.is_empty() {
-                "none".to_string()
-            } else {
-                l.iter().map(Port::to_string).collect::<Vec<_>>().join(", ")
-            }
-        };
         format!(
-            "Tunnels from your devices: {}\nPorts they may reach here: {}\nPorts they may listen on here: {}",
+            "Tunnels from your devices: {}\nListening ports (they connect to these here): {}\nIncoming ports (they attach theirs to these here): {}",
             from,
             if !t.allow && self.cli_default() {
                 "any".to_string()
             } else {
-                list(&t.connect)
+                port_list_text(&t.connect)
             },
-            list(&t.listen)
+            port_list_text(&t.listen)
         )
+    }
+
+    /// Sets a whole list (`listen`: the incoming ports; else the listening
+    /// ones) from text: `none`, `any`, or `22, 5432, 8000-8100`.
+    pub fn set_tunnel_ports(&self, listen: bool, text: &str) -> Result<()> {
+        let rules = parse_port_list(text)?;
+        {
+            let mut cfg = self.config.locked();
+            let t = &mut cfg.tunnel;
+            if listen {
+                t.listen = rules;
+            } else {
+                t.connect = rules;
+            }
+        }
+        self.save_config()?;
+        self.notify();
+        Ok(())
     }
 
     /// Writes `~/.ssh/remotesync.conf` (a `Host <name>.rs.internal` entry per own
@@ -1476,8 +1614,36 @@ mod tests {
         assert!(t.allow);
         assert_eq!(t.connect, default_connect(), "22 unless changed");
         assert_eq!(t.listen.len(), 2);
-        assert!(t.listen[1].udp);
+        assert!(t.listen[1].allows("udp/53".parse().unwrap()));
         assert!(!TunnelSettings::default().allow, "off unless turned on");
+    }
+
+    #[test]
+    fn port_lists() {
+        let l = parse_port_list(" 22, 5432 ,8000-8100, udp/53, udp/5000-5010, 22").unwrap();
+        assert_eq!(
+            port_list_text(&l),
+            "22, 5432, 8000-8100, udp/53, udp/5000-5010"
+        );
+        let p = |s: &str| s.parse::<Port>().unwrap();
+        assert!(l.iter().any(|r| r.allows(p("8050"))));
+        assert!(
+            !l.iter().any(|r| r.allows(p("udp/8050"))),
+            "TCP ranges are TCP"
+        );
+        assert!(l.iter().any(|r| r.allows(p("udp/5005"))));
+        assert!(!l.iter().any(|r| r.allows(p("9000"))));
+        assert_eq!(parse_port_list("none").unwrap(), vec![]);
+        assert_eq!(parse_port_list("").unwrap(), vec![]);
+        assert_eq!(parse_port_list("22, any").unwrap(), vec![PortRule::Any]);
+        assert!(PortRule::Any.allows(p("udp/9")));
+        assert!(parse_port_list("9-8").is_err());
+        assert!(parse_port_list("x").is_err());
+        // Written as text in config.toml, read back the same.
+        let t: TunnelSettings =
+            toml::from_str("connect = [\"any\"]\nlisten = [\"3000-3010\"]").unwrap();
+        assert_eq!(t.connect, vec![PortRule::Any]);
+        assert!(toml::to_string(&t).unwrap().contains("\"3000-3010\""));
     }
 
     #[test]
