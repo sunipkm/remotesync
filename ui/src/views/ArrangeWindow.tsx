@@ -1,5 +1,5 @@
 // The keyboard and mouse arrangement in a window of its own (opened from
-// Settings → Keyboard and mouse when the app's window is too narrow to drag
+// Settings → Keyboard and Mouse when the app's window is too narrow to drag
 // screens around in). It follows the app's state like the main window.
 
 import { useEffect, useState } from "react";

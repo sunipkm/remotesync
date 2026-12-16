@@ -31,8 +31,8 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
-    ["input", "Keyboard and mouse", "Shared with your devices", <MouseIcon size={18} />],
-    ["folders", "Shared folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
+    ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
+    ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ["about", "About", "Version, server", <InfoIcon size={18} />],
   ];
   return (
@@ -298,7 +298,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
   const st = km.status;
   const set = (allow: boolean, mouse: boolean, trackpad: boolean) => api.setKeyboardMouse(allow, mouse, trackpad).catch(shell.fail);
   return (
-    <Page shell={shell} title="Keyboard and mouse">
+    <Page shell={shell} title="Keyboard and Mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
       <Row label="Keep screens on while I use this desk">
@@ -445,7 +445,7 @@ function Folders({ shell }: { shell: Shell }) {
   };
   const edit = (i: number, patch: Partial<Settings["shares"][number]>) => d.set("shares", shares.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
-    <Page shell={shell} title="Shared folders" edit={d}>
+    <Page shell={shell} title="Shared Folders" edit={d}>
       <div className="hint" style={{ paddingTop: 12 }}>Your other devices can browse these and download from them.</div>
       {shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
       {shares.map((sh, i) => (
