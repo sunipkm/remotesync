@@ -169,6 +169,10 @@ pub struct DeviceInfo {
     pub last_seen_ms: i64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub role: Role,
+    /// A command-line device's capabilities, signed by the server
+    /// (protocol 1.2; see [`crate::caps`]). `role` is derived from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<crate::caps::Signed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +214,10 @@ pub struct ServerInfo {
     /// Sign-in is limited to members of this GitHub organisation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_org: Option<String>,
+    /// The key the server signs capabilities with (hex Ed25519; protocol
+    /// 1.2; see [`crate::caps`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps_key: Option<String>,
     /// The server's release version (since 1.1; empty from older servers).
     #[serde(default)]
     pub version: String,
@@ -360,9 +368,19 @@ pub enum ClientMsg {
         hash: String,
         #[serde(default, skip_serializing_if = "is_default")]
         role: Role,
+        /// The capabilities of the device it signs in (protocol 1.2; else
+        /// `role`'s).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<crate::caps::Caps>,
     },
     RevokeKey {
         id: String,
+    },
+    /// Sets command-line device `key`'s capabilities (protocol 1.2): from
+    /// a device of its account (its sponsor), or an admin.
+    SetCaps {
+        key: String,
+        caps: crate::caps::Caps,
     },
     /// A message this side doesn't know (from a newer version): ignored.
     /// Keep it last; new messages go above it.
@@ -380,6 +398,9 @@ pub struct KeyInfo {
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub role: Role,
+    /// The capabilities it gives (protocol 1.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<crate::caps::Caps>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,6 +571,7 @@ mod tests {
             addr: None,
             last_seen_ms: 0,
             role: Role::Both,
+            caps: None,
         }
     }
 

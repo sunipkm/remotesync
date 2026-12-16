@@ -359,6 +359,7 @@ async fn sign_in_introduce_relay_and_remove() {
         hours: 1,
         hash: remotesync_coord::keys::hash(secret),
         role: Role::Sender,
+        caps: None,
     };
     let refused = |m: &ServerMsg| match m {
         ServerMsg::Error { message } => Some(message.clone()),
@@ -382,9 +383,11 @@ async fn sign_in_introduce_relay_and_remove() {
     let mut t = start_device_with_key(&public, "nas", Some(enroll.clone()));
     t.wait(|m| matches!(m, ServerMsg::LoggedIn { .. }).then_some(()))
         .await;
-    let me = t
+    let (me, caps_key) = t
         .wait(|m| match m {
-            ServerMsg::Welcome { me, account, .. } => Some((me.clone(), account.id)),
+            ServerMsg::Welcome { me, account, info } => {
+                Some(((me.clone(), account.id), info.caps_key.clone()))
+            }
             _ => None,
         })
         .await;
@@ -408,6 +411,49 @@ async fn sign_in_introduce_relay_and_remove() {
     t.client.send(create("2a2b2c2d", "lab-nas-2", "s4"));
     let why = t.wait(refused).await;
     assert!(why.contains("send/receive permissions"), "{why}");
+
+    // ── Capabilities: the key's, signed by the server ──
+    use remotesync_coord::caps::Caps;
+    let server_key: [u8; 32] = remotesync_coord::ids::parse_hex(&caps_key.unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let signed = |d: &remotesync_coord::proto::DeviceInfo| {
+        d.caps.as_ref().unwrap().open(&server_key).unwrap().caps
+    };
+    assert_eq!(signed(&me.0), Caps::preset(Role::Sender));
+    // Not changed by the device itself, nor by another account...
+    let more = Caps {
+        send: true,
+        ssh_in: true,
+        ..Caps::default()
+    };
+    let tk = t.key();
+    let set = || ClientMsg::SetCaps {
+        key: tk.clone(),
+        caps: more.clone(),
+    };
+    t.client.send(set());
+    let why = t.wait(refused).await;
+    assert!(why.contains("sponsor"), "{why}");
+    c.client.send(set());
+    let why = c.wait(refused).await;
+    assert!(why.contains("sponsor"), "{why}");
+    // ...but by its sponsor: the account's full device. The device sees
+    // its new capabilities, signed.
+    a.client.send(set());
+    let now = t
+        .wait(|m| match m {
+            ServerMsg::Devices { devices } => devices
+                .iter()
+                .find(|d| d.key == tk)
+                .filter(|d| d.caps.as_ref().is_some_and(|c| c.open(&server_key).is_ok()))
+                .map(signed)
+                .filter(|c| *c == more),
+            _ => None,
+        })
+        .await;
+    assert_eq!(now, more);
 
     // ── The administrator: a service account, and a key for it ──
     use remotesync_server::admin::Request;

@@ -12,11 +12,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use redb::{Database, ReadableDatabase, ReadableTable, Table, TableDefinition, WriteTransaction};
+use remotesync_coord::caps::{self, Caps};
 use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo, Role, SERVICE_BASE};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub struct Db(Database);
+/// The database, and the key capabilities are signed with (kept in it).
+pub struct Db(Database, ed25519_dalek::SigningKey);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -48,8 +50,12 @@ const STATS_EARLIER: &str = "earlier";
 const BLOCKS: Def = TableDefinition::new("blocks");
 /// Account ID → [`BanRec`]: refused by the server's administrator.
 const BANS: Def = TableDefinition::new("bans");
-const ALL: [Def; 8] = [
-    ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS,
+/// The server's own values: [`CAPS_SEED`].
+const META: Def = TableDefinition::new("meta");
+/// The seed of the key capabilities are signed with (hex).
+const CAPS_SEED: &str = "caps_seed";
+const ALL: [Def; 9] = [
+    ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS, META,
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +118,23 @@ struct DeviceRec {
     /// A terminal-only device, as it says each time it connects.
     #[serde(default)]
     cli: bool,
+    /// Its capabilities (see `remotesync_coord::caps`): from its
+    /// enrollment key, then as its sponsor or an admin sets them. Unset
+    /// for devices signed in before capabilities (their role's preset).
+    #[serde(default)]
+    caps: Option<Caps>,
+    /// When they were last set (Unix ms).
+    #[serde(default)]
+    caps_ms: i64,
+}
+
+impl DeviceRec {
+    /// Its capabilities, if it has any: command-line devices.
+    fn caps(&self) -> Option<Caps> {
+        self.caps
+            .clone()
+            .or_else(|| self.cli.then(|| Caps::preset(self.role)))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,9 +155,18 @@ struct KeyRec {
     /// 0: never.
     expires_ms: i64,
     created_ms: i64,
-    /// What the device it signs in may do.
+    /// What the device it signs in may do (before capabilities).
     #[serde(default)]
     role: Role,
+    /// The capabilities it gives.
+    #[serde(default)]
+    caps: Option<Caps>,
+}
+
+impl KeyRec {
+    fn caps(&self) -> Caps {
+        self.caps.clone().unwrap_or_else(|| Caps::preset(self.role))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,7 +223,18 @@ fn involves(pair: &str, account: u64) -> Option<u64> {
     }
 }
 
-fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
+fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> DeviceInfo {
+    use ed25519_dalek::Signer;
+    let caps = d.caps();
+    let role = caps.as_ref().map_or(d.role, Caps::role);
+    let caps = caps.map(|caps| {
+        let body = caps::Body {
+            device: key.to_string(),
+            caps,
+            issued_ms: d.caps_ms.max(d.created_ms),
+        };
+        caps::Signed::new(&body, |m| signer.sign(m).to_bytes())
+    });
     DeviceInfo {
         key: key.to_string(),
         cert: d.cert.clone(),
@@ -208,7 +251,8 @@ fn device_info(key: &str, d: &DeviceRec) -> DeviceInfo {
         online: false,
         addr: None,
         last_seen_ms: d.last_seen_ms,
-        role: d.role,
+        role,
+        caps,
     }
 }
 
@@ -295,7 +339,7 @@ pub struct NewDevice<'a> {
 
 pub enum Registered {
     /// Device row exists for this account (new or already known).
-    Ok(DeviceInfo),
+    Ok(Box<DeviceInfo>),
     /// The device belongs to another account.
     OtherAccount,
     TooManyDevices,
@@ -329,7 +373,40 @@ impl Db {
             w.open_table(def)?;
         }
         w.commit()?;
-        Ok(Db(db))
+        let seed = Db::caps_seed(&db)?;
+        Ok(Db(db, ed25519_dalek::SigningKey::from_bytes(&seed)))
+    }
+
+    /// The signing key's seed, made the first time.
+    fn caps_seed(db: &Database) -> Result<[u8; 32]> {
+        let w = db.begin_write()?;
+        let seed = {
+            let mut t = w.open_table(META)?;
+            match get::<String>(&t, CAPS_SEED)?
+                .and_then(|h| remotesync_coord::ids::parse_hex(&h).ok())
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            {
+                Some(seed) => seed,
+                None => {
+                    let mut seed = [0u8; 32];
+                    getrandom::fill(&mut seed)
+                        .map_err(|e| anyhow::anyhow!("no randomness from the OS: {e}"))?;
+                    put(&mut t, CAPS_SEED, &remotesync_net::remote::hex(&seed))?;
+                    seed
+                }
+            }
+        };
+        w.commit()?;
+        Ok(seed)
+    }
+
+    /// The public key capabilities are signed with.
+    pub fn caps_key(&self) -> [u8; 32] {
+        self.1.verifying_key().to_bytes()
+    }
+
+    fn info(&self, key: &str, d: &DeviceRec) -> DeviceInfo {
+        device_info(&self.1, key, d)
     }
 
     /// Runs `f` in one write transaction and commits it.
@@ -676,7 +753,7 @@ impl Db {
         account: u64,
         new: &NewDevice<'_>,
         max_devices: usize,
-        role: Option<Role>,
+        caps: Option<Caps>,
         pending: bool,
     ) -> Result<Registered> {
         let key = new.key;
@@ -686,12 +763,14 @@ impl Db {
                 if d.account != account {
                     return Ok(Registered::OtherAccount);
                 }
-                // Signed in again with a key: the key's role now.
-                if let Some(role) = role.filter(|&r| r != d.role) {
-                    d.role = role;
+                // Signed in again with a key: the key's capabilities now.
+                if let Some(caps) = caps.filter(|c| d.caps.as_ref() != Some(c)) {
+                    d.role = caps.role();
+                    d.caps = Some(caps);
+                    d.caps_ms = now_ms();
                     put(&mut t, key, &d)?;
                 }
-                return Ok(Registered::Ok(device_info(key, &d)));
+                return Ok(Registered::Ok(Box::new(self.info(key, &d))));
             }
             let all = all::<DeviceRec>(&t)?;
             let count = all.iter().filter(|(_, d)| d.account == account).count();
@@ -707,12 +786,14 @@ impl Db {
                 platform: new.platform.into(),
                 created_ms: now_ms(),
                 last_seen_ms: 0,
-                role: role.unwrap_or_default(),
+                role: caps.as_ref().map_or(Role::Both, Caps::role),
                 pending,
                 cli: false,
+                caps_ms: now_ms(),
+                caps,
             };
             put(&mut t, key, &d)?;
-            Ok(Registered::Ok(device_info(key, &d)))
+            Ok(Registered::Ok(Box::new(self.info(key, &d))))
         })
     }
 
@@ -729,6 +810,25 @@ impl Db {
                 }
                 _ => Ok(false),
             }
+        })
+    }
+
+    /// Sets device `key`'s capabilities: the account it's on, if it has
+    /// capabilities to set (a command-line device).
+    pub fn set_caps(&self, key: &str, caps: Caps) -> Result<Option<u64>> {
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let Some(mut d) = get::<DeviceRec>(&t, key)? else {
+                return Ok(None);
+            };
+            if d.caps().is_none() {
+                return Ok(None);
+            }
+            d.role = caps.role();
+            d.caps = Some(caps);
+            d.caps_ms = now_ms();
+            put(&mut t, key, &d)?;
+            Ok(Some(d.account))
         })
     }
 
@@ -750,7 +850,7 @@ impl Db {
     pub fn device(&self, key: &str) -> Result<Option<(u64, DeviceInfo)>> {
         Ok(self
             .read::<DeviceRec>(DEVICES, key)?
-            .map(|d| (d.account, device_info(key, &d))))
+            .map(|d| (d.account, self.info(key, &d))))
     }
 
     pub fn devices(&self, account: u64) -> Result<Vec<DeviceInfo>> {
@@ -760,7 +860,7 @@ impl Db {
             .filter(|(_, d)| d.account == account)
             .collect();
         list.sort_by_key(|(_, d)| d.created_ms);
-        Ok(list.iter().map(|(k, d)| device_info(k, d)).collect())
+        Ok(list.iter().map(|(k, d)| self.info(k, d)).collect())
     }
 
     fn update_device(&self, key: &str, f: impl FnOnce(&mut DeviceRec)) -> Result<()> {
@@ -861,7 +961,7 @@ impl Db {
         label: &str,
         hash: &str,
         expires_ms: i64,
-        role: Role,
+        caps: Caps,
     ) -> Result<()> {
         let now = now_ms();
         self.write(|w| {
@@ -887,7 +987,8 @@ impl Db {
                     hash: hash.into(),
                     expires_ms,
                     created_ms: now,
-                    role,
+                    role: caps.role(),
+                    caps: Some(caps),
                 },
             )
         })
@@ -907,20 +1008,24 @@ impl Db {
             list.sort_by_key(|(_, k)| k.created_ms);
             Ok(list
                 .into_iter()
-                .map(|(id, k)| KeyInfo {
-                    id,
-                    label: k.label,
-                    expires_ms: k.expires_ms,
-                    created_ms: k.created_ms,
-                    role: k.role,
+                .map(|(id, k)| {
+                    let caps = k.caps();
+                    KeyInfo {
+                        id,
+                        label: k.label,
+                        expires_ms: k.expires_ms,
+                        created_ms: k.created_ms,
+                        role: caps.role(),
+                        caps: Some(caps),
+                    }
                 })
                 .collect())
         })
     }
 
     /// Spends the key `rsk_<id>_<secret>`: it signs in this one device,
-    /// and is gone. Returns its account and the role it gives.
-    pub fn use_key(&self, key: &str) -> Result<Option<(u64, Role)>> {
+    /// and is gone. Returns its account and the capabilities it gives.
+    pub fn use_key(&self, key: &str) -> Result<Option<(u64, Caps)>> {
         let Some((id, secret)) = remotesync_coord::keys::parse(key) else {
             return Ok(None);
         };
@@ -933,7 +1038,7 @@ impl Db {
                 return Ok(None);
             }
             t.remove(id)?;
-            Ok(Some((k.account, k.role)))
+            Ok(Some((k.account, k.caps())))
         })
     }
 
@@ -1373,10 +1478,43 @@ mod tests {
             Registered::Ok(d) => d.role,
             _ => panic!("not registered"),
         };
-        assert_eq!(r("i1", Some(Role::Sender)), Role::Sender);
+        assert_eq!(r("i1", Some(Caps::preset(Role::Sender))), Role::Sender);
         assert_eq!(r("i1", None), Role::Sender, "a browser sign-in keeps it");
-        assert_eq!(r("i1", Some(Role::Both)), Role::Both);
+        assert_eq!(r("i1", Some(Caps::preset(Role::Both))), Role::Both);
         assert_eq!(r("i2", None), Role::Both);
+    }
+
+    #[test]
+    fn capabilities_are_signed_and_set() {
+        let db = Db::memory().unwrap();
+        let caps = Caps {
+            receive: true,
+            ssh_in: true,
+            tunnel: vec![(8080, 8080)],
+            ..Caps::default()
+        };
+        db.register_device(1, &dev("c1", "sink"), 4, Some(caps.clone()), false)
+            .unwrap();
+        db.register_device(1, &dev("a1", "laptop"), 4, None, false)
+            .unwrap();
+        let listed = |key: &str| db.device(key).unwrap().unwrap().1;
+        // The key's capabilities, signed: they check against the server's
+        // key, and the role follows them.
+        let d = listed("c1");
+        assert_eq!(d.role, Role::Receiver);
+        let body = d.caps.unwrap().open(&db.caps_key()).unwrap();
+        assert_eq!((body.device.as_str(), &body.caps), ("c1", &caps));
+        // An app device has none, and none can be set.
+        assert!(listed("a1").caps.is_none());
+        assert_eq!(db.set_caps("a1", caps.clone()).unwrap(), None);
+        // Set: signed again, newer.
+        let more = Caps { send: true, ..caps };
+        assert_eq!(db.set_caps("c1", more.clone()).unwrap(), Some(1));
+        let d = listed("c1");
+        assert_eq!(d.role, Role::Both);
+        let again = d.caps.unwrap().open(&db.caps_key()).unwrap();
+        assert_eq!(again.caps, more);
+        assert!(again.issued_ms >= body.issued_ms);
     }
 
     #[test]
@@ -1505,30 +1643,58 @@ mod tests {
             "lab-nas01",
             &h("sec"),
             now_ms() + 60_000,
-            Role::Sender,
+            Caps::preset(Role::Sender),
         )
         .unwrap();
         assert_eq!(db.use_key("rsk_1d1d1d1d_wrong").unwrap(), None);
         assert_eq!(
             db.use_key("rsk_1d1d1d1d_sec").unwrap(),
-            Some((1, Role::Sender))
+            Some((1, Caps::preset(Role::Sender)))
         );
         // One device: the key is spent.
         assert_eq!(db.use_key("rsk_1d1d1d1d_sec").unwrap(), None, "single use");
         assert!(db.keys(1).unwrap().is_empty());
         // Names are unique per account, ignoring case; IDs are unique.
-        db.create_key("2d2d2d2d", 1, "Lab-Box", &h("s2"), 0, Role::Both)
-            .unwrap();
+        db.create_key(
+            "2d2d2d2d",
+            1,
+            "Lab-Box",
+            &h("s2"),
+            0,
+            Caps::preset(Role::Both),
+        )
+        .unwrap();
         assert!(
-            db.create_key("3d3d3d3d", 1, "lab-box", &h("s3"), 0, Role::Both)
-                .is_err()
+            db.create_key(
+                "3d3d3d3d",
+                1,
+                "lab-box",
+                &h("s3"),
+                0,
+                Caps::preset(Role::Both)
+            )
+            .is_err()
         );
         assert!(
-            db.create_key("2d2d2d2d", 1, "other-box", &h("s3"), 0, Role::Both)
-                .is_err()
+            db.create_key(
+                "2d2d2d2d",
+                1,
+                "other-box",
+                &h("s3"),
+                0,
+                Caps::preset(Role::Both)
+            )
+            .is_err()
         );
-        db.create_key("4d4d4d4d", 2, "lab-box", &h("s4"), 0, Role::Both)
-            .expect("another account may use the name");
+        db.create_key(
+            "4d4d4d4d",
+            2,
+            "lab-box",
+            &h("s4"),
+            0,
+            Caps::preset(Role::Both),
+        )
+        .expect("another account may use the name");
         // No expiry (0): listed, good once.
         assert!(
             db.keys(1)
@@ -1538,15 +1704,29 @@ mod tests {
         );
         assert_eq!(
             db.use_key("rsk_2d2d2d2d_s2").unwrap(),
-            Some((1, Role::Both))
+            Some((1, Caps::preset(Role::Both)))
         );
         // An expired key is refused and dropped; its name is free again.
-        db.create_key("5d5d5d5d", 1, "old-box", &h("s5"), now_ms() - 1, Role::Both)
-            .unwrap();
+        db.create_key(
+            "5d5d5d5d",
+            1,
+            "old-box",
+            &h("s5"),
+            now_ms() - 1,
+            Caps::preset(Role::Both),
+        )
+        .unwrap();
         assert_eq!(db.use_key("rsk_5d5d5d5d_s5").unwrap(), None);
         assert!(!db.keys(1).unwrap().iter().any(|k| k.id == "5d5d5d5d"));
-        db.create_key("6d6d6d6d", 1, "old-box", &h("s6"), 0, Role::Both)
-            .unwrap();
+        db.create_key(
+            "6d6d6d6d",
+            1,
+            "old-box",
+            &h("s6"),
+            0,
+            Caps::preset(Role::Both),
+        )
+        .unwrap();
         db.invite(1, 2).unwrap();
         assert_eq!(db.accounts().unwrap()[0].1, 1, "Ann has one device");
         db.delete_account(1).unwrap();
@@ -1610,7 +1790,8 @@ mod tests {
             .unwrap();
         let backups = backups_dir(&dir.path().join("server.db"));
         let b = db.backup_into(&backups, Some(2)).unwrap();
-        assert_eq!(b.records, 1);
+        // The account, and the key capabilities are signed with.
+        assert_eq!(b.records, 2);
         assert!(b.path.starts_with(&backups));
         // A later change isn't in the backup; the backup opens as a database.
         db.delete_account(7).unwrap();
