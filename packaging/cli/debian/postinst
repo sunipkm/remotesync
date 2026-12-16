@@ -1,6 +1,6 @@
 #!/bin/sh
 # After remotesync-cli is installed or upgraded: `rss` (the RemoteSync
-# shell, the same program), and users' services run the new version.
+# Shell, the same program), and users' services run the new version.
 set -e
 #DEBHELPER#
 if [ "$1" = configure ]; then

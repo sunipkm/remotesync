@@ -1,4 +1,4 @@
-//! `rss`, the RemoteSync shell: ssh, tunnels and copies to your devices,
+//! `rss`, the RemoteSync Shell: ssh, tunnels and copies to your devices,
 //! through RemoteSync, with short commands. The same program as
 //! `remotesync`, run under the name `rss` (a link the packages, `install.sh
 //! --cli` and the macOS command line install make), or as `remotesync rss
@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "rss",
-    about = "RemoteSync shell: ssh, tunnels and copies to your devices, through RemoteSync",
+    about = "RemoteSync Shell: ssh, tunnels and copies to your devices, through RemoteSync",
     after_help = "rss DEVICE [ssh arguments]: ssh to one of your devices (e.g. rss laptop, \
                   rss me@laptop uptime, rss laptop -L 8080:localhost:80)",
     allow_external_subcommands = true

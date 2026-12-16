@@ -1,5 +1,5 @@
 #!/bin/sh
-# After RemoteSync is installed or upgraded: `rss` (the RemoteSync shell,
+# After RemoteSync is installed or upgraded: `rss` (the RemoteSync Shell,
 # the same program), the virtual keyboard and pointer allowed, and users'
 # services run the new version.
 if [ ! -e /usr/bin/rss ] || [ -L /usr/bin/rss ]; then

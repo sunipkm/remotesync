@@ -21,7 +21,7 @@ use serde::Serialize;
 
 /// Where each link goes.
 const BIN: &str = "/usr/local/bin/remotesync";
-/// The RemoteSync shell: the same program, as `rss`.
+/// The RemoteSync Shell: the same program, as `rss`.
 const RSS: &str = "/usr/local/bin/rss";
 const MAN: &str = "/usr/local/share/man/man1";
 const COMPLETIONS: [(&str, &str); 6] = [
