@@ -1,7 +1,6 @@
 # Remote Desktop
 
-This document is a proposal, not yet implemented.
-It is intended for developers working on RemoteSync.
+This document is a proposal intended for developers working on RemoteSync.
 It builds on the background service ([SERVICE.md](../SERVICE.md)), which allows RemoteSync to run before a user signs in to the computer.
 
 Remote desktop lets a device view and, if permitted, control another computer's screen, over the connections that carry files and chat.
@@ -13,7 +12,7 @@ Windows and Linux can be hosts; macOS, Windows and Linux can be viewers.
 - **A protocol designed for RemoteSync.**
   RemoteSync controls both ends, and its connections are already encrypted, authenticated per device and routed (local, punched, relay).
   A dedicated protocol reuses those connections, without separate pairing, a second encryption layer or additional ports, and keeps the code under the MIT license.
-  Existing GameStream-based hosts and clients were considered and rejected: the established implementations are GPL-licensed, and the permissively licensed one is Linux-only and built around isolated game sessions rather than the existing desktop.
+  Existing GameStream-based hosts and clients were considered and rejected: the established implementations are GPL-licensed, and the permissively licensed one is Linux-only and built around isolated game sessions rather than the signed-in desktop.
 - **The operating system's capture, codecs and input**, through permissively licensed crates:
 
   | Function | Windows (host)                                                                          | Linux (host and viewer)                                               | macOS (viewer) |
@@ -29,7 +28,7 @@ Windows and Linux can be hosts; macOS, Windows and Linux can be viewers.
 
 ## Protocol
 
-- A RemoteSync service, `remotesync.desktop/1`, over the existing service mechanism (`core/src/service.rs`), which provides authentication, permissions and every connection path.
+- A RemoteSync service, `remotesync.desktop/1`, over the service mechanism (`core/src/service.rs`), which provides authentication, permissions and every connection path.
 - One reliable stream per session, so that it works over TCP fallback and the relay:
   1. The viewer sends what it can decode, and its limits (codecs, resolution, frame rate, bitrate).
   2. The host answers with what is granted (view, input, expiry) or a refusal.
