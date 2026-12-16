@@ -8,7 +8,9 @@
 //! - Sharing: the input capture portal puts barriers where the pointer can
 //!   leave ([`Desktop::set_exits`]); pressing against one hands input to
 //!   this program, over libei, until it's released. Asked when the barriers
-//!   are first set in each run (the portal can't remember it).
+//!   are first set in each run (the portal can't remember it). Desktops
+//!   without that portal (COSMIC, wlroots): edge strips instead
+//!   ([`strips`]).
 //!
 //! The monitors' layout comes from the compositor (xdg-output), in the
 //! same logical coordinates the portals use. Where the pointer is, is known
@@ -33,6 +35,8 @@ use reis::event::{DeviceCapability, EiEvent};
 use tokio::sync::mpsc;
 
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Exit, Side, around, confine, keymap};
+
+mod strips;
 
 /// One wheel notch.
 const NOTCH: i32 = 120;
@@ -92,6 +96,8 @@ struct St {
     activation: Option<Activation>,
     /// Where captured input goes, while it's claimed.
     sink: Option<Box<dyn FnMut(Event) + Send>>,
+    /// Edge strips, where the desktop has no input capture portal.
+    strips: Option<Arc<strips::Strips>>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -369,11 +375,17 @@ impl Desktop for WaylandDesktop {
         a.claimed = true;
         let id = a.id;
         st.sink = Some(sink);
+        let strips = st.strips.clone();
+        drop(st);
+        if let Some(s) = &strips {
+            s.claim();
+        }
         Ok(Box::new(WaylandCapture {
             shared: self.shared.clone(),
             tx: self.tx.clone(),
             id,
             at: None,
+            strips,
         }))
     }
 
@@ -430,12 +442,14 @@ struct WaylandCapture {
     tx: mpsc::UnboundedSender<Cmd>,
     id: Option<u32>,
     at: Option<(i32, i32)>,
+    strips: Option<Arc<strips::Strips>>,
 }
 
 impl Capture for WaylandCapture {
     fn release_to(&mut self, x: i32, y: i32) -> bool {
         self.at = Some((x, y));
-        true
+        // Strips: the caller puts the pointer back (remote desktop portal).
+        self.strips.is_none()
     }
 
     fn ended(&self) -> bool {
@@ -452,15 +466,26 @@ impl Capture for WaylandCapture {
 
 impl Drop for WaylandCapture {
     fn drop(&mut self) {
-        let mut st = self.shared.st();
-        st.sink = None;
-        let ours = st.activation.as_ref().is_some_and(|a| a.id == self.id);
-        if ours {
-            st.activation = None;
-            let _ = self.tx.send(Cmd::Release {
-                id: self.id,
-                at: self.at,
-            });
+        let ours = {
+            let mut st = self.shared.st();
+            st.sink = None;
+            let ours = st.activation.as_ref().is_some_and(|a| a.id == self.id);
+            if ours {
+                st.activation = None;
+            }
+            ours
+        };
+        match &self.strips {
+            // Let go before the caller moves the pointer (a locked pointer
+            // wouldn't move).
+            Some(s) => s.release(),
+            None if ours => {
+                let _ = self.tx.send(Cmd::Release {
+                    id: self.id,
+                    at: self.at,
+                });
+            }
+            None => {}
         }
     }
 }
@@ -585,6 +610,11 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                     st.activation = None;
                     st.sink = None;
                 }
+                let strips = shared.st().strips.clone();
+                if let Some(s) = strips {
+                    s.set_exits(exits);
+                    continue;
+                }
                 if exits.is_empty() {
                     shared.st().ic = Portal::Off;
                     continue;
@@ -595,6 +625,21 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                         shared.st().ic = Portal::On;
                         capture = Some(c);
                     }
+                    Err(e) if no_portal(&e) => match strips::Strips::start(shared.clone()) {
+                        Ok(s) => {
+                            log::info!("wayland: no input capture portal: edge strips instead");
+                            s.set_exits(exits);
+                            let mut st = shared.st();
+                            st.strips = Some(s);
+                            st.ic = Portal::On;
+                        }
+                        Err(e2) => {
+                            log::warn!(
+                                "wayland: no input capture portal, and no edge strips: {e2:#}"
+                            );
+                            shared.st().ic = Portal::Failed(format!("{e2:#}"));
+                        }
+                    },
                     Err(e) => {
                         log::warn!("wayland: input capture portal: {e:#}");
                         shared.st().ic = Portal::Failed(format!("{e:#}"));
@@ -869,6 +914,13 @@ impl CaptureSession {
         let _ = self.proxy.disable(&self.session, Default::default()).await;
         let _ = self.session.close().await;
     }
+}
+
+/// The desktop has no input capture portal at all (not refused).
+fn no_portal(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}");
+    s.contains("InputCapture")
+        && (s.contains("No such interface") || s.contains("UnknownInterface"))
 }
 
 /// The barrier along an exit, in the portal's terms: on the monitor's
