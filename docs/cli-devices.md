@@ -42,10 +42,21 @@ SSH is apart (§5).
 - **Naming devices** (`ssh-out`, Accept entries) is for command-line devices;
   people are picked as a whole (their app devices).
 
+## Names
+
+- A managed device's name is unique on its account (compared as host
+  labels: `Lab NAS` and `lab-nas` are the same name); the server refuses
+  a sign-in or rename that would repeat it.
+- A collaborator's device is always written `name@sponsor`, in every
+  command, `rss` included (`rss [user@]lab-nas@bob`); ssh sees it as
+  `name.sponsor.rs.internal`. A bare name is one of your own devices.
+
 ## 2. Who sets them
 
-- **The sponsor**: the account that made the enrollment key. Full rights,
-  from any of its devices: the app, or a terminal.
+- **The sponsor**: the account that made the enrollment key, from any of
+  its personal devices: signed in through GitHub, app or terminal, without
+  capabilities. A device signed in with a key is never a sponsor, whatever
+  its capabilities.
 - **Admins**: the accounts the server's operator tags as admins. They can
   change any device's capabilities, overriding the sponsor, and can take a
   device over: it moves to the admin's account, the admin becomes its
