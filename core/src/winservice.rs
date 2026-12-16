@@ -1,4 +1,4 @@
-//! Windows: "Keep running when signed out" (see `enroll.rs`).
+//! Windows: "Keep running when logged out" (see `enroll.rs`).
 //!
 //! - **Each enrolled user's node** runs from startup as that user: a
 //!   scheduled task, `\RemoteSync\<user>`, runs `remotesync daemon --service`
@@ -885,7 +885,7 @@ fn enroll(user: &str) -> Result<()> {
             let s = manager.create_service(&info, ACCESS)?;
             s.set_description(
                 "Gives the keyboard and mouse to RemoteSync for the user on the screen, \
-                 for users who keep it running when signed out.",
+                 for users who keep it running when logged out.",
             )?;
             s
         }
@@ -1020,7 +1020,7 @@ fn task_xml(user: &str, exe: &str) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>RemoteSync for {user}, from startup (RemoteSync: Settings, Keep running when signed out).</Description>
+    <Description>RemoteSync for {user}, from startup (RemoteSync: Settings, Keep running when logged out).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger><Enabled>true</Enabled></BootTrigger>

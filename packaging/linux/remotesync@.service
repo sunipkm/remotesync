@@ -1,5 +1,5 @@
 # RemoteSync for one user, from boot: `systemctl enable --now remotesync@<user>`
-# (the app does this under Settings: "Keep running when signed out").
+# (the app does this under Settings: "Keep running when logged out").
 # It runs as that user, with their RemoteSync home; the app and the CLI
 # are its front ends, over the user's own control socket.
 [Unit]
