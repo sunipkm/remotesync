@@ -112,7 +112,7 @@ They are set when the key is created and may later be changed by the account tha
 - Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their account.
 - Command-line devices do not support chat.
 
-The complete design is in [proposals/cli-devices.md](proposals/cli-devices.md).
+The complete definition is in [CAPABILITIES.md](CAPABILITIES.md).
 
 ### Service accounts
 
