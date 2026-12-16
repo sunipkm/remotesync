@@ -7,9 +7,8 @@ use anyhow::Result;
 use remotesync_input::Event;
 use tokio::sync::mpsc;
 
-use crate::Locked;
-use crate::node::Node;
-use crate::service::ServiceConn;
+use remotesync_core::Locked;
+use remotesync_core::service::ServiceConn;
 
 use super::*;
 
@@ -23,12 +22,12 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// How often the receiving side looks for its own mouse being used.
 const TOUCH_CHECK: Duration = Duration::from_millis(25);
 
-impl Node {
+impl Kvm {
     /// The receiving side of one sharing device's link.
-    pub(super) async fn receive_input(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
+    pub(crate) async fn receive_input(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
         let device = conn.peer_id.clone();
         let mut stream = conn.stream;
-        let allowed = self.config.locked().keyboard_mouse.allow_control;
+        let allowed = self.node.config.locked().keyboard_mouse.allow_control;
         let desktop = self.kvm.desktop();
         let refusal = match (&desktop, allowed) {
             (Err(e), _) => Some(e.clone()),
@@ -108,7 +107,7 @@ impl Node {
             }
             // Quitting, asleep, or control no longer allowed here (it's
             // checked as it runs, not only as a link starts).
-            let disallowed = !self.config.locked().keyboard_mouse.allow_control;
+            let disallowed = !self.node.config.locked().keyboard_mouse.allow_control;
             if *quit.borrow_and_update() || disallowed {
                 // Input on this computer goes back to its owner.
                 if let Some(brought) = here.take() {
@@ -310,7 +309,7 @@ impl Node {
                 ToTarget::Leave => {
                     log::info!(
                         "keyboard and mouse: {keys_typed} keys typed here from {}",
-                        crate::identity::short_id(&device)
+                        remotesync_core::identity::short_id(&device)
                     );
                     keys_typed = 0;
                     here = None;

@@ -14,10 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::Locked;
-use crate::node::Node;
-use crate::service::{Flow, Who};
-use crate::transport::Reach;
+use remotesync_core::Locked;
+use remotesync_core::service::{Flow, Who};
+use remotesync_core::transport::Reach;
+
+use super::Kvm;
 
 pub const SERVICE: &str = "remotesync.desk-in-use/1";
 const SAY_EVERY: Duration = Duration::from_secs(30);
@@ -26,28 +27,29 @@ const HOLD: Duration = Duration::from_secs(75);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
-pub(super) struct State {
+pub(crate) struct State {
     /// When a desk device last said it's in use.
     heard: std::sync::Mutex<Option<Instant>>,
     /// The display is held on now.
     held: AtomicBool,
 }
 
-impl Node {
+impl Kvm {
     /// Answers the desk's "in use", and says it while this device is used.
-    pub(super) fn start_desk_awake(self: &Arc<Self>) {
+    pub(crate) fn start_desk_awake(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
-        self.register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
-            let me = me.clone();
-            async move {
-                if let Some(node) = me.upgrade()
-                    && node.desk_members().contains(&conn.peer_id)
-                {
-                    *node.kvm.awake.heard.locked() = Some(Instant::now());
+        self.node
+            .register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
+                let me = me.clone();
+                async move {
+                    if let Some(node) = me.upgrade()
+                        && node.desk_members().contains(&conn.peer_id)
+                    {
+                        *node.kvm.awake.heard.locked() = Some(Instant::now());
+                    }
+                    drop(conn);
                 }
-                drop(conn);
-            }
-        });
+            });
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("desk in use".into())
@@ -65,7 +67,7 @@ impl Node {
     }
 
     fn desk_awake_tick(self: &Arc<Self>, said: &mut Option<Instant>) {
-        if self.is_asleep() {
+        if self.node.is_asleep() {
             self.hold_display(false);
             return;
         }
@@ -74,7 +76,7 @@ impl Node {
             s.controlling.is_some() || s.controlled_by.is_some()
         };
         // Used within the away time: in use (until it would be away).
-        let recent = Duration::from_secs(u64::from(self.away_minutes()) * 60);
+        let recent = Duration::from_secs(u64::from(self.node.away_minutes()) * 60);
         let used = crossing || crate::console::idle_for(recent) == Some(false);
         // In use, and not only because this holds the display on.
         let in_use = crossing || (used && !self.kvm.awake.held.load(Ordering::Relaxed));
@@ -90,14 +92,14 @@ impl Node {
                 .collect();
             for device in linked {
                 let node = self.clone();
-                self.rt.spawn(async move {
-                    if let Err(e) = node.open_service(&device, SERVICE, Flow::Any).await {
+                self.node.rt.spawn(async move {
+                    if let Err(e) = node.node.open_service(&device, SERVICE, Flow::Any).await {
                         log::debug!("desk in use, to {device}: {e:#}");
                     }
                 });
             }
         }
-        let let_sleep = self.config.locked().keyboard_mouse.let_screens_sleep;
+        let let_sleep = self.node.config.locked().keyboard_mouse.let_screens_sleep;
         let heard = self
             .kvm
             .awake

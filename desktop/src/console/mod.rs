@@ -1,0 +1,118 @@
+//! The console agent (Windows): the agent's side ([`serve`]) and the node's
+//! ([`AgentDesktop`]), over the service's pipe (see
+//! `remotesync_core::console`, which has the same messages without the
+//! input types: a test below checks they match).
+
+mod agent;
+
+pub use agent::*;
+
+use remotesync_input::{Access, Bounds, Event, Exit};
+use serde::{Deserialize, Serialize};
+
+pub use remotesync_core::console::{VERSION, read_frame, write_frame};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Call {
+    Hello {
+        version: u32,
+    },
+    Bounds,
+    Displays,
+    Pointer,
+    Warp {
+        x: i32,
+        y: i32,
+    },
+    Inject(Event),
+    ReleaseAll,
+    Access,
+    RequestAccess,
+    SetExits(Vec<Exit>),
+    Capture,
+    /// Ends the capture, with the pointer put at `to` if given.
+    Uncapture {
+        to: Option<(i32, i32)>,
+    },
+    ClipboardGet,
+    ClipboardSet(String),
+    /// To the service, from the user's app or installer (not to the agent):
+    /// start `user`'s RemoteSync that runs from startup, now.
+    StartNode {
+        user: String,
+    },
+    /// To the service: don't start it again for a while (an installer is
+    /// replacing the program).
+    HoldNode {
+        user: String,
+    },
+    /// Whether no one has used the console for `secs` (see
+    /// `remotesync_input::idle`).
+    IdleFor {
+        secs: u64,
+    },
+    /// Keep the console's display on, or not (see `remotesync_input::awake`).
+    KeepAwake(bool),
+    /// Input from elsewhere arrived.
+    UserActive,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Msg {
+    Done,
+    Bounds(Bounds),
+    Displays(Vec<Bounds>),
+    Point((i32, i32)),
+    Access(Access),
+    /// Whether ending the capture put the pointer where asked.
+    Released(bool),
+    Text(Option<String>),
+    Failed(String),
+    /// Captured input, not an answer.
+    Event(Event),
+    Idle(Option<bool>),
+}
+
+/// `remotesync agent`: the console's desktop, for the service's line on
+/// stdin and stdout, until the service closes it.
+#[cfg(windows)]
+pub fn run_agent() -> anyhow::Result<()> {
+    remotesync_input::follow_input_desktop();
+    let desktop = remotesync_input::open()?;
+    log::info!("console agent: serving");
+    let r = serve(&*desktop, std::io::stdin().lock(), std::io::stdout());
+    log::info!("console agent: done");
+    r
+}
+
+#[cfg(not(windows))]
+pub fn run_agent() -> anyhow::Result<()> {
+    anyhow::bail!("the console agent is for Windows")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remotesync_core::console as service;
+
+    /// The service reads what nodes send, and the other way round.
+    #[test]
+    fn matches_the_services_messages() {
+        let user = || "someone".to_string();
+        let ours = [
+            Call::Hello { version: VERSION },
+            Call::StartNode { user: user() },
+            Call::HoldNode { user: user() },
+        ];
+        for c in ours {
+            let bytes = postcard::to_stdvec(&c).unwrap();
+            let theirs: service::Call = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(format!("{c:?}"), format!("{theirs:?}"));
+        }
+        for m in [service::Msg::Done, service::Msg::Failed("no".into())] {
+            let bytes = postcard::to_stdvec(&m).unwrap();
+            let ours: Msg = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(format!("{m:?}"), format!("{ours:?}"));
+        }
+    }
+}

@@ -12,7 +12,7 @@ const FRAME_MAX: usize = 2 << 20;
 
 /// From the sharing side to the receiving one.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) enum ToTarget {
+pub(crate) enum ToTarget {
     /// Input is now on the receiver, entering at (x, y) from its desktop
     /// box's top-left. The sharer's clipboard text comes along.
     Enter {
@@ -27,7 +27,7 @@ pub(super) enum ToTarget {
 
 /// From the receiving side to the sharing one.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) enum ToSource {
+pub(crate) enum ToSource {
     /// Ready, with the receiver's displays (relative to its desktop box).
     Ready {
         displays: Vec<Rect>,
@@ -55,7 +55,7 @@ pub(super) enum ToSource {
     Alive,
 }
 
-pub(super) async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
     w: &mut W,
     v: &T,
 ) -> Result<()> {
@@ -66,7 +66,7 @@ pub(super) async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
     Ok(())
 }
 
-pub(super) async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(
+pub(crate) async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(
     r: &mut R,
 ) -> Result<T> {
     let len = r.read_u32().await? as usize;

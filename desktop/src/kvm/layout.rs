@@ -22,12 +22,12 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Desk, KeyboardMouse, Rect, Screen, default_displays, local_displays, read_frame, write_frame,
+    Desk, KeyboardMouse, Kvm, Rect, Screen, default_displays, local_displays, read_frame,
+    write_frame,
 };
-use crate::Locked;
-use crate::config::Relation;
-use crate::node::Node;
-use crate::service::{Flow, ServiceConn};
+use remotesync_core::Locked;
+use remotesync_core::config::Relation;
+use remotesync_core::service::{Flow, ServiceConn};
 
 pub const SERVICE: &str = "remotesync.layout/2";
 /// How often desks are swapped with their devices, besides on change.
@@ -39,7 +39,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const GRACE_MS: u64 = 2 * 60 * 1000;
 
 fn now_ms() -> u64 {
-    crate::chat::now_ms().max(0) as u64
+    remotesync_core::chat::now_ms().max(0) as u64
 }
 
 /// A desk as one device sends it: every device's desktop box, in the
@@ -69,7 +69,7 @@ struct Place {
 
 /// Changed after (`version`, `by`): later, or as late and on a device that
 /// sorts after (the same answer on every device).
-pub(super) fn newer(a: (u64, &str), b: (u64, &str)) -> bool {
+pub(crate) fn newer(a: (u64, &str), b: (u64, &str)) -> bool {
     a > b
 }
 
@@ -116,7 +116,7 @@ fn view(
 }
 
 /// Moves an arrangement from before desks into a desk; true if it did.
-pub(super) fn migrate(km: &mut KeyboardMouse, me: &str) -> bool {
+pub(crate) fn migrate(km: &mut KeyboardMouse, me: &str) -> bool {
     if km.screens.is_empty() {
         return false;
     }
@@ -133,12 +133,12 @@ pub(super) fn migrate(km: &mut KeyboardMouse, me: &str) -> bool {
 }
 
 fn new_desk_id(me: &str) -> String {
-    format!("{}-{}", crate::identity::short_id(me), now_ms())
+    format!("{}-{}", remotesync_core::identity::short_id(me), now_ms())
 }
 
 /// The desk to change for placing (or taking out) `device`: the one in
 /// use; else the one it was last used in; else, placing, a new one.
-pub(super) fn desk_for(
+pub(crate) fn desk_for(
     km: &mut KeyboardMouse,
     active: Option<&str>,
     device: &str,
@@ -226,14 +226,15 @@ fn merge_duplicates(desks: &mut Vec<Desk>, me: &str) -> bool {
     !drop.is_empty()
 }
 
-impl Node {
+impl Kvm {
     /// The arrangement in use: the desk in use's devices (none without one).
     pub fn arranged_screens(&self) -> Vec<Screen> {
         let active = self.kvm.active.locked().clone();
         let Some(active) = active else {
             return Vec::new();
         };
-        self.config
+        self.node
+            .config
             .locked()
             .keyboard_mouse
             .desks
@@ -244,8 +245,9 @@ impl Node {
     }
 
     /// Every device in any desk.
-    pub(super) fn desk_members(&self) -> Vec<String> {
+    pub(crate) fn desk_members(&self) -> Vec<String> {
         let mut all: Vec<String> = self
+            .node
             .config
             .locked()
             .keyboard_mouse
@@ -259,7 +261,7 @@ impl Node {
     }
 
     /// Drops links to devices no longer in any desk.
-    pub(super) fn forget_unarranged(&self) {
+    pub(crate) fn forget_unarranged(&self) {
         let members = self.desk_members();
         self.kvm.links.locked().retain(|d, _| members.contains(d));
         self.kvm
@@ -271,7 +273,7 @@ impl Node {
 
     /// Picks the desk to use from what's reachable now; on a change, says
     /// so (the UI and the barriers follow).
-    pub(super) fn choose_desk(&self) {
+    pub(crate) fn choose_desk(&self) {
         // Here: answered over a direct path, taking input or not.
         let reachable: Vec<String> = {
             let st = self.kvm.status.locked();
@@ -290,7 +292,7 @@ impl Node {
         let current = self.kvm.active.locked().clone();
         let now = now_ms();
         let picked = {
-            let mut cfg = self.config.locked();
+            let mut cfg = self.node.config.locked();
             let picked = pick_desk(
                 &cfg.keyboard_mouse.desks,
                 |d| reachable.iter().any(|r| r == d),
@@ -316,15 +318,15 @@ impl Node {
             None => log::info!("keyboard and mouse: no desk in use"),
         }
         *self.kvm.active.locked() = picked;
-        let _ = self.save_config();
-        self.notify();
+        let _ = self.node.save_config();
+        self.node.notify();
     }
 
     /// `desk` was changed here: a new version, sent to its devices.
-    pub(super) fn layout_edited(&self, desk: &mut Desk) {
+    pub(crate) fn layout_edited(&self, desk: &mut Desk) {
         let now = now_ms();
         desk.version = now.max(desk.version + 1);
-        desk.by = self.id().to_string();
+        desk.by = self.node.id().to_string();
         desk.used = now;
         self.kvm.layout_changed.notify_one();
     }
@@ -338,8 +340,9 @@ impl Node {
             .and_then(|d| local_displays(d.as_ref()))
             .map(|l| l.1)
             .unwrap_or_default();
-        let me = self.id().to_string();
-        self.config
+        let me = self.node.id().to_string();
+        self.node
+            .config
             .locked()
             .keyboard_mouse
             .desks
@@ -377,7 +380,7 @@ impl Node {
     fn adopt_layouts(&self, theirs: Vec<Layout>) {
         let mut changed = Vec::new();
         {
-            let mut cfg = self.config.locked();
+            let mut cfg = self.node.config.locked();
             let known: Vec<Screen> = cfg
                 .keyboard_mouse
                 .desks
@@ -386,7 +389,7 @@ impl Node {
                 .collect();
             for l in theirs {
                 let own = |d: &str| cfg.relation(d) == Some(Relation::Device);
-                let screens = view(&l, self.id(), &known, own);
+                let screens = view(&l, self.node.id(), &known, own);
                 let km = &mut cfg.keyboard_mouse;
                 let at = km.desks.iter().position(|d| d.id == l.desk);
                 if let Some(i) = at
@@ -418,7 +421,7 @@ impl Node {
                 changed.push((l.desk, l.from, l.by));
             }
             if !changed.is_empty() {
-                merge_duplicates(&mut cfg.keyboard_mouse.desks, self.id());
+                merge_duplicates(&mut cfg.keyboard_mouse.desks, self.node.id());
             }
         }
         if changed.is_empty() {
@@ -427,24 +430,24 @@ impl Node {
         for (desk, from, by) in &changed {
             log::info!(
                 "keyboard and mouse: desk {desk} from {} (changed on {})",
-                crate::identity::short_id(from),
-                crate::identity::short_id(by)
+                remotesync_core::identity::short_id(from),
+                remotesync_core::identity::short_id(by)
             );
         }
-        if let Err(e) = self.save_config() {
+        if let Err(e) = self.node.save_config() {
             log::warn!("keyboard and mouse: saving the arrangement: {e:#}");
         }
         self.forget_unarranged();
         self.choose_desk();
-        self.notify();
+        self.node.notify();
     }
 
     /// Swaps desks with their devices: now, every [`EVERY`], and whenever
     /// one changes here.
-    pub(super) async fn keep_layout(self: Arc<Self>) {
+    pub(crate) async fn keep_layout(self: Arc<Self>) {
         loop {
             let devices: Vec<String> = {
-                let cfg = self.config.locked();
+                let cfg = self.node.config.locked();
                 let mut all: Vec<String> = cfg
                     .keyboard_mouse
                     .desks
@@ -481,7 +484,7 @@ impl Node {
 
     /// One exchange, asking: ours, then theirs.
     async fn exchange_layout(self: &Arc<Self>, device: &str) -> Result<()> {
-        let mut s = self.open_service(device, SERVICE, Flow::Both).await?;
+        let mut s = self.node.open_service(device, SERVICE, Flow::Both).await?;
         write_frame(&mut s, &self.layouts_for(device)).await?;
         let theirs: Vec<Layout> = read_frame(&mut s).await?;
         s.finish().await;
@@ -493,7 +496,7 @@ impl Node {
     }
 
     /// One exchange, asked: theirs, then ours.
-    pub(super) async fn answer_layout(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
+    pub(crate) async fn answer_layout(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
         let device = conn.peer_id.clone();
         let mut s = conn.stream;
         let theirs: Vec<Layout> = read_frame(&mut s).await?;

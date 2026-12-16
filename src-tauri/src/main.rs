@@ -10,5 +10,6 @@ mod media;
 mod update;
 
 fn main() {
+    remotesync_desktop::install();
     remotesync_core::cli::main(Box::new(app::run), env!("REMOTESYNC_BUILD"));
 }

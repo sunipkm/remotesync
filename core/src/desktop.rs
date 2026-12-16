@@ -7,10 +7,36 @@
 //! changing a running one's).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::node::Node;
+
+/// What the desktop crate (`remotesync-desktop`) adds: keyboard and mouse
+/// sharing, idle time, Windows' console agent. The app installs it before
+/// it starts ([`install`]); the terminal-only client has none.
+pub trait Part: Send + Sync + 'static {
+    /// Keyboard and mouse sharing for a new node.
+    fn sharing(&self, node: &Arc<Node>) -> Arc<dyn crate::kvm::Sharing>;
+    /// Whether no one has used this computer for `threshold` (None:
+    /// unknown).
+    fn idle_for(&self, threshold: Duration) -> Option<bool>;
+    /// `remotesync agent`: Windows' console agent (see `winservice.rs`).
+    fn run_agent(&self) -> anyhow::Result<()>;
+}
+
+static PART: OnceLock<Box<dyn Part>> = OnceLock::new();
+
+/// Adds the desktop crate's part, before any node starts.
+pub fn install(part: impl Part) {
+    let _ = PART.set(Box::new(part));
+}
+
+/// The desktop crate's part, in builds that have it.
+pub fn part() -> Option<&'static dyn Part> {
+    PART.get().map(|p| &**p)
+}
 
 /// What locates the user's desktop: the X or Wayland display, its
 /// credentials, and the session bus (portals).

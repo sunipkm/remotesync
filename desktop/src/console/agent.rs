@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow, bail};
 use remotesync_input::{Access, Bounds, Capture, Desktop, Event, Exit};
 
 use super::{Call, Msg, VERSION, read_frame, write_frame};
-use crate::Locked;
+use remotesync_core::Locked;
 
 /// How long a call may take.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -382,8 +382,8 @@ pub fn agent_desktop() -> Option<AgentDesktop> {
         static AGENT: OnceLock<Option<AgentDesktop>> = OnceLock::new();
         AGENT
             .get_or_init(|| {
-                crate::winservice::in_session_zero()
-                    .then(|| AgentDesktop::new(crate::winservice::connect_console))
+                remotesync_core::winservice::in_session_zero()
+                    .then(|| AgentDesktop::new(remotesync_core::winservice::connect_console))
             })
             .clone()
     }

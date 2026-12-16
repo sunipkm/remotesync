@@ -14,11 +14,6 @@ description = "RemoteSync engine: discovery, pairing, rsync-style sync, chat, QU
 name = "remotesync_core"
 
 [features]
-default = ["desktop"]
-# Keyboard and mouse sharing, the clipboard, idle time (away), keeping
-# screens on, the Windows console helper: the app. The terminal-only
-# client is built without (no display server code at all).
-desktop = ["dep:remotesync-input"]
 # `remotesync tui`: the terminal screen (the app and the CLI have it; a
 # program embedding the engine needn't).
 tui = ["dep:ratatui", "dep:crossterm"]
@@ -32,7 +27,6 @@ ratatui = { version = "0.30", optional = true }
 crossterm = { version = "0.29", optional = true }
 anyhow = "1.0.105"
 remotesync-net.workspace = true
-remotesync-input = { workspace = true, optional = true }
 remotesync-coord.workspace = true
 blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

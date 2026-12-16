@@ -1,19 +1,18 @@
-//! The pipe's messages: the same in every build, so a variant keeps its
-//! place (postcard numbers them). Without the desktop, the input payloads
-//! are an empty stand-in: such calls are never made, and refused if read.
+//! The pipe's messages, as the service reads them: it starts nodes, and
+//! otherwise relays frames between a node and the agent without looking
+//! inside. The desktop crate has the same enums with the input types
+//! (`remotesync_desktop::console`; a test there checks they match):
+//! postcard numbers variants by place, so the order is shared. Here the
+//! input payloads are an empty stand-in.
 
 use std::io::{Read, Write};
 
 use anyhow::{Result, bail};
-#[cfg(feature = "desktop")]
-use remotesync_input::{Access, Bounds, Event, Exit};
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(feature = "desktop"))]
 use stand_in::{Access, Bounds, Event, Exit};
 
-/// Input types, in builds without the desktop: no values at all.
-#[cfg(not(feature = "desktop"))]
+/// The input types, here: no values at all.
 mod stand_in {
     use serde::{Deserialize, Serialize};
 
