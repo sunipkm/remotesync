@@ -17,7 +17,7 @@ const RELINK: Duration = Duration::from_secs(5);
 
 impl Node {
     /// A link attempt failed: shows `status`, and logs `why` the first time.
-    pub(super) fn link_failed(&self, device: &str, status: LinkStatus, why: String) {
+    fn link_failed(&self, device: &str, status: LinkStatus, why: String) {
         // A link that's up stays shown as up.
         if self.reachable(device) {
             log::debug!("keyboard and mouse link to {device}: another attempt: {why}");
@@ -35,7 +35,7 @@ impl Node {
         self.set_link_status(device, status);
     }
 
-    pub(super) fn set_link_status(&self, device: &str, s: LinkStatus) {
+    fn set_link_status(&self, device: &str, s: LinkStatus) {
         let changed = self
             .kvm
             .status
@@ -50,7 +50,7 @@ impl Node {
     }
 
     /// Remembers an arranged device's displays (it said so).
-    pub(super) fn learn_displays(&self, device: &str, displays: Vec<Rect>) {
+    fn learn_displays(&self, device: &str, displays: Vec<Rect>) {
         if displays.is_empty() {
             return;
         }
@@ -163,14 +163,14 @@ impl Node {
     }
 
     /// Whether input is crossing the link to `device` now (either way).
-    pub(super) fn link_in_use(&self, device: &str) -> bool {
+    fn link_in_use(&self, device: &str) -> bool {
         let st = self.kvm.status.locked();
         st.controlling.as_deref() == Some(device) || st.controlled_by.as_deref() == Some(device)
     }
 
     /// Makes a link to `device`. `upgrade`: one is up over TCP; this
     /// replaces it only if it gets UDP.
-    pub(super) async fn open_link(self: Arc<Self>, device: String, upgrade: bool) {
+    async fn open_link(self: Arc<Self>, device: String, upgrade: bool) {
         let stream = match self.open_service(&device, SERVICE, Flow::Both).await {
             Ok(s) if upgrade && (s.kind() == Kind::Tcp || self.link_in_use(&device)) => {
                 log::debug!("keyboard and mouse link to {device}: still TCP");

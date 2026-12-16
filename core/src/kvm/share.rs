@@ -47,7 +47,7 @@ pub(super) enum Where {
 
 /// Input comes back here, with the pointer at `at` (desktop coordinates).
 /// False if it wasn't away.
-pub(super) fn come_back(desktop: &Arc<dyn Desktop>, now: &mut Where, at: (i32, i32)) -> bool {
+fn come_back(desktop: &Arc<dyn Desktop>, now: &mut Where, at: (i32, i32)) -> bool {
     let Where::Away { mut capture, .. } = std::mem::replace(now, Where::Here) else {
         return false;
     };
@@ -295,7 +295,7 @@ impl Node {
     }
 
     /// At an edge with a reachable screen beyond it: hands input over.
-    pub(super) fn try_leave(
+    fn try_leave(
         self: &Arc<Self>,
         desktop: &Arc<dyn Desktop>,
         target: &Arc<Mutex<String>>,
@@ -420,7 +420,7 @@ impl Node {
         })
     }
 
-    pub(super) fn set_controlling(&self, device: Option<String>) {
+    fn set_controlling(&self, device: Option<String>) {
         let was = std::mem::replace(&mut self.kvm.status.locked().controlling, device.clone());
         let keys = self
             .kvm

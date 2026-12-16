@@ -64,7 +64,7 @@ impl Node {
         self.new_transfer_with(direction, peer, label, None)
     }
 
-    pub(super) fn new_transfer_with(
+    fn new_transfer_with(
         &self,
         direction: Direction,
         peer: &str,
@@ -293,7 +293,7 @@ impl Node {
     /// Offers files to all of a person's devices at once. The first to
     /// accept receives them; the other offers are withdrawn (their
     /// connections close, which takes the prompt off those screens).
-    pub(super) async fn push_to_person(
+    async fn push_to_person(
         self: &Arc<Self>,
         person: &str,
         manifest: fsutil::Manifest,
@@ -408,7 +408,7 @@ impl Node {
         res
     }
 
-    pub(super) async fn push_on(
+    async fn push_on(
         &self,
         tls: &mut Stream,
         target: &Target,

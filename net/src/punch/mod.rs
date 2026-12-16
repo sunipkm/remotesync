@@ -1,0 +1,185 @@
+//! Direct paths of our own, where iroh's can't form.
+//!
+//! iroh finds and holds direct paths with QUIC itself (address discovery,
+//! hole punching), and some networks drop QUIC on every port (a campus
+//! network, here) while letting other UDP through. Others change the
+//! public port for every destination ("hard" NATs), which ordinary
+//! punching can't guess. So besides iroh:
+//!
+//! - Every packet is **scrambled** ([`scramble`]): a random 4-byte prefix,
+//!   then the first bytes masked with a keyed hash of it. Nothing on the
+//!   wire looks like QUIC. (Security is QUIC's own TLS, with pinned device
+//!   certificates, as on the LAN; this only hides the packets' shape.)
+//! - Each device learns its public address, and whether its router keeps
+//!   one public port for every destination, from the account server's
+//!   small responder on two UDP ports ([`nat_info`], [`serve_whoami`]).
+//! - The two devices swap offers through the account server and punch at
+//!   once ([`punch`]): both straight at each other when both routers keep
+//!   their ports; when one changes them, the "birthday" way: that side
+//!   opens [`MANY`] sockets towards the other, and the other sends to
+//!   random ports at its address until one of them meets.
+//! - The winning socket then carries our own QUIC ([`ObfsSocket`]), the
+//!   same stack as on the LAN.
+
+mod discovery;
+mod rendezvous;
+mod socket;
+mod wire;
+
+pub use discovery::{NatInfo, local_ip_towards, nat_info, serve_whoami, whoami};
+pub use rendezvous::{MANY, Offer, punch, sockets};
+pub use socket::ObfsSocket;
+use wire::*;
+pub use wire::{scramble, unscramble};
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    use std::net::SocketAddr;
+
+    use std::time::Duration;
+
+    use tokio::net::UdpSocket;
+
+    #[test]
+    fn scrambling_round_trips_and_hides_quic() {
+        let initial: Vec<u8> = [0xC3, 0, 0, 0, 1, 8]
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(7, 1194))
+            .collect();
+        let s = scramble(&initial);
+        assert_eq!(s.len(), initial.len() + 4);
+        assert_ne!(&s[4..10], &initial[..6], "the header is masked");
+        let mut back = s.clone();
+        let n = unscramble(&mut back).unwrap();
+        assert_eq!(&back[..n], &initial[..]);
+        // Two scramblings of the same packet differ.
+        assert_ne!(scramble(&initial)[..10], s[..10]);
+    }
+
+    #[tokio::test]
+    async fn whoami_answers_with_the_source() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = server.local_addr().unwrap();
+        tokio::spawn(serve_whoami(server));
+        let me = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        assert_eq!(whoami(&me, at).await.unwrap(), me.local_addr().unwrap());
+        let info = nat_info(&me, &[at, at]).await.unwrap();
+        assert!(!info.hard);
+    }
+
+    #[tokio::test]
+    async fn two_sides_punch_through() {
+        let a = sockets(false).unwrap();
+        let b = sockets(false).unwrap();
+        let addr = |s: &[UdpSocket]| {
+            let p = s[0].local_addr().unwrap().port();
+            vec![SocketAddr::from(([127, 0, 0, 1], p))]
+        };
+        let oa = Offer {
+            session: 7,
+            addrs: addr(&a),
+            hard: false,
+        };
+        let ob = Offer {
+            session: 7,
+            addrs: addr(&b),
+            hard: false,
+        };
+        let (ra, rb) = tokio::join!(
+            punch(a, &oa, &ob, Duration::from_secs(3)),
+            punch(b, &ob, &oa, Duration::from_secs(3))
+        );
+        let (_, a_to) = ra.unwrap();
+        let (_, b_to) = rb.unwrap();
+        assert_eq!(a_to, ob.addrs[0]);
+        assert_eq!(b_to, oa.addrs[0]);
+    }
+
+    /// The birthday way, on one host: the "hard" side's many sockets
+    /// against the other's random ports, until one meets.
+    #[tokio::test]
+    async fn the_birthday_way_meets() {
+        let hard = sockets(true).unwrap();
+        let easy = sockets(false).unwrap();
+        let easy_at = SocketAddr::from(([127, 0, 0, 1], easy[0].local_addr().unwrap().port()));
+        let oh = Offer {
+            session: 9,
+            // Its public address (here, loopback): the easy side sprays
+            // random ports there, and meets one of the many sockets.
+            addrs: vec![SocketAddr::from(([127, 0, 0, 1], 9))],
+            hard: true,
+        };
+        let oe = Offer {
+            session: 9,
+            addrs: vec![easy_at],
+            hard: false,
+        };
+        let (rh, re) = tokio::join!(
+            punch(hard, &oh, &oe, Duration::from_secs(10)),
+            punch(easy, &oe, &oh, Duration::from_secs(10))
+        );
+        let (_, h_to) = rh.unwrap();
+        assert_eq!(h_to, easy_at);
+        re.unwrap();
+    }
+
+    /// QUIC runs over the scrambled sockets.
+    #[tokio::test]
+    async fn quic_over_scrambled_sockets() {
+        use crate::identity::Identity;
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let a = Identity::load_or_create(da.path()).unwrap();
+        let b = Identity::load_or_create(db.path()).unwrap();
+        let alpns = [b"test/1".to_vec()];
+        let ta = crate::transport::Transports::new(
+            a.server_config(&alpns).unwrap(),
+            a.client_config(&alpns).unwrap(),
+        )
+        .unwrap();
+        let tb = crate::transport::Transports::new(
+            b.server_config(&alpns).unwrap(),
+            b.client_config(&alpns).unwrap(),
+        )
+        .unwrap();
+        let sa = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sb = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let b_at = sb.local_addr().unwrap();
+        let server = tb.punched_endpoint(sb, true).unwrap();
+        let client = ta.punched_endpoint(sa, false).unwrap();
+        let b_id = b.id.clone();
+        let accept = tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut buf = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut recv, &mut buf)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut send, &buf)
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            conn.closed().await;
+        });
+        let conn = client
+            .connect(b_at, crate::identity::SERVER_NAME)
+            .unwrap()
+            .await
+            .unwrap();
+        let mut s = crate::transport::Stream::shared(&conn, b_at).await.unwrap();
+        assert_eq!(s.peer_id, b_id);
+        tokio::io::AsyncWriteExt::write_all(&mut s, b"ping")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4];
+        tokio::io::AsyncReadExt::read_exact(&mut s, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf, b"ping");
+        conn.close(0u32.into(), b"done");
+        accept.await.unwrap();
+    }
+}
