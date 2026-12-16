@@ -167,7 +167,7 @@ and the clipboard use. Switching on: the app enables the unit and restarts; the 
 for the app to let go of the socket, and the app waits for the service. Switching off (or the
 daemon stopping for good): the app runs RemoteSync itself again.
 
-On Windows (`winservice.rs`, `console.rs`):
+On Windows (`winservice.rs`, `console/`):
 
 - **Each user's node** runs from startup as a scheduled task, `\RemoteSync\<user>`, with an
   S4U logon: as the user, with no password stored (and no network credentials, which it doesn't
@@ -178,7 +178,7 @@ On Windows (`winservice.rs`, `console.rs`):
   SYSTEM may create it) and, for a node whose user is the console's, starts the agent in the
   console session (SYSTEM's token, moved to that session) and relays. Anyone else's node is
   turned away. The console changing hands ends the agent; the node connects again.
-- **The agent** serves the input layer's `Desktop` over its stdin and stdout (`console.rs`):
+- **The agent** serves the input layer's `Desktop` over its stdin and stdout (`console/`):
   the node's keyboard and mouse sharing uses it like the local one. Injecting follows the input
   desktop, onto UAC prompts and the lock screen. Taking this computer's keyboard and mouse
   (sharing it) works on the normal desktop, administrator windows included, not on the secure

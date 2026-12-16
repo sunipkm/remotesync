@@ -299,13 +299,14 @@ pub struct Node {
     chat_swept: Mutex<Option<std::time::Instant>>,
     /// When each device's connection was last tested (see `conntest.rs`).
     pub(crate) conn_tests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
-    /// Keyboard and mouse sharing (see `kvm.rs`).
+    /// Keyboard and mouse sharing (see `kvm/`).
+    #[cfg(feature = "desktop")]
     pub(crate) kvm: crate::kvm::State,
     pub(crate) tunnel: crate::tunnel::State,
     /// A terminal-only device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
     pub cli: std::sync::atomic::AtomicBool,
-    /// Asleep (see `sleep.rs`); shared with the account client, which says
+    /// Asleep (see `sleep/`); shared with the account client, which says
     /// so again if it reconnects during a dark wake.
     pub(crate) asleep: Arc<std::sync::atomic::AtomicBool>,
     /// Away (see `away.rs`); shared with the account client, which says so
@@ -330,6 +331,7 @@ impl Node {
         Ok(Arc::new_cyclic(|me| Node {
             me: me.clone(),
             chat_swept: Mutex::new(None),
+            #[cfg(feature = "desktop")]
             kvm: Default::default(),
             tunnel: Default::default(),
             punched: Default::default(),

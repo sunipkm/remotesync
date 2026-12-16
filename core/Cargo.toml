@@ -14,6 +14,11 @@ description = "RemoteSync engine: discovery, pairing, rsync-style sync, chat, QU
 name = "remotesync_core"
 
 [features]
+default = ["desktop"]
+# Keyboard and mouse sharing, the clipboard, idle time (away), keeping
+# screens on, the Windows console helper: the app. The terminal-only
+# client is built without (no display server code at all).
+desktop = ["dep:remotesync-input"]
 # `remotesync tui`: the terminal screen (the app and the CLI have it; a
 # program embedding the engine needn't).
 tui = ["dep:ratatui", "dep:crossterm"]
@@ -27,7 +32,7 @@ ratatui = { version = "0.30", optional = true }
 crossterm = { version = "0.29", optional = true }
 anyhow = "1.0.105"
 remotesync-net.workspace = true
-remotesync-input.workspace = true
+remotesync-input = { workspace = true, optional = true }
 remotesync-coord.workspace = true
 blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
@@ -66,6 +71,11 @@ miniz_oxide = "0.8"
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# logind's sleep signals (see sleep/system.rs).
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+futures-util = "0.3"
+
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
@@ -74,6 +84,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Pipes",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
@@ -87,6 +98,9 @@ widestring = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# IOKit's sleep notifications (see sleep/system.rs).
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject", "NSBundle", "NSError", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 

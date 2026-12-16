@@ -6174,10 +6174,13 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "crossterm",
  "dirs",
  "env_logger",
  "fast_rsync",
+ "futures-util",
  "hostname",
  "ignore",
  "interprocess",
@@ -6216,6 +6219,7 @@ dependencies = [
  "windows-service",
  "windows-sys 0.101.0",
  "winreg",
+ "zbus 6.6.0",
 ]
 
 [[package]]

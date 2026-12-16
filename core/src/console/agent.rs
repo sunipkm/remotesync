@@ -1,14 +1,5 @@
-//! The console agent's protocol. On Windows a user's node can run as a
-//! service, in session 0, which has no desktop: the supervisor (see
-//! `winservice.rs`) starts an agent in the console session, as SYSTEM, which
-//! does the keyboard and mouse there, administrator windows and UAC prompts
-//! included. To the node it's a [`Desktop`] like any other: [`AgentDesktop`]
-//! forwards each call to the agent, which runs it on the real desktop
-//! ([`serve`]) and sends captured input back as it comes.
-//!
-//! On the wire: frames of a little-endian `u32` length and a postcard
-//! message, a [`Call`] from the node, a [`Msg`] back (an answer, in order,
-//! or a captured [`Event`] at any time).
+//! The agent and the node's side of it: [`serve`] runs calls on the real
+//! desktop; [`AgentDesktop`] is a [`Desktop`] that forwards them.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,99 +8,14 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use remotesync_input::{Access, Bounds, Capture, Desktop, Event, Exit};
-use serde::{Deserialize, Serialize};
 
+use super::{Call, Msg, VERSION, read_frame, write_frame};
 use crate::Locked;
 
-/// This protocol's version: the agent and the node must speak the same.
-pub const VERSION: u32 = 1;
-/// Largest frame (a clipboard's text is the big one).
-const FRAME_MAX: usize = 4 << 20;
 /// How long a call may take.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 /// How soon to try the agent again after it couldn't be reached.
 const RETRY: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Call {
-    Hello {
-        version: u32,
-    },
-    Bounds,
-    Displays,
-    Pointer,
-    Warp {
-        x: i32,
-        y: i32,
-    },
-    Inject(Event),
-    ReleaseAll,
-    Access,
-    RequestAccess,
-    SetExits(Vec<Exit>),
-    Capture,
-    /// Ends the capture, with the pointer put at `to` if given.
-    Uncapture {
-        to: Option<(i32, i32)>,
-    },
-    ClipboardGet,
-    ClipboardSet(String),
-    /// To the service, from the user's app or installer (not to the agent):
-    /// start `user`'s RemoteSync that runs from startup, now.
-    StartNode {
-        user: String,
-    },
-    /// To the service: don't start it again for a while (an installer is
-    /// replacing the program).
-    HoldNode {
-        user: String,
-    },
-    /// Whether no one has used the console for `secs` (see
-    /// `remotesync_input::idle`).
-    IdleFor {
-        secs: u64,
-    },
-    /// Keep the console's display on, or not (see `remotesync_input::awake`).
-    KeepAwake(bool),
-    /// Input from elsewhere arrived.
-    UserActive,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Msg {
-    Done,
-    Bounds(Bounds),
-    Displays(Vec<Bounds>),
-    Point((i32, i32)),
-    Access(Access),
-    /// Whether ending the capture put the pointer where asked.
-    Released(bool),
-    Text(Option<String>),
-    Failed(String),
-    /// Captured input, not an answer.
-    Event(Event),
-    Idle(Option<bool>),
-}
-
-pub fn write_frame<T: Serialize>(w: &mut impl Write, v: &T) -> Result<()> {
-    let bytes = postcard::to_stdvec(v)?;
-    w.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    w.write_all(&bytes)?;
-    w.flush()?;
-    Ok(())
-}
-
-pub fn read_frame<T: for<'a> Deserialize<'a>>(r: &mut impl Read) -> Result<T> {
-    let mut len = [0u8; 4];
-    r.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > FRAME_MAX {
-        bail!("frame of {len} bytes");
-    }
-    let mut buf = vec![0; len];
-    r.read_exact(&mut buf)?;
-    Ok(postcard::from_bytes(&buf)?)
-}
 
 /// The agent's side: answers the node's calls on `desktop` until the node
 /// goes away, then gives back anything held or captured.

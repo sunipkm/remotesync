@@ -6,7 +6,7 @@
 //!
 //!     cargo test -p remotesync-core --test kvm -- --ignored
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "desktop"))]
 // Test code: unwrap, expect and panic say what failed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

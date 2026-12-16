@@ -721,7 +721,7 @@ async fn devices_punch_a_path_of_their_own() {
     assert!(t.idle.median_ms > 0.0);
 }
 
-/// A device going to sleep says so (see `sleep.rs`): the others show it
+/// A device going to sleep says so (see `sleep/`): the others show it
 /// asleep, not online, and a connection to it fails at once; awake again,
 /// it's reached as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
