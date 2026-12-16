@@ -103,6 +103,8 @@ struct St {
     sink: Option<Box<dyn FnMut(Event) + Send>>,
     /// Edge strips, where the desktop has no input capture portal.
     strips: Option<Arc<strips::Strips>>,
+    /// The compositor went away (the session ended).
+    gone: bool,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -188,6 +190,28 @@ impl WaylandDesktop {
                         Ok(rt) => tokio::task::LocalSet::new().block_on(&rt, worker(shared, rx)),
                         Err(e) => log::warn!("wayland input: {e}"),
                     }
+                })?;
+        }
+        // The session ending closes the compositor's socket: noticed at
+        // once by a connection that's otherwise idle.
+        {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("wayland-alive".into())
+                .spawn(move || {
+                    let gone = match wayland_client::Connection::connect_to_env() {
+                        Ok(conn) => {
+                            let mut queue = conn.new_event_queue::<()>();
+                            loop {
+                                if let Err(e) = queue.blocking_dispatch(&mut ()) {
+                                    break format!("{e}");
+                                }
+                            }
+                        }
+                        Err(e) => format!("{e}"),
+                    };
+                    log::warn!("wayland: the compositor went away ({gone})");
+                    shared.st().gone = true;
                 })?;
         }
         // Consent given before: start receiving without asking.
@@ -413,6 +437,14 @@ impl Desktop for WaylandDesktop {
         if let Some(exits) = st.exits.take() {
             self.send(Cmd::Exits(exits));
         }
+    }
+
+    fn alive(&self) -> bool {
+        !self.shared.st().gone
+    }
+
+    fn locked(&self) -> bool {
+        crate::lock::is_locked()
     }
 
     fn set_exits(&self, exits: &[Exit]) {

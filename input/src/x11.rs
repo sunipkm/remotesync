@@ -85,6 +85,12 @@ fn to_i16(v: i32) -> i16 {
 }
 
 impl Desktop for X11Desktop {
+    fn locked(&self) -> bool {
+        // The user's session's lock; a display named outright (a virtual
+        // one, for tests) has none.
+        self.display.is_none() && crate::lock::is_locked()
+    }
+
     fn bounds(&self) -> Result<Bounds> {
         let g = self.conn.get_geometry(self.root)?.reply()?;
         Ok(Bounds {

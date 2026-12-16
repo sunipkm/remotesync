@@ -83,6 +83,11 @@ const ENTER_ACK: Duration = Duration::from_millis(250);
 /// After input came back from a device that didn't answer, its edges are
 /// left alone this long (not swallowing the pointer again and again).
 const COOL_DOWN: Duration = Duration::from_secs(5);
+/// Ctrl, Shift, Alt and Super (Windows, Command) held together, either
+/// side's: input comes back to this computer from wherever it is, whatever
+/// the other side does (a locked screen there, a device that stopped
+/// answering but stays connected).
+const ESCAPE: u8 = 0b1111;
 /// A screen whose size isn't known yet.
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 
@@ -517,6 +522,9 @@ pub struct State {
     quick: Mutex<std::collections::HashSet<String>>,
     /// Devices left alone until then (see [`COOL_DOWN`]).
     cool: Mutex<HashMap<String, Instant>>,
+    /// The escape keys were pressed while this computer's input was
+    /// elsewhere (see [`ESCAPE`]): it comes back.
+    escape: std::sync::atomic::AtomicBool,
     /// The arrangement changed here: send it to the other devices.
     layout_changed: tokio::sync::Notify,
     /// The desk in use (its ID), if any.
@@ -534,6 +542,16 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the desktop opened here still works: not opened (yet), or
+    /// opened and its session still there.
+    fn desktop_working(&self) -> bool {
+        match self.desktop.get() {
+            None => true,
+            Some(Ok(d)) => d.alive(),
+            Some(Err(_)) => false,
+        }
+    }
+
     fn desktop(&self) -> std::result::Result<Arc<dyn Desktop>, String> {
         self.desktop
             .get_or_init(|| {
@@ -606,6 +624,12 @@ fn come_back(desktop: &Arc<dyn Desktop>, now: &mut Where, at: (i32, i32)) -> boo
 const ME: &str = "";
 
 impl Node {
+    /// Whether keyboard and mouse sharing's desktop still works here (see
+    /// `desktop.rs`: a daemon restarts for a new session otherwise).
+    pub(crate) fn desktop_working(&self) -> bool {
+        self.kvm.desktop_working()
+    }
+
     /// Starts keyboard and mouse sharing: the receiving service, the links
     /// to arranged devices and the pointer watcher. Once per process.
     pub fn start_keyboard_mouse(self: &Arc<Self>) {
@@ -1100,7 +1124,20 @@ impl Node {
         let mut warned = false;
         let mut last_exits = Instant::now() - EXITS_EVERY;
         let mut armed = true;
+        let mut ended_said = false;
         loop {
+            // The desktop session ended under this process: a daemon starts
+            // again for the next one (an app goes with its session).
+            if !ended_said && !desktop.alive() {
+                ended_said = true;
+                if let Where::Away { device, home, .. } = &now {
+                    self.send_to(device, ToTarget::Leave);
+                    let home = *home;
+                    come_back(&desktop, &mut now, home);
+                    self.set_controlling(None);
+                }
+                crate::desktop::session_ended(&self);
+            }
             // Quitting: input comes back here, and stays.
             if *self.kvm.quit.borrow() {
                 if let Where::Away { device, home, .. } = &now {
@@ -1253,7 +1290,20 @@ impl Node {
                     }
                     let silent = silent || unanswered;
                     let gone = silent || !self.kvm.links.locked().contains_key(device);
-                    if gone || capture.ended() {
+                    let escaped = self
+                        .kvm
+                        .escape
+                        .swap(false, std::sync::atomic::Ordering::Relaxed);
+                    if escaped {
+                        log::info!(
+                            "keyboard and mouse: escape keys, input back here from {device}"
+                        );
+                        self.kvm
+                            .cool
+                            .locked()
+                            .insert(device.clone(), Instant::now() + COOL_DOWN);
+                    }
+                    if gone || escaped || capture.ended() {
                         if !gone {
                             self.send_to(device, ToTarget::Leave);
                         }
@@ -1273,6 +1323,9 @@ impl Node {
                 // pointer has been clear of every edge (else input would
                 // bounce straight back).
                 Where::Here if !armed => {
+                    self.kvm
+                        .escape
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     armed = !near_outer_edge(desktop.as_ref());
                 }
                 Where::Here => {
@@ -1335,7 +1388,26 @@ impl Node {
         let capture = {
             let node = self.clone();
             let target = target.clone();
+            // Modifiers held (bits: left Ctrl, Shift, Alt, Super, then the
+            // right ones), for the escape keys.
+            let mut mods = 0u8;
             desktop.capture(Box::new(move |e| {
+                if let Event::Key { usage, down } = e
+                    && (0xE0..=0xE7).contains(&usage)
+                {
+                    let bit = 1u8 << (usage - 0xE0);
+                    if down {
+                        mods |= bit;
+                    } else {
+                        mods &= !bit;
+                    }
+                    if down && (mods | mods >> 4) & ESCAPE == ESCAPE {
+                        node.kvm
+                            .escape
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                }
                 let e = match e {
                     Event::Wheel { dx, dy, trackpad }
                         if (trackpad && natural_trackpad) || (!trackpad && natural_mouse) =>
@@ -1473,6 +1545,29 @@ impl Node {
             .receiving
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let result = loop {
+            // Locked here (the lock screen ignores input from elsewhere),
+            // or the desktop session ended: input goes back to the sharer,
+            // and is sent back as it comes, until that's over.
+            let blocked = desktop.locked() || !desktop.alive();
+            if blocked && let Some(brought) = here.take() {
+                reported = None;
+                placed = None;
+                let d = desktop.clone();
+                let _ = tokio::task::spawn_blocking(move || d.release_all()).await;
+                self.set_controlled_by(None);
+                log::info!(
+                    "keyboard and mouse: {}, input back to {device}",
+                    if desktop.alive() {
+                        "the screen locked"
+                    } else {
+                        "the desktop session ended"
+                    }
+                );
+                let clipboard = clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
+                if let Err(e) = write_frame(&mut wr, &ToSource::TakenBack { clipboard }).await {
+                    break Err(e);
+                }
+            }
             // Quitting, asleep, or control no longer allowed here (it's
             // checked as it runs, not only as a link starts).
             let disallowed = !self.config.locked().keyboard_mouse.allow_control;
@@ -1557,6 +1652,13 @@ impl Node {
             };
             match m {
                 ToTarget::Enter { x, y, clipboard } => {
+                    if desktop.locked() || !desktop.alive() {
+                        let msg = ToSource::TakenBack { clipboard: None };
+                        if let Err(e) = write_frame(&mut wr, &msg).await {
+                            break Err(e);
+                        }
+                        continue;
+                    }
                     // At once: the sharer gives input back if this doesn't
                     // come (see ENTER_ACK).
                     if let Err(e) = write_frame(&mut wr, &ToSource::Alive).await {

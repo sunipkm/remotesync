@@ -49,10 +49,25 @@ pub fn adopt(node: &Arc<Node>, env: BTreeMap<String, String>) -> bool {
         .into_iter()
         .filter(|(k, _)| VARS.contains(&k.as_str()))
         .collect();
-    if env == current() {
+    if env == current() && node.desktop_working() {
         return false;
     }
     node.log("Your desktop session is here: restarting to share its keyboard and mouse");
+    restart_soon(node, env)
+}
+
+/// The desktop session this daemon was started with ended (the user
+/// signed out, or the compositor restarted): starts again, to work with
+/// the next one at the same place. Whether it will.
+pub fn session_ended(node: &Arc<Node>) -> bool {
+    if !cfg!(target_os = "linux") || !DAEMON.load(Ordering::Relaxed) {
+        return false;
+    }
+    node.log("Your desktop session ended: restarting for the next one");
+    restart_soon(node, current())
+}
+
+fn restart_soon(node: &Arc<Node>, env: BTreeMap<String, String>) -> bool {
     let node = node.clone();
     let started = std::thread::Builder::new()
         .name("adopt-session".into())
