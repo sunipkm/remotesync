@@ -7,20 +7,22 @@
 #   scripts/build-linux.sh --skip-tests
 #   scripts/build-linux.sh --deps         # first apt-get install the build dependencies
 #   scripts/build-linux.sh --install      # then install the .deb or .rpm (sudo)
+#   scripts/build-linux.sh --keep-old     # keep earlier builds' packages in dist/
 #
 # Needs Rust and, for the app, Node.js 20+ and WebKitGTK 4.1 (see --deps).
 # Builds for this machine's architecture (x86_64 on the usual PC).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cli_only=false; tests=true; deps=false; install=false
+cli_only=false; tests=true; deps=false; install=false; keep_old=false
 for a in "$@"; do
   case "$a" in
     --cli-only) cli_only=true ;;
     --skip-tests) tests=false ;;
     --deps) deps=true ;;
     --install) install=true ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --keep-old) keep_old=true ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -79,6 +81,9 @@ if ! $cli_only; then
   npx tauri build --bundles deb,rpm --config "{\"version\":\"$version\"}"
   deb=$(ls -t target/release/bundle/deb/*.deb | head -1)
   rpm=$(ls -t target/release/bundle/rpm/*.rpm | head -1)
+  # Only this build's packages (and their checksums) in dist/.
+  $keep_old || rm -f dist/RemoteSync_*.deb dist/RemoteSync_*.deb.sha256 \
+    dist/RemoteSync-*.rpm dist/RemoteSync-*.rpm.sha256
   cp "$deb" "$rpm" dist/
 fi
 
