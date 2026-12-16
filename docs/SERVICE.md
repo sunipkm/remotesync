@@ -6,12 +6,12 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 
 ## Layers
 
-| Layer                               | Runs as                                    | Function                                                                            | Keys Held  | Network Access                            |
-| ----------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------- | ---------- | ----------------------------------------- |
-| **Supervisor** (the service)        | root or LocalSystem, one per machine       | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | None       | No                                        |
-| **Console agent** (Windows)         | LocalSystem, in the active console session | Input for the console user's node                                                   | None       | No; communicates only with the supervisor |
-| **Node** (the engine)               | The user, one per OS user                  | Identity, account, networking, files, chat, tunnels, input sharing, policy          | The user's | Yes                                       |
-| **Clients**: app, command line, TUI | The user                                   | The user interface, over the node's local socket                                    | None       | No                                        |
+| Layer                               | Runs as                                    | Function                                                                            | Keys Accessed             | Network Access                            |
+| ----------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------- | ----------------------------------------- |
+| **Supervisor** (the service)        | root or LocalSystem, one per machine       | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | None                      | No                                        |
+| **Console agent** (Windows)         | LocalSystem, in the active console session | Input for the console user's node                                                   | None                      | No; communicates only with the supervisor |
+| **Node** (the engine)               | The user, without elevation                | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token | Yes                                       |
+| **Clients**: app, command line, TUI | The user, without elevation                | The user interface, over the node's local socket                                    | None                      | No                                        |
 
 Only the node accesses the network.
 The network identity of a device is the device key in the user's RemoteSync home: it is both the TLS certificate peers verify and the iroh endpoint ID.
@@ -21,8 +21,8 @@ The privileged components never access the network or hold any keys.
 
 ## Nodes per User
 
-- Each OS user who signs in to RemoteSync has a separate node: a separate GitHub account, device identity and keys, collaborators, chats, folders and transfers.
-  Two users of one computer are two devices.
+- Each OS user who signs in to RemoteSync runs a separate node, with a separate GitHub account, device identity and keys, collaborators, chats, folders and transfers.
+  One computer with two users is treated as two independent devices in RemoteSync.
   Each node listens on a separate port and announces it.
 - Each node is the RemoteSync engine, run as `remotesync daemon` for that user from the user's RemoteSync home.
   The app runs the same engine itself when no node is running.
@@ -31,11 +31,11 @@ The privileged components never access the network or hold any keys.
 - Each node's keys and session token stay in that user's RemoteSync home: mode `0700` on Linux; on Windows, an ACL for the user and SYSTEM.
   An administrator can read them, as with any of the user's files.
 
-| Platform | How the node runs                                                                                                                                                                                                    |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux    | The systemd template unit `remotesync@<user>.service` runs `remotesync daemon` as the user (`User=%i`) from boot; no root process is involved                                                                        |
-| Windows  | A scheduled task, `\RemoteSync\<user>`, runs `remotesync daemon --service` at startup as the user, with an S4U logon (no stored password, no network credentials), in session 0; the service restarts it if it exits |
-| macOS    | No system service: a launchd agent in the app bundle (`com.sunipkm.remotesync.agent`, registered with `SMAppService`) runs the node from login, whether or not the app is open                                       |
+| Platform | Daemon Manager and Privilege Level                                                                                                                                                                                         |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux    | The systemd template unit `remotesync@<user>.service` runs `remotesync daemon` as the user (`User=%i`) on boot; no root process is involved                                                                                |
+| Windows  | A scheduled task, `\RemoteSync\<user>`, runs `remotesync daemon --service` at startup as the user, with an S4U logon (without a stored password or network credentials), in session 0; the service restarts it if it exits |
+| macOS    | A launchd agent in the app bundle (`com.sunipkm.remotesync.agent`, registered with `SMAppService`) runs the node as the user on login                                                                                      |
 
 ### Linux
 
@@ -68,7 +68,7 @@ The privileged components never access the network or hold any keys.
   The engine's operations are `remotesync_core::api::call` (a name and JSON arguments), its state is `api::dto::snapshot`, and its events are `api::events`.
   Over the control socket they are the `engine` and `subscribe` requests.
 - **In-process mode.**
-  Without a running node (no service enabled, or the user declined), the app runs the node itself.
+  When no node is running, because the service is not enabled or the user declined it, the app runs the node itself.
   The service is optional, so a plain installation requires no administrator approval.
 - **The command line** sends each command to the running app or daemon (the `cli` request), which runs it and streams the output back.
   Relative paths are resolved against the command's working directory, and closing the command cancels the operation.
