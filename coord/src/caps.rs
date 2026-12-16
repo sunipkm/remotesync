@@ -39,6 +39,8 @@ impl Devices {
     }
 }
 
+/// What the device can do at most; who gets which of it is [`Accept`],
+/// and SSH is apart ([`Caps::ssh_in`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caps {
     /// Takes files in (pushes, accepted offers).
@@ -50,22 +52,77 @@ pub struct Caps {
     /// Its shares can be listed and read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub browse: bool,
-    /// Others may SSH into it (its SSH server's port, whatever `tunnel`
-    /// says).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub ssh_in: bool,
+    /// Listening Ports: ports others may connect to on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunnel: Vec<Ports>,
+    /// Incoming Ports: ports others may open on it, leading back to theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen: Vec<Ports>,
     /// The devices it may SSH into.
     #[serde(default, skip_serializing_if = "is_none")]
     pub ssh_out: Devices,
-    /// Ports others may connect to on it.
+    /// Who gets which of the above.
+    #[serde(default, skip_serializing_if = "is_any")]
+    pub accept: Accept,
+    /// Collaborators (accounts) who may SSH into it, besides its sponsor
+    /// (who always may), whatever `accept` says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_in: Vec<u64>,
+}
+
+/// Who may reach the device, and with what.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accept {
+    /// The sponsor's app devices, with everything.
+    #[default]
+    Any,
+    /// These, each with its own part; no one else.
+    Selection(Vec<Entry>),
+}
+
+/// One of [`Accept::Selection`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub who: Who,
+    /// Its part (within the device's own capabilities). Nothing set: a
+    /// hello, the reachability check-in and the tests only.
+    #[serde(default)]
+    pub gets: Gets,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Who {
+    /// A person's app devices, including ones added later (the sponsor
+    /// too).
+    Person(u64),
+    /// One of the sponsor's command-line devices (its ID).
+    Device(String),
+}
+
+/// What an entry gets; checked together with the device's [`Caps`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gets {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub receive: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub send: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub browse: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tunnel: Vec<Ports>,
-    /// Ports others may open on it, leading back to theirs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listen: Vec<Ports>,
-    /// Only these devices may reach it (unset: any that otherwise may).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<Vec<String>>,
+}
+
+/// A device reaching one with capabilities, as its own record of it says.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller<'a> {
+    pub id: &'a str,
+    pub account: u64,
+    /// A command-line device.
+    pub cli: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -74,6 +131,10 @@ fn is_false(b: &bool) -> bool {
 
 fn is_none(d: &Devices) -> bool {
     *d == Devices::None
+}
+
+fn is_any(a: &Accept) -> bool {
+    *a == Accept::Any
 }
 
 pub fn covers(ranges: &[Ports], port: u16) -> bool {
@@ -103,11 +164,73 @@ impl Caps {
         }
     }
 
-    /// Whether `device` may reach it at all.
-    pub fn lets_in(&self, device: &str) -> bool {
-        self.from
-            .as_ref()
-            .is_none_or(|f| f.iter().any(|d| d == device))
+    /// What `caller` gets on the device (whose sponsor is `sponsor`):
+    /// `None` if it isn't accepted at all. Within the device's own
+    /// capabilities.
+    pub fn granted(&self, sponsor: u64, caller: Caller) -> Option<Gets> {
+        let gets = match &self.accept {
+            // The sponsor's app devices, with everything.
+            Accept::Any => (caller.account == sponsor && !caller.cli).then(|| Gets {
+                receive: true,
+                send: true,
+                browse: true,
+                tunnel: vec![(1, u16::MAX)],
+                listen: vec![(1, u16::MAX)],
+            })?,
+            Accept::Selection(entries) => entries
+                .iter()
+                .find(|e| match &e.who {
+                    // A person: their app devices.
+                    Who::Person(a) => *a == caller.account && !caller.cli,
+                    // One of the sponsor's command-line devices.
+                    Who::Device(id) => id == caller.id && caller.cli && caller.account == sponsor,
+                })?
+                .gets
+                .clone(),
+        };
+        Some(Gets {
+            receive: gets.receive && self.receive,
+            send: gets.send && self.send,
+            browse: gets.browse && self.browse,
+            tunnel: intersect(&gets.tunnel, &self.tunnel),
+            listen: intersect(&gets.listen, &self.listen),
+        })
+    }
+
+    /// Whether `caller` may SSH in: the sponsor's devices always; the
+    /// collaborators in `ssh_in`, from their app devices.
+    pub fn ssh_allowed(&self, sponsor: u64, caller: Caller) -> bool {
+        caller.account == sponsor || (!caller.cli && self.ssh_in.contains(&caller.account))
+    }
+
+    /// Whether the account `person` has anything here (to be shown the
+    /// device): an entry, or SSH.
+    pub fn mentions(&self, person: u64) -> bool {
+        self.ssh_in.contains(&person)
+            || matches!(&self.accept, Accept::Selection(es)
+                if es.iter().any(|e| e.who == Who::Person(person)))
+    }
+
+    /// The part `person` may know: their own entry and SSH, no one else's.
+    pub fn for_person(&self, person: u64) -> Caps {
+        Caps {
+            accept: match &self.accept {
+                Accept::Any => Accept::Selection(Vec::new()),
+                Accept::Selection(es) => Accept::Selection(
+                    es.iter()
+                        .filter(|e| e.who == Who::Person(person))
+                        .cloned()
+                        .collect(),
+                ),
+            },
+            ssh_in: self
+                .ssh_in
+                .iter()
+                .copied()
+                .filter(|a| *a == person)
+                .collect(),
+            ..self.clone()
+        }
     }
 
     /// Whether nothing is allowed.
@@ -118,13 +241,36 @@ impl Caps {
     /// Ranges in order, each port once; an empty or backwards range is a
     /// mistake.
     pub fn check(&self) -> Result<()> {
-        for &(a, b) in self.tunnel.iter().chain(&self.listen) {
+        let entries = match &self.accept {
+            Accept::Any => &[][..],
+            Accept::Selection(es) => es,
+        };
+        let all = self.tunnel.iter().chain(&self.listen).chain(
+            entries
+                .iter()
+                .flat_map(|e| e.gets.tunnel.iter().chain(&e.gets.listen)),
+        );
+        for &(a, b) in all {
             if a == 0 || a > b {
                 bail!("port range {a}-{b}");
             }
         }
         Ok(())
     }
+}
+
+/// The ports in both lists.
+fn intersect(a: &[Ports], b: &[Ports]) -> Vec<Ports> {
+    let mut out = Vec::new();
+    for &(a0, a1) in a {
+        for &(b0, b1) in b {
+            let (lo, hi) = (a0.max(b0), a1.min(b1));
+            if lo <= hi {
+                out.push((lo, hi));
+            }
+        }
+    }
+    out
 }
 
 /// A device's capabilities as the server signed them.
@@ -141,6 +287,9 @@ pub struct Signed {
 pub struct Body {
     /// The device's key (hex).
     pub device: String,
+    /// The account it's on: its sponsor.
+    #[serde(default)]
+    pub account: u64,
     pub caps: Caps,
     /// When signed (Unix milliseconds): the newest wins.
     pub issued_ms: i64,
@@ -189,10 +338,11 @@ mod tests {
         let k = key();
         let body = Body {
             device: "ab".into(),
+            account: 1,
             caps: Caps {
                 receive: true,
-                ssh_in: true,
                 tunnel: vec![(8080, 8080)],
+                ssh_in: vec![9],
                 ..Caps::default()
             },
             issued_ms: 1,
@@ -215,12 +365,103 @@ mod tests {
         }
         assert!(Caps::preset(Role::Both).browse);
         assert!(!Caps::preset(Role::Receiver).browse);
-        let c = Caps {
-            tunnel: vec![(22, 22), (8000, 8100)],
-            ..Caps::default()
-        };
-        assert!(covers(&c.tunnel, 8050) && !covers(&c.tunnel, 8101));
+        assert!(covers(&[(22, 22), (8000, 8100)], 8050));
+        assert!(!covers(&[(22, 22), (8000, 8100)], 8101));
         assert!(Caps::default().is_empty());
         assert_eq!(serde_json::to_string(&Caps::default()).unwrap(), "{}");
+    }
+
+    const SPONSOR: u64 = 1;
+    const ALICE: u64 = 2;
+
+    fn app(account: u64) -> Caller<'static> {
+        Caller {
+            id: "app",
+            account,
+            cli: false,
+        }
+    }
+
+    fn cli<'a>(id: &'a str, account: u64) -> Caller<'a> {
+        Caller {
+            id,
+            account,
+            cli: true,
+        }
+    }
+
+    #[test]
+    fn accept_any_is_the_sponsors_app_devices() {
+        let caps = Caps {
+            receive: true,
+            tunnel: vec![(8080, 8080)],
+            ..Caps::default()
+        };
+        let g = caps.granted(SPONSOR, app(SPONSOR)).unwrap();
+        // Everything the device has, no more.
+        assert!(g.receive && !g.send && !g.browse);
+        assert_eq!(g.tunnel, vec![(8080, 8080)]);
+        // Not collaborators, nor command-line devices (the sponsor's too).
+        assert!(caps.granted(SPONSOR, app(ALICE)).is_none());
+        assert!(caps.granted(SPONSOR, cli("box", SPONSOR)).is_none());
+    }
+
+    #[test]
+    fn a_selection_gives_each_entry_its_part() {
+        let caps = Caps {
+            receive: true,
+            send: true,
+            browse: true,
+            tunnel: vec![(8000, 8100)],
+            accept: Accept::Selection(vec![
+                Entry {
+                    who: Who::Person(ALICE),
+                    gets: Gets::default(),
+                },
+                Entry {
+                    who: Who::Device("inst".into()),
+                    gets: Gets {
+                        receive: true,
+                        tunnel: vec![(8050, 9000)],
+                        ..Gets::default()
+                    },
+                },
+            ]),
+            ..Caps::default()
+        };
+        // Alice: hello only. The sponsor isn't listed: nothing.
+        assert_eq!(caps.granted(SPONSOR, app(ALICE)), Some(Gets::default()));
+        assert!(caps.granted(SPONSOR, app(SPONSOR)).is_none());
+        // The sponsor's command-line device: its part, within the device's.
+        let g = caps.granted(SPONSOR, cli("inst", SPONSOR)).unwrap();
+        assert!(g.receive && !g.send);
+        assert_eq!(g.tunnel, vec![(8050, 8100)]);
+        // The same ID on another account's command-line device: no.
+        assert!(caps.granted(SPONSOR, cli("inst", ALICE)).is_none());
+        // Only Alice's own entry is hers to see.
+        let hers = caps.for_person(ALICE);
+        assert!(caps.mentions(ALICE) && !caps.mentions(3));
+        assert_eq!(
+            hers.accept,
+            Accept::Selection(vec![Entry {
+                who: Who::Person(ALICE),
+                gets: Gets::default()
+            }])
+        );
+    }
+
+    #[test]
+    fn ssh_is_the_sponsor_and_picked_collaborators_whatever_accept_says() {
+        let caps = Caps {
+            accept: Accept::Selection(vec![]),
+            ssh_in: vec![ALICE],
+            ..Caps::default()
+        };
+        assert!(caps.ssh_allowed(SPONSOR, app(SPONSOR)));
+        assert!(caps.ssh_allowed(SPONSOR, cli("box", SPONSOR)));
+        assert!(caps.ssh_allowed(SPONSOR, app(ALICE)));
+        // Their app devices only.
+        assert!(!caps.ssh_allowed(SPONSOR, cli("hers", ALICE)));
+        assert!(!caps.ssh_allowed(SPONSOR, app(3)));
     }
 }

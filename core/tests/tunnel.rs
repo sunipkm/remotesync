@@ -464,10 +464,10 @@ fn terminal_only_devices_let_app_devices_in() {
 }
 
 /// A command-line device's capabilities (docs/cli-devices.md), set by its
-/// sponsor, decide what reaches it: which ports, browsing, which devices.
+/// sponsor: Accept decides who reaches it and with what; SSH is apart.
 #[test]
 fn capabilities_decide_what_reaches_a_command_line_device() {
-    use remotesync_coord::caps::Caps;
+    use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Who};
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -476,20 +476,33 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
             let (_server, url) = server().await;
-            let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
             let laptop = device("laptop", &dirs[0]);
             let nas = device("nas", &dirs[1]);
+            let bob = device("bob-laptop", &dirs[2]);
             nas.cli.store(true, std::sync::atomic::Ordering::Relaxed);
             for n in [&laptop, &nas] {
                 sign_in(n, &url, "1:ann").await;
             }
+            sign_in(&bob, &url, "2:bob").await;
             let nid = nas.id().to_string();
             until("they know each other", || {
                 laptop.account.locked().devices.len() == 2
                     && nas.config.locked().relation(laptop.id()) == Some(Relation::Device)
             })
             .await;
-            for n in [&laptop, &nas] {
+            // Bob is a collaborator.
+            laptop.invite_contact("bob").unwrap();
+            until("Bob is asked", || {
+                !bob.account.locked().contacts.invites_in.is_empty()
+            })
+            .await;
+            bob.answer_invite(1, true).unwrap();
+            until("collaborators", || {
+                laptop.config.locked().relation(bob.id()) == Some(Relation::Contact)
+            })
+            .await;
+            for n in [&laptop, &nas, &bob] {
                 n.start_tunnels();
             }
             let echo = tcp_echo("nas:").await;
@@ -503,63 +516,90 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                 .unwrap()
                 .key
                 .clone();
+            let set = |caps: Caps| {
+                laptop.set_device_caps(&nas_key, caps.clone()).unwrap();
+                caps
+            };
+            let has = |caps: &Caps| nas.config.locked().my_caps().as_ref() == Some(caps);
+            let refused = |r: anyhow::Result<()>| r.expect_err("refused").to_string();
 
-            // Its sponsor (the laptop) sets them: one port, nothing else.
-            let caps = Caps {
+            // Accept Any: the sponsor's app devices, within one port.
+            let caps = set(Caps {
                 tunnel: vec![(echo, echo)],
                 ..Caps::default()
-            };
-            laptop.set_device_caps(&nas_key, caps.clone()).unwrap();
-            until("the nas has them, checked", || {
-                nas.config.locked().my_caps() == Some(caps.clone())
-                    && laptop.config.locked().caps_of(&nid) == Some(caps.clone())
-            })
-            .await;
-
+            });
+            until("the nas has them, checked", || has(&caps)).await;
             let mut t = laptop.tunnel_to(&nid, echo).await.unwrap();
             t.write_all(b"hi").await.unwrap();
             let mut buf = [0u8; 16];
             let n = t.read(&mut buf).await.unwrap();
             assert_eq!(&buf[..n], b"nas:hi");
-            let e = laptop
-                .tunnel_to(&nid, other)
-                .await
-                .map(|_| ())
-                .expect_err("a port it wasn't given");
-            assert!(e.to_string().contains("isn't allowed"), "{e:#}");
-            let e = laptop
-                .tunnel_to(&nid, 22)
-                .await
-                .map(|_| ())
-                .expect_err("no ssh-in");
-            assert!(e.to_string().contains("SSH into"), "{e:#}");
-            let e = laptop.list(&nid, "").await.expect_err("no browsing");
-            assert!(format!("{e:#}").contains("browsing"), "{e:#}");
+            let e = refused(laptop.tunnel_to(&nid, other).await.map(|_| ()));
+            assert!(e.contains("isn't allowed"), "{e}");
+            let e = format!(
+                "{:#}",
+                laptop.list(&nid, "").await.expect_err("no browsing")
+            );
+            assert!(e.contains("browsing"), "{e}");
+            // Bob isn't accepted: he isn't even shown the nas.
+            assert!(bob.config.locked().peer(&nid).is_none());
 
-            // Only the devices it names may reach it.
-            let named = Caps {
-                from: Some(vec!["someone-else".into()]),
-                ..caps
-            };
-            laptop.set_device_caps(&nas_key, named.clone()).unwrap();
-            until("the nas has them", || {
-                nas.config.locked().my_caps() == Some(named.clone())
+            // A Selection: Bob gets the port and SSH; Ann's devices aren't
+            // listed, so nothing but SSH (the sponsor always may).
+            let caps = set(Caps {
+                tunnel: vec![(echo, echo)],
+                accept: Accept::Selection(vec![Entry {
+                    who: Who::Person(2),
+                    gets: Gets {
+                        tunnel: vec![(echo, echo)],
+                        ..Gets::default()
+                    },
+                }]),
+                ssh_in: vec![2],
+                ..Caps::default()
+            });
+            until("the nas has them", || has(&caps)).await;
+            until("Bob is shown the nas", || {
+                bob.config.locked().peer(&nid).is_some()
             })
             .await;
-            let e = laptop
-                .tunnel_to(&nid, echo)
-                .await
-                .map(|_| ())
-                .expect_err("not named");
-            assert!(e.to_string().contains("Not allowed"), "{e:#}");
+            let mut t = bob.tunnel_to(&nid, echo).await.unwrap();
+            t.write_all(b"yo").await.unwrap();
+            let n = t.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"nas:yo");
+            let e = refused(laptop.tunnel_to(&nid, echo).await.map(|_| ()));
+            assert!(e.contains("Not allowed"), "{e}");
+            // SSH: not refused by capabilities (whether an ssh server
+            // answers here is another matter).
+            for n in [&laptop, &bob] {
+                if let Err(e) = n.tunnel_to(&nid, 22).await {
+                    assert!(!e.to_string().contains("allowed"), "{e:#}");
+                }
+            }
+            // ...but for a collaborator not named in SSH In.
+            let caps = set(Caps {
+                ssh_in: vec![],
+                ..caps
+            });
+            until("the nas has them", || has(&caps)).await;
+            let e = refused(bob.tunnel_to(&nid, 22).await.map(|_| ()));
+            assert!(e.contains("SSH into"), "{e}");
 
-            // Its own record, edited, isn't believed: nothing is allowed.
+            // Its own record, edited, isn't believed: no one gets anything.
+            assert!(matches!(
+                nas.config.locked().grant(bob.id()),
+                remotesync_core::config::Grant::Gets(_)
+            ));
             {
                 let mut cfg = nas.config.locked();
                 let a = cfg.account.as_mut().unwrap();
                 let s = a.caps.as_mut().unwrap();
-                s.body = s.body.replace("someone-else", laptop.id());
+                assert!(s.body.contains(&format!("{echo}")));
+                s.body = s.body.replace(&format!("{echo}"), "1");
             }
-            assert_eq!(nas.config.locked().my_caps(), Some(Caps::default()));
+            assert_eq!(
+                nas.config.locked().grant(bob.id()),
+                remotesync_core::config::Grant::Refused
+            );
         });
 }

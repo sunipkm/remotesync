@@ -1,14 +1,14 @@
 // What a command-line device may do (docs/cli-devices.md): Basic toggles,
-// and Advanced for ports and devices. Both edit the same capabilities, so
-// what's chosen under Basic shows under Advanced.
+// and Advanced for ports, Accept (who gets which) and SSH. Both edit the
+// same capabilities, so what's chosen under Basic shows under Advanced.
 
 import { useEffect, useState } from "react";
-import type { Caps, Devices } from "../types";
+import type { Caps, Devices, Entry, Gets, Who } from "../types";
 import { Seg } from "./Bits";
 import { ANY_PORT, parsePorts, portsText } from "../lib/caps";
 
-type Flag = "receive" | "send" | "browse" | "ssh_in";
-const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"], ["ssh_in", "SSH In"]];
+type Flag = "receive" | "send" | "browse";
+const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"]];
 
 function Chip({ on, set, children }: { on: boolean; set: (v: boolean) => void; children: string }) {
   return <button type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => set(!on)}>{children}</button>;
@@ -58,15 +58,56 @@ function PortsField({ label, value, set }: { label: string; value: Caps["tunnel"
   );
 }
 
-export function CapsEditor({ caps, set, devices }: {
+/** Someone to pick: a person (account) or a device. */
+export interface Pickable { who: Who; name: string }
+
+const same = (a: Who, b: Who) => JSON.stringify(a) === JSON.stringify(b);
+
+/** One Accept entry: who, and the part it gets (within the device's). */
+function EntryRow({ entry, name, caps, set, remove }: {
+  entry: Entry; name: string; caps: Caps; set: (g: Gets) => void; remove: () => void;
+}) {
+  const g = entry.gets;
+  const flag = (k: Flag, label: string) =>
+    caps[k] ? <Chip key={k} on={!!g[k]} set={(v) => set({ ...g, [k]: v })}>{label}</Chip> : null;
+  const ports = (k: "tunnel" | "listen", label: string) =>
+    caps[k]?.length ? <Chip key={k} on={!!g[k]?.length} set={(v) => set({ ...g, [k]: v ? [ANY_PORT] : [] })}>{label}</Chip> : null;
+  return (
+    <div className="entry">
+      <div className="entry-head"><span className="nm">{name}</span>
+        <button type="button" className="btn small" onClick={remove}>Remove</button></div>
+      <div className="chips">
+        {FLAGS.map(([k, label]) => flag(k, label))}
+        {ports("tunnel", "Listening Ports")}
+        {ports("listen", "Incoming Ports")}
+      </div>
+    </div>
+  );
+}
+
+export function CapsEditor({ caps, set, devices, people, cliDevices }: {
   caps: Caps;
   set: (c: Caps) => void;
-  /** The account's other devices, for "SSH out" and "Reached by". */
+  /** The account's other devices, for SSH Out. */
   devices: { id: string; name: string }[];
+  /** The sponsor and its collaborators (accounts), for Accept and SSH In. */
+  people: { id: number; name: string; sponsor: boolean }[];
+  /** The sponsor's other command-line devices, for Accept. */
+  cliDevices: { id: string; name: string }[];
 }) {
   const [mode, setMode] = useState<"basic" | "advanced">("basic");
   const sshOut: Devices = caps.ssh_out ?? "none";
   const sshOutMode = typeof sshOut === "string" ? sshOut : "some";
+  const accept = caps.accept ?? "any";
+  const entries = typeof accept === "string" ? null : accept.selection;
+  const pickable: Pickable[] = [
+    ...people.map((p) => ({ who: { person: p.id }, name: p.sponsor ? "My devices" : p.name })),
+    ...cliDevices.map((d) => ({ who: { device: d.id }, name: d.name })),
+  ];
+  const nameOf = (w: Who) => pickable.find((p) => same(p.who, w))?.name ?? ("device" in w ? w.device.slice(0, 8) : `#${w.person}`);
+  const setEntries = (es: Entry[]) => set({ ...caps, accept: { selection: es } });
+  const collaborators = people.filter((p) => !p.sponsor);
+  const sshIn = caps.ssh_in ?? [];
   return (
     <div className="caps">
       <Seg value={mode} options={[["basic", "Basic"], ["advanced", "Advanced"]]} set={setMode} label="Detail" />
@@ -85,10 +126,30 @@ export function CapsEditor({ caps, set, devices }: {
             set={(m) => set({ ...caps, ssh_out: m === "some" ? { only: typeof sshOut === "object" ? sshOut.only : [] } : m })} />
           {typeof sshOut === "object" && <Pick ids={sshOut.only} devices={devices} set={(only) => set({ ...caps, ssh_out: { only } })} />}
         </div>
-        <div className="field">Reached By
-          <Seg value={caps.from ? "some" : "any"} options={[["any", "Any"], ["some", "Selection"]]} label="Reached By"
-            set={(m) => set({ ...caps, from: m === "some" ? caps.from ?? [] : null })} />
-          {caps.from && <Pick ids={caps.from} devices={devices} set={(from) => set({ ...caps, from })} />}
+        <div className="field">Accept
+          <Seg value={entries ? "some" : "any"} options={[["any", "Any"], ["some", "Selection"]]} label="Accept"
+            set={(m) => set({ ...caps, accept: m === "some" ? { selection: entries ?? [] } : "any" })} />
+          {entries && <>
+            {entries.map((e, i) => (
+              <EntryRow key={JSON.stringify(e.who)} entry={e} name={nameOf(e.who)} caps={caps}
+                set={(gets) => setEntries(entries.map((x, j) => (j === i ? { ...x, gets } : x)))}
+                remove={() => setEntries(entries.filter((_, j) => j !== i))} />
+            ))}
+            <div className="chips">
+              {pickable.filter((p) => !entries.some((e) => same(e.who, p.who))).map((p) => (
+                <button key={JSON.stringify(p.who)} type="button" className="chip add" onClick={() => setEntries([...entries, { who: p.who, gets: {} }])}>+ {p.name}</button>
+              ))}
+            </div>
+          </>}
+        </div>
+        <div className="field">SSH In
+          {collaborators.length === 0 ? <span className="faint">No collaborators</span> : (
+            <div className="chips">
+              {collaborators.map((p) => (
+                <Chip key={p.id} on={sshIn.includes(p.id)} set={(on) => set({ ...caps, ssh_in: on ? [...sshIn, p.id] : sshIn.filter((x) => x !== p.id) })}>{p.name}</Chip>
+              ))}
+            </div>
+          )}
         </div>
       </>}
     </div>

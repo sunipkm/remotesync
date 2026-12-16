@@ -179,21 +179,40 @@ impl Node {
         // What the other device may do here is decided by this device's own
         // record of it (from the account server), never by anything the
         // other side claims.
-        let relation = self.config.locked().relation(&peer_id);
+        // A command-line device with capabilities (docs/cli-devices.md):
+        // Accept decides who may reach it, and with what. Whoever it takes
+        // in is served as one of its own devices, within their part (no
+        // one is at it to answer an offer).
+        let grant = self.config.locked().grant(&peer_id);
+        let relation = match &grant {
+            crate::config::Grant::Gets(_) => Some(Relation::Device),
+            _ => self.config.locked().relation(&peer_id),
+        };
         let own = relation == Some(Relation::Device);
         let known = relation.is_some();
-        // Roles (from the enrollment keys, as the account server lists
-        // them): whether files may go out to it, or come in from it.
-        // A command-line device's capabilities (see `config.rs`): which
-        // devices may reach it at all, and whether its shares are read.
-        let caps_refuse = {
-            let cfg = self.config.locked();
-            let browsing = matches!(
-                req,
-                Request::List { .. } | Request::Search { .. } | Request::Pull { .. }
-            );
-            cfg.shuts_out(&peer_id)
-                .or_else(|| cfg.browse_refused().filter(|_| browsing))
+        let caps_refuse = match &grant {
+            crate::config::Grant::Usual => None,
+            // Services decide for themselves (SSH is apart from Accept;
+            // the sponsor renames).
+            _ if matches!(req, Request::Service { .. }) => None,
+            crate::config::Grant::Refused => Some("Not allowed"),
+            crate::config::Grant::Gets(g) => match &req {
+                Request::ChatText { .. }
+                | Request::ChatRead { .. }
+                | Request::ChatFile { .. }
+                | Request::ChatFetch { .. }
+                | Request::ChatDecline { .. }
+                | Request::ChatCopy { .. }
+                | Request::ChatCatchUp { .. }
+                | Request::ChatDeleted { .. }
+                | Request::ChatMedia { .. } => Some("No chat on this device"),
+                Request::List { .. } | Request::Search { .. } if !g.browse => {
+                    Some("Not allowed: browsing")
+                }
+                Request::Pull { .. } if !(g.browse && g.send) => Some("Not allowed: browsing"),
+                Request::Push(_) if !g.receive => Some("Not allowed: receiving files"),
+                _ => None,
+            },
         };
         if let Some(why) = caps_refuse {
             reject(&mut stream, why).await?;

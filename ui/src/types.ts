@@ -124,18 +124,26 @@ export interface EnrollKey { id: string; fingerprint: string; label: string; exp
 export type Ports = [number, number];
 /** Which devices: none, any, or these (device IDs). */
 export type Devices = "none" | "any" | { only: string[] };
+/** Who an Accept entry is: a person (their app devices), or one of the
+ *  sponsor's command-line devices. */
+export type Who = { person: number } | { device: string };
+/** What an entry gets; nothing set: a hello and the tests only. */
+export interface Gets { receive?: boolean; send?: boolean; browse?: boolean; tunnel?: Ports[]; listen?: Ports[] }
+export interface Entry { who: Who; gets: Gets }
+/** The sponsor's app devices with everything, or these entries only. */
+export type Accept = "any" | { selection: Entry[] };
 /** What may be done with a command-line device (docs/cli-devices.md).
  *  Missing fields are off or empty. */
 export interface Caps {
   receive?: boolean;
   send?: boolean;
   browse?: boolean;
-  ssh_in?: boolean;
-  ssh_out?: Devices;
   tunnel?: Ports[];
   listen?: Ports[];
-  /** Only these devices may reach it (unset: any). */
-  from?: string[] | null;
+  ssh_out?: Devices;
+  accept?: Accept;
+  /** Collaborators (accounts) who may SSH in, besides the sponsor. */
+  ssh_in?: number[];
 }
 export interface NewKey { key: string; fingerprint: string; name: string }
 

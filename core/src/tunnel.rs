@@ -528,27 +528,39 @@ impl Node {
             && !port.udp
             && (port.number == 22 || crate::sshport::ports().contains(&port.number));
         let name = self.name();
-        let (mine, theirs, chosen) = {
+        let (grant, ssh_ok, theirs, chosen) = {
             let cfg = self.config.locked();
-            (cfg.my_caps(), cfg.caps_of(peer), cfg.tunnel.chosen)
+            (
+                cfg.grant(peer),
+                cfg.ssh_allowed(peer),
+                cfg.caps_of(peer),
+                cfg.tunnel.chosen,
+            )
         };
         // A command-line device that may only SSH to some devices.
         if ssh && theirs.is_some_and(|c| !c.ssh_out.includes(self.id())) {
             return Some(format!("SSH from that device to {name} isn't allowed"));
         }
-        // A command-line device's capabilities decide; its own settings,
-        // once chosen, can only narrow them.
-        if let Some(mine) = mine {
+        // A command-line device's capabilities decide: SSH apart (its
+        // sponsor, and the collaborators SSH In names), ports by Accept.
+        // Its own settings, once chosen, can only narrow them.
+        if grant != crate::config::Grant::Usual {
             let ok = if ssh {
-                mine.ssh_in
-            } else if listen {
-                remotesync_coord::caps::covers(&mine.listen, port.number)
+                ssh_ok == Some(true)
             } else {
-                remotesync_coord::caps::covers(&mine.tunnel, port.number)
+                match &grant {
+                    crate::config::Grant::Gets(g) => remotesync_coord::caps::covers(
+                        if listen { &g.listen } else { &g.tunnel },
+                        port.number,
+                    ),
+                    _ => false,
+                }
             };
             if !ok {
                 return Some(if ssh {
                     format!("SSH into {name} isn't allowed")
+                } else if grant == crate::config::Grant::Refused {
+                    "Not allowed".to_string()
                 } else if listen {
                     format!("Listening on port {port} isn't allowed there")
                 } else {

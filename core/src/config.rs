@@ -73,6 +73,20 @@ pub struct Peer {
     /// (see [`Config::caps_of`]).
     #[serde(default)]
     pub caps: Option<caps::Signed>,
+    /// A command-line device (as the account server lists it).
+    #[serde(default)]
+    pub cli: bool,
+}
+
+/// What a device may do here, by this device's Accept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Grant {
+    /// This device has no capabilities: the usual rules.
+    Usual,
+    /// Not accepted: nothing at all.
+    Refused,
+    /// Accepted, with this part.
+    Gets(caps::Gets),
 }
 
 /// A person: an account (this device's own, or a collaborator's) and its
@@ -325,37 +339,80 @@ impl Config {
 
     /// Signed capabilities, checked: the server's signature, for `device`
     /// (its key). Listed but not checkable: nothing allowed.
-    fn checked(&self, signed: Option<&caps::Signed>, device: Option<&str>) -> Option<Caps> {
+    /// Signed capabilities and the account they're for, checked: the
+    /// server's signature, for `device` (its key). Listed but not
+    /// checkable: nothing allowed, for no one (account 0).
+    fn checked(&self, signed: Option<&caps::Signed>, device: Option<&str>) -> Option<(Caps, u64)> {
         let signed = signed?;
         let body = self
             .caps_key()
             .and_then(|k| signed.open(&k).ok())
             .filter(|b| Some(b.device.as_str()) == device);
-        Some(body.map(|b| b.caps).unwrap_or_default())
+        Some(body.map_or_else(
+            || {
+                (
+                    Caps {
+                        accept: caps::Accept::Selection(Vec::new()),
+                        ..Caps::default()
+                    },
+                    0,
+                )
+            },
+            |b| (b.caps, b.account),
+        ))
+    }
+
+    /// This device's capabilities and its sponsor (the account it's on),
+    /// if it has any (a command-line device).
+    fn mine(&self) -> Option<(Caps, u64)> {
+        let a = self.account.as_ref()?;
+        self.checked(a.caps.as_ref(), a.key.as_deref())
     }
 
     /// This device's capabilities, if it has any (a command-line device);
     /// app devices have none and follow the usual rules.
     pub fn my_caps(&self) -> Option<Caps> {
-        let a = self.account.as_ref()?;
-        self.checked(a.caps.as_ref(), a.key.as_deref())
+        self.mine().map(|(c, _)| c)
     }
 
     /// A known device's capabilities, if it has any.
     pub fn caps_of(&self, id: &str) -> Option<Caps> {
         let p = self.peer(id)?;
         self.checked(p.caps.as_ref(), p.key.as_deref())
+            .map(|(c, _)| c)
     }
 
-    /// Why `peer` may not reach this device at all, if it may not: this
-    /// device's capabilities name the devices that may.
-    pub fn shuts_out(&self, peer: &str) -> Option<&'static str> {
-        (!self.my_caps().is_none_or(|c| c.lets_in(peer))).then_some("Not allowed")
+    /// `peer` as its record here says: its account, and whether it's a
+    /// command-line device.
+    fn caller<'a>(&self, peer: &'a str) -> Option<caps::Caller<'a>> {
+        let p = self.peer(peer)?;
+        Some(caps::Caller {
+            id: peer,
+            account: p.account,
+            cli: p.cli,
+        })
     }
 
-    /// Why this device's shares may not be listed or read, if not.
-    pub fn browse_refused(&self) -> Option<&'static str> {
-        (!self.my_caps().is_none_or(|c| c.browse)).then_some("Not allowed: browsing")
+    /// What `peer` gets here, by this device's Accept (see
+    /// docs/cli-devices.md).
+    pub fn grant(&self, peer: &str) -> Grant {
+        let Some((caps, sponsor)) = self.mine() else {
+            return Grant::Usual;
+        };
+        match self.caller(peer).and_then(|c| caps.granted(sponsor, c)) {
+            Some(g) => Grant::Gets(g),
+            None => Grant::Refused,
+        }
+    }
+
+    /// Whether `peer` may SSH in, if this device has capabilities: its
+    /// sponsor's devices always, the collaborators SSH In names.
+    pub fn ssh_allowed(&self, peer: &str) -> Option<bool> {
+        let (caps, sponsor) = self.mine()?;
+        Some(
+            self.caller(peer)
+                .is_some_and(|c| caps.ssh_allowed(sponsor, c)),
+        )
     }
 
     /// One of this account's other devices (full access).

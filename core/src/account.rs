@@ -764,6 +764,7 @@ impl Node {
                         p.account = account.id;
                         p.role = d.role;
                         p.caps = d.caps.clone();
+                        p.cli = d.cli;
                     }
                     None => {
                         cfg.peers.push(Peer {
@@ -774,6 +775,7 @@ impl Node {
                             account: account.id,
                             role: d.role,
                             caps: d.caps.clone(),
+                            cli: d.cli,
                             ..Default::default()
                         });
                         if listed_before {
@@ -852,6 +854,7 @@ impl Node {
                             p.account = c.account.id;
                             p.role = d.role;
                             p.caps = d.caps.clone();
+                            p.cli = d.cli;
                         }
                         None => cfg.peers.push(Peer {
                             id,
@@ -861,6 +864,7 @@ impl Node {
                             account: c.account.id,
                             role: d.role,
                             caps: d.caps.clone(),
+                            cli: d.cli,
                             ..Default::default()
                         }),
                     }
