@@ -94,13 +94,7 @@ impl Node {
     /// optional reason; or no longer (`None`).
     pub fn set_busy(&self, minutes: Option<u32>, reason: Option<String>) -> Result<()> {
         use remotesync_coord::proto::{BUSY_MAX_MS, BUSY_REASON_MAX};
-        let server_has_it = self
-            .account
-            .locked()
-            .info
-            .as_ref()
-            .is_some_and(|i| i.protocol >= remotesync_coord::version::Version::new(1, 4));
-        if !server_has_it {
+        if !self.account.locked().busy_kept {
             bail!("the server doesn't keep Do not disturb: update it");
         }
         let until_ms = match minutes {

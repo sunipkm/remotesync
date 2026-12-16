@@ -106,8 +106,10 @@ pub struct State {
     /// older servers).
     pub away_minutes: Option<u32>,
     /// The account's Do not disturb, as the server said: until when (Unix
-    /// milliseconds), and why.
+    /// milliseconds), and why; and whether the server keeps it at all (it
+    /// said, after `Welcome`).
     pub busy: Option<(i64, Option<String>)>,
+    pub busy_kept: bool,
     client: Option<Client>,
     remote: Option<Remote>,
     /// Keys allowed to connect over iroh (account devices, contacts).
@@ -556,7 +558,10 @@ impl Node {
                 self.notify();
             }
             ServerMsg::Busy { until_ms, reason } => {
-                self.account.locked().busy = until_ms.map(|t| (t, reason));
+                let mut st = self.account.locked();
+                st.busy = until_ms.map(|t| (t, reason));
+                st.busy_kept = true;
+                drop(st);
                 self.notify();
             }
             ServerMsg::KeyCreated { id } => {

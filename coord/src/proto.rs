@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 4),
+    current: Version::new(1, 2),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -41,11 +41,11 @@ pub struct Account {
     /// whom its users can reach out to. Admins can't be blocked.
     #[serde(default)]
     pub admin: bool,
-    /// Busy until then (Unix milliseconds; protocol 1.4): its user asked
+    /// Busy until then (Unix milliseconds; protocol 1.2): its user asked
     /// not to be disturbed. Unset, or past, when not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_until_ms: Option<i64>,
-    /// Why, if they said (protocol 1.4).
+    /// Why, if they said (protocol 1.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_reason: Option<String>,
 }
@@ -147,7 +147,7 @@ pub struct DeviceInfo {
     #[serde(default)]
     pub asleep: bool,
     /// Online, but its user hasn't used it for the account's away time
-    /// (protocol 1.3). Never set for devices that don't say (older apps,
+    /// (protocol 1.2). Never set for devices that don't say (older apps,
     /// terminal-only devices).
     #[serde(default)]
     pub away: bool,
@@ -248,7 +248,7 @@ pub enum ClientMsg {
         /// Asleep as it connects (a dark wake; protocol 1.2).
         #[serde(default)]
         asleep: bool,
-        /// Away as it connects (protocol 1.3; see [`DeviceInfo::away`]).
+        /// Away as it connects (protocol 1.2; see [`DeviceInfo::away`]).
         #[serde(default)]
         away: bool,
         /// Hex Ed25519 signature over [`HELLO_CONTEXT`] + nonce.
@@ -287,17 +287,17 @@ pub enum ClientMsg {
         asleep: bool,
     },
     /// Its user stopped using it for the account's away time, or is back
-    /// (protocol 1.3): see [`DeviceInfo::away`].
+    /// (protocol 1.2): see [`DeviceInfo::away`].
     Away {
         away: bool,
     },
-    /// Sets the account's away time, in minutes (protocol 1.3).
+    /// Sets the account's away time, in minutes (protocol 1.2).
     SetAwayMinutes {
         minutes: u32,
     },
     /// Do not disturb until then (Unix milliseconds, at most
     /// [`BUSY_MAX_MS`] ahead), or no longer (`None`); others see the
-    /// account busy (protocol 1.4).
+    /// account busy (protocol 1.2).
     SetBusy {
         until_ms: Option<i64>,
         /// Why, optionally (at most [`BUSY_REASON_MAX`] characters).
@@ -428,13 +428,13 @@ pub enum ServerMsg {
     KeyCreated {
         id: String,
     },
-    /// The account's away time, in minutes (protocol 1.3): after
+    /// The account's away time, in minutes (protocol 1.2): after
     /// `Welcome`, and whenever it changes.
     AwayMinutes {
         minutes: u32,
     },
     /// The account's Do not disturb (see [`ClientMsg::SetBusy`]): after
-    /// `Welcome`, and whenever it changes (protocol 1.4).
+    /// `Welcome`, and whenever it changes (protocol 1.2).
     Busy {
         until_ms: Option<i64>,
         #[serde(default)]
@@ -481,9 +481,9 @@ mod tests {
             }
         );
         let info: ServerInfo =
-            serde_json::from_str(r#"{"protocol":"1.4","protocol_min_major":1,"relay_url":null}"#)
+            serde_json::from_str(r#"{"protocol":"1.2","protocol_min_major":1,"relay_url":null}"#)
                 .unwrap();
-        assert_eq!(info.protocol, Version::new(1, 4));
+        assert_eq!(info.protocol, Version::new(1, 2));
         assert_eq!(
             PROTOCOL.agree(Window {
                 current: info.protocol,

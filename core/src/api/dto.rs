@@ -269,10 +269,7 @@ pub fn account(node: &Node) -> AccountDto {
         away_minutes: st.away_minutes,
         busy_until_ms: busy_now(&st.busy).map(|b| b.0),
         busy_reason: busy_now(&st.busy).and_then(|b| b.1.clone()),
-        dnd: st
-            .info
-            .as_ref()
-            .is_some_and(|i| i.protocol >= remotesync_coord::version::Version::new(1, 4)),
+        dnd: st.busy_kept,
         keys: st
             .keys
             .iter()
