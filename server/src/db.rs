@@ -42,6 +42,8 @@ const KEYS: Def = TableDefinition::new("enroll_keys");
 const CONTACTS: Def = TableDefinition::new("contacts");
 /// Hour (zero-padded hours since 1970) -> `stats::Hour`: totals only.
 const STATS: Def = TableDefinition::new("stats_hours");
+/// The key in [`STATS`] of the dropped hours' sum.
+const STATS_EARLIER: &str = "earlier";
 /// "<blocker ID>:<blocked ID>" → [`BlockRec`]: one account blocked another.
 const BLOCKS: Def = TableDefinition::new("blocks");
 /// Account ID → [`BanRec`]: refused by the server's administrator.
@@ -909,13 +911,37 @@ impl Db {
 
     /// The kept hours, oldest first.
     pub fn stats_hours(&self) -> Result<Vec<crate::stats::Hour>> {
-        Ok(self.read_all(STATS)?.into_iter().map(|(_, h)| h).collect())
+        Ok(self
+            .read_all(STATS)?
+            .into_iter()
+            .filter(|(k, _)| k != STATS_EARLIER)
+            .map(|(_, h)| h)
+            .collect())
     }
 
+    /// The hours no longer kept, added up (for the cumulative totals).
+    pub fn stats_earlier(&self) -> Result<crate::stats::Hour> {
+        Ok(self.read(STATS, STATS_EARLIER)?.unwrap_or_default())
+    }
+
+    /// Drops the hours before `hour`, adding them to the earlier total.
     pub fn drop_stats_before(&self, hour: i64) -> Result<()> {
         self.write(|w| {
-            remove_where::<crate::stats::Hour>(&mut w.open_table(STATS)?, |_, h| h.hour < hour)?;
-            Ok(())
+            let mut t = w.open_table(STATS)?;
+            let mut earlier: crate::stats::Hour = get(&t, STATS_EARLIER)?.unwrap_or_default();
+            let old: Vec<(String, crate::stats::Hour)> = all::<crate::stats::Hour>(&t)?
+                .into_iter()
+                .filter(|(k, h)| k != STATS_EARLIER && h.hour < hour)
+                .collect();
+            if old.is_empty() {
+                return Ok(());
+            }
+            for (k, h) in &old {
+                earlier.add(h);
+                t.remove(k.as_str())?;
+            }
+            earlier.hour = 0;
+            put(&mut t, STATS_EARLIER, &earlier)
         })
     }
 
@@ -1494,6 +1520,28 @@ mod tests {
             Db::open(&path).unwrap().account(1).unwrap().is_some(),
             "kept"
         );
+    }
+
+    #[test]
+    fn dropped_stats_hours_add_up_into_earlier() {
+        use crate::stats::Hour;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("server.db")).unwrap();
+        for (hour, n) in [(10, 1), (11, 2), (12, 4)] {
+            let h = Hour {
+                hour,
+                connections: n,
+                peak_devices: n as u32,
+                ..Default::default()
+            };
+            db.put_stats_hour(&h).unwrap();
+        }
+        db.drop_stats_before(12).unwrap();
+        db.drop_stats_before(12).unwrap();
+        let kept = db.stats_hours().unwrap();
+        assert_eq!(kept.iter().map(|h| h.hour).collect::<Vec<_>>(), [12]);
+        let e = db.stats_earlier().unwrap();
+        assert_eq!((e.connections, e.peak_devices), (3, 2));
     }
 
     #[test]

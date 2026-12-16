@@ -246,10 +246,16 @@ impl App {
             version: crate::VERSION.into(),
             commit: crate::COMMIT.into(),
         };
-        let stats = crate::stats::Stats::new(db.stats_hours().unwrap_or_else(|e| {
-            log::warn!("reading statistics: {e:#}");
-            vec![]
-        }));
+        let stats = crate::stats::Stats::new(
+            db.stats_hours().unwrap_or_else(|e| {
+                log::warn!("reading statistics: {e:#}");
+                vec![]
+            }),
+            db.stats_earlier().unwrap_or_else(|e| {
+                log::warn!("reading statistics: {e:#}");
+                Default::default()
+            }),
+        );
         let site = crate::site::Site::new((!cfg.releases.is_empty()).then(|| cfg.releases.clone()));
         Arc::new(App {
             cfg,

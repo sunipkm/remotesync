@@ -4,7 +4,8 @@
 //!
 //! Totals only, by design: nothing here says who (no accounts, device keys
 //! or addresses). A sampler adds what happened each minute to the current
-//! hour's totals; hours are kept for [`KEEP_HOURS`].
+//! hour's totals; hours are kept for [`KEEP_HOURS`], then added to one
+//! earlier total (for the cumulative column).
 
 use remotesync_net::Locked;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,6 +105,8 @@ pub struct View {
     pub month: Hour,
     /// Since this server process started.
     pub since_start: Hour,
+    /// Since the server was set up (its database).
+    pub cumulative: Hour,
 }
 
 /// Counted where things happen (see `App`).
@@ -143,6 +146,8 @@ pub struct Stats {
     hours: Mutex<Vec<Hour>>,
     /// Peaks since the process started.
     peaks: Mutex<Hour>,
+    /// The hours no longer kept, added up.
+    earlier: Mutex<Hour>,
 }
 
 pub fn hour_now() -> i64 {
@@ -150,14 +155,15 @@ pub fn hour_now() -> i64 {
 }
 
 impl Stats {
-    /// With the hours kept in the database.
-    pub fn new(kept: Vec<Hour>) -> Stats {
+    /// With the hours kept in the database, and the earlier ones' sum.
+    pub fn new(kept: Vec<Hour>, earlier: Hour) -> Stats {
         Stats {
             counters: Counters::default(),
             relay: OnceLock::new(),
             last: Mutex::new(Totals::default()),
             hours: Mutex::new(kept),
             peaks: Mutex::new(Hour::default()),
+            earlier: Mutex::new(earlier),
         }
     }
 
@@ -240,6 +246,10 @@ impl Stats {
                 hours.push(minute);
                 let cutoff = minute.hour - KEEP_HOURS;
                 if hours.first().is_some_and(|h| h.hour < cutoff) {
+                    let mut earlier = self.earlier.locked();
+                    for h in hours.iter().filter(|h| h.hour < cutoff) {
+                        earlier.add(h);
+                    }
                     hours.retain(|h| h.hour >= cutoff);
                     dropped = Some(cutoff);
                 }
@@ -255,6 +265,11 @@ impl Stats {
         let within = |n: i64| hours.iter().filter(move |h| h.hour > now - n);
         let t = self.totals();
         let peaks = *self.peaks.locked();
+        let mut cumulative = *self.earlier.locked();
+        for h in hours.iter() {
+            cumulative.add(h);
+        }
+        cumulative.hour = 0;
         View {
             system,
             devices_now,
@@ -273,6 +288,7 @@ impl Stats {
                 enrollments: t.enrollments,
                 ..peaks
             },
+            cumulative,
         }
     }
 }
@@ -404,10 +420,11 @@ pub fn system_line(s: &System) -> String {
     system_lines(s).join(" · ")
 }
 
-/// The totals as rows: (label, this hour, 24 h, 30 days, since start).
-pub fn rows(v: &View) -> Vec<[String; 5]> {
+/// The totals as rows: (label, this hour, 24 h, 30 days, session,
+/// cumulative).
+pub fn rows(v: &View) -> Vec<[String; 6]> {
     let hour = v.recent.last().copied().unwrap_or_default();
-    let cols = [hour, v.day, v.month, v.since_start];
+    let cols = [hour, v.day, v.month, v.since_start, v.cumulative];
     let row = |label: &str, f: &dyn Fn(&Hour) -> String| {
         [
             label.to_string(),
@@ -415,6 +432,7 @@ pub fn rows(v: &View) -> Vec<[String; 5]> {
             f(&cols[1]),
             f(&cols[2]),
             f(&cols[3]),
+            f(&cols[4]),
         ]
     };
     vec![
@@ -433,7 +451,16 @@ pub fn rows(v: &View) -> Vec<[String; 5]> {
     ]
 }
 
-pub const COLUMNS: [&str; 5] = ["", "this hour", "24 hours", "30 days", "since start"];
+/// "this hour" is the clock hour so far; 24 hours and 30 days end with it.
+/// "session": since this server process started.
+pub const COLUMNS: [&str; 6] = [
+    "",
+    "this hour",
+    "24 hours",
+    "30 days",
+    "session",
+    "cumulative",
+];
 
 /// `remotesync-server stats`.
 pub fn report(v: &View, running: bool) -> String {
@@ -455,10 +482,10 @@ pub fn report(v: &View, running: bool) -> String {
             r[4] = "-".into();
         }
     }
-    let line = |r: &[String; 5]| {
+    let line = |r: &[String; 6]| {
         format!(
-            "{:<17}{:>12}{:>12}{:>12}{:>13}\n",
-            r[0], r[1], r[2], r[3], r[4]
+            "{:<17}{:>12}{:>12}{:>12}{:>12}{:>13}\n",
+            r[0], r[1], r[2], r[3], r[4], r[5]
         )
     };
     out += &line(&COLUMNS.map(String::from));
@@ -474,7 +501,7 @@ mod tests {
 
     #[test]
     fn samples_add_up_into_hours() {
-        let s = Stats::new(vec![]);
+        let s = Stats::new(vec![], Hour::default());
         let sys = System {
             load: [0.5, 0.4, 0.3],
             mem_total: 1000,
@@ -511,11 +538,18 @@ mod tests {
             connections: 4,
             ..Default::default()
         };
-        let s = Stats::new(vec![old, recent]);
+        let earlier = Hour {
+            connections: 100,
+            peak_devices: 7,
+            ..Default::default()
+        };
+        let s = Stats::new(vec![old, recent], earlier);
         let (_, dropped) = s.sample(0, &System::default());
         assert_eq!(dropped, Some(hour_now() - KEEP_HOURS));
         let v = s.view(0, System::default());
         assert_eq!(v.month.connections, 4, "the old hour is gone");
+        assert_eq!(v.cumulative.connections, 113, "but counted");
+        assert_eq!(v.cumulative.peak_devices, 7);
     }
 
     #[test]
