@@ -233,9 +233,13 @@ impl Caps {
         }
     }
 
-    /// Whether nothing is allowed.
+    /// Whether nothing is given: no capability, and no SSH for
+    /// collaborators (Accept alone gives nothing).
     pub fn is_empty(&self) -> bool {
-        *self == Caps::default()
+        Caps {
+            accept: Accept::Any,
+            ..self.clone()
+        } == Caps::default()
     }
 
     /// Ranges in order, each port once; an empty or backwards range is a
