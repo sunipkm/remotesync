@@ -256,7 +256,7 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 | macOS        | Requires *Accessibility* and *Input Monitoring* (*Settings → Keyboard and Mouse → Allow…*). Ad-hoc signed builds lose these permissions on update.                                                           |
 | Windows      | Input cannot reach elevated programs unless RemoteSync runs as a service (see [Background operation](#background-operation)).                                                                                |
 | Wayland      | Requires the input capture and remote desktop portals (GNOME 45 or later). Sharing must be confirmed each time RemoteSync starts. A controlled Wayland computer cannot reclaim control with its local mouse. |
-| Lock screens | Windows and X11 accept the password from another computer.                                                                                                                                                   |
+| Lock screens | Windows, macOS and X11 accept the password from another computer.                                                                                                                                            |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.
