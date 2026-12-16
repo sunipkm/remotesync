@@ -103,13 +103,13 @@ They are set when the key is created and may later be changed by the account tha
 | Incoming Ports  | Opening the listed ports on the device, forwarded to the caller |
 | SSH Out         | SSH from the device to the listed devices                       |
 
-**Accept** determines which callers receive which capabilities: *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with its own subset.
+**Accept** determines which callers receive which capabilities: *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
 **SSH In** lists the collaborators permitted to connect over SSH; the sponsor is always permitted.
 
 - Capabilities are signed by the server and verified by every device.
   When the server is unreachable, the last signed capabilities remain valid for 7 days.
 - **Import** copies the capabilities of another device.
-- Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their own account.
+- Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their account.
 - Command-line devices do not support chat.
 
 The complete design is in [cli-devices.md](cli-devices.md).
@@ -153,7 +153,7 @@ A file sent to a person is offered on all of that person's devices and delivered
 
 ## Chat
 
-Each person has one conversation: **My devices** for your own computers, and one per collaborator.
+Each person has one conversation: **My devices** for your computers, and one per collaborator.
 Messages may include attachments of any type; images, video and audio are displayed inline.
 Enter sends a message; Shift+Enter inserts a line break.
 
@@ -243,20 +243,20 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 
 - The most recently used computer has control.
   **Ctrl + Shift + Alt + Super** returns control to the computer the keyboard is attached to.
-- Input sharing works only between your own devices on the same local network.
+- Input sharing works only between devices of the same account on the same local network.
   A computer accepts control only with *Settings → Remote Access → Allow control from my devices* enabled.
-- Each location has its own arrangement (a desk), shared by its devices.
+- Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
-- Keys are transmitted as physical key codes, so each computer applies its own keyboard layout.
+- Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
 - Scroll direction on other devices is configured separately for mouse and trackpad.
 
-| Platform     | Notes                                                                                                                                                                                                      |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS        | Requires *Accessibility* and *Input Monitoring* (*Settings → Keyboard and Mouse → Allow…*). Ad-hoc signed builds lose these permissions on update.                                                         |
-| Windows      | Input cannot reach elevated programs unless RemoteSync runs as a service (see [Background operation](#background-operation)).                                                                              |
-| Wayland      | Requires the input capture and remote desktop portals (GNOME 45 or later). Sharing must be confirmed each time RemoteSync starts. A controlled Wayland computer cannot reclaim control with its own mouse. |
-| Lock screens | Windows and X11 accept the password from another computer.                                                                                                                                                 |
+| Platform     | Notes                                                                                                                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS        | Requires *Accessibility* and *Input Monitoring* (*Settings → Keyboard and Mouse → Allow…*). Ad-hoc signed builds lose these permissions on update.                                                           |
+| Windows      | Input cannot reach elevated programs unless RemoteSync runs as a service (see [Background operation](#background-operation)).                                                                                |
+| Wayland      | Requires the input capture and remote desktop portals (GNOME 45 or later). Sharing must be confirmed each time RemoteSync starts. A controlled Wayland computer cannot reclaim control with its local mouse. |
+| Lock screens | Windows and X11 accept the password from another computer.                                                                                                                                                   |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.

@@ -1,4 +1,4 @@
-# RemoteSync server
+# RemoteSync Server
 
 This document is for system administrators deploying the RemoteSync coordination and relay server.
 It covers installation, authentication, information stored on the server, and administration.
@@ -6,9 +6,9 @@ It covers installation, authentication, information stored on the server, and ad
 ## Overview
 
 `remotesync-server` is a single program that provides the coordination service (sign-in, device registry, presence and introductions) and the relay.
-All services share one hostname, in this document `sync.example.org`.
+All services hosted by one server are accessible through one hostname, in this document `sync.example.org`.
 Devices connect directly to each other when possible; the relay carries traffic only when no direct path exists.
-The server listens on IPv4 and, where the host has it, IPv6.
+The server listens on IPv4 and, if available, IPv6.
 
 | Port       | Protocol | Purpose                                              |
 | ---------- | -------- | ---------------------------------------------------- |
@@ -34,7 +34,7 @@ The server listens on IPv4 and, where the host has it, IPv6.
 
 ## Installation
 
-### 1. Virtual machine
+### 1. Virtual Machine
 
 Create the virtual machine with a public IPv4 address.
 Assigning a public IPv6 address as well is recommended: devices on IPv6-only networks then reach the server directly.
@@ -42,16 +42,17 @@ On Oracle Cloud, enable IPv6 on the virtual cloud network and the subnet, add a 
 Confirm that the operating system has configured the address with `ip -6 addr show scope global`.
 Enabling automatic security updates is recommended: `sudo apt install unattended-upgrades`.
 
-### 2. DNS and firewall
+### 2. DNS and Firewall
 
-1. Create an A record for `sync.example.org` pointing to the server's public IPv4 address, and an AAAA record pointing to its IPv6 address if it has one.
+1. Create an A record for `sync.example.org` pointing to the server's public IPv4 address.
+   If it has an IPv6 address, point an AAAA record to it as well.
    An AAAA record alone is not sufficient: devices on IPv4-only networks could not reach the server.
-   If the domain uses Cloudflare, set the record to *DNS only*: devices must reach the server directly.
+   If the domain uses Cloudflare as the DNS provider, set the record to *DNS only*: devices must reach the server directly.
 2. In the cloud provider's firewall (on Oracle Cloud, the subnet's security list), allow inbound TCP 80 and 443 and UDP 7842, 3478 and 3479 from any address, over IPv4 and IPv6.
    Restricting inbound TCP 22 (SSH) to administrators' addresses is recommended.
-   The server's own firewall rules are configured by `setup`.
+   The server-side firewall rules are configured by `setup`.
 
-### 3. GitHub OAuth application
+### 3. GitHub OAuth Application
 
 1. In GitHub, open *Settings → Developer settings → OAuth Apps → New OAuth App*.
    Create the application under the organization if sign-in is to be restricted to its members.
@@ -60,11 +61,15 @@ Enabling automatic security updates is recommended: `sudo apt install unattended
    Without it, terminals can sign in only through a browser link, a token or an enrollment key.
 4. Generate a client secret.
 5. Opt out of user token expiration on the application's page.
-   See [Authentication and access](#authentication-and-access) for the reason.
+   See [Authentication and Access](#authentication-and-access) for the reason.
 
 If the organization restricts third-party OAuth applications, approve the application in the organization's settings.
+It is recommended that the organization administrator, who should also be the server administrator, sign in first.
+During that first sign-in, they approve the OAuth application for the organization (a one-time step).
+After signing in, they mark themselves as a server administrator with `rsadmin tag-admin <login>` (see [Administrator Tags](#administrator-tags)).
+New users then only have to be added to the GitHub organization and accept the invitation, after which they can sign in directly.
 
-### 4. Package installation and setup
+### 4. Package Installation and Setup
 
 Download `remotesync-server_<version>_<arch>.deb` from the [releases page](https://github.com/sunipkm/remotesync/releases), or build it with `scripts/build-server.sh` (see [DEVELOPMENT.md](DEVELOPMENT.md#release-builds)).
 Then, on the server:
@@ -74,15 +79,18 @@ sudo apt install ./remotesync-server_<version>_arm64.deb
 sudo remotesync-server setup
 ```
 
+> [!NOTE]
+> Deploying a server build that has not been signed and tagged is not recommended in production environments.
+
 The package installs the program, the systemd service and certbot, and creates the `remotesync` user and `/etc/remotesync`.
 `setup` requests the hostname, an email address for Let's Encrypt, and the GitHub client ID, client secret and organization (optional).
 It then:
 
 1. verifies that the hostname resolves;
-2. opens the required ports in the server's own firewall, for IPv4 and IPv6, if one is active (Oracle's Ubuntu images reject all inbound traffic except SSH);
+2. opens the required ports in the server-side firewall (if active), for IPv4 and IPv6 (Oracle's Ubuntu images reject all inbound traffic except SSH);
 3. obtains the certificate with certbot, with a hook that copies each renewal to `/etc/remotesync/tls/` and restarts the server;
 4. writes `/etc/remotesync/server.toml` and the GitHub client secret, and starts the service;
-5. opens the administration screen.
+5. opens the administration TUI.
 
 Run `sudo remotesync-server setup` again to change any setting; empty secrets keep the saved values.
 `/usr/share/doc/remotesync-server/server.example.toml` documents every setting.
@@ -95,7 +103,8 @@ The listeners are set to `[::]`, which accepts IPv6 and IPv4; on a host without 
 
 Uninstalling removes the configuration; the database in `/var/lib/remotesync` is retained.
 
-The service runs as the `remotesync` user in a sandbox: a read-only system, no access to home directories, and only the capability to bind port 443.
+The service runs as the `remotesync` user in a sandbox.
+The sandbox provides a read-only file system and no access to home directories, and grants only the capability to bind port 443.
 
 ### 5. Verification
 
@@ -109,18 +118,11 @@ Sign in from the app with the server address `https://sync.example.org`, or with
 The server log then records `sign-in: @<login>` and `online: <device>`.
 
 `https://sync.example.org/` is the server's public page.
-It describes RemoteSync, states who can sign in, and links to the latest release and the installation script (`curl -fsSL https://sync.example.org/install | sh`).
+It describes RemoteSync, its capabilities, and links to the latest release and the installation script (`curl -fsSL https://sync.example.org/install | sh`).
 Downloads are served from the GitHub repository set in `releases` (default `sunipkm/remotesync`; `""` disables downloads).
 The server does not host any files.
 
-### Reverse proxy
-
-The API can be placed behind a reverse proxy or tunnel.
-In `server.toml`, set `listen = "127.0.0.1:8080"` without `cert` and `key`.
-For a Cloudflare Tunnel, also set `behind_cloudflare = true`: client addresses are then read from `CF-Connecting-IP`, trusted only from loopback.
-The relay requires a listener of its own, reachable directly by devices.
-
-## Authentication and access
+## Authentication and Access
 
 Users are identified by their GitHub accounts, through GitHub OAuth.
 Command-line devices can also sign in with a GitHub device code, a GitHub token, or an enrollment key created on one of the user's devices.
@@ -142,7 +144,7 @@ Disabling token expiration on the OAuth application avoids such interruptions, a
 If GitHub is unreachable, no session ends; the verification is retried every 30 minutes.
 The log records each verification, renewal and rejection.
 
-## Data stored and collected
+## Data Stored and Collected
 
 The server stores only the data required for its operation.
 Files, messages and device private keys never reach it: all traffic between devices is end-to-end encrypted, including through the relay.
@@ -151,7 +153,7 @@ Files, messages and device private keys never reach it: all traffic between devi
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database (`/var/lib/remotesync/server.db`) | Accounts (GitHub login and ID); devices (name, platform, public key, certificate, last seen, capabilities); hashes of session tokens and enrollment keys; collaborations, blocks and bans; the capability signing key; aggregate statistics |
 | Database, with an organization set         | Each account's GitHub token (scope `read:org`), with its refresh token if it expires                                                                                                                                                        |
-| Memory only                                | IP addresses and network endpoints of connected devices, used for introductions and shown on the administration screen                                                                                                                      |
+| Memory only                                | IP addresses and network endpoints of connected devices, used for introductions and shown in the administration TUI                                                                                                                         |
 | Log (systemd journal)                      | Sign-ins (GitHub login), devices coming online (name), sleep and wake, approvals, enrollment key use, and administrative actions                                                                                                            |
 | Statistics                                 | Hourly totals for 90 days: relay traffic, connections, sign-ins, introductions, peak devices online, and system load. No account, device or address is recorded.                                                                            |
 
@@ -169,32 +171,32 @@ Administrative commands run as the service user, or as root:
 alias rsadmin='sudo -u remotesync remotesync-server'
 ```
 
-| Command                                                             | Effect                                                       |
-| ------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `rsadmin tui`                                                       | Live screen: accounts, devices, connections, log, statistics |
-| `rsadmin accounts`                                                  | List accounts                                                |
-| `rsadmin devices <login>`                                           | List an account's devices                                    |
-| `rsadmin revoke <login>`                                            | End all sessions of an account                               |
-| `rsadmin delete-account <login>`                                    | Delete an account with its devices, keys and collaborations  |
-| `rsadmin ban <login>`                                               | Delete an account and refuse future sign-ins                 |
-| `rsadmin unban <login\|id>`                                         | Lift a ban                                                   |
-| `rsadmin bans`                                                      | List banned accounts                                         |
-| `rsadmin tag-admin <login> [--remove]`                              | Mark an account as a server administrator                    |
-| `rsadmin service <name>`                                            | Create a service account                                     |
-| `rsadmin key create <account> --name <name> [--hours N] [--role R]` | Create an enrollment key                                     |
-| `rsadmin key list <account>`                                        | List enrollment keys                                         |
-| `rsadmin key revoke <account> <fingerprint or name>`                | Revoke an enrollment key                                     |
-| `rsadmin rotate-caps-key`                                           | Replace the capability signing key                           |
-| `rsadmin backup [--keep N]`                                         | Copy the database                                            |
-| `rsadmin stats [--json]`                                            | Show aggregate statistics                                    |
-| `sudo remotesync-server update [--check] [--yes]`                   | Install the latest server release                            |
+| Command                                                             | Effect                                                                                   |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `rsadmin tui`                                                       | Open the administration TUI: account and device management, connections, log, statistics |
+| `rsadmin accounts`                                                  | List accounts                                                                            |
+| `rsadmin devices <login>`                                           | List an account's devices                                                                |
+| `rsadmin revoke <login>`                                            | End all sessions of an account                                                           |
+| `rsadmin delete-account <login>`                                    | Delete an account with its devices, keys and collaborations                              |
+| `rsadmin ban <login>`                                               | Delete an account and refuse future sign-ins                                             |
+| `rsadmin unban <login\|id>`                                         | Lift a ban                                                                               |
+| `rsadmin bans`                                                      | List banned accounts                                                                     |
+| `rsadmin tag-admin <login> [--remove]`                              | Mark an account as a server administrator                                                |
+| `rsadmin service <name>`                                            | Create a service account                                                                 |
+| `rsadmin key create <account> --name <name> [--hours N] [--role R]` | Create an enrollment key                                                                 |
+| `rsadmin key list <account>`                                        | List enrollment keys                                                                     |
+| `rsadmin key revoke <account> <fingerprint or name>`                | Revoke an enrollment key                                                                 |
+| `rsadmin rotate-caps-key`                                           | Replace the capability signing key                                                       |
+| `rsadmin backup [--keep N]`                                         | Copy the database                                                                        |
+| `rsadmin stats [--json]`                                            | Show aggregate statistics                                                                |
+| `sudo remotesync-server update [--check] [--yes]`                   | Install the latest server release                                                        |
 
 While the server runs, commands are executed by the server through its administration socket, and take effect immediately: affected devices are signed out, their connections close, and the relay refuses them.
 When the server is stopped, commands open the database directly.
 
-### Administration screen
+### Administration TUI
 
-`rsadmin tui` connects to the running server through `/run/remotesync/admin.sock`, which only the service user and root can open; it is not reachable from the network.
+`rsadmin tui` connects to the running server through `/run/remotesync/admin.sock`, which only the service user and root can open; it is not reachable from the network (UNIX-domain socket).
 Over SSH: `ssh <server> -t sudo -u remotesync remotesync-server tui`.
 
 | Key     | Action                                                         |
@@ -211,26 +213,26 @@ Over SSH: `ssh <server> -t sudo -u remotesync remotesync-server tui`.
 
 Destructive actions require confirmation with `y`.
 
-### Removing access
+### Removing Access
 
 `revoke` and `delete-account` do not prevent the user from signing in again.
-To exclude a user permanently, use `ban`: the account is deleted, its devices are disconnected, and sign-in is refused by GitHub ID, which is unaffected by renaming.
+To exclude a user permanently, use `ban`: the account is deleted, associated devices are disconnected, and sign-in is refused by GitHub ID, which is unaffected by renaming.
 On a server restricted to an organization, removing the user from the organization has the same effect at the next membership verification: hourly for accounts not verified within 6 hours, or when one of their devices reconnects.
 A single device is removed from one of the account's other devices.
 
-### Administrator tags
+### Administrator Tags
 
-Tagging the people who operate the server (`tag-admin`, or `a` on the screen) identifies them to all users.
+Tagging the people who operate the server (`tag-admin`, or `a` in the TUI) identifies them to all users.
 The apps display an *admin* badge beside their names and list them under *Settings → Account → Server Admins*; `remotesync account` lists them on the command line.
 Tagged administrators cannot be blocked, and tagging an account lifts existing blocks against it.
-Administrators can also edit the capabilities of any managed device and transfer it to their own account, under *Settings → Managed Devices* in the app.
+Administrators can also edit the capabilities of any managed device and transfer it to their account, under *Settings → Managed Devices* in the app.
 Service accounts cannot be tagged.
 
-### Service accounts and keys
+### Service Accounts and Keys
 
-Machines that belong to no person, such as instruments or storage systems, can sign in to a service account.
+Machines that belong to no single person, such as instruments or storage systems, can sign in to a service account.
 A service account has no GitHub login; its devices sign in only with enrollment keys created by the server administrator, and cannot create keys themselves.
-Its devices are each other's own devices, and reach each other through the server from any site.
+Its devices belong to the same account, and reach each other through the server from any site.
 
 ```sh
 rsadmin service nasd
@@ -253,11 +255,12 @@ Keys can also be created for a person's account; they then appear in that person
 A service account holds up to `devices_per_service` devices (default 1000); a person's account holds up to `devices_per_account` (default 32).
 `delete-account <name>` removes a service account and its devices.
 
-### Capability signing key
+### Capability Signing Key (CSK)
 
 The server signs the capabilities of managed devices with an Ed25519 key stored in the database.
 Devices pin this key at first sign-in.
-`rsadmin rotate-caps-key` replaces it: the previous key signs the new one, so devices accept it, and the server uses it from its next restart.
+`rsadmin rotate-caps-key` replaces the CSK.
+The previous key signs the new CSK, so devices accept it, and the server uses it from its next restart.
 
 > [!NOTE]
 > If the database is lost, the new key is signed by no previous key.
@@ -266,7 +269,7 @@ Devices pin this key at first sign-in.
 ### Updates
 
 The server is released independently of the apps, under `server-v*` tags.
-It checks the configured repository daily for a newer server release; the administration screen and the log report one when available.
+It checks the configured repository daily for a newer server release; the administration TUI and the log report one when available.
 `sudo remotesync-server update` downloads the package for the server's architecture, verifies its signature with the project's updater key (built into the server) for the announced version, asks for confirmation, and installs it.
 The service then restarts and devices reconnect.
 `--check` reports availability only; `--yes` skips the confirmation.
@@ -276,7 +279,7 @@ When a release changes the major version, update the server first.
 
 ### Statistics
 
-The server records aggregate statistics for administrators only (`stats` and the screen's *Stats* tab); they are not published on its web pages.
+The server records aggregate statistics for administrators only (`stats` and the TUI *Stats* tab); they are not published on its web pages.
 They comprise relay traffic in bytes and packets, dropped packets, connections, sign-ins, introductions, enrollment-key sign-ins, peak devices online and on the relay, and system load, memory and disk use.
 They are stored as hourly totals for 90 days, and contain no accounts, device keys or addresses.
 `stats` can read them while the server is stopped.
@@ -308,7 +311,9 @@ sudo systemctl start remotesync-server
 > Sessions ended after the backup was made are valid again after a restore.
 > Run `revoke` again for any account that must remain signed out.
 
-## Hardening checklist
+## Hardening Checklist
+
+Use the following checklist to ensure the RemoteSync deployment is secure and robust:
 
 - [ ] Inbound traffic is limited to TCP 80 and 443, UDP 7842, 3478 and 3479, and SSH from administrators' addresses, over both IPv4 and IPv6.
 - [ ] `[github] org` is set if the server serves one organization, and the OAuth application is approved there.

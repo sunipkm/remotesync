@@ -10,7 +10,7 @@ A VPN such as WireGuard or Tailscale exposes every port, so a single misconfigur
 
 Two components are exceptions:
 
-- **Tunnels and SSH** connect to a port on the device's loopback interface, where the service behind the port enforces its own security.
+- **Tunnels and SSH** connect to a port on the device's loopback interface, where the service behind the port enforces security.
   Both are disabled by default and enabled per port.
   SSH authentication is performed by sshd, and open tunnels are closed when the rules change.
 - **The coordination server** acts as the directory.
@@ -34,9 +34,9 @@ Two components are exceptions:
 | Managed devices        | As permitted by their signed capabilities ([cli-devices.md](cli-devices.md))              |
 | Other devices          | None                                                                                      |
 
-- Each device decides from its own records of the caller, never from claims made by the caller.
+- Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
-- Input sharing is limited to your own devices on the local network, on devices with *Allow control from my devices* enabled.
+- Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.
 - On macOS, a command that asks the running app to read or write a file must demonstrate read access to that file, so the app's access to protected folders is not extended to other programs.
 
 ## Trust in the server
