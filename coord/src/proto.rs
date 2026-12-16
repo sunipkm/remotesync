@@ -558,7 +558,10 @@ mod tests {
     fn defaults_are_left_out() {
         let d = device("k", "c");
         let json = serde_json::to_string(&d).unwrap();
-        assert_eq!(json, r#"{"key":"k","cert":"c","name":"a","status":"approved"}"#);
+        assert_eq!(
+            json,
+            r#"{"key":"k","cert":"c","name":"a","status":"approved"}"#
+        );
         assert_eq!(serde_json::from_str::<DeviceInfo>(&json).unwrap(), d);
     }
 
