@@ -6,7 +6,7 @@ RemoteSync is a peer-to-peer messaging system with a central directory, not a vi
 Devices are not assigned network addresses that accept arbitrary traffic.
 A device responds only to requests for which it has a handler (file transfer, chat, folder listing), and each handler authorizes the caller and the operation.
 A defect in one handler therefore exposes only that handler's function.
-A VPN such as WireGuard or Tailscale exposes every port, so a single misconfigured rule can expose all services on a host.
+A virtual private network, by contrast, makes every port of a host reachable, so a single misconfigured rule can expose all services on that host.
 
 Two components are exceptions:
 
