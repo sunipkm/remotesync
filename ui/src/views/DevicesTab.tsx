@@ -2,7 +2,7 @@
 // in CLI devices (NAS boxes, servers, instruments). A device opens its page.
 
 import { useEffect, useState } from "react";
-import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, HardDrivesIcon, PaperPlaneTiltIcon, PulseIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Peer, Role } from "../types";
@@ -107,7 +107,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
         {keys.length > 0 && <div className="sect">Keys waiting to be used · {keys.length}</div>}
         {keys.map((k) => (
           <div key={k.id} className="prow">
-            <div className="devicon"><HardDrivesIcon size={19} /></div>
+            <div className="devicon"><TerminalWindowIcon size={19} /></div>
             <div className="body">
               <div className="t"><span className="nm">{k.label}</span><RoleBadge role={k.role} /></div>
               <div className="s"><span className="mono">{k.fingerprint}</span> · {expiry(k.expiresMs)}</div>
@@ -120,7 +120,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
             </div>
           </div>
         ))}
-        <button className="add-row" onClick={() => setAdding(true)}><HardDrivesIcon size={16} />Add a CLI Device…</button>
+        <button className="add-row" onClick={() => setAdding(true)}><TerminalWindowIcon size={16} />Add a CLI Device…</button>
         <div className="hint">Creates a one-time key to enroll a command-line device.</div>
       </div>
       {actionsFor && <DeviceActions shell={shell} p={actionsFor} close={() => setActions(null)} />}
@@ -181,7 +181,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
         <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
-        {!p.contact && <KeyboardMouseSection shell={shell} p={p} />}
+        {!p.contact && !p.cli && <KeyboardMouseSection shell={shell} p={p} />}
       </div>
       {p.key && (
         <div className="actions-foot">

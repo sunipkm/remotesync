@@ -1,7 +1,7 @@
 // Small pieces the screens share.
 
 import type { ReactNode } from "react";
-import { DesktopIcon, LaptopIcon, MagnifyingGlassIcon, HardDrivesIcon } from "@phosphor-icons/react";
+import { DesktopIcon, LaptopIcon, MagnifyingGlassIcon, HardDrivesIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import type { Peer, Role } from "../types";
 
 /** "Sends only" / "Receives only" next to a device that can't do both. */
@@ -15,8 +15,8 @@ export function RoleBadge({ role }: { role: Role }) {
 }
 
 /** A device's icon, with its online dot. */
-export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean; away?: boolean; name?: string }; size?: number; server?: boolean }) {
-  const Icon = server ? HardDrivesIcon : /mbp|book|laptop/i.test(p.name ?? "") ? LaptopIcon : DesktopIcon;
+export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean; away?: boolean; name?: string; cli?: boolean }; size?: number; server?: boolean }) {
+  const Icon = p.cli ? TerminalWindowIcon : server ? HardDrivesIcon : /mbp|book|laptop/i.test(p.name ?? "") ? LaptopIcon : DesktopIcon;
   return (
     <div className="devicon" style={{ width: size, height: size }}>
       <Icon size={Math.round(size * 0.5)} />
