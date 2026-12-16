@@ -5,13 +5,15 @@ import { useEffect, useState } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Peer, Role } from "../types";
+import type { Caps, Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
 import { ConnTestSheet, DeviceStatus, useConnTest } from "../components/ConnTest";
 import { SpeedButton } from "../components/SpeedTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
+import { isEmpty, summary } from "../lib/caps";
+import { CapsEditor } from "../components/CapsEditor";
 import { CONNECTION } from "./Transfers";
 
 /** "in 40 min", "in 5 h", "in 3 days", "never" (0). */
@@ -95,7 +97,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           <div key={p.id} className={`item ${current === p.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "device", id: p.id })}>
             <DevIcon p={p} server={p.role !== "both"} />
             <div className="body">
-              <div className="l1"><span className="nm">{p.name}</span><RoleBadge role={p.role} /></div>
+              <div className="l1"><span className="nm">{p.name}</span>{!p.caps && <RoleBadge role={p.role} />}</div>
               <div className="l2"><DeviceStatus p={p} /></div>
             </div>
             <div className="acts-r" style={{ display: "flex", gap: 6 }} onClick={(e) => e.stopPropagation()}>
@@ -109,7 +111,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           <div key={k.id} className="prow">
             <div className="devicon"><TerminalWindowIcon size={19} /></div>
             <div className="body">
-              <div className="t"><span className="nm">{k.label}</span><RoleBadge role={k.role} /></div>
+              <div className="t"><span className="nm">{k.label}</span>{!k.caps && <RoleBadge role={k.role} />}</div>
               <div className="s"><span className="mono">{k.fingerprint}</span> · {expiry(k.expiresMs)}</div>
             </div>
             <div className="acts-r">
@@ -155,6 +157,7 @@ export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
 
 function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: import("../types").Peer; actions: boolean; setActions: (v: boolean) => void }) {
   const test = useConnTest(shell, p);
+  const [editing, setEditing] = useState(false);
   const roleText: Record<Role, string> = { both: "Sends and receives", sender: "Sends only", receiver: "Receives only" };
   return (
     <div className="main-col">
@@ -166,7 +169,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
       <div className="info-scroll">
         <div className="hero">
           <DevIcon p={p} size={72} server={p.role !== "both"} />
-          <div className="nm">{p.name}<RoleBadge role={p.role} /></div>
+          <div className="nm">{p.name}{!p.caps && <RoleBadge role={p.role} />}</div>
           <div className="faint"><DeviceStatus p={p} /></div>
           <div className="pill-acts">
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
@@ -179,7 +182,11 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         </div>
         <div className="sect">Device</div>
         <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
-        <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>
+        {p.caps
+          ? <div className="set"><div className="lbl">Capabilities</div><div className="val">{summary(p.caps, (id) => nameOf(shell, id))}</div>
+              {p.capsEditable && <button className="btn" onClick={() => setEditing(true)}>Edit…</button>}</div>
+          : <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div>
+              {p.capsEditable && <button className="btn" onClick={() => setEditing(true)}>Capabilities…</button>}</div>}
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {!p.contact && !p.cli && <KeyboardMouseSection shell={shell} p={p} />}
       </div>
@@ -190,6 +197,7 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
       )}
       {test.result && <ConnTestSheet t={test.result} again={null} close={test.clear} />}
       {actions && <DeviceActions shell={shell} p={p} close={() => setActions(false)} />}
+      {editing && <EditCaps shell={shell} p={p} close={() => setEditing(false)} />}
     </div>
   );
 }
@@ -229,22 +237,59 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
  *  6 characters, unique among the account's keys. */
 const NAME_MIN = 6;
 const EXPIRES: [number, string][] = [[1, "1 hour"], [24, "1 day"], [24 * 7, "7 days"], [24 * 30, "30 days"], [0, "Never"]];
-const ROLES: [Role, string][] = [["both", "Sends and receives"], ["sender", "Sends only"], ["receiver", "Receives only"]];
+
+/** A device's name, for capability lists. */
+function nameOf(shell: Shell, id: string): string {
+  return shell.snap.peers.find((p) => p.id === id)?.name ?? id.slice(0, 8);
+}
+
+/** The account's devices but `except`, to pick from. */
+function pickable(shell: Shell, except?: string) {
+  return shell.snap.peers.filter((p) => !p.contact && p.id !== except).map((p) => ({ id: p.id, name: p.name }));
+}
+
+/** Changes a command-line device's capabilities (its sponsor, or an
+ *  admin). Without any yet, it starts from its role. */
+function EditCaps({ shell, p, close }: { shell: Shell; p: Peer; close: () => void }) {
+  const [caps, setCaps] = useState<Caps>(p.caps ?? { receive: p.role !== "sender", send: p.role !== "receiver", browse: p.role === "both" });
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (!p.key || busy) return;
+    setBusy(true);
+    try {
+      await api.account.setCaps(p.key, caps);
+      close();
+    } catch (e) {
+      shell.fail(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal onClose={close} width={460}>
+      <h2>{p.name}</h2>
+      <CapsEditor caps={caps} set={setCaps} devices={pickable(shell, p.id)} />
+      <div className="actions">
+        <button className="btn" onClick={close}>Cancel</button>
+        <button className="btn primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+      </div>
+    </Modal>
+  );
+}
 
 function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   const [name, setName] = useState("");
   const [hours, setHours] = useState(24);
-  const [role, setRole] = useState<Role>("both");
+  const [caps, setCaps] = useState<Caps>({});
   const [busy, setBusy] = useState(false);
   const clean = name.trim();
   const problem = clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
     : shell.snap.account.keys.some((k) => k.label.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
     : null;
   const create = async () => {
-    if (problem || busy) return;
+    if (problem || busy || isEmpty(caps)) return;
     setBusy(true);
     try {
-      await api.account.createKey(clean, hours, role);
+      await api.account.createKey(clean, hours, caps);
       close();
     } catch (e) {
       shell.fail(e);
@@ -261,11 +306,11 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
       </label>
       {name !== "" && problem && <div className="faint">{problem}</div>}
       <div className="field">Expires<Seg value={hours} options={EXPIRES} set={setHours} label="Expires" /></div>
-      <div className="field">Role<Seg value={role} options={ROLES} set={setRole} label="Role" /></div>
+      <div className="field">Capabilities<CapsEditor caps={caps} set={setCaps} devices={pickable(shell)} /></div>
       <div className="faint" style={{ marginTop: 6 }}>Keys are uniquely assigned to devices.</div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={!!problem || busy} onClick={create}>{busy ? "Creating…" : "Create Key"}</button>
+        <button className="btn primary" disabled={!!problem || busy || isEmpty(caps)} onClick={create}>{busy ? "Creating…" : "Create Key"}</button>
       </div>
     </Modal>
   );

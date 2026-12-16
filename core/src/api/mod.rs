@@ -492,13 +492,24 @@ fn account_unblock(node: &Arc<Node>, account_id: u64) -> Res<()> {
     node.unblock_account(account_id).map_err(plain)
 }
 
-fn account_create_key(node: &Arc<Node>, name: String, hours: u32, role: Option<String>) -> Res<()> {
-    let role = match role {
-        Some(r) => r.parse()?,
-        None => Default::default(),
+fn account_create_key(
+    node: &Arc<Node>,
+    name: String,
+    hours: u32,
+    role: Option<String>,
+    caps: Option<remotesync_coord::caps::Caps>,
+) -> Res<()> {
+    let role = match (&caps, role) {
+        (Some(c), _) => c.role(),
+        (None, Some(r)) => r.parse()?,
+        (None, None) => Default::default(),
     };
-    node.create_enroll_key(&name, hours, role, None)
+    node.create_enroll_key(&name, hours, role, caps)
         .map_err(plain)
+}
+
+fn set_device_caps(node: &Arc<Node>, key: String, caps: remotesync_coord::caps::Caps) -> Res<()> {
+    node.set_device_caps(&key, caps).map_err(plain)
 }
 
 fn account_revoke_key(node: &Arc<Node>, id: String) -> Res<()> {
@@ -649,7 +660,8 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "account_uncontact" => account_uncontact(account_id: u64);
         "account_block" => account_block(account_id: u64);
         "account_unblock" => account_unblock(account_id: u64);
-        "account_create_key" => account_create_key(name: String, hours: u32, role: Option<String>);
+        "account_create_key" => account_create_key(name: String, hours: u32, role: Option<String>, caps: Option<remotesync_coord::caps::Caps>);
+        "set_device_caps" => set_device_caps(key: String, caps: remotesync_coord::caps::Caps);
         "account_revoke_key" => account_revoke_key(id: String);
         "account_clear_new_key" => account_clear_new_key();
         "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>);
