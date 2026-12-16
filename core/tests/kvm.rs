@@ -258,7 +258,7 @@ async fn run() {
     until("the receiver's refusal", || {
         sharer.keyboard_mouse_status().links.get(&rid)
             == Some(&LinkStatus::Refused {
-                why: "Not allowed there".into(),
+                why: "Not allowed".into(),
             })
     })
     .await;

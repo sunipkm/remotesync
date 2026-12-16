@@ -457,7 +457,7 @@ async fn service_account_roles_services_and_transfer_events() {
         .open_service(&nas_id, "nope/1", Flow::Send)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("no service"), "{e:#}");
+    assert!(format!("{e:#}").contains("No service"), "{e:#}");
     let e = nas
         .node
         .open_service(&inst_id, "test.ingest/1", Flow::Send)

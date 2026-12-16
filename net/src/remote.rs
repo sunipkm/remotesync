@@ -41,9 +41,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct PeerAddr {
     /// Ed25519 public key, hex.
     pub key: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct: Vec<SocketAddr>,
 }
 

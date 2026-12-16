@@ -126,7 +126,7 @@ impl Node {
         {
             let cfg = self.config.locked();
             if cfg.relation(peer_id).is_none() {
-                bail!("not a device of this account or a collaborator");
+                bail!("Not associated with this account or a collaborator");
             }
             flow_allowed(&cfg, peer_id, flow)?;
         }
@@ -152,10 +152,10 @@ impl Node {
             let cfg = self.config.locked();
             let relation = cfg.relation(&peer_id);
             let refused = match (&service, relation) {
-                (None, _) => Some(format!("no service “{name}” here")),
-                (_, None) => Some("not a device of this account or a collaborator".into()),
+                (None, _) => Some(format!("No service “{name}” present")),
+                (_, None) => Some("Not associated with this account or a collaborator".into()),
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
-                    Some("only its owner's devices can use this service".into())
+                    Some("Personal device access only".into())
                 }
                 (Some(s), Some(_)) => flow_allowed(&cfg, &peer_id, s.flow)
                     .err()

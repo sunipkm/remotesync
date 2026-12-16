@@ -711,8 +711,8 @@ impl Node {
             stream.finish().await;
             return Ok(());
         }
-        const OWNER_ONLY: &str = "only its owner's devices can browse it";
-        const UNKNOWN: &str = "not a device of this account or a collaborator";
+        const OWNER_ONLY: &str = "Personal device access only";
+        const UNKNOWN: &str = "Not associated with this account or a collaborator";
 
         let stream = match req {
             Request::Hello { .. } => {
@@ -968,7 +968,7 @@ impl Node {
         include_ignored: bool,
     ) -> Result<Option<Stream>> {
         if !paired {
-            reject(&mut stream, "only the account's own devices can do that").await?;
+            reject(&mut stream, "Only personal devices can perform this action").await?;
             return Ok(Some(stream));
         }
         let cfg = self.config.locked().clone();
@@ -1025,7 +1025,11 @@ impl Node {
         // this device's user accepts and places it.
         let own = relation == Some(Relation::Device);
         if relation.is_none() {
-            reject(&mut tls, "not a device of this account or a collaborator").await?;
+            reject(
+                &mut tls,
+                "Not associated with this account or a collaborator",
+            )
+            .await?;
             return Ok(Some(tls));
         }
         let peer_name = self.peer_label(&peer_id);

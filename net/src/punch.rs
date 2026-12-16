@@ -222,6 +222,7 @@ pub struct Offer {
     /// Where to send to: the public address first, then local ones.
     pub addrs: Vec<SocketAddr>,
     /// Behind a hard NAT (see [`NatInfo::hard`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hard: bool,
 }
 

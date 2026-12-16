@@ -98,10 +98,15 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
   app asking it for a code gets a link instead.
   `Away { away }` (and `Hello.away`) says a device's user hasn't used it for the account's away
-  time (`DeviceInfo::away`), kept with the account: `SetAwayMinutes { minutes }`, and
-  `AwayMinutes { minutes }` after `Welcome` and when it changes. Apps that don't say count as in
-  use while online. `SetBusy { until_ms, reason }` (Do not disturb until then, at most 24 h, or
-  `None` to end it; an optional reason, at most 60 characters): the server keeps it with the
-  account, sends `Busy { until_ms, reason }` to the account's devices after `Welcome` and when it
-  changes, and shows it to contacts as `Account::busy_until_ms` and `busy_reason`. A server that
-  sends neither `AwayMinutes` nor `Busy` doesn't keep them: apps then don't offer them.
+  time (`DeviceInfo::away`), kept with the account: `away_time { minutes }` both ways (set by
+  the device; sent by the server after `welcome` and when it changes). Apps that don't say count
+  as in use while online. `busy { until, reason }` both ways: Do not disturb until then (Unix
+  ms, at most 24 h ahead; absent to end it), with an optional reason of at most 60 characters.
+  The server keeps it with the account, sends it to the account's devices after `welcome` and
+  when it changes, and shows it to contacts as `Account` `busy_until` and `busy_reason`. A
+  server that sends neither `away_time` nor `busy` doesn't keep them: apps then don't offer
+  them.
+  To a 1.2 device the server sends each `DeviceInfo::cert` once per connection, leaving it out
+  of later `devices`, `contacts` and `welcome` messages; the device fills it back in. Fields at
+  their default (false, 0, empty, `null`, role `both`) are left out, both ways; every such field
+  was already optional in 1.1.
