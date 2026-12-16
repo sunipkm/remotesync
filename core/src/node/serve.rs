@@ -261,236 +261,260 @@ impl Node {
         const OWNER_ONLY: &str = "Personal device access only";
         const UNKNOWN: &str = "Not associated with this account or a collaborator";
 
-        let stream = match req {
-            Request::Hello { .. } => {
-                let name = self.name();
-                write_msg(
-                    &mut stream,
-                    &Msg::Hello {
-                        name,
-                        version: PROTOCOL.current,
-                    },
-                )
-                .await?;
-                stream
-            }
-            Request::List { path } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    let listing = {
-                        let cfg = self.config.locked().clone();
-                        if path.trim_matches('/').is_empty() {
-                            Ok(fsutil::list_shares(&cfg))
-                        } else {
-                            fsutil::resolve_share_path(&cfg, &path, false)
-                                .and_then(|p| fsutil::list_dir(&p))
+        // A transfer into or out of a device with capabilities ends when
+        // the caller's entry no longer allows it (see `until_ungranted`).
+        let needs: Option<fn(&remotesync_coord::caps::Gets) -> bool> = match (&grant, &req) {
+            (crate::config::Grant::Usual, _) => None,
+            (_, Request::Push(_)) => Some(|g| g.receive),
+            (_, Request::Pull { .. }) => Some(|g| g.browse && g.send),
+            _ => None,
+        };
+        let node = self.clone();
+        let watched_peer = peer_id.clone();
+        let work = async move {
+            let stream = match req {
+                Request::Hello { .. } => {
+                    let name = self.name();
+                    write_msg(
+                        &mut stream,
+                        &Msg::Hello {
+                            name,
+                            version: PROTOCOL.current,
+                        },
+                    )
+                    .await?;
+                    stream
+                }
+                Request::List { path } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        let listing = {
+                            let cfg = self.config.locked().clone();
+                            if path.trim_matches('/').is_empty() {
+                                Ok(fsutil::list_shares(&cfg))
+                            } else {
+                                fsutil::resolve_share_path(&cfg, &path, false)
+                                    .and_then(|p| fsutil::list_dir(&p))
+                            }
+                        };
+                        match listing {
+                            Ok(l) => write_msg(&mut stream, &Msg::Listing(l)).await?,
+                            Err(e) => write_msg(&mut stream, &Msg::Error(format!("{e:#}"))).await?,
                         }
-                    };
-                    match listing {
-                        Ok(l) => write_msg(&mut stream, &Msg::Listing(l)).await?,
-                        Err(e) => write_msg(&mut stream, &Msg::Error(format!("{e:#}"))).await?,
+                    }
+                    stream
+                }
+                Request::Pull {
+                    paths,
+                    delete: _,
+                    include_ignored,
+                } => {
+                    match self
+                        .serve_pull(stream, &peer_id, own, paths, include_ignored)
+                        .await?
+                    {
+                        Some(s) => s,
+                        None => return Ok(()),
                     }
                 }
-                stream
-            }
-            Request::Pull {
-                paths,
-                delete: _,
-                include_ignored,
-            } => {
-                match self
-                    .serve_pull(stream, &peer_id, own, paths, include_ignored)
-                    .await?
-                {
-                    Some(s) => s,
-                    None => return Ok(()),
+                Request::Push(offer) => {
+                    match self.serve_push(stream, peer_id, relation, offer).await? {
+                        Some(s) => s,
+                        None => return Ok(()),
+                    }
                 }
-            }
-            Request::Push(offer) => {
-                match self.serve_push(stream, peer_id, relation, offer).await? {
-                    Some(s) => s,
-                    None => return Ok(()),
+                Request::Probe { bytes } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        let mut sink = tokio::io::sink();
+                        let n = tokio::io::copy(&mut (&mut stream).take(bytes), &mut sink).await?;
+                        if n == bytes {
+                            write_msg(&mut stream, &Msg::Accepted).await?;
+                        }
+                    }
+                    stream
                 }
-            }
-            Request::Probe { bytes } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    let mut sink = tokio::io::sink();
-                    let n = tokio::io::copy(&mut (&mut stream).take(bytes), &mut sink).await?;
-                    if n == bytes {
+                Request::Echo => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        use tokio::io::AsyncWriteExt;
                         write_msg(&mut stream, &Msg::Accepted).await?;
+                        let mut ping = [0u8; 8];
+                        while stream.read_exact(&mut ping).await.is_ok() {
+                            stream.write_all(&ping).await?;
+                            stream.flush().await?;
+                        }
                     }
+                    stream
                 }
-                stream
-            }
-            Request::Echo => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    use tokio::io::AsyncWriteExt;
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                    let mut ping = [0u8; 8];
-                    while stream.read_exact(&mut ping).await.is_ok() {
-                        stream.write_all(&ping).await?;
+                Request::Fill { bytes } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        use tokio::io::AsyncWriteExt;
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                        let chunk = vec![0xA5u8; 256 << 10];
+                        let mut left = bytes;
+                        while left > 0 {
+                            let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                            stream.write_all(&chunk[..n]).await?;
+                            left -= n as u64;
+                        }
                         stream.flush().await?;
                     }
+                    stream
                 }
-                stream
-            }
-            Request::Fill { bytes } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    use tokio::io::AsyncWriteExt;
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                    let chunk = vec![0xA5u8; 256 << 10];
-                    let mut left = bytes;
-                    while left > 0 {
-                        let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-                        stream.write_all(&chunk[..n]).await?;
-                        left -= n as u64;
-                    }
-                    stream.flush().await?;
-                }
-                stream
-            }
-            Request::Search {
-                path,
-                query,
-                include_hidden,
-            } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    let cfg = self.config.locked().clone();
-                    let roots: Result<Vec<(String, PathBuf)>> = if path.trim_matches('/').is_empty()
-                    {
-                        Ok(cfg
-                            .shares
-                            .iter()
-                            .map(|s| (s.name.clone(), s.path.clone()))
-                            .collect())
+                Request::Search {
+                    path,
+                    query,
+                    include_hidden,
+                } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
                     } else {
-                        fsutil::resolve_share_path(&cfg, &path, false)
-                            .map(|p| vec![(path.trim_matches('/').to_string(), p)])
-                    };
-                    match roots {
-                        Ok(roots) => {
-                            let (hits, truncated) = tokio::task::spawn_blocking(move || {
-                                fsutil::search(&roots, &query, include_hidden)
-                            })
-                            .await?;
-                            write_msg(&mut stream, &Msg::SearchResults { hits, truncated }).await?;
+                        let cfg = self.config.locked().clone();
+                        let roots: Result<Vec<(String, PathBuf)>> =
+                            if path.trim_matches('/').is_empty() {
+                                Ok(cfg
+                                    .shares
+                                    .iter()
+                                    .map(|s| (s.name.clone(), s.path.clone()))
+                                    .collect())
+                            } else {
+                                fsutil::resolve_share_path(&cfg, &path, false)
+                                    .map(|p| vec![(path.trim_matches('/').to_string(), p)])
+                            };
+                        match roots {
+                            Ok(roots) => {
+                                let (hits, truncated) = tokio::task::spawn_blocking(move || {
+                                    fsutil::search(&roots, &query, include_hidden)
+                                })
+                                .await?;
+                                write_msg(&mut stream, &Msg::SearchResults { hits, truncated })
+                                    .await?;
+                            }
+                            Err(e) => write_msg(&mut stream, &Msg::Error(format!("{e:#}"))).await?,
                         }
-                        Err(e) => write_msg(&mut stream, &Msg::Error(format!("{e:#}"))).await?,
+                    }
+                    stream
+                }
+                Request::ChatText { id, ts, text } => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                    } else {
+                        self.receive_chat(
+                            &peer_id,
+                            id,
+                            ts,
+                            chat::Body::Text(text),
+                            None,
+                            chat::Status::Received,
+                        );
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                    }
+                    stream
+                }
+                Request::ChatRead { ids } => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                    } else {
+                        self.chat_read_by_peer(&peer_id, &ids);
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                    }
+                    stream
+                }
+                Request::ChatFile { id, ts, name, size } => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                        stream
+                    } else {
+                        let contact = relation == Some(Relation::Contact);
+                        return self
+                            .serve_chat_file(stream, peer_id, id, ts, name, size, contact)
+                            .await;
                     }
                 }
-                stream
-            }
-            Request::ChatText { id, ts, text } => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
-                } else {
-                    self.receive_chat(
-                        &peer_id,
-                        id,
-                        ts,
-                        chat::Body::Text(text),
-                        None,
-                        chat::Status::Received,
-                    );
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                }
-                stream
-            }
-            Request::ChatRead { ids } => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
-                } else {
-                    self.chat_read_by_peer(&peer_id, &ids);
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                }
-                stream
-            }
-            Request::ChatFile { id, ts, name, size } => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
+                Request::Sync(state) => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                    } else {
+                        let _ = state;
+                        self.mark_reachable(&peer_id);
+                        write_msg(&mut stream, &Msg::Sync(SyncState::default())).await?;
+                        self.chat_retry_failed(&peer_id);
+                    }
                     stream
-                } else {
-                    let contact = relation == Some(Relation::Contact);
-                    return self
-                        .serve_chat_file(stream, peer_id, id, ts, name, size, contact)
-                        .await;
                 }
-            }
-            Request::Sync(state) => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
-                } else {
-                    let _ = state;
-                    self.mark_reachable(&peer_id);
-                    write_msg(&mut stream, &Msg::Sync(SyncState::default())).await?;
-                    self.chat_retry_failed(&peer_id);
+                Request::ChatFetch { id } => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                        stream
+                    } else {
+                        return self.serve_chat_fetch(stream, peer_id, id).await;
+                    }
                 }
-                stream
-            }
-            Request::ChatFetch { id } => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
+                Request::ChatCopy { peer, msg, media } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                        stream
+                    } else {
+                        return self.serve_chat_copy(stream, peer, msg, media).await;
+                    }
+                }
+                Request::ChatCatchUp { since, after } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        let page = self.chat_page(since, after);
+                        write_msg(&mut stream, &Msg::ChatPage(crate::protocol::pack(&page)?))
+                            .await?;
+                    }
                     stream
-                } else {
-                    return self.serve_chat_fetch(stream, peer_id, id).await;
                 }
-            }
-            Request::ChatCopy { peer, msg, media } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                Request::ChatDeleted { deletions } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                    } else {
+                        self.chat_apply_deletions(&peer_id, deletions);
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                    }
                     stream
-                } else {
-                    return self.serve_chat_copy(stream, peer, msg, media).await;
                 }
-            }
-            Request::ChatCatchUp { since, after } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    let page = self.chat_page(since, after);
-                    write_msg(&mut stream, &Msg::ChatPage(crate::protocol::pack(&page)?)).await?;
+                Request::Service { name } => return self.serve_service(stream, name).await,
+                Request::ChatMedia { peer, id } => {
+                    if !own {
+                        reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                        stream
+                    } else {
+                        return self.serve_chat_media(stream, peer, id).await;
+                    }
                 }
-                stream
-            }
-            Request::ChatDeleted { deletions } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
-                } else {
-                    self.chat_apply_deletions(&peer_id, deletions);
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                }
-                stream
-            }
-            Request::Service { name } => return self.serve_service(stream, name).await,
-            Request::ChatMedia { peer, id } => {
-                if !own {
-                    reject(&mut stream, if known { OWNER_ONLY } else { UNKNOWN }).await?;
+                Request::ChatDecline { id } => {
+                    if !known {
+                        reject(&mut stream, UNKNOWN).await?;
+                    } else {
+                        self.chat_offer_declined(&peer_id, &id);
+                        write_msg(&mut stream, &Msg::Accepted).await?;
+                    }
                     stream
-                } else {
-                    return self.serve_chat_media(stream, peer, id).await;
                 }
-            }
-            Request::ChatDecline { id } => {
-                if !known {
-                    reject(&mut stream, UNKNOWN).await?;
-                } else {
-                    self.chat_offer_declined(&peer_id, &id);
-                    write_msg(&mut stream, &Msg::Accepted).await?;
-                }
-                stream
-            }
+            };
+            stream.finish().await;
+            Ok::<(), anyhow::Error>(())
         };
-        stream.finish().await;
-        Ok(())
+        match needs {
+            Some(needs) => tokio::select! {
+                r = work => r,
+                _ = node.until_ungranted(&watched_peer, needs) => {
+                    log::info!("transfer with {} ended: no longer allowed", crate::identity::short_id(&watched_peer));
+                    Ok(())
+                }
+            },
+            None => work.await,
+        }
     }
 
     /// Runs a transfer to completion (or cancellation) and records the
@@ -558,6 +582,22 @@ impl Node {
         })
         .await;
         Ok(None)
+    }
+
+    /// Returns once `peer` no longer has what `needs` asks of its Accept
+    /// entry here (rules come from the account server: see
+    /// `tunnel_rules_changed`).
+    async fn until_ungranted(&self, peer: &str, needs: fn(&remotesync_coord::caps::Gets) -> bool) {
+        let mut rules = self.tunnel_rules();
+        loop {
+            if rules.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            match self.config.locked().grant(peer) {
+                crate::config::Grant::Gets(g) if needs(&g) => {}
+                _ => return,
+            }
+        }
     }
 
     async fn serve_push(
