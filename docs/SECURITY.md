@@ -27,12 +27,12 @@ Two components are exceptions:
 
 ## Access control
 
-| Caller                 | Permitted operations                                                                      |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| Your devices           | Browse, search and read shared folders; write to writable folders; mirror                 |
-| Collaborators' devices | Chat; offer files, which are accepted individually into a folder you choose. No deletion. |
-| Managed devices        | As permitted by their signed capabilities ([cli-devices.md](cli-devices.md))              |
-| Other devices          | None                                                                                      |
+| Caller                 | Permitted operations                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------ |
+| Your devices           | Browse, search and read shared folders; write to writable folders; mirror                        |
+| Collaborators' devices | Chat; offer files, which are accepted individually into a folder you choose. No deletion.        |
+| Managed devices        | As permitted by their signed capabilities ([proposals/cli-devices.md](proposals/cli-devices.md)) |
+| Other devices          | None                                                                                             |
 
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.

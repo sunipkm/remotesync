@@ -32,13 +32,7 @@ The test suite includes end-to-end tests that run a server, relay and several de
 
 ## Code conventions
 
-- `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` and `unimplemented!` are not permitted outside tests (workspace lints in `Cargo.toml`; `clippy.toml` exempts tests).
-  Errors are returned or handled locally.
-- Mutexes are locked with `Locked::locked()` (`remotesync-net`), which recovers from poisoning.
-- Strings that may contain non-ASCII text are sliced with `get()`, not byte indexing.
-- `#[non_exhaustive]` is not used, as it requires catch-all match arms that conceal new variants.
-
-CI enforces these conventions with clippy (`-D warnings`) and a check for `#[non_exhaustive]`.
+The code conventions are in [CONTRIBUTING.md](../CONTRIBUTING.md#code-conventions).
 
 ## Protocols
 

@@ -418,7 +418,7 @@ impl Config {
 
     /// Whether `peer` is a managed device (signed capabilities listed for
     /// it): on a device without capabilities, it may not browse, chat or
-    /// use the desktop's services (docs/cli-devices.md).
+    /// use the desktop's services (docs/proposals/cli-devices.md).
     pub fn is_managed(&self, peer: &str) -> bool {
         self.peer(peer).is_some_and(|p| p.caps.is_some())
     }
@@ -446,7 +446,7 @@ impl Config {
     }
 
     /// What `peer` gets here, by this device's Accept (see
-    /// docs/cli-devices.md).
+    /// docs/proposals/cli-devices.md).
     pub fn grant(&self, peer: &str) -> Grant {
         let Some((caps, sponsor)) = self.mine() else {
             return Grant::Usual;

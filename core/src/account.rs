@@ -449,7 +449,7 @@ impl Node {
     }
 
     /// Sets a command-line device's capabilities (as its sponsor; see
-    /// docs/cli-devices.md). `key`: the device's key on the account.
+    /// docs/proposals/cli-devices.md). `key`: the device's key on the account.
     pub fn set_device_caps(&self, key: &str, caps: remotesync_coord::caps::Caps) -> Result<()> {
         caps.check()?;
         self.send_server(ClientMsg::SetCaps {

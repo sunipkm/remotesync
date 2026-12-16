@@ -137,7 +137,7 @@ export interface Gets { receive?: boolean; send?: boolean; browse?: boolean; tun
 export interface Entry { who: Who; gets: Gets }
 /** The sponsor's app devices with everything, or these entries only. */
 export type Accept = "any" | { selection: Entry[] };
-/** What may be done with a command-line device (docs/cli-devices.md).
+/** What may be done with a command-line device (docs/proposals/cli-devices.md).
  *  Missing fields are off or empty. */
 export interface Caps {
   receive?: boolean;
