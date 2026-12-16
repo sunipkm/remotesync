@@ -77,7 +77,7 @@ The privileged components never access the network or hold any keys.
 
 ## Security
 
-- **The local socket gives full control of that user's RemoteSync**: sending files, accepting offers, tunnels, settings.
+- **The local socket exposes full control of that user's RemoteSync**: sending files, accepting offers, tunnels, settings.
   It admits only that user, and its clients verify that they reached that user's node:
   - Unix: a socket (`ipc.sock`) in the user's `0700` RemoteSync home, which other users cannot reach or replace; the node also checks each connection's user (peer credentials).
   - Windows: a named pipe whose ACL admits the user's SID and SYSTEM, owned by the user's SID.
@@ -101,9 +101,10 @@ The privileged components never access the network or hold any keys.
 ## Installation on Headless Linux Devices
 
 The desktop app's `.deb` and `.rpm` packages depend on WebKitGTK, GTK, a tray library and GStreamer.
-A device without a desktop needs none of these, and has two options:
+A device without a desktop does not require these packages, and has two options:
 
 - **The `remotesync-cli` package** (`.deb`, for Debian 12 and later and Ubuntu 22.04 and later), which installs the program as `remotesync`, `rss`, the template unit, manual pages and completions.
+  RPM-based distributions must use `install.sh --cli`.
 - **`install.sh --cli`** (`curl -fsSL https://<server>/install | sh -s -- --cli`), which installs without a package on any systemd distribution:
   - the `remotesync-cli` binary to `/usr/local/bin/remotesync`, verified against its published SHA-256;
   - the template unit to `/etc/systemd/system`, enabled for the user who ran it.
