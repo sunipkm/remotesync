@@ -9,7 +9,7 @@ export type Item = string | [string, string[]];
 
 export const GENERAL: Item[] = [
   "Other devices of your account can browse, copy and write the folders this device shares, and can delete files in writable folders when mirroring. By default, the home folder is shared and writable. Sharing only the folders other devices need, under *Settings → Shared Folders*, is recommended.",
-  "Collaborators can send messages and offer files. Each file must be accepted, and is saved to a folder you choose. Collaborators have no access to your files.",
+  "Collaborators can send messages and offer files and folders. Each transfer, which may contain several files and folders, must be accepted, and is saved to a folder you choose. Chat attachments of up to 10 MB are received without confirmation, and stored with the chat history. Collaborators have no access to your files.",
   "Messages reach every online device of your account. A file offered to you is delivered to the first of your devices that accepts it.",
   "With *Allow control from my devices* enabled, other devices of your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
   "When control passes between devices, the text on the clipboard (up to 1 MB) is transferred to the device receiving control.",
