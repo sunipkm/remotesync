@@ -40,6 +40,9 @@ pub enum Request {
     Backup {
         keep: Option<usize>,
     },
+    /// Makes a new key for signing capabilities, vouched for by the old
+    /// one; used from the next restart.
+    RotateCapsKey,
     /// Makes a service account (machines only, no GitHub).
     CreateService {
         name: String,

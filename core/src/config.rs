@@ -182,6 +182,10 @@ pub struct AccountConfig {
     /// it gave, kept.
     #[serde(default, skip_serializing)]
     pub caps_key: Option<String>,
+    /// When the server last listed this device (Unix ms): its
+    /// capabilities hold for [`caps::HOLD_MS`] after.
+    #[serde(default, skip_serializing)]
+    pub caps_confirmed_ms: i64,
 }
 
 fn yes() -> bool {
@@ -367,7 +371,18 @@ impl Config {
     /// if it has any (a command-line device).
     fn mine(&self) -> Option<(Caps, u64)> {
         let a = self.account.as_ref()?;
-        self.checked(a.caps.as_ref(), a.key.as_deref())
+        let (caps, sponsor) = self.checked(a.caps.as_ref(), a.key.as_deref())?;
+        // Not confirmed by the server for too long: no one at all.
+        if crate::chat::now_ms() - a.caps_confirmed_ms > caps::HOLD_MS {
+            return Some((
+                Caps {
+                    accept: caps::Accept::Selection(Vec::new()),
+                    ..Caps::default()
+                },
+                0,
+            ));
+        }
+        Some((caps, sponsor))
     }
 
     /// This device's capabilities, if it has any (a command-line device);

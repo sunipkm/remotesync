@@ -643,6 +643,32 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             });
             until("the nas has them", || has(&caps)).await;
 
+            // Not confirmed by the server for over a week: no one gets in.
+            let confirmed = nas
+                .config
+                .locked()
+                .account
+                .as_ref()
+                .unwrap()
+                .caps_confirmed_ms;
+            assert!(confirmed > 0);
+            nas.config
+                .locked()
+                .account
+                .as_mut()
+                .unwrap()
+                .caps_confirmed_ms = confirmed - remotesync_coord::caps::HOLD_MS - 1;
+            assert_eq!(
+                nas.config.locked().grant(laptop.id()),
+                remotesync_core::config::Grant::Refused
+            );
+            nas.config
+                .locked()
+                .account
+                .as_mut()
+                .unwrap()
+                .caps_confirmed_ms = confirmed;
+
             // Its own record, edited, isn't believed: no one gets anything.
             assert!(matches!(
                 nas.config.locked().grant(laptop.id()),

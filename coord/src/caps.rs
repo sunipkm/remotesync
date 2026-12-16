@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::proto::Role;
 
+/// How long a device's capabilities hold without the server confirming
+/// them: then it takes no one in (SSH included) until it hears again.
+pub const HOLD_MS: i64 = 7 * 24 * 3600 * 1000;
+
 /// What the server signs, ahead of the body.
 pub const CONTEXT: &[u8] = b"remotesync-caps-v1\0";
 
@@ -328,6 +332,43 @@ fn intersect(a: &[Ports], b: &[Ports]) -> Vec<Ports> {
     out
 }
 
+/// What the server's previous key signs to vouch for its new one.
+pub const HANDOVER_CONTEXT: &[u8] = b"remotesync-caps-key-handover-v1\0";
+
+/// The server's previous signing key vouching for its current one: a
+/// device that kept the previous key follows it to the new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handover {
+    /// The previous key (hex).
+    pub prev: String,
+    /// Hex Ed25519 signature by `prev` over [`HANDOVER_CONTEXT`] + the new
+    /// key's 32 bytes.
+    pub sig: String,
+}
+
+impl Handover {
+    pub fn new(prev: [u8; 32], new: &[u8; 32], sign: impl FnOnce(&[u8]) -> [u8; 64]) -> Handover {
+        Handover {
+            prev: remotesync_net::remote::hex(&prev),
+            sig: remotesync_net::remote::hex(&sign(&[HANDOVER_CONTEXT, new].concat())),
+        }
+    }
+
+    /// Whether `pinned` (the key a device kept) vouches for `new`.
+    pub fn vouches(&self, pinned: &[u8; 32], new: &[u8; 32]) -> bool {
+        if self.prev != remotesync_net::remote::hex(pinned) {
+            return false;
+        }
+        let Some(sig) = crate::ids::parse_hex(&self.sig)
+            .ok()
+            .and_then(|b| <[u8; 64]>::try_from(b).ok())
+        else {
+            return false;
+        };
+        remotesync_net::identity::verify(pinned, &[HANDOVER_CONTEXT, new].concat(), &sig)
+    }
+}
+
 /// A device's capabilities as the server signed them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signed {
@@ -411,6 +452,25 @@ mod tests {
         assert!(edited.open(&public).is_err());
         // Another server's key: refused.
         assert!(s.open(&[9; 32]).is_err());
+    }
+
+    #[test]
+    fn a_new_key_is_followed_only_with_the_old_ones_word() {
+        use ed25519_dalek::Signer;
+        let old = key();
+        let new = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let (o, n) = (
+            old.verifying_key().to_bytes(),
+            new.verifying_key().to_bytes(),
+        );
+        let h = Handover::new(o, &n, |m| old.sign(m).to_bytes());
+        assert!(h.vouches(&o, &n));
+        // Not for another key, nor from a device that kept another.
+        assert!(!h.vouches(&o, &[3; 32]));
+        assert!(!h.vouches(&n, &n));
+        // Signed by the new key itself: no.
+        let forged = Handover::new(o, &n, |m| new.sign(m).to_bytes());
+        assert!(!forged.vouches(&o, &n));
     }
 
     #[test]

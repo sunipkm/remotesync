@@ -514,7 +514,14 @@ impl Node {
                 self.account.locked().status = Status::SignIn(url.clone());
                 self.push_ui_event(UiEvent::OpenUrl(url));
             }
-            ServerMsg::LoggedIn { session } => write_session(&self.home, Some(&session)),
+            ServerMsg::LoggedIn { session } => {
+                write_session(&self.home, Some(&session));
+                // Signed in afresh (the person, or a new key): the server's
+                // key for capabilities is taken as it is now.
+                if let Some(a) = self.config.locked().account.as_mut() {
+                    a.caps_key = None;
+                }
+            }
             ServerMsg::Welcome { account, me, info } => {
                 {
                     let mut cfg = self.config.locked();
@@ -524,16 +531,10 @@ impl Node {
                         a.role = me.role;
                         a.key = Some(me.key.clone());
                         a.caps = me.caps.clone();
+                        a.caps_confirmed_ms = crate::chat::now_ms();
                         // The server's key for capabilities: the first it
                         // gave, kept (another is never taken on its word).
-                        match (&a.caps_key, &info.caps_key) {
-                            (None, Some(k)) => a.caps_key = Some(k.clone()),
-                            (Some(mine), Some(k)) if mine != k => log::warn!(
-                                "the server signs capabilities with a new key: \
-                                 keeping the one it gave first"
-                            ),
-                            _ => {}
-                        }
+                        a.caps_key = next_caps_key(a.caps_key.as_deref(), &info);
                     }
                 }
                 let _ = self.save_config();
@@ -750,6 +751,7 @@ impl Node {
             if let (Some(me), Some(a)) = (&st.me, cfg.account.as_mut()) {
                 a.role = me.role;
                 a.caps = me.caps.clone();
+                a.caps_confirmed_ms = crate::chat::now_ms();
             }
             let mut mine = Vec::new();
             for d in &devices {
@@ -1020,4 +1022,31 @@ pub fn clean_name(name: &str) -> String {
         .trim()
         .to_string();
     if n.is_empty() { "device".into() } else { n }
+}
+
+/// The server's key for capabilities to keep: the first it gave; a new one
+/// only with the kept key's word for it (see `caps::Handover`), else the
+/// kept one stays (and capabilities signed otherwise aren't believed).
+fn next_caps_key(kept: Option<&str>, info: &remotesync_coord::proto::ServerInfo) -> Option<String> {
+    let parse =
+        |h: &str| -> Option<[u8; 32]> { remotesync_coord::ids::parse_hex(h).ok()?.try_into().ok() };
+    match (kept, info.caps_key.as_deref()) {
+        (None, new) => new.map(String::from),
+        (Some(kept), Some(new)) if kept != new => {
+            let vouched = info.caps_handover.as_ref().is_some_and(
+                |h| matches!((parse(kept), parse(new)), (Some(k), Some(n)) if h.vouches(&k, &n)),
+            );
+            if vouched {
+                log::info!("the server's key for capabilities changed, vouched for by the old one");
+                Some(new.to_string())
+            } else {
+                log::warn!(
+                    "the server signs capabilities with a new key nothing vouches for: \
+                     keeping the old one (sign in again to take the new one)"
+                );
+                Some(kept.to_string())
+            }
+        }
+        (kept, _) => kept.map(String::from),
+    }
 }
