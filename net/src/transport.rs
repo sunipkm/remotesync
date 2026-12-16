@@ -2,7 +2,7 @@
 //!
 //! Both carry the same TLS 1.3 identity and the same framed protocol; an
 //! operation runs over one bidirectional stream either way, so everything
-//! above this module (`sync.rs`, `node.rs`) is transport-agnostic.
+//! above this module (`sync.rs`, `node/`) is transport-agnostic.
 //!
 //! Why QUIC rather than raw UDP: QUIC *is* the reliable, congestion-
 //! controlled, encrypted protocol over UDP. It recovers from loss without

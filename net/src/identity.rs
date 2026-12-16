@@ -2,7 +2,7 @@
 //!
 //! Every device generates a long-lived self-signed TLS certificate on
 //! first run. Its BLAKE3 fingerprint *is* the device ID. There is no CA:
-//! trust is established by pairing (see `node.rs`), where both users
+//! trust is established by pairing (see `node/`), where both users
 //! compare a 6-digit code derived from *both* fingerprints. Because the
 //! TLS 1.3 handshake proves each side holds the private key for the
 //! certificate it presented (mutual auth, CertificateVerify), a
