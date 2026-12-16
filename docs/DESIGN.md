@@ -65,6 +65,24 @@ an in-memory address lookup the coordination client fills: no n0 DNS, pkarr or p
 switches back). iroh doesn't let us size its UDP socket buffers; on WAN paths that matters
 less than on a fast LAN, which keeps our own stack.
 
+## Transport on the LAN
+
+- **QUIC first, TCP fallback.** Both carry the same TLS 1.3 identity and protocol. A QUIC
+  handshake not done within 2.5 s falls back to TCP, and that address uses TCP for the next
+  10 minutes. *Settings → Network → Transport* can force either; a TCP-only device refuses
+  incoming QUIC, and the caller switches at once.
+- **Tuning for lossy links** (Wi-Fi): 8 MB UDP socket buffers (OS defaults are 768 KB/9 KB on
+  macOS and 64 KB on Windows, small enough to drop bursts) and BBR congestion control. The log
+  records the buffer sizes the OS granted.
+- **Overrides**, read at start: `REMOTESYNC_CC=cubic` (the sender's counts),
+  `REMOTESYNC_UDPBUF=<bytes>`, `REMOTESYNC_MTU=<bytes>`; `REMOTESYNC_RELAY_ONLY=1` disables
+  direct paths, for measuring the relay.
+- **Cost.** QUIC avoids head-of-line stalls and survives network changes, but uses more CPU per
+  byte: on loopback on an Apple-silicon Mac, about 260 MB/s against 1.1 GB/s over TCP. On
+  10 GbE, choose TCP.
+- **Lost peers** are reported as "Connection lost" within about 12 s over QUIC (keep-alives
+  and idle timeout) and 30 s over TCP (keepalive probes). Cancelling tells the other side.
+
 ## Coordination server
 
 - **Accounts**: GitHub OAuth (web flow run by the server; the client secret stays on the

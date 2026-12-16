@@ -5,8 +5,8 @@ app's and the server's release versions:
 
 | Protocol | Between | Encoding | Defined in | Now |
 |---|---|---|---|---|
-| Device-to-device | two devices (LAN QUIC/TCP, or iroh direct/relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.0 |
-| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.1 |
+| Device-to-device | two devices (LAN QUIC/TCP, or iroh direct/relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1 |
+| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.2 |
 
 The version type and the agreement rule are in `coord/src/version.rs`.
 

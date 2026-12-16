@@ -1,7 +1,7 @@
 [package]
 name = "remotesync-server"
 # Its own version: server releases (server-v* tags) are separate from the
-# apps' (v* tags); see README, "Releases and updates".
+# apps' (v* tags); see docs/DEVELOPMENT.md, "Releases and updates".
 version = "0.1.2"
 edition.workspace = true
 license.workspace = true
