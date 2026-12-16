@@ -47,12 +47,12 @@ export function summary(c: Caps, name: (id: string) => string): string {
   if (c.receive) out.push("Receive");
   if (c.send) out.push("Send");
   if (c.browse) out.push("Browse");
-  if (c.ssh_in) out.push("SSH in");
+  if (c.ssh_in) out.push("SSH In");
   const so = c.ssh_out ?? "none";
-  if (so === "any") out.push("SSH out");
-  else if (so !== "none") out.push(`SSH out to ${so.only.map(name).join(", ")}`);
-  if (c.tunnel?.length) out.push(`Listening ports ${portsText(c.tunnel)}`);
-  if (c.listen?.length) out.push(`Incoming ports ${portsText(c.listen)}`);
+  if (so === "any") out.push("SSH Out");
+  else if (so !== "none") out.push(`SSH Out to ${so.only.map(name).join(", ")}`);
+  if (c.tunnel?.length) out.push(`Listening Ports ${portsText(c.tunnel)}`);
+  if (c.listen?.length) out.push(`Incoming Ports ${portsText(c.listen)}`);
   if (c.from) out.push(`Only from ${c.from.map(name).join(", ") || "no one"}`);
   return out.length ? out.join(" · ") : "None";
 }

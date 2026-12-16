@@ -28,8 +28,8 @@ export function DndButton({ shell }: { shell: Shell }) {
   if (!a.dnd) return null;
   return (
     <>
-      <button className={`btn round dnd ${until ? "on" : ""}`} aria-label="Do not disturb"
-        title={until ? `Do not disturb until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : "Do not disturb"}
+      <button className={`btn round dnd ${until ? "on" : ""}`} aria-label="Do Not Disturb"
+        title={until ? `Do Not Disturb until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : "Do Not Disturb"}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           setMenu({ x: Math.max(8, r.right - 210), y: r.bottom + 4 });
