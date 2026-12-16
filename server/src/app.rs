@@ -17,8 +17,8 @@ use axum::extract::ws::{Message, WebSocket};
 use remotesync_coord::PeerAddr;
 use remotesync_coord::ids::parse_hex;
 use remotesync_coord::proto::{
-    Account, ClientMsg, Contact, Contacts, DeviceInfo, DeviceStatus, HELLO_CONTEXT, MAX_FRAME,
-    PROTOCOL, Role, ServerInfo, ServerMsg,
+    Account, Certs, ClientMsg, Contact, Contacts, DeviceInfo, DeviceStatus, HELLO_CONTEXT,
+    MAX_FRAME, PROTOCOL, Role, ServerInfo, ServerMsg,
 };
 use remotesync_net::identity;
 use remotesync_net::remote::{hex, parse_key};
@@ -129,7 +129,7 @@ pub fn revoke_key(db: &Db, account: u64, which: &str) -> Result<String> {
         .into_iter()
         .find(|k| k.id == id || k.label.eq_ignore_ascii_case(which.trim()));
     let Some(k) = found else {
-        bail!("no live enrollment key “{which}” on that account");
+        bail!("No live enrollment key “{which}” on that account");
     };
     db.revoke_key(account, &k.id)?;
     Ok(format!(
@@ -329,7 +329,7 @@ impl App {
                 Ok(false) => Ok(id),
                 Ok(true) => {
                     log::info!("sign-in refused: @{} is banned", id.account.login);
-                    Err("This account is banned from this server.".to_string())
+                    Err("Account banned".to_string())
                 }
                 Err(e) => Err(format!("{e:#}")),
             });
@@ -482,7 +482,7 @@ impl App {
             send(
                 ws,
                 &ServerMsg::Denied {
-                    reason: "This device was removed from the account.".into(),
+                    reason: "This device was removed from the account".into(),
                 },
             )
             .await?;
@@ -567,7 +567,7 @@ impl App {
             send(
                 ws,
                 &ServerMsg::Denied {
-                    reason: "That enrollment key isn't valid (unknown, used up or expired).".into(),
+                    reason: "That enrollment key is not valid (unknown, used, or expired)".into(),
                 },
             )
             .await?;
@@ -623,7 +623,7 @@ impl App {
                 send(
                     ws,
                     &ServerMsg::Denied {
-                        reason: "This account has too many devices. Remove one first.".into(),
+                        reason: "Devices limit exceeded. Remove a device first".into(),
                     },
                 )
                 .await?;
@@ -658,7 +658,7 @@ impl App {
             let mut logins = self.logins.locked();
             logins.retain(|_, l| l.created.elapsed() < LOGIN_TIMEOUT);
             if logins.len() >= self.cfg.limits.pending_logins {
-                bail!("too many sign-ins in progress; try again shortly");
+                bail!("Sign-in attempt quota exceeded: retry shortly");
             }
             logins.insert(
                 state.clone(),
@@ -699,7 +699,7 @@ impl App {
                 send(ws, &ServerMsg::Denied { reason }).await?;
                 return Ok(None);
             }
-            _ => bail!("sign-in timed out"),
+            _ => bail!("Sign-in timed out"),
         };
         self.db.upsert_account(&id.account, id.token.as_ref())?;
         let new = NewDevice {
@@ -809,6 +809,13 @@ impl App {
         conn_id: u64,
     ) -> Result<()> {
         let mut window = (Instant::now(), 0u32);
+        // Devices that speak 1.2 get each certificate once.
+        let mut certs = self
+            .conns
+            .locked()
+            .get(&conn_id)
+            .is_some_and(|c| c.sees_pending)
+            .then(Certs::default);
         loop {
             tokio::select! {
                 m = tokio::time::timeout(IDLE, recv(ws)) => {
@@ -829,7 +836,7 @@ impl App {
                     if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Sleeping { .. } | ClientMsg::Away { .. } | ClientMsg::Unknown)
                         && !self.is_approved(key)?
                     {
-                        let message = "This device waits for approval on one of your others".into();
+                        let message = "This device requires approval from another personal device".into();
                         send(ws, &ServerMsg::Error { message }).await?;
                         continue;
                     }
@@ -851,7 +858,10 @@ impl App {
                 }
                 out = rx.recv() => {
                     // `None`: replaced by a newer connection, or removed.
-                    let Some(out) = out else { return Ok(()) };
+                    let Some(mut out) = out else { return Ok(()) };
+                    if let Some(c) = certs.as_mut() {
+                        c.strip(&mut out);
+                    }
                     let end = matches!(out, ServerMsg::Denied { .. });
                     send(ws, &out).await?;
                     if end {
@@ -901,7 +911,7 @@ impl App {
                 // A device's name is its own: other devices ask it, and
                 // it says so here.
                 if target != key {
-                    bail!("A device renames itself: update RemoteSync to rename it from here");
+                    bail!("Update RemoteSync: Device name is assigned on-device only");
                 }
                 self.own_device(account, &target)?;
                 self.db.rename(&target, &clean_name(&name))?;
@@ -970,7 +980,7 @@ impl App {
                 // As for making enrollment keys: a device limited to
                 // sending or receiving (a NAS, an instrument) lets no one in.
                 if self.own_device(account, key)?.role != Role::Both {
-                    bail!("only a device that both sends and receives can approve devices");
+                    bail!("Only a device with send/receive permissions can approve new devices");
                 }
                 let d = self.own_device(account, &target)?;
                 if self.db.approve_device(account, &target)? {
@@ -986,11 +996,7 @@ impl App {
             }
             ClientMsg::Remove { key: target } => {
                 self.own_device(account, &target)?;
-                self.remove_device(
-                    account,
-                    &target,
-                    "This device was removed from the account.",
-                )?;
+                self.remove_device(account, &target, "This device was removed from the account")?;
             }
             ClientMsg::Invite { login } => {
                 let login = login.trim().trim_start_matches('@');
@@ -1049,18 +1055,18 @@ impl App {
         };
         let (hours, role) = (*hours, *role);
         if Account::is_service(account) {
-            bail!("a service account's keys come from the server's administrator");
+            bail!("Server administrator assigns service account keys");
         }
         match self.db.device(me)? {
             Some((_, d)) if d.status == DeviceStatus::Approved && d.role == Role::Both => {}
-            _ => bail!("only a device that both sends and receives can create enrollment keys"),
+            _ => bail!("Only a device with send/receive permissions can create enrollment keys"),
         }
         if !keys::valid_id(id) || !keys::valid_hash(hash) {
             bail!("malformed enrollment key");
         }
         let label = keys::name(label).map_err(|e| anyhow!(e))?;
         if self.db.keys(account)?.len() >= 20 {
-            bail!("too many enrollment keys; revoke some first");
+            bail!("Enrollment key quota exceeded: Revoke unused keys");
         }
         // 0 hours: no expiry (until it's used or revoked).
         let expires = match hours {
@@ -1100,7 +1106,7 @@ impl App {
             .ok_or_else(|| anyhow!("no such device"))?;
         let own = t_account == account;
         if own && (t.status != DeviceStatus::Approved || !self.is_approved(me)?) {
-            bail!("not allowed to connect to that device");
+            bail!("Not allowed to connect to that device");
         }
         if !own {
             // Contacts: both devices approved, both accounts agreed.
@@ -1108,7 +1114,7 @@ impl App {
                 || t.status != DeviceStatus::Approved
                 || !self.is_approved(me)?
             {
-                bail!("not allowed to connect to that device");
+                bail!("Not allowed to connect to that device");
             }
         }
         Ok((t, own))
@@ -1186,18 +1192,12 @@ impl App {
                 Ok(format!("Signed out @{}", a.login))
             }
             Request::DeleteAccount { account } => {
-                let login = self.delete_account_now(
-                    account,
-                    "This account was deleted by the server's administrator.",
-                )?;
+                let login = self.delete_account_now(account, "Account deleted")?;
                 log::info!("admin: deleted @{login}");
                 Ok(format!("Deleted @{login}"))
             }
             Request::Ban { account } => {
-                let login = self.delete_account_now(
-                    account,
-                    "This account was banned by the server's administrator.",
-                )?;
+                let login = self.delete_account_now(account, "Account banned")?;
                 self.db.ban(account, &login)?;
                 log::info!("admin: banned @{login} ({account})");
                 Ok(format!(
@@ -1441,10 +1441,7 @@ impl App {
             }
             Membership::NotMember(why) => {
                 log::warn!("account {id} is no longer allowed ({why}); ending its sessions");
-                let _ = self.revoke_account(
-                    id,
-                    "Your account is no longer allowed on this server (organisation membership).",
-                );
+                let _ = self.revoke_account(id, "Invalid account: Organization membership revoked");
                 let _ = self.db.mark_checked(id);
             }
             Membership::BadToken => {
@@ -1456,11 +1453,7 @@ impl App {
                     "account {id}: GitHub rejects its stored token (revoked, or expired and not \
                      renewable); ending its sessions until it signs in again"
                 );
-                let _ = self.revoke_account(
-                    id,
-                    "Sign in again: GitHub no longer accepts this server's token, so your \
-                     organisation membership can't be confirmed.",
-                );
+                let _ = self.revoke_account(id, "Sign in again: Authentication token expired");
                 let _ = self.db.clear_gh_token(id);
             }
             Membership::Unknown => {

@@ -35,15 +35,19 @@ pub const HELLO_CONTEXT: &[u8] = b"remotesync-coord-hello-v1\0";
 pub struct Account {
     pub id: u64,
     pub login: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Tagged by the server's administrator as one of the server's admins:
     /// whom its users can reach out to. Admins can't be blocked.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub admin: bool,
     /// Busy until then (Unix milliseconds; protocol 1.2): its user asked
     /// not to be disturbed. Unset, or past, when not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "busy_until",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub busy_until_ms: Option<i64>,
     /// Why, if they said (protocol 1.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,34 +137,37 @@ pub struct DeviceInfo {
     /// Ed25519 public key (hex): the iroh endpoint ID.
     pub key: String,
     /// The device certificate (hex DER). Its BLAKE3 is the device ID.
+    /// Sent once per connection to devices that speak 1.2: empty when the
+    /// connection already had it (see [`Certs`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cert: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub platform: String,
     /// A terminal-only device (`remotesync-cli`), not an app (protocol
     /// 1.2): what other devices may do there by default differs (see
     /// `tunnel.rs`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub cli: bool,
     /// Asleep (protocol 1.2): connected to the server now and then (macOS's
     /// dark wakes), but not reachable. `online` is false then.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub asleep: bool,
     /// Online, but its user hasn't used it for the account's away time
     /// (protocol 1.2). Never set for devices that don't say (older apps,
     /// terminal-only devices).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub away: bool,
     pub status: DeviceStatus,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub online: bool,
     /// Where it can be reached, while online.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addr: Option<PeerAddr>,
     /// Milliseconds since the epoch.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub last_seen_ms: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub role: Role,
 }
 
@@ -179,7 +186,7 @@ pub struct Contacts {
     /// Invitations this account sent.
     pub invites_out: Vec<Account>,
     /// Accounts this one blocked: their invitations are dropped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<Account>,
 }
 
@@ -190,17 +197,18 @@ pub struct ServerInfo {
     /// The oldest major it still speaks.
     pub protocol_min_major: u32,
     /// The relay devices should attach to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
     /// UDP port of the relay's QUIC address discovery, if it runs one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_quic_port: Option<u16>,
     /// UDP ports of the server's address responder, for punching paths of
     /// our own (see `remotesync_net::punch`; protocol 1.2): two, so a
     /// device can tell whether its router changes ports per destination.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub punch_ports: Vec<u16>,
     /// Sign-in is limited to members of this GitHub organisation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_org: Option<String>,
     /// The server's release version (since 1.1; empty from older servers).
     #[serde(default)]
@@ -243,26 +251,26 @@ pub enum ClientMsg {
         name: String,
         platform: String,
         /// A terminal-only device (protocol 1.2; see [`DeviceInfo::cli`]).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         cli: bool,
         /// Asleep as it connects (a dark wake; protocol 1.2).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         asleep: bool,
         /// Away as it connects (protocol 1.2; see [`DeviceInfo::away`]).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         away: bool,
         /// Hex Ed25519 signature over [`HELLO_CONTEXT`] + nonce.
         proof: String,
         /// A session token from an earlier sign-in, if any.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
         /// An enrollment key, for signing in without a browser (terminal
         /// clients). Used when there's no valid session.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         enroll_key: Option<String>,
         /// How to sign in when there's no valid session and no enrollment
         /// key (protocol 1.2; servers before it send `LoginRequired`).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         login_with: Option<LoginWith>,
     },
     /// Where this device can be reached now (sent again when it changes).
@@ -292,16 +300,19 @@ pub enum ClientMsg {
         away: bool,
     },
     /// Sets the account's away time, in minutes (protocol 1.2).
+    #[serde(rename = "away_time")]
     SetAwayMinutes {
         minutes: u32,
     },
     /// Do not disturb until then (Unix milliseconds, at most
     /// [`BUSY_MAX_MS`] ahead), or no longer (`None`); others see the
     /// account busy (protocol 1.2).
+    #[serde(rename = "busy")]
     SetBusy {
+        #[serde(rename = "until", default, skip_serializing_if = "Option::is_none")]
         until_ms: Option<i64>,
         /// Why, optionally (at most [`BUSY_REASON_MAX`] characters).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Approve one of the account's pending devices (protocol 1.2).
@@ -347,7 +358,7 @@ pub enum ClientMsg {
         label: String,
         hours: u32,
         hash: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         role: Role,
     },
     RevokeKey {
@@ -367,7 +378,7 @@ pub struct KeyInfo {
     /// When it expires; 0 if it never does.
     pub expires_ms: i64,
     pub created_ms: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub role: Role,
 }
 
@@ -430,14 +441,16 @@ pub enum ServerMsg {
     },
     /// The account's away time, in minutes (protocol 1.2): after
     /// `Welcome`, and whenever it changes.
+    #[serde(rename = "away_time")]
     AwayMinutes {
         minutes: u32,
     },
     /// The account's Do not disturb (see [`ClientMsg::SetBusy`]): after
     /// `Welcome`, and whenever it changes (protocol 1.2).
     Busy {
+        #[serde(rename = "until", default, skip_serializing_if = "Option::is_none")]
         until_ms: Option<i64>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// The accounts tagged as the server's admins (after `Welcome`, and
@@ -459,9 +472,118 @@ pub enum ServerMsg {
     Unknown,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl ServerMsg {
+    /// The devices this message lists.
+    fn devices_mut(&mut self) -> Vec<&mut DeviceInfo> {
+        match self {
+            ServerMsg::Welcome { me, .. } => vec![me],
+            ServerMsg::Devices { devices } => devices.iter_mut().collect(),
+            ServerMsg::Contacts { contacts } => contacts
+                .accepted
+                .iter_mut()
+                .flat_map(|c| c.devices.iter_mut())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Device certificates on one connection (protocol 1.2): the server sends
+/// each one once and leaves it out of later lists; the device fills it
+/// back in from the ones it was sent. Keyed by device key.
+#[derive(Debug, Default)]
+pub struct Certs(std::collections::HashMap<String, String>);
+
+impl Certs {
+    /// Server side: leaves out the certificates this connection already has.
+    pub fn strip(&mut self, msg: &mut ServerMsg) {
+        for d in msg.devices_mut() {
+            if self.0.get(&d.key) == Some(&d.cert) {
+                d.cert.clear();
+            } else {
+                self.0.insert(d.key.clone(), d.cert.clone());
+            }
+        }
+    }
+
+    /// Device side: puts the left-out certificates back.
+    pub fn fill(&mut self, msg: &mut ServerMsg) {
+        for d in msg.devices_mut() {
+            if d.cert.is_empty() {
+                if let Some(c) = self.0.get(&d.key) {
+                    d.cert = c.clone();
+                }
+            } else {
+                self.0.insert(d.key.clone(), d.cert.clone());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(key: &str, cert: &str) -> DeviceInfo {
+        DeviceInfo {
+            key: key.into(),
+            cert: cert.into(),
+            name: "a".into(),
+            platform: String::new(),
+            cli: false,
+            asleep: false,
+            away: false,
+            status: DeviceStatus::Approved,
+            online: false,
+            addr: None,
+            last_seen_ms: 0,
+            role: Role::Both,
+        }
+    }
+
+    /// Fields at their default are left out, and read back the same.
+    #[test]
+    fn defaults_are_left_out() {
+        let d = device("k", "c");
+        let json = serde_json::to_string(&d).unwrap();
+        assert_eq!(json, r#"{"key":"k","cert":"c","name":"a","status":"approved"}"#);
+        assert_eq!(serde_json::from_str::<DeviceInfo>(&json).unwrap(), d);
+    }
+
+    /// Each certificate crosses a connection once, and comes back whole.
+    #[test]
+    fn certificates_are_sent_once() {
+        let list = |certs: &[(&str, &str)]| ServerMsg::Devices {
+            devices: certs.iter().map(|(k, c)| device(k, c)).collect(),
+        };
+        let (mut server, mut device) = (Certs::default(), Certs::default());
+        let mut round = |sent: ServerMsg| {
+            let mut m = sent.clone();
+            server.strip(&mut m);
+            let wire = serde_json::to_string(&m).unwrap();
+            let mut got: ServerMsg = serde_json::from_str(&wire).unwrap();
+            device.fill(&mut got);
+            assert_eq!(got, sent);
+            wire
+        };
+        assert!(round(list(&[("a", "ca")])).contains("ca"));
+        let wire = round(list(&[("a", "ca"), ("b", "cb")]));
+        assert!(!wire.contains("ca") && wire.contains("cb"), "{wire}");
+        // A changed certificate is sent again.
+        assert!(round(list(&[("a", "ca2")])).contains("ca2"));
+    }
 
     /// A minor version adds message kinds and optional fields: an older
     /// side must still read what it knows, and skip the rest.

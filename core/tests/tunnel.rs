@@ -424,7 +424,7 @@ fn terminal_only_devices_let_app_devices_in() {
                 .await
                 .map(|_| ())
                 .expect_err("refused");
-            assert!(e.to_string().contains("only your app devices"), "{e:#}");
+            assert!(e.to_string().contains("only allows personal app devices"), "{e:#}");
 
             // Listening there stays as allowed (none by default).
             let there = free_port();

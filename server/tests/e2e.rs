@@ -319,7 +319,7 @@ async fn sign_in_introduce_relay_and_remove() {
             _ => None,
         })
         .await;
-    assert!(err.contains("not allowed"), "{err}");
+    assert!(err.contains("Not allowed"), "{err}");
     // ...and A's endpoint refuses it even with A's address in hand.
     rc.add_peer(&ra.addr()).unwrap();
     assert!(rc.connect(&a.id.public_key()).await.is_err());
@@ -407,7 +407,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // A sender can't make keys (nor can any device of a service account).
     t.client.send(create("2a2b2c2d", "lab-nas-2", "s4"));
     let why = t.wait(refused).await;
-    assert!(why.contains("both sends and receives"), "{why}");
+    assert!(why.contains("send/receive permissions"), "{why}");
 
     // ── The administrator: a service account, and a key for it ──
     use remotesync_server::admin::Request;

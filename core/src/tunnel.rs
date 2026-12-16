@@ -528,7 +528,7 @@ impl Node {
         if !allowed {
             return Some(if self.cli_default() {
                 format!(
-                    "{} lets only your app devices in: `remotesync tunnel allow on` there for all",
+                    "{} only allows personal app devices by default: execute `remotesync tunnel allow on` there to allow CLI devices",
                     self.name()
                 )
             } else {
@@ -682,7 +682,7 @@ impl Node {
             Open::Back { id } => {
                 let found = self.tunnel.backs.locked().get(&id).cloned();
                 let Some((owner, port)) = found.filter(|(d, _)| *d == device) else {
-                    write_frame(&mut s, &Answer::Refused("No such forward".into())).await?;
+                    write_frame(&mut s, &Answer::Refused("Invalid endpoint".into())).await?;
                     s.finish().await;
                     return Ok(());
                 };

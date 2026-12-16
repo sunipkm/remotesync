@@ -1620,8 +1620,8 @@ impl Node {
         let desktop = self.kvm.desktop();
         let refusal = match (&desktop, allowed) {
             (Err(e), _) => Some(e.clone()),
-            (Ok(_), false) => Some("Not allowed there".into()),
-            (Ok(d), true) if !d.access().inject => Some("Needs permission there".into()),
+            (Ok(_), false) => Some("Not allowed".into()),
+            (Ok(d), true) if !d.access().inject => Some("Input permissions required".into()),
             _ => None,
         };
         if let Some(why) = refusal {

@@ -17,7 +17,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_websockets::{ClientBuilder, Limits, Message};
 
 use crate::ids::parse_hex;
-use crate::proto::{ClientMsg, HELLO_CONTEXT, MAX_FRAME, Mismatch, PROTOCOL, ServerMsg, Window};
+use crate::proto::{
+    Certs, ClientMsg, HELLO_CONTEXT, MAX_FRAME, Mismatch, PROTOCOL, ServerMsg, Window,
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -227,10 +229,12 @@ async fn session(
 
         let mut ping = tokio::time::interval(Duration::from_secs(25));
         ping.tick().await;
+        let mut certs = Certs::default();
         loop {
             tokio::select! {
                 msg = recv(&mut ws) => {
-                    let Some(msg) = msg? else { bail!("server closed the connection") };
+                    let Some(mut msg) = msg? else { bail!("server closed the connection") };
+                    certs.fill(&mut msg);
                     match &msg {
                         ServerMsg::LoggedIn { session } => {
                             cfg.session = Some(session.clone());
