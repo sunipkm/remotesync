@@ -445,6 +445,42 @@ impl Config {
         )
     }
 
+    /// The device `query` names: an ID (4+ characters of it), the name of
+    /// one of this account's devices, or `name@sponsor` for a
+    /// collaborator's (or this account's, with its own login). A bare name
+    /// never reaches a collaborator's device: theirs may share it.
+    pub fn find_device(&self, query: &str) -> Option<String> {
+        use remotesync_coord::names;
+        let mine = self.account.as_ref().and_then(|a| a.login.clone());
+        let (name, sponsor) = match names::split(query) {
+            Some((n, s)) => (n, Some(s)),
+            None => (query, None),
+        };
+        let alias = names::alias(name);
+        let own =
+            sponsor.is_none_or(|s| mine.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(s)));
+        let by_name = self.peers.iter().find(|p| {
+            names::alias(&p.name) == alias
+                && if own {
+                    p.relation == Relation::Device
+                } else {
+                    p.relation == Relation::Contact
+                        && self.person_of(&p.id).is_some_and(|x| {
+                            sponsor.is_some_and(|s| x.name.eq_ignore_ascii_case(s))
+                        })
+                }
+        });
+        if let Some(p) = by_name {
+            return Some(p.id.clone());
+        }
+        // An ID, by its start (the short form's dash ignored).
+        let q = query.to_lowercase().replace('-', "");
+        (sponsor.is_none() && q.len() >= 4)
+            .then(|| self.peers.iter().find(|p| p.id.starts_with(&q)))
+            .flatten()
+            .map(|p| p.id.clone())
+    }
+
     /// One of this account's other devices (full access).
     pub fn is_own_device(&self, id: &str) -> bool {
         self.relation(id) == Some(Relation::Device)
@@ -523,5 +559,53 @@ mod relation_tests {
         assert!(cfg.may_send_to("lab").is_ok());
         assert!(cfg.may_send_to("inst").is_err());
         assert!(cfg.may_take_from("lab").is_err());
+    }
+
+    #[test]
+    fn a_collaborators_device_is_name_at_sponsor() {
+        let text = r#"
+            name = "studio"
+            port = 47831
+            download_dir = "/tmp"
+            [account]
+            server = "https://s"
+            login = "ann"
+            id = 7
+            [[peers]]
+            id = "aa11aa11"
+            name = "lab-nas"
+            account = 7
+            [[peers]]
+            id = "bb22bb22"
+            name = "Lab NAS"
+            account = 9
+            relation = "contact"
+            [[peers]]
+            id = "cc33cc33"
+            name = "scope"
+            account = 9
+            relation = "contact"
+            [[people]]
+            id = "7"
+            name = "ann"
+            devices = ["aa11aa11"]
+            [[people]]
+            id = "9"
+            name = "bob"
+            devices = ["bb22bb22", "cc33cc33"]
+        "#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        // A bare name: this account's devices only.
+        assert_eq!(cfg.find_device("lab-nas").as_deref(), Some("aa11aa11"));
+        assert_eq!(cfg.find_device("scope"), None);
+        // name@sponsor: theirs (names compared as host labels); this
+        // account's with its own login.
+        assert_eq!(cfg.find_device("lab-nas@bob").as_deref(), Some("bb22bb22"));
+        assert_eq!(cfg.find_device("scope@Bob").as_deref(), Some("cc33cc33"));
+        assert_eq!(cfg.find_device("lab-nas@ann").as_deref(), Some("aa11aa11"));
+        assert_eq!(cfg.find_device("scope@carol"), None);
+        // IDs, by their start.
+        assert_eq!(cfg.find_device("cc33").as_deref(), Some("cc33cc33"));
+        assert_eq!(crate::tunnel::device_host("Lab NAS@Bob"), "lab-nas.bob");
     }
 }

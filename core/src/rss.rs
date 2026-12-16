@@ -82,7 +82,7 @@ enum RssCmd {
     /// Put your ssh public key in your authorized_keys on a device, as
     /// ssh-copy-id does (on Windows too): logs in with ssh first.
     CopyId {
-        /// [USER@]DEVICE
+        /// [USER@]DEVICE (a collaborator's: NAME@SPONSOR)
         device: String,
         /// The public key (default: ~/.ssh/id_ed25519.pub, id_ecdsa.pub or
         /// id_rsa.pub).
@@ -293,7 +293,7 @@ fn run(rss: Rss) -> Result<i32> {
 /// `exe` runs as `rss` when that's its name (a link on macOS keeps it, and
 /// rss.exe on Windows is a copy), so its proxy command is then `proxy`.
 fn ssh_options(exe: &Path, device: &str) -> Result<Vec<String>> {
-    let alias = crate::tunnel::ssh_host(&crate::tunnel::host_alias(device));
+    let alias = crate::tunnel::ssh_host(&crate::tunnel::device_host(device));
     let proxy = if exe
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("rss"))
@@ -397,10 +397,32 @@ fn find_ssh() -> Result<std::path::PathBuf> {
     bail!("ssh not found: install the OpenSSH client. {how}")
 }
 
-/// What ssh connects to for `[user@]DEVICE`: `[user@]DEVICE.rs.internal`.
+/// What ssh connects to for `[user@]DEVICE`: `[user@]DEVICE.rs.internal`
+/// (a collaborator's `name@sponsor`: `name.sponsor.rs.internal`).
 fn ssh_target(user: Option<&str>, device: &str) -> String {
-    let host = crate::tunnel::ssh_host(&crate::tunnel::host_alias(device));
+    let host = crate::tunnel::ssh_host(&crate::tunnel::device_host(device));
     user.map_or_else(|| host.clone(), |u| format!("{u}@{host}"))
+}
+
+/// `[user@]DEVICE` as its user and device, where DEVICE may be a
+/// collaborator's `name@sponsor`. `a@b` is a device when `b` is a
+/// collaborator (or this account's login) with a device called `a`;
+/// otherwise user `a` on device `b`, as ssh reads it.
+fn split_dest(dest: &str) -> (Option<String>, String) {
+    let parts: Vec<&str> = dest.split('@').collect();
+    match parts.as_slice() {
+        [d] => (None, d.to_string()),
+        [a, b] if names_device(a, b) => (None, dest.to_string()),
+        [u, d] => (Some(u.to_string()), d.to_string()),
+        [u, rest @ ..] => (Some(u.to_string()), rest.join("@")),
+        [] => (None, String::new()),
+    }
+}
+
+/// Whether `sponsor` has a device called `name`, as this device knows.
+fn names_device(name: &str, sponsor: &str) -> bool {
+    crate::config::Config::load(&crate::config::home_dir())
+        .is_ok_and(|c| c.find_device(&format!("{name}@{sponsor}")).is_some())
 }
 
 /// Runs ssh, waiting for it. On Windows, Ctrl+C reaches every program on
@@ -421,6 +443,10 @@ fn wait_for_ssh(mut cmd: std::process::Command) -> Result<std::process::Child> {
 /// Whether `device` (a name, or its ID) runs Windows, as the account's
 /// device list says: from the running RemoteSync, or else from the account.
 fn runs_windows(device: &str) -> Result<bool> {
+    // A collaborator's: its system isn't listed here.
+    if remotesync_coord::names::split(device).is_some() {
+        return Ok(false);
+    }
     let devices = crate::cli::account_devices()?;
     let alias = crate::tunnel::host_alias(device);
     let q = device.to_lowercase().replace('-', "");
@@ -441,10 +467,8 @@ fn runs_windows(device: &str) -> Result<bool> {
 fn copy_id(dest: &str, key: Option<&Path>) -> Result<i32> {
     use std::io::Write;
     let key = crate::sshkey::read_key(key)?;
-    let (user, device) = match dest.rsplit_once('@') {
-        Some((u, d)) => (Some(u), d),
-        None => (None, dest),
-    };
+    let (user, device) = split_dest(dest);
+    let (user, device) = (user.as_deref(), device.as_str());
     let command = if runs_windows(device)? {
         crate::sshkey::windows()
     } else {
@@ -479,10 +503,7 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
         })
         .collect::<Result<_>>()?;
     let at = ssh_destination(&args)?;
-    let (user, device) = match args[at].rsplit_once('@') {
-        Some((u, d)) => (Some(u.to_string()), d.to_string()),
-        None => (None, args[at].clone()),
-    };
+    let (user, device) = split_dest(&args[at]);
     // ssh sees DEVICE.rs.internal: the user's own config for the bare
     // name (another machine called that) doesn't apply.
     args[at] = ssh_target(user.as_deref(), &device);
