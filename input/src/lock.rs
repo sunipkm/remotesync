@@ -1,6 +1,8 @@
-//! Whether the screen is locked: a locked computer takes no input from
-//! another's keyboard and mouse (its lock screen ignores it), so it hands
-//! input back rather than swallow it.
+//! Whether the screen is locked, where a locked screen takes no input from
+//! another computer's keyboard and mouse: Wayland, whose compositors keep
+//! injected input from their lock screens (COSMIC does). X11's XTest
+//! reaches lock screens, as Windows' input does through the console agent:
+//! there input stays, to type the password.
 //!
 //! Linux: logind's `LockedHint` of the user's active graphical session
 //! (GNOME's and KDE's lock screens set it), polled from the background (a
