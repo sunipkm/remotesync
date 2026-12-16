@@ -363,7 +363,7 @@ export default function App() {
           {tab === "settings" && <SettingsList shell={shell} current={current.settings} />}
           <TabBubble tab={tab} go={go} badges={badges} narrow={snapped} compact={columns === "two" && listPx < 290} />
           {columns === "two" && (
-            <div className={`resize-handle ${resizing ? "active" : ""}`} title="Drag to resize; drag all the way in for pictures only"
+            <div className={`resize-handle ${resizing ? "active" : ""}`} title="Drag to resize. Collapses to profile images only."
               onMouseDown={(e) => { e.preventDefault(); setResizing(true); }}
               onDoubleClick={() => { setNarrowState(false); setListWidth(300); }} />
           )}

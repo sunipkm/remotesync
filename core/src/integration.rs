@@ -80,7 +80,7 @@ mod imp {
         for root in ROOTS {
             let _ = hkcu.delete_subkey_all(root);
         }
-        Ok("Removed the Explorer context-menu entry.".into())
+        Ok("Removed".into())
     }
 
     pub fn is_installed() -> bool {
@@ -121,10 +121,7 @@ mod imp {
         let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
             .arg("-update")
             .status();
-        Ok(format!(
-            "Installed the Finder Quick Action \"{MENU_LABEL}\" (right-click > Quick Actions). \
-             If it doesn't show up, enable it in System Settings > Keyboard > Keyboard Shortcuts > Services."
-        ))
+        Ok("Added to Finder's Quick Actions".into())
     }
 
     /// Where macOS keeps whether a service shows, and where: a workflow
@@ -195,7 +192,7 @@ mod imp {
         let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
             .arg("-update")
             .status();
-        Ok("Removed the Finder Quick Action.".into())
+        Ok("Removed".into())
     }
 
     pub fn is_installed() -> bool {
@@ -477,7 +474,7 @@ mod imp {
         for f in files()? {
             let _ = std::fs::remove_file(f);
         }
-        Ok("Removed the file-manager context-menu entries.".into())
+        Ok("Removed".into())
     }
 
     pub fn is_installed() -> bool {

@@ -131,7 +131,7 @@ export function SendDialog(props: {
           {target && !paired && (
             <>
               <div className="section">Destination</div>
-              <div className="dim">They choose where to save it when they accept.</div>
+              <div className="dim">Saved at the chosen location.</div>
             </>
           )}
           {paired && (
@@ -155,7 +155,7 @@ export function SendDialog(props: {
                 </div>
               )}
               {dest && (
-                <label className="check" style={{ marginTop: 6 }} title="Delete files at the destination that aren't in the source (rsync --delete), within the folders being sent">
+                <label className="check" style={{ marginTop: 6 }} title="Remove files not in source (rsync --delete)">
                   <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
                 </label>
               )}
@@ -164,7 +164,7 @@ export function SendDialog(props: {
         </div>
         <div className="actions">
           {anyFolder && snap.settings.respectGitignore && (
-            <label className="check" style={{ marginRight: "auto" }} title="Override .gitignore rules: send ignored files too, and let Mirror delete ignored files at the destination">
+            <label className="check" style={{ marginRight: "auto" }} title="Ignores .gitignore">
               <input type="checkbox" checked={includeIgnored} onChange={(e) => setIncludeIgnored(e.target.checked)} />Include ignored files
             </label>
           )}

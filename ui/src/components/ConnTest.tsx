@@ -43,7 +43,7 @@ export function statusOf(p: Peer): string {
 export function DeviceStatus({ p }: { p: Peer }) {
   const path = p.online ? pathOf(p) : null;
   if (!path) return <>{devicePresence(p)}</>;
-  return <>{devicePresence(p)} · <span className={path === "relay" ? "warn" : undefined} title={path === "relay" ? "Through the server: slower" : undefined}>{PATH[path]}</span></>;
+  return <>{devicePresence(p)} · <span className={path === "relay" ? "warn" : undefined} title={path === "relay" ? "Slower" : undefined}>{PATH[path]}</span></>;
 }
 
 function ms(v: number | null) {

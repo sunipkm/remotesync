@@ -37,7 +37,7 @@ export function PromptDialog({ prompt, later, fail }: { prompt: Prompt; later: (
       </div>
       <div className="actions">
         <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={later}
-          title="Decide later: it waits under Devices">Later</button>
+          title="Decide later">Later</button>
         <button className="btn" disabled={busy} onClick={() => answer(false)}>Decline</button>
         <button className="btn primary" disabled={busy} onClick={() => answer(true)}>Accept</button>
       </div>

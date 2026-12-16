@@ -80,7 +80,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
 
         <div className="sect">Collaborators · {collaborators.length}</div>
         {collaborators.length === 0 && (
-          <div className="empty">{q ? `No one called “${q.trim()}”.` : "Invite people by their GitHub username to chat and share files with them."}</div>
+          <div className="empty">{q ? `No one called “${q.trim()}”.` : "Invite a collaborator by their GitHub username."}</div>
         )}
         {collaborators.map((person) => {
           const devices = devicesOf(person.devices);

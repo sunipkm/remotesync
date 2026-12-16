@@ -84,7 +84,7 @@ export function TransfersList({ shell, current }: { shell: Shell; current: numbe
         <button className="btn round" title="Activity log" aria-label="Activity log" onClick={() => setLog(true)}><ClockCounterClockwiseIcon size={17} /></button>
       </div>
       <div className="list-scroll">
-        {shown.length === 0 && <div className="empty">{q ? `Nothing matches “${q.trim()}”.` : "No transfers yet. Files you send and receive show up here."}</div>}
+        {shown.length === 0 && <div className="empty">{q ? `Nothing matches “${q.trim()}”.` : "No transfers yet."}</div>}
         {now.length > 0 && <div className="sect">Now</div>}
         {now.map(row)}
         {earlier.length > 0 && <div className="sect">Earlier</div>}
@@ -116,7 +116,7 @@ export function TransferPage({ shell, id }: { shell: Shell; id: number }) {
   const s = t.summary;
   const discard = async () => {
     const ok = await api.confirm(
-      "The files and folders this transfer created here, and any partly received files, will be deleted. Files that were already here are kept.",
+      "Files and folders created during this transfer, including partial transfers, will be deleted. Files present before beginning of transfer are not accessed.",
       `Discard ${t.label}?`, "Discard",
     );
     if (!ok) return;

@@ -160,7 +160,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
           <div className="placeholder">
             <div className="big"><UserPlusIcon size={30} /></div>
             <h3>No one to chat with yet</h3>
-            <div>Sign in on another of your computers, or invite someone by their GitHub username.</div>
+            <div>Enroll a personal device, or invite a collaborator by their GitHub username.</div>
             <button className="btn primary" onClick={() => { shell.go("people"); shell.addCollaborator(); }}>Add a Collaborator</button>
           </div>
         ) : (

@@ -59,7 +59,7 @@ export function SignIn({ shell }: { shell: Shell }) {
           <>
             <input value={server} style={{ width: "100%" }} placeholder="https://sync.example.org" aria-label="Server address"
               onChange={(e) => setServer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
-            <div className="faint left" style={{ marginTop: -6 }}>Your RemoteSync server's address</div>
+            <div className="faint left" style={{ marginTop: -6 }}>RemoteSync Server Address</div>
             <button className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={connecting || !/^https?:\/\/./.test(server.trim())} onClick={go}>
               {connecting ? "Connecting…" : "Sign in with GitHub"}
             </button>

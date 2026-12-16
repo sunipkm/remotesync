@@ -8,7 +8,7 @@ import type { Peer, Role } from "../types";
 export function RoleBadge({ role }: { role: Role }) {
   if (role === "both") return null;
   return (
-    <span className="role-badge" title={role === "sender" ? "Can send files, never receive them" : "Can receive files, never send or be browsed"}>
+    <span className="role-badge" title={role === "sender" ? "Sends only" : "Receives only"}>
       {role === "sender" ? "Sends only" : "Receives only"}
     </span>
   );

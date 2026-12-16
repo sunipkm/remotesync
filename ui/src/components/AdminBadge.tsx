@@ -9,5 +9,5 @@ export function isAdmin(a: AccountState, who: number | string): boolean {
 
 /** Shown next to an admin's username: whom to reach out to about the server. */
 export function AdminBadge() {
-  return <span className="admin-badge" title="One of this server's admins">admin</span>;
+  return <span className="admin-badge" title="Server admin">admin</span>;
 }

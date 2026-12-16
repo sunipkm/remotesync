@@ -178,7 +178,7 @@ function General({ shell }: { shell: Shell }) {
           </label>
         </div>
       </div>
-      <Row label="Skip files in .gitignore" hint="Not sent or downloaded, and Mirror never deletes them.">
+      <Row label="Skip files in .gitignore" hint="Not accessed.">
         <Switch on={d.s.respectGitignore} set={(v) => d.set("respectGitignore", v)} label="Skip files in .gitignore" />
       </Row>
       <Row label="Start when you log in">
@@ -196,7 +196,7 @@ function General({ shell }: { shell: Shell }) {
               onClick={() => api.setIntegration(true).then(shell.toast, shell.fail)}>Install</button>}
       </Row>
       {cliTool?.available && (
-        <Row label="Command line" hint={cliTool.stale ? "This version's man pages need linking." : "remotesync in Terminal, with completions and man pages."}>
+        <Row label="Command line" hint={cliTool.stale ? "This version's man pages need linking." : "Completions and man pages."}>
           {cliTool.stale && <button className="btn small primary" onClick={() => cli(true)}>Update</button>}
           {cliTool.installed
             ? <button className="btn small" onClick={() => cli(false)}>Remove</button>
@@ -268,7 +268,7 @@ function Account({ shell }: { shell: Shell }) {
       </>}
       <div style={{ padding: "8px 16px" }}>
         <button className="btn big danger" onClick={async () => {
-          if (await api.confirm("This device leaves your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
+          if (await api.confirm("This device disconnects from your account. Other personal devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
             run(() => api.account.signOut());
         }}>Sign Out</button>
       </div>
@@ -325,7 +325,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       <Row label="Mouse">
         <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />
       </Row>
-      <Row label="Trackpad" hint={isMac ? undefined : /Win/.test(navigator.platform) ? "Counts as mouse on Windows." : "Counts as mouse on X11."}>
+      <Row label="Trackpad" hint={isMac ? undefined : /Win/.test(navigator.platform) ? "Functions as mouse." : "Functions as mouse."}>
         <Switch on={km.naturalScrollingTrackpad} set={(v) => set(km.allowControl, km.naturalScrollingMouse, v)} label="Natural scrolling, trackpad" />
       </Row>
       {!st.unavailable && !st.canCapture && (
@@ -342,7 +342,7 @@ function Network({ shell }: { shell: Shell }) {
   const d = useDraft(shell, (s) => portOk(s.port));
   return (
     <Page shell={shell} title="Network" edit={d}>
-      <Row label="Port" hint={portOk(d.s.port) ? "For devices on this network. Takes effect after a restart." : "A number from 1 to 65535."}>
+      <Row label="Port" hint={portOk(d.s.port) ? "Takes effect after a restart." : "A number from 1 to 65535."}>
         <input value={Number.isFinite(d.s.port) && d.s.port > 0 ? d.s.port : ""} style={{ width: 96 }} inputMode="numeric"
           className={portOk(d.s.port) ? "" : "invalid"} aria-label="Port"
           onChange={(e) => d.set("port", Number(e.target.value.replace(/\D/g, "").slice(0, 5)))} />
@@ -379,18 +379,18 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         </Row>
       )}
       <div className="sect">SSH and tunnels</div>
-      <Row label="SSH and tunnels" hint={t.allow ? undefined : "Lets your devices use ssh and forward ports to this one."}>
+      <Row label="SSH and tunnels" hint={t.allow ? undefined : "Lets personal devices remotely access this device over SSH."}>
         <Switch on={t.allow} label="SSH and tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
       </Row>
       {t.allow && <>
-        <Row label="Listening ports" hint="Your devices connect to these here.">
+        <Row label="Listening ports" hint="Personal devices can connect to services on these ports.">
           <PortList shell={shell} listen={false} now={t.connect} />
         </Row>
-        <Row label="Incoming ports" hint="Your devices attach their ports to these here.">
+        <Row label="Incoming ports" hint="Access services on a remote device bound to an incoming port.">
           <PortList shell={shell} listen now={t.listen} />
         </Row>
       </>}
-      <Row label="SSH entries" hint="ssh, scp, rsync, git and VS Code reach your devices as name.rs.internal. Kept up to date.">
+      <Row label="SSH entries" hint="Devices configured as SSH hosts with <name>.rs.internal.">
         <button className="btn" onClick={async () => {
           try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
         }}>Set up</button>
@@ -463,7 +463,7 @@ function Folders({ shell }: { shell: Shell }) {
   const edit = (i: number, patch: Partial<Settings["shares"][number]>) => d.set("shares", shares.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <Page shell={shell} title="Shared Folders" edit={d}>
-      <div className="hint" style={{ paddingTop: 12 }}>Your other devices can browse these and download from them.</div>
+      <div className="hint" style={{ paddingTop: 12 }}>Personal device access only.</div>
       {shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
       {shares.map((sh, i) => (
         <div key={i} className="prow" style={{ alignItems: "flex-start" }}>

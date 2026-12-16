@@ -205,9 +205,9 @@ export const mock = {
       case "get_state": return snapshot() as T;
       case "cli_tool_state": return { available: true, installed: false, stale: false } as T;
       case "set_cli_tool": return "remotesync is ready in Terminal (open a new window)" as T;
-      case "service_state": return { available: true, enabled: false, stale: false, label: "Keep running when signed out", hint: "Starts with the computer. Asks for an administrator." } as T;
+      case "service_state": return { available: true, enabled: false, stale: false, label: "Keep running when signed out", hint: "Requires administrator privileges." } as T;
       case "update_service": return "RemoteSync's service is up to date" as T;
-      case "set_service": return "RemoteSync now keeps running when you sign out" as T;
+      case "set_service": return "Runs when signed out" as T;
       case "chat_messages":
         return devicesOf(args.peer as string).flatMap((d) => messages[d] ?? []).sort((a, b) => a.ts - b.ts) as T;
       case "list_dir": return listing(args.path as string) as T;

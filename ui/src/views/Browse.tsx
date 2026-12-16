@@ -51,7 +51,7 @@ export function BrowsePage({ shell, peer }: { shell: Shell; peer: string | null 
       {!info ? (
         <div className="placeholder">
           {snap.me.role === "sender" ? "This device only sends files, so it can't download from your other devices."
-            : "None of your other devices can be browsed."}
+            : "No Device Available."}
         </div>
       ) : (
         <>
@@ -63,10 +63,10 @@ export function BrowsePage({ shell, peer }: { shell: Shell; peer: string | null 
             <span className="dim">
               {n === 0 ? "Select files or folders to download" : `${plural(n, "item")} selected${size ? ` · ${bytes(size)}+` : ""}`}
             </span>
-            <label className="check" title="Delete local files that no longer exist on the remote (rsync --delete), within the downloaded folders">
+            <label className="check" title="Remove files not in source (rsync --delete)">
               <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
             </label>
-            <label className="check" title="Download files .gitignore excludes too, and let Mirror delete ignored files here">
+            <label className="check" title="Ignores .gitignore">
               <input type="checkbox" checked={includeIgnored} onChange={(e) => setIncludeIgnored(e.target.checked)} />Include ignored
             </label>
             <span className="grow" />
