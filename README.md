@@ -489,12 +489,32 @@ say which devices are yours:
   iroh authenticated.
 
 What a malicious server operator *can* do: refuse service; see which devices talk to which,
-when, and from which addresses; and add devices to any account (see above). The relay admits
+when, and from which addresses; add devices to any account (see above); and change what
+command-line devices allow, as it signs their capabilities. The relay admits
 only signed-in devices, but it authorises devices, not pairs: two signed-in devices of
 accounts that don't collaborate could send each other packets through it, which each
 refuses at the handshake. See [docs/DESIGN.md](docs/DESIGN.md) for the details.
 
 ## Security model
+
+RemoteSync is peer-to-peer messaging with a central directory, not a network. Devices don't
+get addresses that anything can be sent to. A device acts only on the messages it has a
+handler for (a file, a chat message, a share's listing), and each handler checks who is
+asking and what they may do. A mistake in one handler exposes only what that handler does,
+never the whole machine. A VPN like WireGuard or Tailscale reaches every port, so one wrong
+rule there exposes them all.
+
+There are two exceptions:
+
+- **Tunnels and SSH** connect a stream to a port on a device's localhost, and from there the
+  program behind the port is in charge. They are off by default and allowed port by port, SSH
+  relies on sshd's own sign-in, and open tunnels close as soon as the rules change.
+- **The server is the directory.** File transfers and chat go directly between devices,
+  end to end, through the relay too. But the server says which devices are whose and signs
+  what managed devices allow, so whoever controls it can add devices and change those rules
+  (see [Trust model](#trust-model-what-the-server-can-and-cant-do)).
+
+What each device enforces:
 
 - Each device has a self-signed certificate created on first run. Its BLAKE3 fingerprint is
   the device ID. All traffic is TLS 1.3 with mutual authentication.
