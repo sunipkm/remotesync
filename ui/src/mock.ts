@@ -113,7 +113,7 @@ function snapshot(): Snapshot {
     log: ["studio (3484-3BF9) listening on port 47831", "Received Vacation 2026 (214 of 214 files updated)"],
     integrationInstalled: true,
     autostart: false,
-    tunnel: { allow: tunnelAllow, connect: ["22"], listen: [] },
+    tunnel: { allow: tunnelAllow, connect: [...tunnelConnect], listen: [...tunnelListen] },
     keyboardMouse: {
       allowControl: km.allowControl,
       naturalScrollingMouse: km.naturalMouse,
@@ -170,6 +170,8 @@ function listing(path: string): DirEntry[] {
 type MockRect = { x: number; y: number; width: number; height: number };
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
+const tunnelConnect: string[] = ["22"];
+const tunnelListen: string[] = [];
 const km: { allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
   allowControl: false, naturalMouse: false, naturalTrackpad: true,
   screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
@@ -188,7 +190,7 @@ export const mock = {
       case "get_state": return snapshot() as T;
       case "cli_tool_state": return { available: true, installed: false, stale: false } as T;
       case "set_cli_tool": return "remotesync is ready in Terminal (open a new window)" as T;
-      case "service_state": return { available: true, enabled: false, stale: false } as T;
+      case "service_state": return { available: true, enabled: false, stale: false, label: "Keep running when signed out", hint: "Starts with the computer. Asks for an administrator." } as T;
       case "update_service": return "RemoteSync's service is up to date" as T;
       case "set_service": return "RemoteSync now keeps running when you sign out" as T;
       case "chat_messages":
@@ -282,6 +284,15 @@ export const mock = {
       }
       case "write_ssh_config": return "Added studio.rs, maya-phone.rs. Try: ssh studio.rs" as T;
       case "set_tunnel_allow": tunnelAllow = args.allow as boolean; push(); return undefined as T;
+      case "tunnel_port": {
+        const list = args.listen ? tunnelListen : tunnelConnect;
+        const p = String(args.port);
+        const i = list.indexOf(p);
+        if (args.add && i < 0) list.push(p);
+        if (!args.add && i >= 0) list.splice(i, 1);
+        push();
+        return undefined as T;
+      }
       case "set_keyboard_mouse":
         km.allowControl = args.allowControl as boolean;
         km.naturalMouse = args.naturalMouse as boolean;

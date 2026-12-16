@@ -438,3 +438,6 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .arrange-window { height: 100vh; display: flex; flex-direction: column; background: var(--base); }
 .arrange-window .screen-layout { flex: 1; padding: 16px; min-height: 0; }
 .arrange-window .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 16px; }
+/* A removable value (a port): its text and an × to remove it. */
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 3px 2px 10px; border-radius: 14px; background: var(--raised); font-size: 12.5px; }
+.btn.round.tiny { width: 24px; height: 24px; padding: 0; }

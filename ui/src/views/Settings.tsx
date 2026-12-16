@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TrashIcon, UserIcon, WifiHighIcon, XIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -11,12 +11,13 @@ import type { CliToolState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
+import { TextDialog } from "../components/Modal";
 import { ScreenLayout } from "../components/ScreenLayout";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "general" | "chat" | "network" | "input" | "folders" | "about";
+export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -28,6 +29,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["account", "Account", "Sign out, server admins", <UserIcon size={18} />],
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
+    ["remote", "Remote access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
     ["input", "Keyboard and mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ["about", "About", "Version, server", <InfoIcon size={18} />],
@@ -118,6 +120,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "account": return <Account shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
+    case "remote": return <RemoteAccess shell={shell} />;
     case "input": return <KeyboardMouse shell={shell} />;
     case "folders": return <Folders shell={shell} />;
     case "about": return <About shell={shell} />;
@@ -133,8 +136,6 @@ function General({ shell }: { shell: Shell }) {
   const integrationLabel = isMac ? "Finder Quick Action" : isWindows ? "Explorer menu" : "File manager menu";
   const pickAccent = (c: string) => { setAccent(c); setAccentState(c); };
   const preset = ACCENTS.find(([, c]) => c.toLowerCase() === accent.toLowerCase());
-  const [service, setService] = useState<ServiceState | null>(null);
-  useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
   const [cliTool, setCliToolState] = useState<CliToolState | null>(null);
   useEffect(() => { api.cliToolState().then(setCliToolState).catch(() => setCliToolState(null)); }, []);
   const cli = async (on: boolean) => {
@@ -182,25 +183,6 @@ function General({ shell }: { shell: Shell }) {
           try { shell.toast(await api.setAutostart(v)); } catch (e) { shell.fail(e); }
         }} />
       </Row>
-      {service?.available && (
-        <Row label={service.label}
-          hint={service.stale ? "The service needs this version." : service.hint}>
-          {service.stale && (
-            <button className="btn small primary" onClick={async () => {
-              try {
-                shell.toast(await api.updateService());
-                setService(await api.serviceState());
-              } catch (e) { shell.fail(e); }
-            }}>Update</button>
-          )}
-          <Switch on={service.enabled} label={service.label} set={async (v) => {
-            try {
-              shell.toast(await api.setService(v));
-              setService(await api.serviceState());
-            } catch (e) { shell.fail(e); }
-          }} />
-        </Row>
-      )}
       <Row label="Keep running in the tray" hint="Closing the window leaves RemoteSync running.">
         <Switch on={d.s.closeToTray} set={(v) => d.set("closeToTray", v)} label="Keep running in the tray" />
       </Row>
@@ -308,9 +290,6 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
     <Page shell={shell} title="Keyboard and mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
-      <Row label="Allow control from my devices" hint={st.controlledBy ? "Change it from this computer" : undefined}>
-        <Switch on={km.allowControl} disabled={!!st.controlledBy} set={(v) => set(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad)} label="Allow control from my devices" />
-      </Row>
       <div className="sect">Natural scrolling on other devices</div>
       <Row label="Mouse">
         <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />
@@ -318,8 +297,8 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       <Row label="Trackpad" hint={isMac ? undefined : /Win/.test(navigator.platform) ? "Counts as mouse on Windows." : "Counts as mouse on X11."}>
         <Switch on={km.naturalScrollingTrackpad} set={(v) => set(km.allowControl, km.naturalScrollingMouse, v)} label="Natural scrolling, trackpad" />
       </Row>
-      {!st.unavailable && (!st.canInject || !st.canCapture) && (
-        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Remote desktop, asked once."}>
+      {!st.unavailable && !st.canCapture && (
+        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Input capture, asked once."}>
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
@@ -341,21 +320,84 @@ function Network({ shell }: { shell: Shell }) {
         <Seg<Transport> value={d.s.transport} options={[["auto", "Automatic"], ["quic", "UDP only"], ["tcp", "TCP only"]]} label="Local connection"
           set={(v) => d.set("transport", v)} />
       </Row>
-      <Row label="SSH and tunnels" hint={shell.snap.tunnel.allow
-        ? `Your devices can reach ${shell.snap.tunnel.connect.length === 1 ? "port" : "ports"} ${shell.snap.tunnel.connect.join(", ") || "none"} here.`
-        : "Lets your devices use ssh and forward ports to this one."}>
-        <Switch on={shell.snap.tunnel.allow} label="SSH and tunnels" set={async (v) => {
-          try { await api.setTunnelAllow(v); } catch (e) { shell.fail(e); }
-        }} />
+      <Row label="Server">
+        <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
       </Row>
+    </Page>
+  );
+}
+
+/** Everything about other devices reaching this one: control of its
+ *  keyboard and mouse, ssh and tunnels, and staying reachable. */
+function RemoteAccess({ shell }: { shell: Shell }) {
+  const km = shell.snap.keyboardMouse;
+  const st = km.status;
+  const t = shell.snap.tunnel;
+  const [service, setService] = useState<ServiceState | null>(null);
+  useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
+  const [adding, setAdding] = useState<"connect" | "listen" | null>(null);
+  const port = (listen: boolean, p: string, add: boolean) => api.tunnelPort(listen, p, add).catch(shell.fail);
+  const ports = (list: string[], listen: boolean) => (
+    <div className="hstack" style={{ gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+      {list.map((p) => (
+        <span key={p} className="chip">{p}
+          <button className="btn round tiny" title={`Remove ${p}`} aria-label={`Remove ${p}`} onClick={() => port(listen, p, false)}><XIcon size={11} /></button>
+        </span>
+      ))}
+      {list.length === 0 && <span className="faint">None</span>}
+      <button className="btn small" onClick={() => setAdding(listen ? "listen" : "connect")}>Add…</button>
+    </div>
+  );
+  return (
+    <Page shell={shell} title="Remote access">
+      <div className="sect">Keyboard and mouse</div>
+      <Row label="Allow control from my devices" hint={st.controlledBy ? "Change it from this computer" : undefined}>
+        <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from my devices"
+          set={(v) => api.setKeyboardMouse(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad).catch(shell.fail)} />
+      </Row>
+      {!st.unavailable && !st.canInject && (
+        <Row label="Permission" hint={isMac ? "Accessibility. Then restart RemoteSync." : "Remote desktop, asked once."}>
+          <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
+        </Row>
+      )}
+      <div className="sect">SSH and tunnels</div>
+      <Row label="SSH and tunnels" hint={t.allow ? undefined : "Lets your devices use ssh and forward ports to this one."}>
+        <Switch on={t.allow} label="SSH and tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
+      </Row>
+      {t.allow && <>
+        <Row label="Ports they may reach">{ports(t.connect, false)}</Row>
+        <Row label="Ports they may listen on">{ports(t.listen, true)}</Row>
+      </>}
       <Row label="SSH entries" hint="ssh, scp, rsync, git and VS Code reach your devices as name.rs.internal. Kept up to date.">
         <button className="btn" onClick={async () => {
           try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
         }}>Set up</button>
       </Row>
-      <Row label="Server">
-        <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
-      </Row>
+      {service?.available && <>
+        <div className="sect">Reachable</div>
+        <Row label={service.label} hint={service.stale ? "The service needs this version." : service.hint}>
+          {service.stale && (
+            <button className="btn small primary" onClick={async () => {
+              try {
+                shell.toast(await api.updateService());
+                setService(await api.serviceState());
+              } catch (e) { shell.fail(e); }
+            }}>Update</button>
+          )}
+          <Switch on={service.enabled} label={service.label} set={async (v) => {
+            try {
+              shell.toast(await api.setService(v));
+              setService(await api.serviceState());
+            } catch (e) { shell.fail(e); }
+          }} />
+        </Row>
+      </>}
+      {adding && (
+        <TextDialog title={adding === "listen" ? "Port they may listen on" : "Port they may reach"} label="Port (5432, or udp/53)" initial="" okLabel="Add"
+          validate={(v) => (/^(udp\/)?\d{1,5}$/.test(v.trim()) && Number(v.trim().replace("udp/", "")) >= 1 && Number(v.trim().replace("udp/", "")) <= 65535 ? null : "A port, 1 to 65535 (udp/53 for UDP)")}
+          onClose={() => setAdding(null)}
+          onOk={(v) => { const l = adding === "listen"; setAdding(null); port(l, v.trim(), true); }} />
+      )}
     </Page>
   );
 }

@@ -532,6 +532,17 @@ fn set_tunnel_allow(node: &Arc<Node>, allow: bool) -> Res<()> {
         .map_err(plain)
 }
 
+/// Adds or removes a port the account's devices may reach here (`22`,
+/// `udp/53`), or, with `listen`, listen on here.
+fn tunnel_port(node: &Arc<Node>, listen: bool, port: String, add: bool) -> Res<()> {
+    let mut what = Vec::new();
+    if listen {
+        what.push("listen".to_string());
+    }
+    what.push(port.trim().to_string());
+    node.tunnel_settings(&what, add).map(|_| ()).map_err(plain)
+}
+
 /// The app's desktop session (its display variables), for a daemon to
 /// share the keyboard and mouse there: whether it restarts to take it on.
 fn desktop_session(node: &Arc<Node>, env: std::collections::BTreeMap<String, String>) -> Res<bool> {
@@ -620,6 +631,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);
+        "tunnel_port" => tunnel_port(listen: bool, port: String, add: bool);
         "desktop_session" => desktop_session(env: std::collections::BTreeMap<String, String>);
     }
 }
