@@ -86,15 +86,21 @@ function SpeedSheet({ shell, p, close }: { shell: Shell; p: Peer; close: () => v
 
 const STEP = { latency: "Latency", upload: "Upload", download: "Download" } as const;
 
-/** The step under way, its bar, and (moving data) its speed so far. */
+/** The step under way: a full-width bar, and below it the speed so far
+ *  (upload, download) and the last round trip. */
 function Running({ prog }: { prog: SpeedProgress | null }) {
   const f = prog && prog.total ? prog.done / prog.total : 0;
+  const lat = prog?.latencyMs != null ? `${prog.latencyMs < 10 ? prog.latencyMs.toFixed(1) : Math.round(prog.latencyMs)} ms` : null;
   return (
-    <div className="set">
-      <div className="lbl">{prog ? STEP[prog.step] : "Connecting"}</div>
-      <div className="val speed-run">
-        <div className="bar"><div style={{ width: `${f * 100}%` }} /></div>
-        {prog && prog.step !== "latency" && <span>{Math.round(f * 100)}% · {mbps(prog.mbps)}</span>}
+    <div className="set col speed-run">
+      <div className="speed-head">
+        <span>{prog ? STEP[prog.step] : "Connecting"}</span>
+        {prog && prog.step !== "latency" && <span className="faint">{Math.round(f * 100)}%</span>}
+      </div>
+      <div className="bar"><div style={{ width: `${f * 100}%` }} /></div>
+      <div className="speed-nums faint">
+        <span>{prog && prog.step !== "latency" ? mbps(prog.mbps) : ""}</span>
+        <span>{lat ?? ""}</span>
       </div>
     </div>
   );
