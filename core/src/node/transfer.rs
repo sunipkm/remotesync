@@ -543,19 +543,6 @@ impl Node {
 
     /// Resolves a known device by (case-insensitive) name or ID prefix.
     pub fn find_device(&self, query: &str) -> Option<String> {
-        let name_q = query.to_lowercase();
-        // IDs are matched by prefix, ignoring the dash of the short form
-        // (`3FA9-1C07`); names exactly (they may contain dashes).
-        let q = name_q.replace('-', "");
-        let cfg = self.config.locked();
-        let candidates = cfg.peers.iter().map(|p| (p.id.clone(), p.name.clone()));
-        let mut found = None;
-        for (id, name) in candidates {
-            if name.to_lowercase() == name_q || (q.len() >= 4 && id.starts_with(&q)) {
-                found = Some(id);
-                break;
-            }
-        }
-        found
+        self.config.locked().find_device(query)
     }
 }

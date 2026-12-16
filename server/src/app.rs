@@ -637,6 +637,16 @@ impl App {
                 .await?;
                 return Ok(None);
             }
+            Registered::NameTaken => {
+                send(
+                    ws,
+                    &ServerMsg::Denied {
+                        reason: "Device name in use on this account".into(),
+                    },
+                )
+                .await?;
+                return Ok(None);
+            }
         }
         let token = random_hex(32)?;
         self.db.create_session(&token, key, account)?;

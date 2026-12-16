@@ -12,6 +12,7 @@ pub mod caps;
 pub mod client;
 pub mod ids;
 pub mod keys;
+pub mod names;
 pub mod proto;
 pub mod version;
 

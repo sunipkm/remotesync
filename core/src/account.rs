@@ -554,6 +554,8 @@ impl Node {
             ServerMsg::Contacts { contacts } => {
                 self.account_contacts(contacts);
                 self.tunnel_rules_changed();
+                // Collaborators' devices that let this one SSH in.
+                self.devices_changed();
             }
             ServerMsg::Punch { from, offer } => self.punch_offer(from, offer),
             ServerMsg::Introduce { addr, .. } => {

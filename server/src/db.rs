@@ -365,6 +365,9 @@ pub enum Registered {
     /// The device belongs to another account.
     OtherAccount,
     TooManyDevices,
+    /// A managed device's name, taken on the account (see
+    /// [`Db::name_taken`]).
+    NameTaken,
 }
 
 impl Db {
@@ -789,6 +792,27 @@ impl Db {
         Ok(list)
     }
 
+    /// Whether `name` is taken on `account` for device `key`: another
+    /// device there has the same name (compared as host labels), and one
+    /// of the two is a managed device (signed in with a key). A managed
+    /// device's name is unique on its account; its sponsor's collaborators
+    /// write it `name@sponsor`.
+    fn name_taken(
+        devices: &[(String, DeviceRec)],
+        account: u64,
+        key: &str,
+        name: &str,
+        managed: bool,
+    ) -> bool {
+        let alias = remotesync_coord::names::alias(name);
+        devices.iter().any(|(k, d)| {
+            k != key
+                && d.account == account
+                && (managed || !d.is_user())
+                && remotesync_coord::names::alias(&d.name) == alias
+        })
+    }
+
     /// Registers a device with an account: signing in is enough to join it.
     pub fn register_device(
         &self,
@@ -832,6 +856,9 @@ impl Db {
             let count = all.iter().filter(|(_, d)| d.account == account).count();
             if count >= max_devices {
                 return Ok(Registered::TooManyDevices);
+            }
+            if Db::name_taken(&all, account, key, new.name, gives.is_some()) {
+                return Ok(Registered::NameTaken);
             }
             // The account's first device has no one to approve it.
             let pending = pending && all.iter().any(|(_, d)| d.account == account && !d.pending);
@@ -969,8 +996,21 @@ impl Db {
         })
     }
 
+    /// Renames device `key`; refused if a managed device's name would be
+    /// taken twice on its account (see [`Db::name_taken`]).
     pub fn rename(&self, key: &str, name: &str) -> Result<()> {
-        self.update_device(key, |d| d.name = name.into())
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let Some(mut d) = get::<DeviceRec>(&t, key)? else {
+                return Ok(());
+            };
+            let all = all::<DeviceRec>(&t)?;
+            if Db::name_taken(&all, d.account, key, name, !d.is_user()) {
+                bail!("Device name in use on this account");
+            }
+            d.name = name.into();
+            put(&mut t, key, &d)
+        })
     }
 
     pub fn seen(&self, key: &str) -> Result<()> {
@@ -1570,7 +1610,7 @@ mod tests {
 
         // The key's role goes to the device, also when it signs in again.
         let r = |key: &str, role| match db
-            .register_device(s.id, &dev(key, "n"), 10, role, false)
+            .register_device(s.id, &dev(key, key), 10, role, false)
             .unwrap()
         {
             Registered::Ok(d) => d.role,
@@ -1619,6 +1659,42 @@ mod tests {
         let again = d.caps.unwrap().open(&db.caps_key()).unwrap();
         assert_eq!(again.caps, more);
         assert!(again.issued_ms >= body.issued_ms);
+    }
+
+    #[test]
+    fn managed_device_names_are_unique_on_their_account() {
+        let db = Db::memory().unwrap();
+        let key = || Some(KeyGives::caps(Caps::preset(Role::Receiver)));
+        let ok = |r: Registered| matches!(r, Registered::Ok(_));
+        assert!(ok(db
+            .register_device(1, &dev("m1", "lab-nas"), 10, key(), false)
+            .unwrap()));
+        // Another managed device, or one of the person's own: not that
+        // name (compared as host labels).
+        assert!(matches!(
+            db.register_device(1, &dev("m2", "Lab NAS"), 10, key(), false)
+                .unwrap(),
+            Registered::NameTaken
+        ));
+        assert!(matches!(
+            db.register_device(1, &dev("u1", "lab-nas"), 10, None, false)
+                .unwrap(),
+            Registered::NameTaken
+        ));
+        // The person's own devices may share one; another account may too.
+        assert!(ok(db
+            .register_device(1, &dev("u2", "laptop"), 10, None, false)
+            .unwrap()));
+        assert!(ok(db
+            .register_device(1, &dev("u3", "laptop"), 10, None, false)
+            .unwrap()));
+        assert!(ok(db
+            .register_device(2, &dev("o1", "lab-nas"), 10, key(), false)
+            .unwrap()));
+        // Renaming onto it: refused; elsewhere: fine.
+        assert!(db.rename("u2", "LAB-nas").is_err());
+        assert!(db.rename("u2", "desk").is_ok());
+        assert!(db.rename("m1", "lab-nas").is_ok(), "its own name");
     }
 
     #[test]

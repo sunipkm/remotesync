@@ -1060,12 +1060,27 @@ impl Node {
         let exe = crate::fsutil::current_exe().context("finding this program")?;
         #[cfg(unix)]
         let exe = exe.canonicalize().unwrap_or(exe);
+        // The account's devices, and collaborators' that let this one SSH
+        // in (written `name.sponsor`: theirs may share a name).
         let devices: Vec<(String, String)> = {
             let cfg = self.config.locked();
+            let me = cfg.account.as_ref().and_then(|a| a.id);
             cfg.peers
                 .iter()
-                .filter(|p| cfg.relation(&p.id) == Some(crate::config::Relation::Device))
-                .map(|p| (p.id.clone(), p.name.clone()))
+                .filter_map(|p| match cfg.relation(&p.id) {
+                    Some(crate::config::Relation::Device) => {
+                        Some((p.id.clone(), host_alias(&p.name)))
+                    }
+                    Some(crate::config::Relation::Contact) => {
+                        let lets_in = cfg
+                            .caps_of(&p.id)
+                            .is_some_and(|c| me.is_some_and(|m| c.ssh_in.contains(&m)));
+                        let sponsor = cfg.person_of(&p.id).map(|x| x.name.clone())?;
+                        lets_in
+                            .then(|| (p.id.clone(), device_host(&format!("{}@{sponsor}", p.name))))
+                    }
+                    None => None,
+                })
                 .collect()
         };
         let mut used = std::collections::HashSet::new();
@@ -1075,8 +1090,8 @@ impl Node {
              # RemoteSync rewrites it when your devices change: changes made here are lost.\n",
         );
         let mut hosts = Vec::new();
-        for (id, name) in devices {
-            let mut alias = host_alias(&name);
+        for (id, alias) in devices {
+            let mut alias = alias;
             if alias.is_empty() || !used.insert(alias.clone()) {
                 alias = format!("{alias}-{}", crate::identity::short_id(&id).to_lowercase());
                 used.insert(alias.clone());
@@ -1192,15 +1207,16 @@ pub fn ssh_host(alias: &str) -> String {
 }
 
 pub fn host_alias(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
+    remotesync_coord::names::alias(name)
+}
+
+/// The host label for a device as written: `name`, or a collaborator's
+/// `name@sponsor` as `name.sponsor`.
+pub fn device_host(device: &str) -> String {
+    match remotesync_coord::names::split(device) {
+        Some((n, s)) => format!("{}.{}", host_alias(n), host_alias(s)),
+        None => host_alias(device),
     }
-    out.trim_matches('-').to_string()
 }
 
 /// Forgets a listen's back-route when its forward ends.
