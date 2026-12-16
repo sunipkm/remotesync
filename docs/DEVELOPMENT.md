@@ -2,25 +2,24 @@
 
 ## Repository layout
 
-RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and a React and
-TypeScript frontend.
+RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and a React and TypeScript frontend.
 
-| Path | Contents |
-|---|---|
-| `net/` | Transport: device identity, QUIC and TCP on the local network, iroh across networks, NAT traversal |
-| `coord/` | Coordination protocol: messages, device IDs, capabilities, client |
-| `core/` | Engine: discovery, synchronization, chat, accounts, tunnels, command-line interface |
-| `input/` | Platform keyboard and mouse input |
-| `desktop/` | Input sharing and the Windows console agent |
-| `server/` | `remotesync-server`: coordination server and relay |
-| `cli/` | `remotesync-cli`: the engine without a graphical interface |
-| `src-tauri/` | Desktop application |
-| `ui/` | Frontend (React, Vite); `ui/src/mock.ts` substitutes for the backend in a browser |
+| Path         | Contents                                                                                           |
+| ------------ | -------------------------------------------------------------------------------------------------- |
+| `net/`       | Transport: device identity, QUIC and TCP on the local network, iroh across networks, NAT traversal |
+| `coord/`     | Coordination protocol: messages, device IDs, capabilities, client                                  |
+| `core/`      | Engine: discovery, synchronization, chat, accounts, tunnels, command-line interface                |
+| `input/`     | Platform keyboard and mouse input                                                                  |
+| `desktop/`   | Input sharing and the Windows console agent                                                        |
+| `server/`    | `remotesync-server`: coordination server and relay                                                 |
+| `cli/`       | `remotesync-cli`: the engine without a graphical interface                                         |
+| `src-tauri/` | Desktop application                                                                                |
+| `ui/`        | Frontend (React, Vite); `ui/src/mock.ts` substitutes for the backend in a browser                  |
 
 ## Building and testing
 
-Building requires Rust and Node.js 20 or later. On Linux, `scripts/build-linux.sh --deps`
-installs WebKitGTK and the other required system packages.
+Building requires Rust and Node.js 20 or later.
+On Linux, `scripts/build-linux.sh --deps` installs WebKitGTK and the other required system packages.
 
 ```sh
 npm ci
@@ -29,33 +28,28 @@ cargo test --workspace && npm test   # Rust and frontend tests
 node scripts/ui-screenshots.mjs      # screenshots of every screen, using the mock backend
 ```
 
-The test suite includes end-to-end tests that run a server, relay and several devices in one
-process, covering sign-in, collaboration, file transfer and chat replication
-(`core/tests/account.rs`, `server/tests/e2e.rs`).
+The test suite includes end-to-end tests that run a server, relay and several devices in one process, covering sign-in, collaboration, file transfer and chat replication (`core/tests/account.rs`, `server/tests/e2e.rs`).
 
 ## Code conventions
 
-- `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` and `unimplemented!` are not permitted
-  outside tests (workspace lints in `Cargo.toml`; `clippy.toml` exempts tests). Errors are
-  returned or handled locally.
+- `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` and `unimplemented!` are not permitted outside tests (workspace lints in `Cargo.toml`; `clippy.toml` exempts tests).
+  Errors are returned or handled locally.
 - Mutexes are locked with `Locked::locked()` (`remotesync-net`), which recovers from poisoning.
 - Strings that may contain non-ASCII text are sliced with `get()`, not byte indexing.
-- `#[non_exhaustive]` is not used, as it requires catch-all match arms that conceal new
-  variants.
+- `#[non_exhaustive]` is not used, as it requires catch-all match arms that conceal new variants.
 
 CI enforces these conventions with clippy (`-D warnings`) and a check for `#[non_exhaustive]`.
 
 ## Protocols
 
-The device-to-device and device-to-server protocols carry `MAJOR.MINOR` versions independent of
-release versions. Minor versions are additive; major versions are breaking, and peers negotiate
-the newest major version both support. Tests pin the wire format. See
-[PROTOCOL.md](PROTOCOL.md).
+The device-to-device and device-to-server protocols carry `MAJOR.MINOR` versions independent of release versions.
+Minor versions are additive; major versions are breaking, and peers negotiate the newest major version both support.
+Tests pin the wire format.
+See [PROTOCOL.md](PROTOCOL.md).
 
 ## Embedding the engine
 
-Applications can embed `remotesync-core` instead of running `remotesync-cli`, to obtain
-sign-in, the account's device list, all connection paths and resumable transfers:
+Applications can embed `remotesync-core` instead of running `remotesync-cli`, to obtain sign-in, the account's device list, all connection paths and resumable transfers:
 
 ```rust
 let node = Node::new(home, tokio::runtime::Handle::current())?;
@@ -74,44 +68,38 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?;
 
 ## Release builds
 
-Each script runs the tests (unless `--skip-tests` is given) and writes its outputs, with
-`.sha256` checksums, to `dist/`.
+Each script runs the tests (unless `--skip-tests` is given) and writes its outputs, with `.sha256` checksums, to `dist/`.
 
-| Script | Output |
-|---|---|
-| `scripts/build-linux.sh [--cli-only] [--deps] [--install]` | The app as `.deb` and `.rpm`, and the `remotesync-cli` binary |
-| `scripts/build-cli.sh [--arch aarch64\|x86_64]` | `remotesync-cli` as a `.deb` |
-| `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb]` | The server as a `.deb` and a binary |
-| `scripts/build-macos.sh [--install]` | An Apple-silicon DMG, the update archive, and the `remotesync-cli` binary |
-| `scripts\build-windows.ps1 [-Install]` | The NSIS installer and `remotesync-cli.exe` |
+| Script                                                        | Output                                                                    |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `scripts/build-linux.sh [--cli-only] [--deps] [--install]`    | The app as `.deb` and `.rpm`, and the `remotesync-cli` binary             |
+| `scripts/build-cli.sh [--arch aarch64\|x86_64]`               | `remotesync-cli` as a `.deb`                                              |
+| `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb]` | The server as a `.deb` and a binary                                       |
+| `scripts/build-macos.sh [--install]`                          | An Apple-silicon DMG, the update archive, and the `remotesync-cli` binary |
+| `scripts\build-windows.ps1 [-Install]`                        | The NSIS installer and `remotesync-cli.exe`                               |
 
-The command-line and server packages are built with `cross` (Docker or Podman) in an image with
-glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later. They require
-`cargo-deb`.
+The command-line and server packages are built with `cross` (Docker or Podman) in an image with glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later.
+They require `cargo-deb`.
 
-CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the
-Actions tab. It runs fmt, clippy and the build scripts on each platform.
+CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the Actions tab.
+It runs fmt, clippy and the build scripts on each platform.
 
 ## macOS code signing
 
-Without a certificate, the app is ad-hoc signed. macOS then blocks it on first launch (allowed
-under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different
-application, so Accessibility and Input Monitoring permissions must be granted again after every
-update.
+Without a certificate, the app is ad-hoc signed. macOS then blocks it on first launch (allowed under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different application, so Accessibility and Input Monitoring permissions must be granted again after every update.
 
-A code-signing certificate preserves permissions across builds. A self-signed certificate is
-sufficient; an Apple *Developer ID* additionally enables notarization, which removes the
-first-launch prompt.
+A code-signing certificate preserves permissions across builds.
+A self-signed certificate is sufficient; an Apple *Developer ID* additionally enables notarization, which removes the first-launch prompt.
 
-| CI secret | Value |
-|---|---|
-| `APPLE_CERTIFICATE` | Certificate and private key as a base64-encoded `.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | Password of the `.p12` |
-| `APPLE_SIGNING_IDENTITY` | Certificate name, e.g. `RemoteSync Code Signing` |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization credentials (Developer ID only) |
+| CI secret                                     | Value                                                  |
+| --------------------------------------------- | ------------------------------------------------------ |
+| `APPLE_CERTIFICATE`                           | Certificate and private key as a base64-encoded `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD`                  | Password of the `.p12`                                 |
+| `APPLE_SIGNING_IDENTITY`                      | Certificate name, e.g. `RemoteSync Code Signing`       |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization credentials (Developer ID only)           |
 
-Local builds sign with `~/.config/remotesync-signing/signing.p12`, with its password in the
-adjacent `password` file. To create a self-signed certificate:
+Local builds sign with `~/.config/remotesync-signing/signing.p12`, with its password in the adjacent `password` file.
+To create a self-signed certificate:
 
 ```sh
 mkdir -p ~/.config/remotesync-signing && cd ~/.config/remotesync-signing && chmod 700 .
@@ -123,67 +111,53 @@ openssl pkcs12 -export -inkey key.pem -in cert.pem -name "RemoteSync Code Signin
   -out signing.p12 -passout file:password
 ```
 
-The private key must be kept confidential: any binary signed with it under the app's identifier
-inherits RemoteSync's permissions. The build fails unless the app in the DMG is fully sealed,
-signed by the configured identity and, when an Apple ID is configured, notarized and stapled.
+The private key must be kept confidential: any binary signed with it under the app's identifier inherits RemoteSync's permissions.
+The build fails unless the app in the DMG is fully sealed, signed by the configured identity and, when an Apple ID is configured, notarized and stapled.
 
 ## Releases and updates
 
 The applications and the server are versioned and released independently:
 
-| Tag | Releases | Version source |
-|---|---|---|
-| `v1.2.0` | Applications, `remotesync-cli` packages, and library crates on crates.io | `Cargo.toml`, `src-tauri/tauri.conf.json` |
-| `server-v0.4.0` | `remotesync-server` | `server/Cargo.toml` |
+| Tag             | Releases                                                                 | Version source                            |
+| --------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
+| `v1.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `Cargo.toml`, `src-tauri/tauri.conf.json` |
+| `server-v0.4.0` | `remotesync-server`                                                      | `server/Cargo.toml`                       |
 
-Any application is compatible with any server of the same protocol major version; both are
-released together only for breaking changes.
+Any application is compatible with any server of the same protocol major version; both are released together only for breaking changes.
 
-**Development versions** follow `git describe`: a build M commits after `v0.1.1` is
-`0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes. Such versions sort after
-the preceding release and before the next (`build-support/commit.rs`).
+**Development versions** follow `git describe`: a build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
+Such versions sort after the preceding release and before the next (`build-support/commit.rs`).
 
-**Updates.** The app checks this repository's releases at startup and every six hours, and
-installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer),
-after running transfers complete. Every update file is signed with the project's updater key and
-bound to its version; unsigned files are rejected. Pre-releases and server releases are never
-marked as GitHub's latest release, so they are not offered to applications.
+**Updates.**
+The app checks this repository's releases at startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
+Every update file is signed with the project's updater key and bound to its version; unsigned files are rejected.
+Pre-releases and server releases are never marked as GitHub's latest release, so they are not offered to applications.
 
-**Release jobs** run only for signed tags. They:
+**Release jobs** run only for signed tags.
+They:
 
-1. verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the
-   `release` environment;
+1. verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment;
 2. verify that the tag matches the version in the source;
-3. sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the
-   server, `server.json` (`scripts/release-server.sh`);
-4. for application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to
-   crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
+3. sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`);
+4. for application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
 
 ### Repository setup
 
 In the repository settings:
 
-- Create the environment `release` (*Environments → New environment*), limited to the tags `v*`
-  and `server-v*`, optionally with required reviewers.
+- Create the environment `release` (*Environments → New environment*), limited to the tags `v*` and `server-v*`, optionally with required reviewers.
 - In that environment, define:
-  - the secret `TAURI_SIGNING_PRIVATE_KEY` (the updater key, from
-    `npx tauri signer generate -w <file>`), and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key
-    is encrypted;
-  - the variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and
-    `RELEASE_GPG_FINGERPRINT`;
-  - the secret `CARGO_REGISTRY_TOKEN`, a crates.io token with the `publish-new` and
-    `publish-update` scopes, restricted to `remotesync-*`.
-- Add a tag ruleset (*Rules → Rulesets*) for `v*` and `server-v*` that restricts creation,
-  update and deletion to the maintainer.
+  - the secret `TAURI_SIGNING_PRIVATE_KEY` (the updater key, from `npx tauri signer generate -w <file>`), and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key is encrypted;
+  - the variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and `RELEASE_GPG_FINGERPRINT`;
+  - the secret `CARGO_REGISTRY_TOKEN`, a crates.io token with the `publish-new` and `publish-update` scopes, restricted to `remotesync-*`.
+- Add a tag ruleset (*Rules → Rulesets*) for `v*` and `server-v*` that restricts creation, update and deletion to the maintainer.
 
-Store an offline copy of the updater key. If the key is lost, installed applications cannot be
-updated; if it is compromised, a release signed with a new key must be installed manually.
+Store an offline copy of the updater key.
+If the key is lost, installed applications cannot be updated; if it is compromised, a release signed with a new key must be installed manually.
 
 ### Release procedure
 
-Update the version (applications: `[workspace.package]` and the `remotesync-*` entries of
-`[workspace.dependencies]` in `Cargo.toml`, and `src-tauri/tauri.conf.json`; server:
-`server/Cargo.toml`), commit, and push a signed tag:
+Update the version (applications: `[workspace.package]` and the `remotesync-*` entries of `[workspace.dependencies]` in `Cargo.toml`, and `src-tauri/tauri.conf.json`; server: `server/Cargo.toml`), commit, and push a signed tag:
 
 ```sh
 git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "Release notes."
@@ -193,9 +167,7 @@ git tag -s server-v0.4.0 -m "RemoteSync server 0.4.0" -m "Release notes."
 git push origin server-v0.4.0
 ```
 
-The tag message becomes the release notes, displayed in the app beside *Update and Restart* and
-by `remotesync-server update`.
+The tag message becomes the release notes, displayed in the app beside *Update and Restart* and by `remotesync-server update`.
 
 Releases built in CI depend on the integrity of GitHub's runners and the build dependencies.
-Signing locally (downloading the outputs, running `scripts/release-updates.sh` with the key file
-and uploading the results) removes the dependency on the runners.
+Signing locally (downloading the outputs, running `scripts/release-updates.sh` with the key file and uploading the results) removes the dependency on the runners.

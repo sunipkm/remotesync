@@ -3,53 +3,46 @@
 ## Architecture
 
 RemoteSync is a peer-to-peer messaging system with a central directory, not a virtual network.
-Devices are not assigned network addresses that accept arbitrary traffic. A device responds only
-to requests for which it has a handler (file transfer, chat, folder listing), and each handler
-authorizes the caller and the operation. A defect in one handler therefore exposes only that
-handler's function. A VPN such as WireGuard or Tailscale exposes every port, so a single
-misconfigured rule can expose all services on a host.
+Devices are not assigned network addresses that accept arbitrary traffic.
+A device responds only to requests for which it has a handler (file transfer, chat, folder listing), and each handler authorizes the caller and the operation.
+A defect in one handler therefore exposes only that handler's function.
+A VPN such as WireGuard or Tailscale exposes every port, so a single misconfigured rule can expose all services on a host.
 
 Two components are exceptions:
 
-- **Tunnels and SSH** connect to a port on the device's loopback interface, where the service
-  behind the port enforces its own security. Both are disabled by default and enabled per
-  port. SSH authentication is performed by sshd, and open tunnels are closed when the rules
-  change.
-- **The coordination server** acts as the directory. It determines which devices belong to
-  which account and signs the capabilities of managed devices. It never handles unencrypted
-  data.
+- **Tunnels and SSH** connect to a port on the device's loopback interface, where the service behind the port enforces its own security.
+  Both are disabled by default and enabled per port.
+  SSH authentication is performed by sshd, and open tunnels are closed when the rules change.
+- **The coordination server** acts as the directory.
+  It determines which devices belong to which account and signs the capabilities of managed devices.
+  It never handles unencrypted data.
 
 ## Encryption and identity
 
-- Each device has an Ed25519 key and a self-signed certificate derived from it. The device ID is
-  the certificate's BLAKE3 hash; the same key is the device's iroh endpoint ID.
-- All connections, on every path (local, direct, relay), use TLS 1.3 with mutual
-  authentication. The relay forwards ciphertext only.
-- Each connection must present the exact certificate the account lists for that device
-  (certificate pinning), including on the local network.
+- Each device has an Ed25519 key and a self-signed certificate derived from it.
+  The device ID is the certificate's BLAKE3 hash; the same key is the device's iroh endpoint ID.
+- All connections, on every path (local, direct, relay), use TLS 1.3 with mutual authentication.
+  The relay forwards ciphertext only.
+- Each connection must present the exact certificate the account lists for that device (certificate pinning), including on the local network.
 
 ## Access control
 
-| Caller | Permitted operations |
-|---|---|
-| Your devices | Browse, search and read shared folders; write to writable folders; mirror |
+| Caller                 | Permitted operations                                                                      |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| Your devices           | Browse, search and read shared folders; write to writable folders; mirror                 |
 | Collaborators' devices | Chat; offer files, which are accepted individually into a folder you choose. No deletion. |
-| Managed devices | As permitted by their signed capabilities ([cli-devices.md](cli-devices.md)) |
-| Other devices | None |
+| Managed devices        | As permitted by their signed capabilities ([cli-devices.md](cli-devices.md))              |
+| Other devices          | None                                                                                      |
 
 - Each device decides from its own records of the caller, never from claims made by the caller.
-- Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic
-  links are rejected.
-- Input sharing is limited to your own devices on the local network, on devices with *Allow
-  control from my devices* enabled.
-- On macOS, a command that asks the running app to read or write a file must demonstrate read
-  access to that file, so the app's access to protected folders is not extended to other
-  programs.
+- Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
+- Input sharing is limited to your own devices on the local network, on devices with *Allow control from my devices* enabled.
+- On macOS, a command that asks the running app to read or write a file must demonstrate read access to that file, so the app's access to protected folders is not extended to other programs.
 
 ## Trust in the server
 
-The coordination server and relay are self-hosted; no third-party services are used. As with
-Parsec, the server and the user's GitHub account determine which devices belong to the user.
+The coordination server and relay are self-hosted; no third-party services are used.
+As with Parsec, the server and the user's GitHub account determine which devices belong to the user.
 
 An operator in control of the server can:
 
@@ -64,15 +57,13 @@ Mitigations:
 
 - Every new device is announced on the account's other devices, with an option to remove it.
 - Devices signed in with a GitHub device code or token require approval on an existing device.
-- Restricting sign-in to a GitHub organization, and enabling two-factor authentication on
-  GitHub, limit who can sign in.
-- Removing a device revokes its session and relay access immediately. Organization membership
-  is rechecked every few hours.
-- Managed devices accept only capabilities signed by the server key pinned at first sign-in. A
-  replacement key must be signed by the previous key.
+- Restricting sign-in to a GitHub organization, and enabling two-factor authentication on GitHub, limit who can sign in.
+- Removing a device revokes its session and relay access immediately.
+  Organization membership is rechecked every few hours.
+- Managed devices accept only capabilities signed by the server key pinned at first sign-in.
+  A replacement key must be signed by the previous key.
 
 The relay admits only signed-in devices, and authorizes devices individually rather than pairs.
-Devices of unrelated accounts can therefore exchange packets through it, but each rejects the
-other during the TLS handshake.
+Devices of unrelated accounts can therefore exchange packets through it, but each rejects the other during the TLS handshake.
 
 Further detail is in [DESIGN.md](DESIGN.md#trust-model).

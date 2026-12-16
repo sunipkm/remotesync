@@ -149,7 +149,7 @@ enum Cmd {
     /// session.
     #[command(hide = true)]
     Agent,
-    /// The RemoteSync shell, where there's no `rss` link: `remotesync rss
+    /// The RemoteSync Shell, where there's no `rss` link: `remotesync rss
     /// laptop`, `remotesync rss cp …` (see `rss --help`).
     Rss {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -1023,7 +1023,7 @@ pub(crate) fn run_args(argv: Vec<String>) {
 }
 
 /// Whether this program was run as `rss` (a link to it): then it's the
-/// RemoteSync shell (see `rss.rs`).
+/// RemoteSync Shell (see `rss.rs`).
 fn as_rss() -> bool {
     std::env::args_os().next().is_some_and(|a| {
         std::path::Path::new(&a)
