@@ -2,7 +2,7 @@
 // in CLI devices (NAS boxes, servers, instruments). A device opens its page.
 
 import { useEffect, useState } from "react";
-import { ArrowLeftIcon, ArrowsClockwiseIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Caps, Peer, Role } from "../types";
@@ -12,7 +12,7 @@ import { SpeedButton } from "../components/SpeedTest";
 import { DeviceActions, canBrowse, canSendTo } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
-import { isEmpty, summary } from "../lib/caps";
+import { count, isEmpty } from "../lib/caps";
 import { CapsEditor } from "../components/CapsEditor";
 import { CONNECTION } from "./Transfers";
 
@@ -157,7 +157,6 @@ export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
 
 function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: import("../types").Peer; actions: boolean; setActions: (v: boolean) => void }) {
   const test = useConnTest(shell, p);
-  const [editing, setEditing] = useState(false);
   const roleText: Record<Role, string> = { both: "Sends and receives", sender: "Sends only", receiver: "Receives only" };
   return (
     <div className="main-col">
@@ -182,11 +181,14 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
         </div>
         <div className="sect">Device</div>
         <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={p} /></div></div>
-        {p.caps
-          ? <div className="set"><div className="lbl">Capabilities</div><div className="val">{summary(p.caps, (id) => nameOf(shell, id))}</div>
-              {p.capsEditable && <button className="btn" onClick={() => setEditing(true)}>Edit…</button>}</div>
-          : <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div>
-              {p.capsEditable && <button className="btn" onClick={() => setEditing(true)}>Capabilities…</button>}</div>}
+        {!p.caps && <div className="set"><div className="lbl">Role</div><div className="val">{roleText[p.role]}</div></div>}
+        {(p.caps || p.capsEditable) && (
+          <div className="set clickable" onClick={() => shell.open({ kind: "caps", id: p.id })}>
+            <div className="lbl">Capabilities</div>
+            <div className="val">{p.caps ? count(p.caps) : "Not set"}</div>
+            <CaretRightIcon size={15} color="var(--faint)" />
+          </div>
+        )}
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {!p.contact && !p.cli && <KeyboardMouseSection shell={shell} p={p} />}
       </div>
@@ -197,7 +199,6 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
       )}
       {test.result && <ConnTestSheet t={test.result} again={null} close={test.clear} />}
       {actions && <DeviceActions shell={shell} p={p} close={() => setActions(false)} />}
-      {editing && <EditCaps shell={shell} p={p} close={() => setEditing(false)} />}
     </div>
   );
 }
@@ -238,43 +239,11 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
 const NAME_MIN = 6;
 const EXPIRES: [number, string][] = [[1, "1 hour"], [24, "1 day"], [24 * 7, "7 days"], [24 * 30, "30 days"], [0, "Never"]];
 
-/** A device's name, for capability lists. */
-function nameOf(shell: Shell, id: string): string {
-  return shell.snap.peers.find((p) => p.id === id)?.name ?? id.slice(0, 8);
-}
-
 /** The account's devices but `except`, to pick from. */
 function pickable(shell: Shell, except?: string) {
   return shell.snap.peers.filter((p) => !p.contact && p.id !== except).map((p) => ({ id: p.id, name: p.name }));
 }
 
-/** Changes a command-line device's capabilities (its sponsor, or an
- *  admin). Without any yet, it starts from its role. */
-function EditCaps({ shell, p, close }: { shell: Shell; p: Peer; close: () => void }) {
-  const [caps, setCaps] = useState<Caps>(p.caps ?? { receive: p.role !== "sender", send: p.role !== "receiver", browse: p.role === "both" });
-  const [busy, setBusy] = useState(false);
-  const save = async () => {
-    if (!p.key || busy) return;
-    setBusy(true);
-    try {
-      await api.account.setCaps(p.key, caps);
-      close();
-    } catch (e) {
-      shell.fail(e);
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal onClose={close} width={460}>
-      <h2>{p.name}</h2>
-      <CapsEditor caps={caps} set={setCaps} devices={pickable(shell, p.id)} />
-      <div className="actions">
-        <button className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
-      </div>
-    </Modal>
-  );
-}
 
 function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   const [name, setName] = useState("");
@@ -342,5 +311,52 @@ export function NewKeyDialog({ shell }: { shell: Shell }) {
         <button className="btn primary" onClick={done}>Done</button>
       </div>
     </Modal>
+  );
+}
+
+/** A command-line device's capabilities, a level below its page: changed
+ *  by its sponsor or an admin, shown to others. Without any yet, editing
+ *  starts from its role. */
+export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
+  const p = shell.snap.peers.find((x) => x.id === id);
+  const start: Caps = p?.caps ?? { receive: p?.role !== "sender", send: p?.role !== "receiver", browse: p?.role === "both" };
+  const [caps, setCaps] = useState<Caps>(start);
+  const [busy, setBusy] = useState(false);
+  const dirty = JSON.stringify(caps) !== JSON.stringify(start);
+  useEffect(() => {
+    shell.setLeaveGuard(dirty ? () => api.confirm("Your changes to its capabilities haven't been saved.", "Discard changes?", "Discard") : null);
+    return () => shell.setLeaveGuard(null);
+  }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!p) return null;
+  const save = async () => {
+    if (!p.key || busy) return;
+    setBusy(true);
+    try {
+      await api.account.setCaps(p.key, caps);
+      shell.setLeaveGuard(null);
+      shell.open({ kind: "device", id });
+    } catch (e) {
+      shell.fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="main-col">
+      <div className="pane-head" data-tauri-drag-region>
+        <button className="btn round" title="Back" aria-label="Back" onClick={() => shell.open({ kind: "device", id })}><ArrowLeftIcon size={17} /></button>
+        <h2>Capabilities · {p.name}</h2>
+      </div>
+      <div className="info-scroll">
+        <fieldset className="plain" disabled={!p.capsEditable} style={{ padding: "4px 16px" }}>
+          <CapsEditor caps={caps} set={setCaps} devices={pickable(shell, p.id)} />
+        </fieldset>
+      </div>
+      {p.capsEditable && (
+        <div className="actions-foot">
+          <button className="btn primary" disabled={!dirty || busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+        </div>
+      )}
+    </div>
   );
 }

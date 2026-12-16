@@ -489,3 +489,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .chip { border: 1px solid var(--border); background: var(--raised); color: var(--text); border-radius: 999px; padding: 7px 13px; font-size: 13px; cursor: pointer; min-height: 32px; }
 .chip:hover { background: var(--raised-hover); }
 .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+fieldset.plain { border: 0; margin: 0; min-width: 0; }
+fieldset.plain:disabled .chip { cursor: default; }
+.caps { max-width: 560px; }
+.caps .field { display: flex; flex-direction: column; gap: 5px; color: var(--dim); }
+.caps .field input { width: 100%; }
+.caps .field .seg { align-self: flex-start; }
