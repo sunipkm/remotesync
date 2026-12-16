@@ -8,20 +8,30 @@ The measurements below require a deployed server ([SERVER.md](SERVER.md)) and de
 
 ## Networks
 
+Networks are classified by behavior, not by location:
+
+| Network type         | Behavior                                        | Examples                                                     |
+| -------------------- | ----------------------------------------------- | ------------------------------------------------------------ |
+| Port-preserving NAT  | One public port for all destinations            | Most home routers                                            |
+| Port-changing NAT    | A different public port for each destination    | Carrier-grade NAT, phone hotspots, some enterprise firewalls |
+| Restrictive firewall | Outbound UDP limited or blocked                 | Some enterprise and campus networks                          |
+| IPv6                 | Global addresses, with a stateful firewall only | Many mobile carriers and internet service providers          |
+
 Test at least these pairs:
 
-| #   | Device A                         | Device B                          |
-| --- | -------------------------------- | --------------------------------- |
-| 1   | Home network 1 (consumer router) | Home or lab network 2             |
-| 2   | Home network 1                   | University network                |
-| 3   | Lab network 2                    | University network                |
-| 4   | Any of the above                 | Phone hotspot (carrier-grade NAT) |
+| #   | Device A            | Device B             |
+| --- | ------------------- | -------------------- |
+| 1   | Port-preserving NAT | Port-preserving NAT  |
+| 2   | Port-preserving NAT | Port-changing NAT    |
+| 3   | Port-changing NAT   | Port-changing NAT    |
+| 4   | Any NAT             | Restrictive firewall |
+| 5   | IPv6                | IPv6                 |
 
 For each network, record:
 
 - whether its router changes ports per destination, as reported by the address responder: the log shows `hard NAT` (changes ports) or `easy NAT` (keeps one port) with `RUST_LOG=remotesync_core::punched=debug`;
 - whether UPnP, NAT-PMP or PCP is enabled on the router (iroh uses them when available);
-- whether outbound UDP is permitted (some university networks block it).
+- whether outbound UDP is permitted.
 
 ## Procedure
 
@@ -62,16 +72,22 @@ With `RUST_LOG=remotesync_net=info`, the log also records each path change and i
 
 ## Expected Results
 
-- **Two consumer routers** usually connect directly within a few seconds.
-- **One router that changes ports per destination** (common with carrier-grade NAT and some university firewalls): the punched path usually connects, by port scanning from the other device; iroh alone usually remains on the relay unless the other router offers UPnP, NAT-PMP or PCP.
-- **Two routers that change ports per destination** cannot connect directly, and remain on the relay.
-- **Relay throughput** is limited by the server's bandwidth and by `client_rate`.
+| #   | Pair                              | Expected path                                                                                                                            |
+| --- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Port-preserving ↔ port-preserving | Direct through iroh, within a few seconds                                                                                                |
+| 2   | Port-preserving ↔ port-changing   | Punched path, by port scanning from the port-preserving device; iroh alone remains on the relay unless UPnP, NAT-PMP or PCP is available |
+| 3   | Port-changing ↔ port-changing     | Relay; no direct connection is possible                                                                                                  |
+| 4   | Any ↔ restrictive firewall        | Punched path if the firewall passes scrambled UDP while blocking QUIC; otherwise relay                                                   |
+| 5   | IPv6 ↔ IPv6                       | Direct through iroh                                                                                                                      |
+
+Relay throughput is limited by the server's bandwidth and by `client_rate`.
 
 ## Results
 
-| Pair                                | Path | Time to direct | Direct Mbit/s | Relay Mbit/s | Notes |
-| ----------------------------------- | ---- | -------------- | ------------- | ------------ | ----- |
-| 1 Home 1 ↔ Home or lab 2            |      |                |               |              |       |
-| 2 Home 1 ↔ University               |      |                |               |              |       |
-| 3 Lab 2 ↔ University                |      |                |               |              |       |
-| 4 Any ↔ Hotspot (carrier-grade NAT) |      |                |               |              |       |
+| #   | Path | Time to direct | Direct Mbit/s | Relay Mbit/s | Notes |
+| --- | ---- | -------------- | ------------- | ------------ | ----- |
+| 1   |      |                |               |              |       |
+| 2   |      |                |               |              |       |
+| 3   |      |                |               |              |       |
+| 4   |      |                |               |              |       |
+| 5   |      |                |               |              |       |
