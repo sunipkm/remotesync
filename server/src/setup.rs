@@ -62,9 +62,10 @@ const FIELDS: [(&str, &str); 5] = [
 pub const BEFORE: &str = "\
 Before `sudo remotesync-server setup`:
   1. DNS: an A record for this machine's hostname (e.g. sync.example.org)
-     pointing at its public IP. On Cloudflare: DNS only (grey cloud).
+     pointing at its public IPv4 address, and an AAAA record for its IPv6
+     address if it has one. On Cloudflare: DNS only (grey cloud).
   2. Cloud firewall (Oracle: the subnet's security list): allow inbound
-     TCP 80, 443 and UDP 7842, 3478, 3479.
+     TCP 80, 443 and UDP 7842, 3478, 3479, over IPv4 and IPv6.
   3. GitHub > Settings > Developer settings > OAuth Apps > New (under the
      organisation, to limit sign-in to it):
        Homepage URL  https://<hostname>
@@ -153,9 +154,10 @@ pub fn render_config(a: &Answers) -> String {
     let l = a.limits.clone().unwrap_or_default();
     let mut s = format!(
         "# Written by `remotesync-server setup`; run it again to change these.\n\
-         # The API and the relay (at /relay) on https://{host}.\n\
+         # The API and the relay (at /relay) on https://{host}, over IPv6\n\
+         # and IPv4 ([::] takes both; IPv4 only on a host without IPv6).\n\
          public_url = {public}\n\
-         listen = \"0.0.0.0:443\"\n\
+         listen = \"[::]:443\"\n\
          cert = {cert}\n\
          key = {key}\n\
          database = \"/var/lib/remotesync/server.db\"\n\
@@ -179,9 +181,9 @@ pub fn render_config(a: &Answers) -> String {
         "\n[relay]\n\
          url = {url}\n\
          # QUIC address discovery, for hole punching.\n\
-         quic_listen = \"0.0.0.0:{QAD_PORT}\"\n\
+         quic_listen = \"[::]:{QAD_PORT}\"\n\
          # Address responder, for devices' own punched paths.\n\
-         punch_listen = [\"0.0.0.0:3478\", \"0.0.0.0:3479\"]\n\
+         punch_listen = [\"[::]:3478\", \"[::]:3479\"]\n\
          # Per-device relay bandwidth (bytes/s), about 100 Mbit/s.\n\
          client_rate = 12500000\n\
          \n\
@@ -402,14 +404,25 @@ fn write_file(path: &Path, text: &str, mode: u32, group: Option<u32>) -> Result<
     Ok(())
 }
 
-/// Lets the ports in through the VM's own firewall. Oracle's Ubuntu images
-/// reject everything but SSH with iptables; elsewhere there's usually
-/// nothing to do.
+/// Lets the ports in through the VM's own firewall, for IPv4 and IPv6.
+/// Oracle's Ubuntu images reject everything but SSH with iptables;
+/// elsewhere there's usually nothing to do.
 fn firewall() -> Result<bool> {
-    if Command::new("iptables").arg("-V").output().is_err() {
+    let v4 = firewall_with("iptables", "/etc/iptables/rules.v4")?;
+    let v6 = firewall_with("ip6tables", "/etc/iptables/rules.v6")?;
+    Ok(v4 || v6)
+}
+
+/// [`firewall`] with one tool: `iptables` or `ip6tables`, and the file
+/// the image saves its rules to.
+fn firewall_with(tool: &str, saved_rules: &str) -> Result<bool> {
+    if Command::new(tool).arg("-V").output().is_err() {
         return Ok(false);
     }
-    let rules = run_cmd(Command::new("iptables").args(["-S", "INPUT"]))?;
+    let Ok(rules) = run_cmd(Command::new(tool).args(["-S", "INPUT"])) else {
+        // ip6tables without IPv6 in the kernel.
+        return Ok(false);
+    };
     if !rules.contains("-j REJECT") && !rules.contains("-P INPUT DROP") {
         return Ok(false);
     }
@@ -435,23 +448,23 @@ fn firewall() -> Result<bool> {
             "ACCEPT",
         ]
         .map(String::from);
-        let exists = Command::new("iptables")
+        let exists = Command::new(tool)
             .arg("-C")
             .args(&rule)
             .output()
             .is_ok_and(|o| o.status.success());
         if !exists {
             run_cmd(
-                Command::new("iptables")
+                Command::new(tool)
                     .args(["-I", "INPUT", "1"])
                     .args(&rule[1..]),
             )?;
         }
     }
     // Keep them across reboots, where the image saves its rules.
-    if Path::new("/etc/iptables/rules.v4").exists() {
-        let saved = run_cmd(&mut Command::new("iptables-save"))?;
-        std::fs::write("/etc/iptables/rules.v4", saved)?;
+    if Path::new(saved_rules).exists() {
+        let saved = run_cmd(&mut Command::new(format!("{tool}-save")))?;
+        std::fs::write(saved_rules, saved)?;
     }
     Ok(true)
 }
@@ -497,7 +510,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
         .unwrap_or_default();
     if addrs.is_empty() {
         bail!(
-            "{} doesn't resolve yet: create its DNS record (A, this machine's public IP) first",
+            "{} doesn't resolve yet: create its DNS records (A, this machine's public IPv4 address, and AAAA for its IPv6 address if it has one) first",
             a.host
         );
     }

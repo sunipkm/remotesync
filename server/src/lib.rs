@@ -103,9 +103,8 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
             .route("/generate_204", get(web::no_content));
     }
     let router = router.with_state(app.clone());
-    let listener = tokio::net::TcpListener::bind(app.cfg.listen)
-        .await
-        .with_context(|| format!("binding {}", app.cfg.listen))?;
+    let listener =
+        config::bind_tcp(app.cfg.listen).with_context(|| format!("binding {}", app.cfg.listen))?;
     let api_addr = listener.local_addr()?;
     if let Some(relay) = embedded {
         web::serve(listener, api_tls, router, relay);

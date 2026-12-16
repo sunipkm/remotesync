@@ -233,7 +233,7 @@ impl App {
             .map(|r| r.punch_addrs())
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|a| match std::net::UdpSocket::bind(a) {
+            .filter_map(|a| match crate::config::bind_udp(a) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     log::warn!("address responder on UDP {a}: {e}");
@@ -292,17 +292,20 @@ impl App {
 
     /// The client's address: the peer's, or Cloudflare's report of it when
     /// the connection comes from cloudflared on this host.
+    /// IPv4 clients of a dual-stack listener show as `::ffff:a.b.c.d`;
+    /// they're taken as the IPv4 address they are.
     pub fn client_ip(&self, peer: SocketAddr, headers: &axum::http::HeaderMap) -> IpAddr {
+        let peer = peer.ip().to_canonical();
         if self.cfg.behind_cloudflare
-            && peer.ip().is_loopback()
+            && peer.is_loopback()
             && let Some(ip) = headers
                 .get("cf-connecting-ip")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse().ok())
+                .and_then(|v| v.trim().parse::<IpAddr>().ok())
         {
-            return ip;
+            return ip.to_canonical();
         }
-        peer.ip()
+        peer
     }
 
     pub fn allow_connect(&self, ip: IpAddr) -> bool {
