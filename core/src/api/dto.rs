@@ -597,12 +597,13 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 label: t.label.clone(),
                 state,
                 message,
-                transport: t
-                    .path
-                    .locked()
-                    .as_ref()
-                    .map(|p| p.reach().to_string())
-                    .or_else(|| t.path_kind().map(|k| k.to_string())),
+                // The probe taken out first: `path_kind` locks `path` too.
+                transport: {
+                    let probe = t.path.locked().clone();
+                    probe
+                        .map(|p| p.reach().to_string())
+                        .or_else(|| t.path_kind().map(|k| k.to_string()))
+                },
                 fraction: p.fraction(),
                 done_bytes: p.done_bytes.load(Relaxed),
                 total_bytes: p.total_bytes.load(Relaxed),

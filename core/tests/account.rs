@@ -781,3 +781,29 @@ async fn away_and_its_time_are_shared() {
     until("B hears the new away time", || b.node.away_minutes() == 15).await;
     assert!(a.node.set_away_minutes(0).is_err());
 }
+
+/// The app's snapshot with a transfer that has no connection yet (just
+/// started, or its device unreachable) comes back: it once locked the
+/// transfer's path twice and hung, and with it every send after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_with_a_transfer_not_connected_yet() {
+    let a = device("sender", false);
+    let file = a.dir.path().join("note.txt");
+    std::fs::write(&file, b"hi").unwrap();
+    let t = a.node.start_push(
+        Target::Device("ab".repeat(32)),
+        vec![file],
+        None,
+        SyncOpts::default(),
+    );
+    assert!(t.path.locked().is_none(), "not connected");
+    let node = a.node.clone();
+    let snap = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || remotesync_core::api::dto::snapshot(&node)),
+    )
+    .await
+    .expect("the snapshot came back")
+    .unwrap();
+    assert_eq!(snap.transfers.len(), 1);
+}
