@@ -61,7 +61,7 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?;
 ```
 
 - **Services** are application protocols carried over RemoteSync's authenticated connections.
-  The service name includes its own version.
+  The service name includes a version independent of RemoteSync's.
 - `Flow` specifies the direction of data and is checked against both devices' permissions.
 - `Who` specifies whether collaborators' devices may use the service.
 - `set_prompt_hook` answers incoming offers programmatically.
