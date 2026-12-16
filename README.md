@@ -80,10 +80,10 @@ unless changed) with the latency while each runs, over the path transfers take.
 `remotesync probe <device>` measures a connection: time to connect, path, time until it went
 direct, and throughput second by second.
 
-**Test** (on each of your devices) shows which of these works between this device and that one,
-so which one transfers will use: **Local: UDP**, **Local: TCP**, **Internet: Punched**,
-**Internet: Direct** or **Internet: Relay**. It tries them in that order and shows the first that works. The internet ways are tried only when the device is
-online (green dot: connected to the server). It takes at most 20 seconds, the app stays usable
+Each device shows how it's reached: **Local** (this network), **Internet** (a direct path) or
+**Relay** (through the server, in amber: slower). **Test** (on each of your devices) tries the
+ways in that order and shows the first that works. The internet ways are tried only when the
+device is online (connected to the server). It takes at most 20 seconds, the app stays usable
 meanwhile, and a device can be tested once a minute.
 
 ### Terminal-only devices
@@ -237,7 +237,7 @@ and its pointer reappears just inside the edge it left by.
   one piece. The pointer leaves through any monitor edge with nothing of its own computer
   beyond, so a device can sit beside one monitor or in the gap below a shorter one.
 - Only between your own devices, never a collaborator's, and only over direct connections
-  (*Local: UDP*, *Local: TCP*, *Internet: Direct*): never through the relay.
+  (*Local* or *Internet*): never through the relay.
 - A device takes input from your others only with *Settings → Keyboard and mouse → Allow control
   from my devices* turned on.
 - Keys go as physical keys, so each computer types with its own keyboard layout.
@@ -258,6 +258,13 @@ and its pointer reappears just inside the edge it left by.
   Windows handles its own before any program sees them, so a Windows laptop working another
   device still switches desktops on a three-finger swipe. To stop that, set *Settings →
   Bluetooth & devices → Touchpad → Three-finger gestures* to *Nothing*.
+
+**Active, away, offline.** Your devices show **Active** while someone uses them (typing, the
+mouse, another computer's keyboard and mouse on it, or a video keeping the screen on) and
+**Away** once no one has for your away time (*Settings → Account → Away after*, 5 minutes unless
+changed; it's your account's, for all your devices). Your collaborators see you **Active** if any
+of your devices is, **Away** if they're online but idle, **Offline** if none is online.
+Terminal-only devices are just **Online**.
 
 **Sleep.** A computer going to sleep tells your other devices first (macOS, Windows and Linux),
 so they show it **Sleeping** rather than online, don't hand it the keyboard and mouse, and don't

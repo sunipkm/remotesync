@@ -15,12 +15,12 @@ export function RoleBadge({ role }: { role: Role }) {
 }
 
 /** A device's icon, with its online dot. */
-export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean; name?: string }; size?: number; server?: boolean }) {
+export function DevIcon({ p, size = 38, server = false }: { p: { online: boolean; away?: boolean; name?: string }; size?: number; server?: boolean }) {
   const Icon = server ? HardDrivesIcon : /mbp|book|laptop/i.test(p.name ?? "") ? LaptopIcon : DesktopIcon;
   return (
     <div className="devicon" style={{ width: size, height: size }}>
       <Icon size={Math.round(size * 0.5)} />
-      <span className={`d ${p.online ? "ok" : ""}`} />
+      <span className={`d ${p.online ? (p.away ? "warn" : "ok") : ""}`} />
     </div>
   );
 }

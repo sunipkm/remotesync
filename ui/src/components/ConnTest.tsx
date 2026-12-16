@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { Shell } from "../App";
 import type { ConnTest, ConnWay, Peer } from "../types";
 import { Modal } from "./Modal";
+import { PATH, devicePresence } from "../lib/presence";
 
 /** Seconds between tests of the same device (the backend refuses sooner). */
 const COOLDOWN_S = 60;
@@ -12,24 +13,37 @@ const lastResult = new Map<string, ConnTest>();
 
 /** The ways of reaching a device, as the app names them. */
 export const WAY: Record<ConnWay, string> = {
-  lanUdp: "Local: UDP",
-  lanTcp: "Local: TCP",
-  punched: "Internet: Punched",
-  direct: "Internet: Direct",
-  relay: "Internet: Relay",
+  lanUdp: "Local",
+  lanTcp: "Local",
+  punched: "Internet",
+  direct: "Internet",
+  relay: "Relay",
 };
 
-/** How a device is reached: the way its last test found, else what's
- *  known without one (on this network, or through the internet). */
-export function wayOf(p: Peer): string {
-  const t = lastResult.get(p.id);
-  if (t?.best) return WAY[t.best];
-  return p.lan ? "Local" : "Internet";
+const WAY_PATH: Record<ConnWay, "local" | "internet" | "relay"> = {
+  lanUdp: "local", lanTcp: "local", punched: "internet", direct: "internet", relay: "relay",
+};
+
+/** How a device is reached: on this network, else the path last used
+ *  with it, else what its last test found. */
+export function pathOf(p: Peer): "local" | "internet" | "relay" | null {
+  if (p.lan) return "local";
+  if (p.path) return p.path;
+  const best = lastResult.get(p.id)?.best;
+  return best ? WAY_PATH[best] : null;
 }
 
-/** A device's status line: "Online · Local: UDP", "Offline". */
+/** A device's status line as text: "Active · Local", "Sleeping". */
 export function statusOf(p: Peer): string {
-  return p.online ? `Online · ${wayOf(p)}` : p.asleep ? "Sleeping" : "Offline";
+  const path = p.online ? pathOf(p) : null;
+  return path ? `${devicePresence(p)} · ${PATH[path]}` : devicePresence(p);
+}
+
+/** A device's status line, the relay (slower) marked. */
+export function DeviceStatus({ p }: { p: Peer }) {
+  const path = p.online ? pathOf(p) : null;
+  if (!path) return <>{devicePresence(p)}</>;
+  return <>{devicePresence(p)} · <span className={path === "relay" ? "warn" : undefined} title={path === "relay" ? "Through the server: slower" : undefined}>{PATH[path]}</span></>;
 }
 
 function ms(v: number | null) {

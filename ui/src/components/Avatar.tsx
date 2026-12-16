@@ -2,16 +2,19 @@
 // it contacts GitHub), else their initial, with an online dot on the corner.
 
 import { useState } from "react";
+import type { Presence } from "../lib/presence";
 
 /** Service accounts' IDs start here (no GitHub account, no avatar). */
 const SERVICE_BASE = 2 ** 52;
 
-export function Avatar({ id, login, online, size = 28 }: {
+export function Avatar({ id, login, online, presence, size = 28 }: {
   /** The account's numeric ID, as a string. */
   id: string | null;
   login: string;
   /** Shows the status dot: green online, grey offline. `undefined`: none. */
   online?: boolean;
+  /** Instead of `online`: green active, amber away, grey offline. */
+  presence?: Presence;
   size?: number;
 }) {
   const [failed, setFailed] = useState(false);
@@ -24,7 +27,9 @@ export function Avatar({ id, login, online, size = 28 }: {
         ? <img src={`https://avatars.githubusercontent.com/u/${num}?s=${size * 2}&v=4`} alt="" draggable={false}
             onError={() => setFailed(true)} />
         : <span aria-hidden="true">{initial}</span>}
-      {online !== undefined && <span className={`avatar-dot ${online ? "ok" : ""}`} />}
+      {presence !== undefined
+        ? <span className={`avatar-dot ${presence === "active" ? "ok" : presence === "away" ? "warn" : ""}`} />
+        : online !== undefined && <span className={`avatar-dot ${online ? "ok" : ""}`} />}
     </span>
   );
 }

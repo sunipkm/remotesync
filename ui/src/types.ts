@@ -69,6 +69,8 @@ export interface AccountState {
   blocked: AccountRef[];
   /** Accounts tagged as the server's admins (whom to reach out to). */
   admins: AccountRef[];
+  /** Minutes unused before devices count as away (none: the server doesn't keep it). */
+  awayMinutes?: number | null;
   keys: EnrollKey[];
   /** An enrollment key just created here; shown once, for ten minutes. */
   newKey: NewKey | null;
@@ -140,6 +142,12 @@ export interface Peer {
   online: boolean;
   /** It said it's asleep: not reachable until it wakes. */
   asleep?: boolean;
+  /** Online, but no one has used it for the away time. */
+  away?: boolean;
+  /** Terminal-only: no one at it to be away. */
+  cli?: boolean;
+  /** How it's reached (the relay is slower); none until it has been. */
+  path?: "local" | "internet" | "relay" | null;
   /** On this network: connections go straight over the LAN. */
   lan: boolean;
   /** A collaborator's device: chat and file offers only, no browsing. */

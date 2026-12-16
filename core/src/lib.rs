@@ -22,6 +22,7 @@ pub mod docs;
 pub mod enroll;
 pub mod fsutil;
 pub use remotesync_net::identity;
+pub mod away;
 pub mod integration;
 pub mod ipc;
 pub mod kvm;

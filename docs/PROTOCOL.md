@@ -97,3 +97,7 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   just see it offline.
   Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
   app asking it for a code gets a link instead.
+- **1.3**: `Away { away }` (and `Hello.away`) says a device's user hasn't used it for the
+  account's away time (`DeviceInfo::away`), kept with the account: `SetAwayMinutes { minutes }`,
+  and `AwayMinutes { minutes }` after `Welcome` and when it changes. Older apps don't say, so
+  their devices count as in use while online; older servers ignore both.

@@ -15,7 +15,7 @@ import { time } from "../lib/format";
 /** A conversation's picture: the person's, or the device's. */
 export function ConvoMark({ convo, size }: { convo: Convo; size: number }) {
   return convo.person
-    ? <Avatar id={convo.person.id} login={convo.person.name} online={convo.online} size={size} />
+    ? <Avatar id={convo.person.id} login={convo.person.name} presence={convo.presence} size={size} />
     : <DevIcon p={convo.devices[0]} size={size} server />;
 }
 

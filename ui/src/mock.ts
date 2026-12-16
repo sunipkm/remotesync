@@ -96,8 +96,8 @@ function snapshot(): Snapshot {
     },
     peers: [
       { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32), role: "both" },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, contact: false, person: "7", key: "dd".repeat(32), role: "receiver" },
-      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, lan: false, contact: true, person: "42", key: "ee".repeat(32), role: "both" },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, cli: true, path: "relay", contact: false, person: "7", key: "dd".repeat(32), role: "receiver" },
+      { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, away: true, lan: false, path: "internet", contact: true, person: "42", key: "ee".repeat(32), role: "both" },
       { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32), role: "both" },
     ],
     transfers,
@@ -144,6 +144,7 @@ function snapshot(): Snapshot {
       invitesOut: [],
       blocked: [{ accountId: 666, login: "spammer" }],
       admins: [{ accountId: 42, login: "maya" }, { accountId: 4242, login: "lab-it" }],
+      awayMinutes,
       keys: [
         { id: "1f2e3d4c", fingerprint: "1F2E-3D4C", label: "lab-nas01", expiresMs: Date.now() + 20 * 3600e3, createdMs: Date.now() - 4 * 3600e3, role: "receiver" },
         { id: "8a7b6c5d", fingerprint: "8A7B-6C5D", label: "render-box", expiresMs: Date.now() + 6 * 86400e3, createdMs: Date.now() - 86400e3, role: "both" },
@@ -170,6 +171,8 @@ function listing(path: string): DirEntry[] {
 type MockRect = { x: number; y: number; width: number; height: number };
 /** The mock speed test: when it started (0: none), and whether it was cancelled. */
 let speedStart = 0;
+/** The account's away time (minutes). */
+let awayMinutes = 5;
 let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
@@ -243,6 +246,10 @@ export const mock = {
         const total = step === "latency" ? 10 : 10 << 20;
         return { step, done: Math.floor(Math.min(f, 1) * total), total, mbps: step === "latency" ? 0 : 212.5, latencyMs: step === "latency" ? 12.4 : 38 } as T;
       }
+      case "set_away_minutes":
+        awayMinutes = args.minutes as number;
+        push();
+        return undefined as T;
       case "speed_cancel":
         speedCancelled = true;
         return undefined as T;

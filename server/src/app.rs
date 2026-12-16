@@ -151,6 +151,8 @@ struct Conn {
     sees_pending: bool,
     /// The device said it's asleep (see `DeviceInfo::asleep`).
     asleep: bool,
+    /// Its user isn't using it (see `DeviceInfo::away`).
+    away: bool,
 }
 
 /// How often a re-check GitHub couldn't answer (unreachable) is tried
@@ -390,6 +392,7 @@ impl App {
             platform,
             cli,
             asleep,
+            away,
             proof,
             session,
             enroll_key,
@@ -502,6 +505,13 @@ impl App {
             },
         )
         .await?;
+        send(
+            ws,
+            &ServerMsg::AwayMinutes {
+                minutes: self.db.away_minutes(account)?,
+            },
+        )
+        .await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -516,6 +526,7 @@ impl App {
                 addr: None,
                 sees_pending: protocol >= remotesync_coord::version::Version::new(1, 2),
                 asleep,
+                away,
             },
         );
         log::info!("online: {name} ({}) of @{}", &key[..8], acct.login);
@@ -813,7 +824,7 @@ impl App {
                         return Ok(());
                     }
                     // Waiting for approval: only about itself.
-                    if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Sleeping { .. } | ClientMsg::Unknown)
+                    if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Sleeping { .. } | ClientMsg::Away { .. } | ClientMsg::Unknown)
                         && !self.is_approved(key)?
                     {
                         let message = "This device waits for approval on one of your others".into();
@@ -902,6 +913,35 @@ impl App {
                 log::info!("{}: {}", &key[..8], if asleep { "asleep" } else { "awake" });
                 self.push_devices(account);
                 self.push_to_contacts(account);
+            }
+            ClientMsg::Away { away } => {
+                let changed = match self.conns.locked().get_mut(&conn_id) {
+                    Some(c) if c.away != away => {
+                        c.away = away;
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    log::debug!("{}: {}", &key[..8], if away { "away" } else { "back" });
+                    self.push_devices(account);
+                    self.push_to_contacts(account);
+                }
+            }
+            ClientMsg::SetAwayMinutes { minutes } => {
+                if !(1..=remotesync_coord::proto::AWAY_MINUTES_MAX).contains(&minutes) {
+                    bail!(
+                        "the away time is 1 to {} minutes",
+                        remotesync_coord::proto::AWAY_MINUTES_MAX
+                    );
+                }
+                self.db.set_away_minutes(account, minutes)?;
+                let msg = ServerMsg::AwayMinutes { minutes };
+                for c in self.conns.locked().values() {
+                    if c.account == account {
+                        let _ = c.tx.send(msg.clone());
+                    }
+                }
             }
             ClientMsg::Approve { key: target } => {
                 // As for making enrollment keys: a device limited to
@@ -1419,6 +1459,7 @@ impl App {
             // Asleep: not online, as far as reaching it goes.
             d.asleep = newest.is_some_and(|c| c.asleep);
             d.online = newest.is_some() && !d.asleep;
+            d.away = d.online && newest.is_some_and(|c| c.away);
             d.addr = reachable(&conns, &d.key)
                 .filter(|_| !d.asleep)
                 .and_then(|c| c.addr.clone());

@@ -16,9 +16,12 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 2),
+    current: Version::new(1, 3),
     min_major: 1,
 };
+/// The away time an account starts with, in minutes, and the longest.
+pub const AWAY_MINUTES: u32 = 5;
+pub const AWAY_MINUTES_MAX: u32 = 240;
 /// Largest frame either side accepts.
 pub const MAX_FRAME: usize = 256 << 10;
 
@@ -132,6 +135,11 @@ pub struct DeviceInfo {
     /// dark wakes), but not reachable. `online` is false then.
     #[serde(default)]
     pub asleep: bool,
+    /// Online, but its user hasn't used it for the account's away time
+    /// (protocol 1.3). Never set for devices that don't say (older apps,
+    /// terminal-only devices).
+    #[serde(default)]
+    pub away: bool,
     pub status: DeviceStatus,
     #[serde(default)]
     pub online: bool,
@@ -229,6 +237,9 @@ pub enum ClientMsg {
         /// Asleep as it connects (a dark wake; protocol 1.2).
         #[serde(default)]
         asleep: bool,
+        /// Away as it connects (protocol 1.3; see [`DeviceInfo::away`]).
+        #[serde(default)]
+        away: bool,
         /// Hex Ed25519 signature over [`HELLO_CONTEXT`] + nonce.
         proof: String,
         /// A session token from an earlier sign-in, if any.
@@ -263,6 +274,15 @@ pub enum ClientMsg {
     /// [`DeviceInfo::asleep`].
     Sleeping {
         asleep: bool,
+    },
+    /// Its user stopped using it for the account's away time, or is back
+    /// (protocol 1.3): see [`DeviceInfo::away`].
+    Away {
+        away: bool,
+    },
+    /// Sets the account's away time, in minutes (protocol 1.3).
+    SetAwayMinutes {
+        minutes: u32,
     },
     /// Approve one of the account's pending devices (protocol 1.2).
     Approve {
@@ -387,6 +407,11 @@ pub enum ServerMsg {
     /// The key `id` was stored (the creating device has the key itself).
     KeyCreated {
         id: String,
+    },
+    /// The account's away time, in minutes (protocol 1.3): after
+    /// `Welcome`, and whenever it changes.
+    AwayMinutes {
+        minutes: u32,
     },
     /// The accounts tagged as the server's admins (after `Welcome`, and
     /// whenever that changes).

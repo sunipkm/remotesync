@@ -15,7 +15,7 @@ log = "0.4"
 arboard = { version = "3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.14", features = ["xtest", "xkb", "randr"] }
+x11rb = { version = "0.14", features = ["xtest", "xkb", "randr", "screensaver"] }
 # Wayland: the remote desktop and input capture portals, libei, xdg-output.
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture", "remote_desktop", "screencast"] }
 reis = { version = "0.7", features = ["tokio"] }
@@ -24,7 +24,7 @@ futures-util = "0.3"
 # logind's sleep signals (see power.rs); already in the tree through ashpd.
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 # Sharing without the input capture portal (see wayland/strips.rs).
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 libc = "0.2"
@@ -36,6 +36,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

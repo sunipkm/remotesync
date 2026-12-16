@@ -49,6 +49,7 @@ mod tests {
             platform: String::new(),
             cli: false,
             asleep: false,
+            away: false,
             status: DeviceStatus::Approved,
             online: false,
             addr: None,

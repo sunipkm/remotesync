@@ -12,7 +12,7 @@ import { bytes, plural } from "../lib/format";
 import { AdminBadge, isAdmin } from "./AdminBadge";
 import { Avatar } from "./Avatar";
 import { DevIcon, RoleBadge } from "./Bits";
-import { ConnTestButton, statusOf } from "./ConnTest";
+import { ConnTestButton, DeviceStatus } from "./ConnTest";
 import { DeviceActions, canBrowse, canSendTo } from "./DeviceActions";
 
 export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo; close: () => void }) {
@@ -83,7 +83,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
               <DevIcon p={d} size={34} />
               <div className="body">
                 <div className="t"><span className="nm">{d.name}</span><RoleBadge role={d.role} /></div>
-                <div className="s">{statusOf(d)}</div>
+                <div className="s"><DeviceStatus p={d} /></div>
               </div>
               <div className="acts-r">
                 {d.online && <ConnTestButton shell={shell} p={d} />}
@@ -96,7 +96,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
         {lone && (
           <>
             <div className="sect">Device</div>
-            <div className="set"><div className="lbl">Status</div><div className="val">{statusOf(convo.devices[0])}</div></div>
+            <div className="set"><div className="lbl">Status</div><div className="val"><DeviceStatus p={convo.devices[0]} /></div></div>
             <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{convo.devices[0].shortId}</div></div>
             {convo.devices[0].online && <div className="set"><div className="lbl">Connection</div><div className="val"><ConnTestButton shell={shell} p={convo.devices[0]} /></div></div>}
           </>

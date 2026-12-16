@@ -64,6 +64,11 @@ pub enum Call {
     HoldNode {
         user: String,
     },
+    /// Whether no one has used the console for `secs` (see
+    /// `remotesync_input::idle`).
+    IdleFor {
+        secs: u64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,6 +84,7 @@ pub enum Msg {
     Failed(String),
     /// Captured input, not an answer.
     Event(Event),
+    Idle(Option<bool>),
 }
 
 pub fn write_frame<T: Serialize>(w: &mut impl Write, v: &T) -> Result<()> {
@@ -165,6 +171,9 @@ pub fn serve(
                 Msg::Released(placed)
             }
             Call::ClipboardGet => Msg::Text(remotesync_input::clipboard_text()),
+            Call::IdleFor { secs } => {
+                Msg::Idle(remotesync_input::idle::idle_for(Duration::from_secs(secs)))
+            }
             Call::ClipboardSet(text) => {
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
@@ -322,6 +331,15 @@ impl AgentDesktop {
         }
     }
 
+    pub fn idle_for(&self, threshold: Duration) -> Option<bool> {
+        match self.call(&Call::IdleFor {
+            secs: threshold.as_secs(),
+        }) {
+            Ok(Msg::Idle(i)) => i,
+            _ => None,
+        }
+    }
+
     pub fn set_clipboard_text(&self, text: &str) {
         if let Err(e) = self.call(&Call::ClipboardSet(text.into())) {
             log::warn!("clipboard: {e:#}");
@@ -462,6 +480,15 @@ pub fn clipboard_text() -> Option<String> {
     match agent_desktop() {
         Some(a) => a.clipboard_text(),
         None => remotesync_input::clipboard_text(),
+    }
+}
+
+/// Whether no one has used this computer for `threshold`: on the
+/// console, through the agent, from a service's node.
+pub fn idle_for(threshold: Duration) -> Option<bool> {
+    match agent_desktop() {
+        Some(a) => a.idle_for(threshold),
+        None => remotesync_input::idle::idle_for(threshold),
     }
 }
 

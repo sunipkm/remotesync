@@ -87,6 +87,9 @@ pub struct AccountDto {
     /// The accounts tagged as the server's admins (this one may be among
     /// them).
     pub admins: Vec<AccountRefDto>,
+    /// Minutes unused before devices count as away (the account's; none
+    /// from servers that don't keep it).
+    pub away_minutes: Option<u32>,
     pub keys: Vec<KeyDto>,
     /// An enrollment key just created here: shown once, for ten minutes.
     pub new_key: Option<NewKeyDto>,
@@ -234,6 +237,7 @@ pub fn account(node: &Node) -> AccountDto {
         invites_out: st.contacts.invites_out.iter().map(r).collect(),
         blocked: st.contacts.blocked.iter().map(r).collect(),
         admins: st.admins.iter().map(r).collect(),
+        away_minutes: st.away_minutes,
         keys: st
             .keys
             .iter()
@@ -294,6 +298,14 @@ pub struct PeerDto {
     pub online: bool,
     /// It said it's asleep (see `sleep.rs`): not online, whatever else.
     pub asleep: bool,
+    /// Online, but its user hasn't used it for the away time (see
+    /// `away.rs`).
+    pub away: bool,
+    /// Terminal-only (`remotesync-cli`): no one at it to be away.
+    pub cli: bool,
+    /// How it's reached: "local" | "internet" | "relay" (the relay is
+    /// slower); none until it has been.
+    pub path: Option<&'static str>,
     /// On this network (found over mDNS): connections go straight over
     /// the LAN.
     pub lan: bool,
@@ -512,6 +524,13 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 online: !asleep
                     && (lan || node.is_reachable(&p.id) || node.online_via_account(&p.id)),
                 asleep,
+                away: node.device_away(&p.id),
+                cli: node.device_cli(&p.id),
+                path: if lan {
+                    Some("local")
+                } else {
+                    node.path_to(&p.id)
+                },
                 lan,
                 contact: p.relation == crate::config::Relation::Contact,
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),

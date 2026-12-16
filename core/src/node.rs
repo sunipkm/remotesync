@@ -308,6 +308,12 @@ pub struct Node {
     /// Asleep (see `sleep.rs`); shared with the account client, which says
     /// so again if it reconnects during a dark wake.
     pub(crate) asleep: Arc<std::sync::atomic::AtomicBool>,
+    /// Away (see `away.rs`); shared with the account client, which says so
+    /// again as it reconnects.
+    pub(crate) away: Arc<std::sync::atomic::AtomicBool>,
+    /// The path of the last connection with each device, either way
+    /// (followed live while it's open): how it's reached, for its status.
+    paths: Mutex<std::collections::HashMap<String, remotesync_net::transport::PathProbe>>,
     /// Direct paths of our own (see `punched.rs`).
     pub(crate) punched: crate::punched::State,
 }
@@ -328,6 +334,8 @@ impl Node {
             tunnel: Default::default(),
             punched: Default::default(),
             asleep: Default::default(),
+            away: Default::default(),
+            paths: Default::default(),
             cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),
             conn_tests: Default::default(),
             transports,
@@ -627,6 +635,7 @@ impl Node {
 
     pub(crate) async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
         let peer_id = stream.peer_id.clone();
+        self.paths.locked().insert(peer_id.clone(), stream.probe());
         // Only a LAN connection's address is worth remembering for later.
         let first = tokio::time::timeout(
             Duration::from_secs(30),
@@ -1275,7 +1284,21 @@ impl Node {
                 identity::short_id(want)
             );
         }
+        self.paths
+            .locked()
+            .insert(stream.peer_id.clone(), stream.probe());
         Ok(stream)
+    }
+
+    /// How device `id` was last reached, either way: `local`, `internet`
+    /// (a direct path) or `relay`. None if it hasn't been.
+    pub fn path_to(&self, id: &str) -> Option<&'static str> {
+        use remotesync_net::transport::Kind;
+        Some(match self.paths.locked().get(id)?.kind() {
+            Kind::Quic | Kind::Tcp => "local",
+            Kind::Punched | Kind::Direct => "internet",
+            Kind::Relay => "relay",
+        })
     }
 
     fn remember_addr(&self, id: &str, addr: SocketAddr) {
