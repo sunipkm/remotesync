@@ -27,7 +27,7 @@ The privileged components never access the network or hold any keys.
 - Each node is the RemoteSync engine, run as `remotesync daemon` for that user from the user's RemoteSync home.
   The app runs the same engine itself when no node is running.
   The supervisor only starts, restarts and enrolls nodes.
-- On Linux and Windows, nodes start at boot, so synchronization, chat and incoming transfers work before the user signs in.
+- On Linux and Windows, nodes start at boot, so synchronization, chat and incoming transfers work before the user logs in.
 - Each node's keys and session token stay in that user's RemoteSync home: mode `0700` on Linux; on Windows, an ACL for the user and SYSTEM.
   An administrator can read them, as with any of the user's files.
 
@@ -41,7 +41,7 @@ The privileged components never access the network or hold any keys.
 
 - The package ships the template unit (`packaging/linux/remotesync@.service`); enrolling enables `remotesync@<user>`.
 - A node started at boot has no desktop session.
-  The app, attaching as the user signs in, hands over its session's variables (`DISPLAY`, `XAUTHORITY`, the Wayland display, the session bus), and the node restarts itself with them (`exec`), for input sharing and the clipboard (`core/src/desktop.rs`).
+  The app, attaching as the user logs in, hands over its session's variables (`DISPLAY`, `XAUTHORITY`, the Wayland display, the session bus), and the node restarts itself with them (`exec`), for input sharing and the clipboard (`core/src/desktop.rs`).
 - Enabling: the app enables the unit and restarts; the service waits for the app to release the socket, and the app waits for the service.
   Disabling, or the service stopping permanently: the app runs the node itself again.
 
@@ -50,7 +50,7 @@ The privileged components never access the network or hold any keys.
 `core/src/winservice.rs` and `desktop/src/console/`.
 
 - **The service** (`RemoteSync`, LocalSystem) runs a copy of the program in `Program Files\RemoteSync`, installed at each enrollment, so that SYSTEM never runs a file the user could replace.
-- It listens on `\\.\pipe\remotesync-console` (signed-in users may connect; only SYSTEM may create it).
+- It listens on `\\.\pipe\remotesync-console` (logged-in users may connect; only SYSTEM may create it).
   For a node whose user is on the console, it starts the console agent in the console session (SYSTEM's token, moved to that session) and relays between them; other nodes are refused.
   When the console changes hands, the agent ends, and the node reconnects.
 - **The console agent** serves the input layer's `Desktop` interface over its standard input and output, so the node's input sharing uses it like a local desktop.
