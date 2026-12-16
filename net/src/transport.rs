@@ -8,9 +8,11 @@
 //! controlled, encrypted protocol over UDP. It recovers from loss without
 //! TCP's head-of-line stalls, survives address changes (Wi-Fi roaming),
 //! and gets through more NATs. TCP remains for networks that block UDP:
-//! a QUIC attempt that hasn't completed its handshake within
-//! [`QUIC_ATTEMPT`] falls back, and the address is remembered as
-//! UDP-blocked for a while so later operations don't pay that delay again.
+//! the two race, QUIC with a head start ([`QUIC_HEAD_START`]), and the
+//! first connected is used. An address where QUIC keeps losing is given
+//! TCP alone for a while, from 30 s doubling to [`UDP_HOLD_MAX`], and
+//! QUIC again at once when it works: UDP fails now and then (a restart, a
+//! Wi-Fi change) and comes back.
 
 use crate::Locked;
 use std::collections::HashMap;
@@ -30,10 +32,21 @@ use tokio::net::TcpStream;
 
 use crate::identity;
 
-/// How long a QUIC handshake may take before falling back to TCP.
+/// How long a QUIC handshake may take, at most.
 pub const QUIC_ATTEMPT: Duration = Duration::from_millis(2500);
-/// How long an address that failed over QUIC is tried with TCP only.
-const UDP_BLOCKED_FOR: Duration = Duration::from_secs(600);
+/// QUIC alone this long, then TCP races it.
+pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
+/// After QUIC lost to an address: TCP alone for this long, doubling with
+/// each loss in a row up to [`UDP_HOLD_MAX`].
+const UDP_HOLD: Duration = Duration::from_secs(30);
+const UDP_HOLD_MAX: Duration = Duration::from_secs(300);
+
+/// QUIC losses in a row to an address, and until when it's left out.
+#[derive(Clone, Copy)]
+struct UdpHold {
+    losses: u32,
+    until: Instant,
+}
 
 /// Whether a connection failed because the two sides share no protocol
 /// version (TLS ALPN): neither offered one the other speaks.
@@ -496,7 +509,7 @@ pub struct Transports {
     quic_client: quinn::ClientConfig,
     quic_server: quinn::ServerConfig,
     endpoint: Mutex<Option<quinn::Endpoint>>,
-    udp_blocked: Mutex<HashMap<SocketAddr, Instant>>,
+    udp_held: Mutex<HashMap<SocketAddr, UdpHold>>,
 }
 
 impl Transports {
@@ -521,7 +534,7 @@ impl Transports {
             quic_client,
             quic_server,
             endpoint: Mutex::new(None),
-            udp_blocked: Mutex::new(HashMap::new()),
+            udp_held: Mutex::new(HashMap::new()),
         })
     }
 
@@ -582,44 +595,94 @@ impl Transports {
         Ok(ep)
     }
 
-    fn udp_blocked(&self, addr: SocketAddr) -> bool {
-        let mut map = self.udp_blocked.locked();
-        map.retain(|_, at| at.elapsed() < UDP_BLOCKED_FOR);
-        map.contains_key(&addr)
+    /// QUIC is left out for `addr` now (it lost lately).
+    pub fn udp_held(&self, addr: SocketAddr) -> bool {
+        self.udp_held
+            .locked()
+            .get(&addr)
+            .is_some_and(|h| Instant::now() < h.until)
     }
 
-    /// Connects to `addr`: QUIC first (per `pref`), else TCP.
+    fn udp_lost(&self, addr: SocketAddr, why: &str) {
+        let mut map = self.udp_held.locked();
+        map.retain(|_, h| h.until.elapsed() < UDP_HOLD_MAX);
+        let losses = map.get(&addr).map_or(0, |h| h.losses) + 1;
+        let hold = (UDP_HOLD * 2u32.saturating_pow(losses - 1)).min(UDP_HOLD_MAX);
+        log::info!("QUIC to {addr} {why}: TCP alone for {} s", hold.as_secs());
+        map.insert(
+            addr,
+            UdpHold {
+                losses,
+                until: Instant::now() + hold,
+            },
+        );
+    }
+
+    fn udp_won(&self, addr: SocketAddr) {
+        self.udp_held.locked().remove(&addr);
+    }
+
+    /// Connects to `addr`: per `pref`; by default QUIC and TCP race (see
+    /// the module's notes).
     pub async fn connect(&self, addr: SocketAddr, pref: Preference) -> Result<Stream> {
-        let try_quic = match pref {
-            Preference::Tcp => false,
-            Preference::Quic => true,
-            // QUIC endpoint is bound to IPv4 only.
-            Preference::Auto => addr.is_ipv4() && !self.udp_blocked(addr),
+        let quic = async {
+            match tokio::time::timeout(QUIC_ATTEMPT, self.connect_quic(addr)).await {
+                Ok(r) => r,
+                Err(_) => Err(anyhow!("QUIC handshake timed out")),
+            }
         };
-        let mut quic_err = None;
-        if try_quic {
-            let e = match tokio::time::timeout(QUIC_ATTEMPT, self.connect_quic(addr)).await {
-                Ok(Ok(s)) => return Ok(s),
-                Ok(Err(e)) => e,
-                Err(_) => anyhow!("QUIC handshake timed out"),
-            };
-            if pref == Preference::Quic {
-                return Err(e);
+        match pref {
+            Preference::Tcp => return self.connect_tcp(addr).await,
+            Preference::Quic => return quic.await,
+            // The QUIC endpoint is bound to IPv4 only.
+            Preference::Auto if !addr.is_ipv4() || self.udp_held(addr) => {
+                return self.connect_tcp(addr).await;
             }
-            if is_refusal(&e) {
-                log::info!("{addr} only accepts TCP; using TCP");
-            } else {
-                log::info!("QUIC to {addr} failed ({e}); falling back to TCP");
-                self.udp_blocked.locked().insert(addr, Instant::now());
-            }
-            quic_err = Some(e);
+            Preference::Auto => {}
         }
-        // Keep the TCP error as the source (callers classify it); the QUIC
-        // outcome is context, for the debug log.
-        self.connect_tcp(addr).await.map_err(|e| match quic_err {
-            Some(q) => e.context(format!("QUIC: {q}; TCP")),
-            None => e,
-        })
+        tokio::pin!(quic);
+        // QUIC alone first: on a working network it's there by then.
+        let mut quic_err = tokio::select! {
+            r = &mut quic => match r {
+                Ok(s) => {
+                    self.udp_won(addr);
+                    return Ok(s);
+                }
+                Err(e) => Some(e),
+            },
+            _ = tokio::time::sleep(QUIC_HEAD_START) => None,
+        };
+        let tcp = self.connect_tcp(addr);
+        tokio::pin!(tcp);
+        let mut tcp_err = None;
+        loop {
+            tokio::select! {
+                r = &mut quic, if quic_err.is_none() => match r {
+                    Ok(s) => {
+                        self.udp_won(addr);
+                        return Ok(s);
+                    }
+                    Err(e) => quic_err = Some(e),
+                },
+                r = &mut tcp, if tcp_err.is_none() => match r {
+                    Ok(s) => {
+                        match &quic_err {
+                            Some(e) if is_refusal(e) => log::info!("{addr} only accepts TCP; using TCP"),
+                            Some(e) => self.udp_lost(addr, &format!("failed ({e})")),
+                            None => self.udp_lost(addr, "lost to TCP"),
+                        }
+                        return Ok(s);
+                    }
+                    Err(e) => tcp_err = Some(e),
+                },
+            }
+            if let (Some(q), Some(_)) = (&quic_err, &tcp_err) {
+                // Keep the TCP error as the source (callers classify it);
+                // the QUIC outcome is context, for the debug log.
+                let t = tcp_err.take().unwrap_or_else(|| anyhow!("TCP failed"));
+                return Err(t.context(format!("QUIC: {q}; TCP")));
+            }
+        }
     }
 
     async fn connect_quic(&self, addr: SocketAddr) -> Result<Stream> {
@@ -791,6 +854,64 @@ mod tests {
             };
             assert!(is_version_mismatch(&e), "{pref:?}: {e:#}");
         }
+    }
+
+    /// UDP silently dropped (a firewall): TCP takes over after QUIC's head
+    /// start, not after its whole timeout, and QUIC sits out a while for
+    /// that address. Where QUIC answers, it wins and the hold ends.
+    #[tokio::test]
+    async fn quic_and_tcp_race() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (_, ta) = transports(da.path());
+        let (_, tb) = transports(db.path());
+        // TCP on a port whose UDP goes nowhere (bound, never read).
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _udp_hole = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+        let acceptor = tb.tls_acceptor();
+        tokio::spawn(async move {
+            while let Ok((tcp, addr)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut s) = accept_tcp(&acceptor, tcp, addr).await {
+                        let mut b = [0u8; 1];
+                        let _ = s.read_exact(&mut b).await;
+                    }
+                });
+            }
+        });
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let t = Instant::now();
+        let s = ta.connect(addr, Preference::Auto).await.unwrap();
+        assert_eq!(s.kind(), Kind::Tcp);
+        assert!(t.elapsed() < QUIC_ATTEMPT, "took {:?}", t.elapsed());
+        assert!(ta.udp_held(addr), "QUIC sits out a while");
+        let t = Instant::now();
+        assert_eq!(
+            ta.connect(addr, Preference::Auto).await.unwrap().kind(),
+            Kind::Tcp
+        );
+        assert!(t.elapsed() < QUIC_HEAD_START, "no head start while held");
+
+        // A server with both: QUIC wins.
+        let ep = tb.bind_server(0).unwrap();
+        let both = SocketAddr::from(([127, 0, 0, 1], ep.local_addr().unwrap().port()));
+        tokio::spawn(async move {
+            while let Some(inc) = ep.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(mut s) = accept_quic(inc).await {
+                        let mut b = [0u8; 1];
+                        let _ = s.read_exact(&mut b).await;
+                    }
+                });
+            }
+        });
+        let mut s = ta.connect(both, Preference::Auto).await.unwrap();
+        assert_eq!(s.kind(), Kind::Quic);
+        assert!(!ta.udp_held(both));
+        s.write_all(b"x").await.unwrap();
     }
 
     /// The server's endpoint closed and opened again on the same port

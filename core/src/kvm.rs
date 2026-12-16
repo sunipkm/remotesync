@@ -44,13 +44,16 @@ use tokio::sync::mpsc;
 use crate::Locked;
 use crate::node::Node;
 use crate::service::{Flow, ServiceConn, Who};
-use crate::transport::{PathProbe, Reach};
+use crate::transport::{Kind, PathProbe, Reach};
 
 pub const SERVICE: &str = "remotesync.input/1";
 /// How often the sharing side looks at the pointer.
 const POLL: Duration = Duration::from_millis(8);
 /// How often links to the arranged devices are (re)made.
 const RELINK: Duration = Duration::from_secs(5);
+/// A link that fell back to TCP tries UDP again this often (while no
+/// input crosses it): UDP fails now and then, and comes back.
+const UPGRADE_EVERY: Duration = Duration::from_secs(60);
 /// Clipboard text larger than this doesn't follow the pointer.
 const CLIPBOARD_MAX: usize = 1 << 20;
 /// Frames larger than this are refused.
@@ -463,6 +466,8 @@ enum ToSource {
 struct Link {
     tx: mpsc::UnboundedSender<ToTarget>,
     probe: PathProbe,
+    /// Which link this is (a newer one may replace it).
+    id: u64,
 }
 
 /// What the UI shows for an arranged device.
@@ -527,6 +532,11 @@ pub struct State {
     /// Each device's displays as it last said (said once per link, so a
     /// device added to a desk while linked takes them from here).
     said: Mutex<HashMap<String, Vec<Rect>>>,
+    /// When a TCP link last tried UDP (see [`UPGRADE_EVERY`]), and the
+    /// tries under way (a link's own task holds `linking` while it's up).
+    upgrade_tried: Mutex<HashMap<String, Instant>>,
+    upgrading: Mutex<std::collections::HashSet<String>>,
+    next_link: std::sync::atomic::AtomicU64,
     /// The escape keys were pressed while this computer's input was
     /// elsewhere (see [`ESCAPE`]): it comes back.
     escape: std::sync::atomic::AtomicBool,
@@ -955,18 +965,44 @@ impl Node {
             self.choose_desk();
             let devices = self.desk_members();
             for device in devices {
-                let live = self
+                let (live, tcp) = self
                     .kvm
                     .links
                     .locked()
                     .get(&device)
-                    .is_some_and(|l| !l.tx.is_closed() && l.probe.reach() == Reach::Local);
+                    .map(|l| {
+                        (
+                            !l.tx.is_closed() && l.probe.reach() == Reach::Local,
+                            l.probe.kind() == Kind::Tcp,
+                        )
+                    })
+                    .unwrap_or_default();
+                // Up over TCP, with no input crossing it: try UDP again
+                // now and then.
+                let upgrade = live && tcp && !self.link_in_use(&device) && {
+                    let mut tried = self.kvm.upgrade_tried.locked();
+                    let due = tried
+                        .get(&device)
+                        .is_none_or(|t| t.elapsed() >= UPGRADE_EVERY);
+                    if due {
+                        tried.insert(device.clone(), Instant::now());
+                    }
+                    due
+                };
                 if !live && self.kvm.linking.locked().insert(device.clone()) {
                     self.kvm.links.locked().remove(&device);
                     let node = self.clone();
                     tokio::spawn(async move {
-                        node.clone().open_link(device.clone()).await;
+                        node.clone().open_link(device.clone(), false).await;
                         node.kvm.linking.locked().remove(&device);
+                    });
+                } else if upgrade && self.kvm.upgrading.locked().insert(device.clone()) {
+                    // On UDP, this becomes the device's link (the old one
+                    // ends, freeing `linking`) and runs as long as it's up.
+                    let node = self.clone();
+                    tokio::spawn(async move {
+                        node.clone().open_link(device.clone(), true).await;
+                        node.kvm.upgrading.locked().remove(&device);
                     });
                 }
             }
@@ -974,9 +1010,22 @@ impl Node {
         }
     }
 
-    async fn open_link(self: Arc<Self>, device: String) {
+    /// Whether input is crossing the link to `device` now (either way).
+    fn link_in_use(&self, device: &str) -> bool {
+        let st = self.kvm.status.locked();
+        st.controlling.as_deref() == Some(device) || st.controlled_by.as_deref() == Some(device)
+    }
+
+    /// Makes a link to `device`. `upgrade`: one is up over TCP; this
+    /// replaces it only if it gets UDP.
+    async fn open_link(self: Arc<Self>, device: String, upgrade: bool) {
         let stream = match self.open_service(&device, SERVICE, Flow::Both).await {
+            Ok(s) if upgrade && (s.kind() == Kind::Tcp || self.link_in_use(&device)) => {
+                log::debug!("keyboard and mouse link to {device}: still TCP");
+                return;
+            }
             Ok(s) => s,
+            Err(_) if upgrade => return,
             Err(e) => {
                 let status = match e.downcast_ref::<crate::service::Rejected>() {
                     // An older RemoteSync, without keyboard and mouse sharing.
@@ -1045,11 +1094,17 @@ impl Node {
             probe.reach(),
             probe.kind()
         );
+        let id = self
+            .kvm
+            .next_link
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // A link it replaces (an upgrade) ends as its sender goes.
         self.kvm.links.locked().insert(
             device.clone(),
             Link {
                 tx,
                 probe: probe.clone(),
+                id,
             },
         );
         self.set_link_status(
@@ -1090,8 +1145,18 @@ impl Node {
             }
         }
         writer.abort();
-        self.kvm.links.locked().remove(&device);
-        self.set_link_status(&device, LinkStatus::Offline);
+        // Unless a newer link replaced this one.
+        let ours = {
+            let mut links = self.kvm.links.locked();
+            let ours = links.get(&device).is_some_and(|l| l.id == id);
+            if ours {
+                links.remove(&device);
+            }
+            ours
+        };
+        if ours {
+            self.set_link_status(&device, LinkStatus::Offline);
+        }
     }
 
     fn send_to(&self, device: &str, m: ToTarget) -> bool {
