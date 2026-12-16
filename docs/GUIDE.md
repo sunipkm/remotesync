@@ -1,40 +1,44 @@
-# RemoteSync user guide
+# RemoteSync User Guide
 
-- [Accounts, devices and collaborators](#accounts-devices-and-collaborators)
+This document is intended for users of the RemoteSync app and command line.
+It describes accounts, connections, file transfer, chat, remote access, input sharing and background operation.
+Server deployment is described in [SERVER.md](SERVER.md).
+
+- [Accounts, Devices and Collaborators](#accounts-devices-and-collaborators)
 - [Connections](#connections)
-- [Command-line devices](#command-line-devices)
-- [File transfer and synchronization](#file-transfer-and-synchronization)
+- [Command-Line Devices](#command-line-devices)
+- [File Transfer and Synchronization](#file-transfer-and-synchronization)
 - [Chat](#chat)
-- [SSH and tunnels](#ssh-and-tunnels)
-- [Input sharing](#input-sharing)
+- [SSH and Tunnels](#ssh-and-tunnels)
+- [Input Sharing](#input-sharing)
 - [Presence](#presence)
-- [Background operation](#background-operation)
-- [Command-line interface](#command-line-interface)
-- [Platform notes](#platform-notes)
+- [Background Operation](#background-operation)
+- [Command-Line Interface](#command-line-interface)
+- [Platform Notes](#platform-notes)
 
-## Accounts, devices and collaborators
+## Accounts, Devices and Collaborators
 
 Signing in (*Sign in with GitHub*, or `remotesync login <server>`) registers the computer as a device of your account.
 Your other devices display a notification with a **Remove** action.
 The server administrator may restrict sign-in to members of a GitHub organization.
 
 Collaborators are other accounts with which you exchange messages and files.
-A collaboration request is sent by GitHub login (*Devices → Add Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
+A collaboration request is sent by GitHub login (*People → Add a Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
 Collaborators have no access to your files.
 
-| Action                         | App                       | Command line                                    |
-| ------------------------------ | ------------------------- | ----------------------------------------------- |
-| Answer a collaboration request | The request's actions     | `remotesync account answer <login> [--decline]` |
-| End a collaboration            | *Remove Collaborator*     | `remotesync account drop <login>`               |
-| Block an account               | *Block*                   | `remotesync account block <login>`              |
-| Remove a device                | *⋯ → Remove from Account* | `remotesync account remove <device>`            |
-| Sign out                       | *Settings → Account*      | `remotesync logout`                             |
+| Action                         | App                                     | Command line                                    |
+| ------------------------------ | --------------------------------------- | ----------------------------------------------- |
+| Answer a collaboration request | The request's actions                   | `remotesync account answer <login> [--decline]` |
+| End a collaboration            | *Remove*, in the collaborator's details | `remotesync account drop <login>`               |
+| Block an account               | *Block*, in the collaborator's details  | `remotesync account block <login>`              |
+| Remove a device                | *⋯ → Remove from My Devices*            | `remotesync account remove <device>`            |
+| Sign out                       | *Settings → Account → Sign Out*         | `remotesync logout`                             |
 
 - Blocking ends the collaboration and discards further requests from that account without notifying it.
 - Removing a device revokes its session immediately.
 - Signing out removes the device's records of your devices and collaborators.
 
-Server administrators are marked *admin*, are listed under *Settings → Account → Server Admins*, and cannot be blocked.
+Server administrators are marked *admin*, are listed under *Settings → Account → Server admins*, and cannot be blocked.
 
 ## Connections
 
@@ -44,22 +48,22 @@ Each device displays its connection type:
 | ------------ | -------------------------------------------------------------------------- |
 | **Local**    | A private address: the same local network, or a VPN shared by both devices |
 | **Internet** | A direct connection across the internet                                    |
-| **Relay**    | Through the relay server, at reduced throughput                            |
+| **Relay**    | Through the coordination server's relay, at reduced throughput             |
 
 Devices on the same local network continue to connect while the server is unavailable.
 A relayed connection is upgraded to a direct connection when one becomes available.
 
-| Tool                                                     | Function                                               |
-| -------------------------------------------------------- | ------------------------------------------------------ |
-| **Test** (device page)                                   | Determines the current connection type                 |
-| **Speed** (device page), `remotesync speedtest <device>` | Measures latency and upload and download throughput    |
-| `remotesync probe <device>`                              | Reports connection time, path and throughput over time |
+| Tool                                                                   | Function                                               |
+| ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| **Test** (device page)                                                 | Determines the current connection type                 |
+| **Speed** (device page, your devices), `remotesync speedtest <device>` | Measures latency and upload and download throughput    |
+| `remotesync probe <device>`                                            | Reports connection time, path and throughput over time |
 
 Connection establishment is described in [DESIGN.md](DESIGN.md#paths-in-order).
 
-## Command-line devices
+## Command-Line Devices
 
-`remotesync-cli` provides RemoteSync without a graphical interface, for servers, storage systems and instruments.
+The `remotesync-cli` program provides RemoteSync without a graphical interface, for servers, storage systems and instruments.
 It is installed from the `remotesync-cli` package or with the server's installation script:
 
 ```sh
@@ -67,7 +71,7 @@ curl -fsSL https://<server>/install | sh -s -- --cli               # install or 
 curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 ```
 
-### Sign-in methods
+### Sign-In Methods
 
 | Method                    | Command                                                             |
 | ------------------------- | ------------------------------------------------------------------- |
@@ -76,14 +80,15 @@ curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 | GitHub device code        | `remotesync login <server> --code`                                  |
 | GitHub token              | `rss auth login --with-token < token`                               |
 
-Enrollment keys are created on one of your devices (*Devices → Add a CLI Device*, or `remotesync account key create <name>`).
+Enrollment keys are created on one of your devices (*Devices → Add a CLI Device…*, or `remotesync account key create <name> [--hours <n>]`).
 
 - Each key is valid for one device.
   It is displayed once and is not stored; the server retains only its hash.
-- A key expires after 1 hour to 30 days, or does not expire.
-  Keys are revoked under *Settings*, or with `remotesync account key revoke <fingerprint>`.
+- A key expires after 1 hour, 1 day, 7 days or 30 days, or does not expire.
+  The command line accepts up to 720 hours, and `--hours 0` for no expiry.
+- Unused keys are listed under *Devices → Keys waiting to be used*, and revoked with *Revoke* or `remotesync account key revoke <fingerprint>`.
 
-A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to join*, or `remotesync account approve <name>`).
+A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to join → Approve*, or `remotesync account approve <device>`).
 Approve only devices you have signed in yourself, as device codes are susceptible to phishing.
 
 To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` or `remotesync service on`.
@@ -103,39 +108,39 @@ They are set when the key is created and may later be changed by the account tha
 | Incoming Ports  | Opening the listed ports on the device, forwarded to the caller |
 | SSH Out         | SSH from the device to the listed devices                       |
 
-**Accept** determines which callers receive which capabilities: *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
+**Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
 **SSH In** lists the collaborators permitted to connect over SSH; the sponsor is always permitted.
 
 - Capabilities are signed by the server and verified by every device.
   When the server is unreachable, the last signed capabilities remain valid for 7 days.
 - **Import** copies the capabilities of another device.
-- Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their account.
-- Command-line devices do not support chat.
+- Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their account with *Take Over*.
+- Managed devices do not support chat.
 
 The complete definition is in [CAPABILITIES.md](CAPABILITIES.md).
 
-### Service accounts
+### Service Accounts
 
-Machines not owned by a person can belong to a service account, created by the server administrator.
+Machines that belong to no single person can belong to a service account, created by the server administrator.
 Its devices sign in only with keys issued by the administrator.
 See [SERVER.md](SERVER.md#service-accounts-and-keys).
 
-## File transfer and synchronization
+## File Transfer and Synchronization
 
 Files are sent by dropping them on the window, from the tray menu, with *Send with RemoteSync* in the file manager, or with `remotesync push`.
-Every transfer behaves like `rsync -a`:
+Every transfer proceeds in the following stages:
 
-| Stage        | Behavior                                                                                  |
-| ------------ | ----------------------------------------------------------------------------------------- |
-| Quick check  | Files with identical size and modification time are skipped                               |
-| Delta        | Files up to 128 MB transfer only changed regions; larger files are compared by block      |
-| Verification | Each file is verified against the sender's BLAKE3 hash before replacing the existing file |
-| Metadata     | Modification times and Unix permissions are preserved; symbolic links are skipped         |
-| Mirror       | Optional (`--delete`): removes destination files absent from the source                   |
-| Resumption   | Interrupted files resume from the last received byte                                      |
+| Stage        | Behavior                                                                                                          |
+| ------------ | ----------------------------------------------------------------------------------------------------------------- |
+| Quick check  | Files with identical size and modification time are skipped                                                       |
+| Delta        | Files up to 128 MB transfer only changed regions, including insertions; larger files transfer only changed blocks |
+| Verification | Each file is verified against the sender's BLAKE3 hash before replacing the existing file                         |
+| Metadata     | Modification times and Unix permissions are preserved; symbolic links are skipped                                 |
+| Mirror       | Optional (`--delete`): removes destination files absent from the source                                           |
+| Resumption   | Interrupted files resume from the last received byte                                                              |
 
-**Ignore rules.**
-`.gitignore`, `.git/info/exclude` and the global git excludes apply by default (*Settings → Ignore rules*).
+**Ignore Rules.**
+The `.gitignore` files, `.git/info/exclude` and the global git excludes apply by default (*Settings → General → Skip files in .gitignore*).
 Explicitly selected files and folders are always sent.
 *Include ignored files*, or `--include-ignored`, disables the rules for one transfer.
 
@@ -143,7 +148,7 @@ Explicitly selected files and folders are always sent.
 Files sent to a device's default download folder are never overwritten; a second `photo.jpg` is saved as `photo (2).jpg`.
 Files sent to an explicit folder (`--to`) are updated in place.
 
-**Shared folders.**
+**Shared Folders.**
 Your devices can browse, read and write the folders you share (*Settings → Shared Folders*, or `remotesync share`).
 The home folder is shared by default.
 
@@ -157,28 +162,28 @@ Each person has one conversation: **My devices** for your computers, and one per
 Messages may include attachments of any type; images, video and audio are displayed inline.
 Enter sends a message; Shift+Enter inserts a line break.
 
-| Status    | Meaning                                                                                   |
-| --------- | ----------------------------------------------------------------------------------------- |
-| Sending   | In transit                                                                                |
-| Sent      | No recipient device is online; delivered when one connects                                |
-| Delivered | Received by at least one recipient device                                                 |
-| Read      | Opened by the recipient (read receipts can be disabled under *Settings → General → Chat*) |
-| Failed    | Refused by the recipient; can be retried                                                  |
+| Status    | Meaning                                                                                         |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| Sending   | In transit                                                                                      |
+| Sent      | Recipient devices are offline; the message is delivered when one connects                       |
+| Delivered | Received by at least one recipient device                                                       |
+| Read      | Opened by the recipient (read receipts can be disabled under *Settings → Chat → Read Receipts*) |
+| Failed    | Refused by the recipient; can be retried                                                        |
 
 - Conversations with collaborators are replicated to all your devices, with attachments up to 2 MB.
   Larger attachments are retrieved from another of your devices when opened.
 - Attachments from collaborators up to 10 MB are delivered directly; larger attachments are sent as offers.
 - Deleted messages are removed from all your devices.
   The other party's copy is not affected.
-  *Settings → Chat history* limits retention on a device to one year, 90 days or 30 days.
+- *Settings → Chat → Keep messages* limits retention on a device to one year, 90 days or 30 days.
 - Command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync history <device>`.
 
-## SSH and tunnels
+## SSH and Tunnels
 
 RemoteSync carries ssh, scp, sftp, rsync and port forwarding between your devices.
 Authentication is performed by the target device's SSH server.
 
-SSH and tunnels are disabled by default and are enabled on the target device (*Settings → Remote Access → SSH and tunnels*):
+SSH and tunnels are disabled by default and are enabled on the target device (*Settings → Remote Access → SSH and Tunnels*):
 
 ```sh
 remotesync tunnel allow on                  # SSH (port 22)
@@ -190,8 +195,8 @@ remotesync tunnel status
 On a command-line device, your app devices may reach any port unless configured otherwise, and the device's capabilities apply in addition.
 The target device requires an SSH server: on macOS, enable *Remote Login*; on Windows, install *OpenSSH Server*.
 
-**OpenSSH configuration.**
-The app maintains `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config`.
+**OpenSSH Configuration.**
+The app maintains `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config` (*Settings → Remote Access → SSH Entries → Set up*, or `remotesync ssh-config`).
 Each device is addressed as `<device>.rs.internal`:
 
 ```sh
@@ -199,7 +204,7 @@ ssh laptop.rs.internal
 rsync -a photos/ laptop.rs.internal:photos/
 ```
 
-**Port forwarding** specifies the service, then the location where it is exposed:
+**Port Forwarding** specifies the service, then the location where it is exposed:
 
 ```sh
 remotesync forward laptop:5432 to here:5432     # laptop's port 5432, on this computer
@@ -213,7 +218,7 @@ This suits DNS and most protocols, but adds latency under packet loss.
 
 ### RemoteSync Shell
 
-The RemoteSync Shell, `rss`, is an alias of the same program, installed by the packages.
+The RemoteSync Shell, `rss`, is a second name for the `remotesync` program, installed by the packages.
 It requires no SSH configuration.
 
 ```sh
@@ -231,12 +236,12 @@ rss auth login | logout | status
 
 - A collaborator's device is addressed as `name@sponsor`, and as `name.sponsor.rs.internal` in SSH.
   An unqualified name refers to one of your devices.
-- `rss` locates the device's SSH server on whichever port it listens; `-p` is not required.
+- The `rss` command locates the device's SSH server on whichever port it listens; `-p` is not required.
 - All ssh options are supported except `-J`, `ProxyCommand` and `ProxyJump`.
-- `rss copy-id` authenticates through SSH before adding the key.
+- The `rss copy-id` command authenticates through SSH before adding the key.
   On Windows, an administrator's key is written to `administrators_authorized_keys`, as sshd requires.
 
-## Input sharing
+## Input Sharing
 
 One computer's keyboard and mouse can control your other computers, including the clipboard.
 Under *Settings → Keyboard and Mouse*, arrange the screens to match their physical layout; moving the pointer past a screen edge transfers control to the adjacent screen.
@@ -249,67 +254,70 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
   A laptop may belong to several desks.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
-- Scroll direction on other devices is configured separately for mouse and trackpad.
+- Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).
 
-| Platform      | Notes                                                                                                                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| macOS         | Requires *Accessibility* and *Input Monitoring* (*Settings → Keyboard and Mouse → Allow…*). Ad-hoc signed builds lose these permissions on update.                                                           |
-| Windows       | Input cannot reach elevated programs unless RemoteSync runs as a service (see [Background operation](#background-operation)).                                                                                |
-| Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later). Sharing must be confirmed each time RemoteSync starts. A controlled Wayland computer cannot reclaim control with its local mouse. |
-| Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer.                                                                                        |
-| Login screens | On Linux, the login screen shown before a user signs in does not accept input from other computers.                                                                                                          |
+| Platform      | Notes                                                                                                                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS         | Requires *Accessibility* and *Input Monitoring* (*Settings → Keyboard and Mouse → Permission → Allow…*); ad-hoc signed builds lose these permissions on update                                              |
+| Windows       | Input reaches elevated programs only with *Keep running when signed out* (see [Background Operation](#background-operation))                                                                                |
+| Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later); sharing must be confirmed each time RemoteSync starts; a controlled Wayland computer cannot reclaim control with its local mouse |
+| Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer                                                                                        |
+| Login screens | On Linux, the login screen shown before a user signs in does not accept input from other computers                                                                                                          |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.
 
 ## Presence
 
-| Status   | Meaning                                                                               |
-| -------- | ------------------------------------------------------------------------------------- |
-| Active   | In use                                                                                |
-| Away     | Idle for the configured period (*Settings → Account → Away after*; default 5 minutes) |
-| Sleeping | Suspended; announced to your other devices before sleeping                            |
-| Offline  | Not connected                                                                         |
-| Online   | A connected command-line device                                                       |
+| Status   | Meaning                                                                                                    |
+| -------- | ---------------------------------------------------------------------------------------------------------- |
+| Active   | In use                                                                                                     |
+| Away     | Idle for the configured period (*Settings → Account → Away after*: 2 to 30 minutes; default 5 minutes)     |
+| Busy     | *Do Not Disturb* is on (*Settings → Account*), for up to 24 hours, with an optional reason shown to others |
+| Sleeping | Suspended; announced to your other devices before sleeping                                                 |
+| Offline  | Not connected                                                                                              |
+| Online   | A connected command-line device                                                                            |
 
 Collaborators see you as Active when any of your devices is active.
+*Do Not Disturb* changes only the status others see; notifications on your devices continue.
 
-## Background operation
+## Background Operation
 
-| Setting                        | Platforms      | Effect                                                                                     |
-| ------------------------------ | -------------- | ------------------------------------------------------------------------------------------ |
-| Start at login                 | All            | Starts in the tray (*Settings → General → Startup*, or `remotesync autostart on`)          |
-| Keep running when signed out   | Linux, Windows | Runs at boot as a system service under your account. Requires administrator approval once. |
-| Keep running in the background | macOS          | Runs at login as a launchd agent, independent of the app                                   |
+| Setting                        | Location                   | Platforms      | Effect                                                                                    |
+| ------------------------------ | -------------------------- | -------------- | ----------------------------------------------------------------------------------------- |
+| Start when you log in          | *Settings → General*       | All            | Starts in the tray at sign-in (`remotesync autostart on`)                                 |
+| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                              |
+| Keep running when signed out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; requires administrator approval once |
+| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                  |
 
 When the service runs, the app and the command line act as its front ends.
 On Windows, the service also allows input sharing to reach elevated windows and UAC prompts.
+The service is described in [SERVICE.md](SERVICE.md).
 
-Closing the window minimizes the app to the tray.
 On a headless computer, `remotesync daemon` runs without a window; `remotesync prompts`, `accept` and `reject` handle incoming offers.
 
-## Command-line interface
+## Command-Line Interface
 
 The app binary also provides the command-line interface (`remotesync --help`).
 When the app or daemon is running, commands use its connections; otherwise they run standalone.
 
-- **`remotesync tui`** displays devices, transfers, offers and chats in the terminal.
-- **macOS**: *Settings → General → Command line* adds `remotesync` to the `PATH`.
+- **The TUI** (`remotesync tui`) displays devices, transfers, offers and chats in the terminal.
+- **macOS**: *Settings → General → Command Line* installs `remotesync` on the `PATH`, with completions and manual pages.
 - **Manual pages and completions** are installed by the Linux packages.
-  On other platforms, load completions with `source <(remotesync completions zsh)` (bash, zsh, fish, PowerShell).
+  On other platforms, completions are loaded with `source <(remotesync completions zsh)` (bash, zsh, fish, PowerShell).
 
-## Platform notes
+## Platform Notes
 
-| Topic    | Notes                                                                                                                                                     |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Files    | Configuration, identity and logs are stored in the OS configuration directory (`remotesync id` prints it). `REMOTESYNC_HOME` selects a separate instance. |
-| Logs     | `remotesync.log`, rotated at 4 MB. `RUST_LOG=debug` increases detail.                                                                                     |
-| Firewall | Port 47831, TCP and UDP, for direct connections on the local network                                                                                      |
-| mDNS     | `remotesync daemon --no-advertise`, or `REMOTESYNC_NO_ADVERTISE=1`, disables advertisement                                                                |
-| macOS    | The file manager action is under *Quick Actions*. Discovery requires Local Network access.                                                                |
-| Windows  | On Windows 11, the Explorer action is under *Show more options*.                                                                                          |
-| Linux    | The tray requires StatusNotifierItem support (on GNOME, the AppIndicator extension). For Thunar, add a custom action running `remotesync send %F`.        |
-| Avatars  | Profile pictures are loaded from `avatars.githubusercontent.com`; GitHub can observe these requests.                                                      |
+| Topic    | Notes                                                                                                                                                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Files    | Configuration, identity and logs are stored in the OS configuration directory (`remotesync id` prints it); `REMOTESYNC_HOME` selects a separate instance |
+| Logs     | `remotesync.log`, rotated at 4 MB; `RUST_LOG=debug` increases detail                                                                                     |
+| Firewall | Port 47831, TCP and UDP, for direct connections on the local network                                                                                     |
+| mDNS     | `remotesync daemon --no-advertise`, or `REMOTESYNC_NO_ADVERTISE=1`, disables advertisement                                                               |
+| macOS    | The file manager action is under *Quick Actions*; discovery requires Local Network access                                                                |
+| Windows  | On Windows 11, the Explorer action is under *Show more options*                                                                                          |
+| Linux    | The tray requires StatusNotifierItem support (on GNOME, the AppIndicator extension); for Thunar, add a custom action running `remotesync send %F`        |
+| Avatars  | Profile pictures are loaded from `avatars.githubusercontent.com`; GitHub can observe these requests                                                      |
 
 **Notifications.**
 Messages, offers, new devices, requests and completed transfers produce native notifications when the window is not in the foreground.
