@@ -10,6 +10,7 @@ import { Avatar } from "../components/Avatar";
 import { DevIcon, RoleBadge, SearchBox, matches } from "../components/Bits";
 import { ContextMenu, type MenuItem } from "../components/Menu";
 import { conversations, summary, type Convo } from "../lib/convos";
+import { PrivacyBanner } from "../components/PrivacyNotice";
 import { time } from "../lib/format";
 
 /** A conversation's picture: the person's, or the device's. */
@@ -102,6 +103,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
         </button>
       </div>
       <div className="list-scroll">
+        {!q && <PrivacyBanner system={shell.snap.me.system} />}
         {active.length > 0 && !q && (
           <div className="banner accent" title="Transfers" onClick={() => shell.go("transfers")}>
             <ArrowsDownUpIcon size={16} />

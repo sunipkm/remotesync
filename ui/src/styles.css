@@ -445,3 +445,10 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .arrange-window .screen-layout { flex: 1; padding: 16px; min-height: 0; }
 .arrange-window .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 16px; }
 /* A removable value (a port): its text and an × to remove it. */
+/* The Privacy & Security notice. */
+.notice-scroll { overflow-y: auto; max-height: calc(86vh - 140px); margin: 0 -4px; padding: 0 4px; }
+.notice-list { margin: 0 0 6px; padding: 0 16px 0 34px; font-size: 13.5px; line-height: 1.45; color: var(--text); }
+.notice-list li { margin: 6px 0; }
+.notice-list ul { padding-left: 18px; }
+.notice-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 16px; background: none; border: 0; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; border-radius: 10px; min-height: 44px; }
+.notice-row:hover { background: var(--raised); }
