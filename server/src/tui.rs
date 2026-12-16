@@ -596,6 +596,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 Constraint::Length(12),
                 Constraint::Length(12),
                 Constraint::Length(12),
+                Constraint::Length(12),
                 Constraint::Length(13),
             ];
             f.render_widget(
@@ -978,6 +979,7 @@ mod tests {
             day: Hour::sum(recent.iter().rev().take(24)),
             month: Hour::sum(recent.iter()),
             since_start: Hour::sum(recent.iter().rev().take(5)),
+            cumulative: Hour::sum(recent.iter()),
             recent,
         };
         ui.on_key(key(KeyCode::Char('4')));
@@ -997,7 +999,8 @@ mod tests {
             "Stats",
             "Relayed out",
             "Key sign-ins",
-            "since start",
+            "session",
+            "cumulative",
             "relayed per hour",
             "load 0.12",
         ] {

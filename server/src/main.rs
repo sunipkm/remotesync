@@ -230,7 +230,8 @@ fn main() -> Result<()> {
             println!("Deleted @{} (the server isn't running).", a.login);
         }
         Cmd::Stats { json } => {
-            let stats = remotesync_server::stats::Stats::new(db.stats_hours()?);
+            let stats =
+                remotesync_server::stats::Stats::new(db.stats_hours()?, db.stats_earlier()?);
             let view = stats.view(0, remotesync_server::stats::system(&cfg.database));
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
