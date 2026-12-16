@@ -211,6 +211,8 @@ export const api = {
   setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
   /** Sets the listening ports here (or, `listen`, the incoming ones): "none", "any", or "22, 5432, 8000-8100". */
   setTunnelPorts: (listen: boolean, ports: string) => call<void>("set_tunnel_ports", { listen, ports }),
+  /** Keep this screen on while another device at the desk is used. */
+  setKeepScreensOn: (on: boolean) => call<void>("set_keep_screens_on", { on }),
   setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),

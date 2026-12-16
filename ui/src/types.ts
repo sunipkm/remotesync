@@ -29,6 +29,8 @@ export interface KeyboardMouse {
   allowControl: boolean;
   naturalScrollingMouse: boolean;
   naturalScrollingTrackpad: boolean;
+  /** This screen stays on while another device at the desk is used. */
+  keepScreensOn?: boolean;
   /** The arranged devices (this computer's desktop box is at 0, 0). */
   screens: Screen[];
   status: {

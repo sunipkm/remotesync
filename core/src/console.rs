@@ -69,6 +69,10 @@ pub enum Call {
     IdleFor {
         secs: u64,
     },
+    /// Keep the console's display on, or not (see `remotesync_input::awake`).
+    KeepAwake(bool),
+    /// Input from elsewhere arrived.
+    UserActive,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -173,6 +177,14 @@ pub fn serve(
             Call::ClipboardGet => Msg::Text(remotesync_input::clipboard_text()),
             Call::IdleFor { secs } => {
                 Msg::Idle(remotesync_input::idle::idle_for(Duration::from_secs(secs)))
+            }
+            Call::KeepAwake(on) => {
+                remotesync_input::awake::set(on);
+                Msg::Done
+            }
+            Call::UserActive => {
+                remotesync_input::awake::user_active();
+                Msg::Done
             }
             Call::ClipboardSet(text) => {
                 remotesync_input::set_clipboard_text(&text);
@@ -480,6 +492,27 @@ pub fn clipboard_text() -> Option<String> {
     match agent_desktop() {
         Some(a) => a.clipboard_text(),
         None => remotesync_input::clipboard_text(),
+    }
+}
+
+/// Keeps the display on (or not): on the console's, through the agent,
+/// from a service's node.
+pub fn keep_awake(on: bool) {
+    match agent_desktop() {
+        Some(a) => {
+            let _ = a.call(&Call::KeepAwake(on));
+        }
+        None => remotesync_input::awake::set(on),
+    }
+}
+
+/// Input from elsewhere arrived (wakes the display where input doesn't).
+pub fn user_active() {
+    match agent_desktop() {
+        Some(a) => {
+            let _ = a.call(&Call::UserActive);
+        }
+        None => remotesync_input::awake::user_active(),
     }
 }
 

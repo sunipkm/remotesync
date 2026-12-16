@@ -118,6 +118,7 @@ function snapshot(): Snapshot {
       allowControl: km.allowControl,
       naturalScrollingMouse: km.naturalMouse,
       naturalScrollingTrackpad: km.naturalTrackpad,
+      keepScreensOn: km.keepScreensOn,
       screens: km.screens,
       status: {
         unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
@@ -178,8 +179,8 @@ let speedCancelled = false;
 let tunnelAllow = false;
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
-const km: { allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
-  allowControl: false, naturalMouse: false, naturalTrackpad: true,
+const km: { allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
+  allowControl: false, naturalMouse: false, naturalTrackpad: true, keepScreensOn: true,
   screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
 };
 
@@ -318,6 +319,10 @@ export const mock = {
         push();
         return undefined as T;
       }
+      case "set_keep_screens_on":
+        km.keepScreensOn = args.on as boolean;
+        push();
+        return undefined as T;
       case "set_keyboard_mouse":
         km.allowControl = args.allowControl as boolean;
         km.naturalMouse = args.naturalMouse as boolean;
