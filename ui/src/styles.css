@@ -262,7 +262,9 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 /* ── info panel ──────────────────────────────────────────── */
 .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 16px 14px; border-bottom: 1px solid var(--border); text-align: center; }
 .hero .nm { font-weight: 600; font-size: 16px; display: flex; align-items: center; gap: 6px; }
-.info-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+/* The gutter is kept: a scrollbar coming and going doesn't change the width
+   (which content sized to it would answer, and so on). */
+.info-scroll { flex: 1; overflow-y: auto; min-height: 0; scrollbar-gutter: stable; }
 .verdict { display: flex; gap: 12px; align-items: center; padding: 14px; border-radius: 14px; background: var(--accent-soft); }
 .verdict .w { flex: 1; font-weight: 600; font-size: 15px; }
 
