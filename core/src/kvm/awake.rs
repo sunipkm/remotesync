@@ -2,8 +2,9 @@
 //! devices may be reading another's screen, so while any of them is used,
 //! the others keep their displays on (see `remotesync_input::awake`).
 //!
-//! A device in use (its own input in the last [`RECENT`], or input
-//! crossing to or from it) says so to the desk's devices it's linked to
+//! A device in use (its own input within the account's away time, 5
+//! minutes unless changed: someone reading another screen touches
+//! nothing for a while; or input crossing to or from it) says so to the desk's devices it's linked to
 //! (local ones) every [`SAY_EVERY`], as a request of its own
 //! ([`SERVICE`]): older devices just decline it. A device that heard so
 //! within [`HOLD`] keeps its display on, unless *Let screens sleep* is on
@@ -19,8 +20,6 @@ use crate::service::{Flow, Who};
 use crate::transport::Reach;
 
 pub const SERVICE: &str = "remotesync.desk-in-use/1";
-/// Used this recently: in use.
-const RECENT: Duration = Duration::from_secs(60);
 const SAY_EVERY: Duration = Duration::from_secs(30);
 /// Heard this recently: the display stays on.
 const HOLD: Duration = Duration::from_secs(75);
@@ -74,7 +73,9 @@ impl Node {
             let s = self.kvm.status.locked();
             s.controlling.is_some() || s.controlled_by.is_some()
         };
-        let used = crossing || crate::console::idle_for(RECENT) == Some(false);
+        // Used within the away time: in use (until it would be away).
+        let recent = Duration::from_secs(u64::from(self.away_minutes()) * 60);
+        let used = crossing || crate::console::idle_for(recent) == Some(false);
         // In use, and not only because this holds the display on.
         let in_use = crossing || (used && !self.kvm.awake.held.load(Ordering::Relaxed));
         if in_use && said.is_none_or(|t| t.elapsed() >= SAY_EVERY) {
