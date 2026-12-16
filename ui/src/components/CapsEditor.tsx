@@ -66,8 +66,10 @@ export interface Pickable { who: Who; name: string }
 const same = (a: Who, b: Who) => JSON.stringify(a) === JSON.stringify(b);
 
 /** One Accept entry: who, and the part it gets (within the device's). */
-function EntryRow({ entry, name, caps, set, remove }: {
+function EntryRow({ entry, name, caps, set, remove, collaborator }: {
   entry: Entry; name: string; caps: Caps; set: (g: Gets) => void; remove: () => void;
+  /** A collaborator: nothing given is nothing at all (not even shown it). */
+  collaborator: boolean;
 }) {
   const g = entry.gets;
   const flag = (k: Flag, label: string) =>
@@ -76,7 +78,7 @@ function EntryRow({ entry, name, caps, set, remove }: {
     caps[k]?.length ? <Chip key={k} on={!!g[k]?.length} set={(v) => set({ ...g, [k]: v ? [ANY_PORT] : [] })}>{label}</Chip> : null;
   return (
     <div className="entry">
-      <div className="entry-head"><span className="nm">{name}</span>
+      <div className="entry-head"><span className="nm">{name}{collaborator && !Object.values(g).some((v) => Array.isArray(v) ? v.length : v) && <span className="faint"> · Nothing given</span>}</span>
         <button type="button" className="btn small" onClick={remove}>Remove</button></div>
       <div className="chips">
         {FLAGS.map(([k, label]) => flag(k, label))}
@@ -134,6 +136,7 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
           {entries && <>
             {entries.map((e, i) => (
               <EntryRow key={JSON.stringify(e.who)} entry={e} name={nameOf(e.who)} caps={caps}
+                collaborator={"person" in e.who && !people.some((p) => p.sponsor && p.id === (e.who as { person: number }).person)}
                 set={(gets) => setEntries(entries.map((x, j) => (j === i ? { ...x, gets } : x)))}
                 remove={() => setEntries(entries.filter((_, j) => j !== i))} />
             ))}

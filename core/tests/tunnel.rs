@@ -603,12 +603,15 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             .await;
             assert!(closed.is_ok(), "the tunnel stayed open");
             // ...but for a collaborator not named in SSH In (still shown the
-            // nas: hello only).
+            // nas: a port).
             let caps = set(Caps {
                 ssh_in: vec![],
                 accept: Accept::Selection(vec![Entry {
                     who: Who::Person(2),
-                    gets: Gets::default(),
+                    gets: Gets {
+                        tunnel: vec![(echo, echo)],
+                        ..Gets::default()
+                    },
                 }]),
                 ..caps
             });
