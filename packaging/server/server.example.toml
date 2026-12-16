@@ -18,13 +18,6 @@ admin_socket = "/run/remotesync/admin.sock"
 # repository; "" for a page without downloads. This is the default:
 # releases = "sunipkm/remotesync"
 
-# Behind a proxy or tunnel instead: the API listens on loopback with no
-# cert/key (behind_cloudflare = true takes client addresses from
-# CF-Connecting-IP, trusted only from loopback), and the relay gets a
-# listener of its own below, since devices must reach it directly.
-# listen = "127.0.0.1:8080"
-# behind_cloudflare = true
-
 [github]
 client_id = "Ov23liXXXXXXXXXXXXXX"
 client_secret_file = "/etc/remotesync/github-client-secret"
@@ -32,13 +25,9 @@ client_secret_file = "/etc/remotesync/github-client-secret"
 org = "my-lab"
 
 [relay]
-# What devices connect to: the same origin as public_url when the relay is on
-# the API's listener (no `listen` here).
+# What devices connect to: the same origin as public_url (the relay is
+# served on the API's listener, at /relay).
 url = "https://sync.example.org"
-# A listener of its own instead (with the API behind a proxy):
-# listen = "[::]:443"
-# cert = "/etc/remotesync/tls/fullchain.pem"
-# key = "/etc/remotesync/tls/privkey.pem"
 # QUIC address discovery, needed for hole punching. Open UDP 7842.
 quic_listen = "[::]:7842"
 # Per-device relay bandwidth (bytes/s); about 100 Mbit/s here. Omit for none.

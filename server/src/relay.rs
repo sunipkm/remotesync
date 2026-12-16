@@ -10,7 +10,6 @@
 //! certificate for the relay's hostname, and must be reachable directly.
 
 use remotesync_net::Locked;
-use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result};
@@ -52,10 +51,7 @@ impl AccessControl for Gate {
 }
 
 pub struct Running {
-    /// Where the relay serves, when it has a listener of its own.
-    pub addr: Option<SocketAddr>,
-    /// iroh's server: the relay on its own listener, and/or QUIC address
-    /// discovery.
+    /// iroh's server, for QUIC address discovery.
     _server: Option<iroh_relay::server::Server>,
 }
 
@@ -100,70 +96,5 @@ pub async fn embedded(
         _ => None,
     };
     log::info!("relay at {}", cfg.url);
-    Ok((
-        service,
-        Running {
-            addr: None,
-            _server: server,
-        },
-    ))
-}
-
-/// Runs iroh's relay server on a listener of its own (relay, latency
-/// probes, and QUIC address discovery if configured) with admission
-/// decided by [`Gate`].
-pub async fn start(app: &Arc<App>, cfg: &config::Relay, listen: SocketAddr) -> Result<Running> {
-    use iroh_relay::server::{CertConfig, QuicConfig, RelayConfig, ServerConfig, TlsConfig};
-
-    let tls = match (&cfg.cert, &cfg.key) {
-        (Some(c), Some(k)) => Some(crate::tls::server_config(c, k)?),
-        _ => None,
-    };
-    // With a certificate the relay is served on `listen` over HTTPS; its
-    // plain-HTTP side then only listens on loopback.
-    let mut relay = match &tls {
-        Some(t) => {
-            let mut r = RelayConfig::new(SocketAddr::from(([127, 0, 0, 1], 0)));
-            r.tls = Some(TlsConfig::new(
-                listen,
-                CertConfig::Manual {
-                    server_config: t.clone(),
-                },
-            ));
-            r
-        }
-        None => RelayConfig::new(listen),
-    };
-    relay.access = Arc::new(Gate(Arc::downgrade(app)));
-    relay.relay_urls = Some(iroh_relay::server::RelayUrls::new([cfg.url.parse()?])?);
-    if let Some(rate) = cfg.client_rate.and_then(std::num::NonZeroU32::new) {
-        relay.limits.client_rx = Some(ClientRateLimit::new(rate));
-    }
-
-    let mut sc = ServerConfig::default();
-    sc.relay = Some(relay);
-    if let (Some(bind), Some(t)) = (cfg.quic_listen, tls) {
-        let mut qc = QuicConfig::new(bind);
-        qc.server_config = Some(t);
-        sc.quic = Some(qc);
-    }
-    let server = iroh_relay::server::Server::spawn(sc)
-        .await
-        .context("starting the relay")?;
-    if let Some(svc) = server.relay_service() {
-        let _ = app.relay.set(svc.clone());
-    }
-    app.stats.set_relay(server.metrics().server.clone());
-    let addr = server
-        .https_addr()
-        .or(server.http_addr())
-        .context("relay has no address")?;
-    log::info!("relay on {addr} ({})", cfg.url);
-    if let Some(q) = server.quic_addr() {
-        log::info!("QUIC address discovery on UDP {q}");
-    }
-    Ok(Running {
-        addr: Some(addr),
-        _server: Some(server),
-    })
+    Ok((service, Running { _server: server }))
 }

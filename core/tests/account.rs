@@ -30,16 +30,12 @@ async fn server() -> (remotesync_server::Running, String) {
         public_url: public.clone(),
         listen: format!("127.0.0.1:{api}").parse().unwrap(),
         database: "unused".into(),
-        behind_cloudflare: false,
         cert: None,
         key: None,
         github: None,
         // On the API's own listener, as deployed.
         relay: Some(config::Relay {
             url: public.clone(),
-            listen: None,
-            cert: None,
-            key: None,
             quic_listen: None,
             client_rate: None,
             punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),

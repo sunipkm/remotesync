@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(c.public_url, "https://sync.example.org");
         assert_eq!(c.callback_url(), "https://sync.example.org/v1/oauth/github");
         assert_eq!(c.relay.as_ref().unwrap().url, "https://sync.example.org");
-        assert!(c.cert.is_some() && !c.behind_cloudflare);
+        assert!(c.cert.is_some());
         let back = Answers::from_config(&c);
         assert_eq!((back.host, back.gh_id, back.org), (a.host, a.gh_id, a.org));
         // No org: any GitHub user.

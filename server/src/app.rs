@@ -292,20 +292,10 @@ impl App {
 
     /// The client's address: the peer's, or Cloudflare's report of it when
     /// the connection comes from cloudflared on this host.
-    /// IPv4 clients of a dual-stack listener show as `::ffff:a.b.c.d`;
-    /// they're taken as the IPv4 address they are.
-    pub fn client_ip(&self, peer: SocketAddr, headers: &axum::http::HeaderMap) -> IpAddr {
-        let peer = peer.ip().to_canonical();
-        if self.cfg.behind_cloudflare
-            && peer.is_loopback()
-            && let Some(ip) = headers
-                .get("cf-connecting-ip")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<IpAddr>().ok())
-        {
-            return ip.to_canonical();
-        }
-        peer
+    /// The client's address. IPv4 clients of a dual-stack listener show as
+    /// `::ffff:a.b.c.d`; they're taken as the IPv4 address they are.
+    pub fn client_ip(peer: SocketAddr) -> IpAddr {
+        peer.ip().to_canonical()
     }
 
     pub fn allow_connect(&self, ip: IpAddr) -> bool {
