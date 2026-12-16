@@ -451,6 +451,23 @@ async fn run() {
     step(5000, 0).await;
     until("input on the receiver once more", on_receiver).await;
 
+    // The escape keys (Ctrl, Shift, Alt and Super held) bring input back
+    // to the sharer, whatever the receiver does.
+    for usage in [0xE0u16, 0xE1, 0xE2, 0xE3] {
+        mouse.inject(&Event::Key { usage, down: true }).unwrap();
+    }
+    until("input back on the escape keys", || {
+        sharer.keyboard_mouse_status().controlling.is_none()
+            && receiver.keyboard_mouse_status().controlled_by.is_none()
+    })
+    .await;
+    mouse.release_all();
+    // Over again once that device's cool-down is over.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    step(-200, 0).await;
+    step(5000, 0).await;
+    until("input on the receiver after escaping", on_receiver).await;
+
     // The receiver quits while input is on it: it says so, and input is
     // back on the sharer well before the heartbeat would have noticed.
     let quitting = receiver.clone();

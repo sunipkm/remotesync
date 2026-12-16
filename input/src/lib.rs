@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod idle;
 pub mod keymap;
+pub mod lock;
 pub mod power;
 
 #[cfg(target_os = "macos")]
@@ -193,6 +194,17 @@ pub trait Desktop: Send + Sync {
     /// while it's pressing against one, and [`Desktop::capture`] works only
     /// then. Elsewhere unused.
     fn set_exits(&self, _exits: &[Exit]) {}
+    /// Still connected to the desktop it was opened on: false once that
+    /// session ended (Wayland: its compositor went away), when only a new
+    /// process can reach the next one.
+    fn alive(&self) -> bool {
+        true
+    }
+    /// The screen is locked: input from elsewhere does nothing there (see
+    /// [`lock`]).
+    fn locked(&self) -> bool {
+        false
+    }
 }
 
 /// Taking local input; dropping it gives the keyboard and mouse back.
