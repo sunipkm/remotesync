@@ -99,7 +99,7 @@ function snapshot(): Snapshot {
     peers: [
       { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32), role: "both" },
       { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, cli: true, path: "relay", contact: false, person: "7", key: "dd".repeat(32), role: "receiver",
-        caps: { receive: true, ssh_in: true, tunnel: [[8080, 8080]] }, capsEditable: true },
+        caps: { receive: true, tunnel: [[8080, 8080]], accept: { selection: [{ who: { person: 7 }, gets: { receive: true } }] }, ssh_in: [42] }, capsEditable: true },
       { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, away: true, lan: false, path: "internet", contact: true, person: "42", key: "ee".repeat(32), role: "both" },
       { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32), role: "both" },
     ],

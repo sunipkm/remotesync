@@ -236,6 +236,7 @@ fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> 
     let caps = d.caps.clone().map(|caps| {
         let body = caps::Body {
             device: key.to_string(),
+            account: d.account,
             caps,
             issued_ms: d.caps_ms.max(d.created_ms),
         };
@@ -413,6 +414,26 @@ impl Db {
 
     fn info(&self, key: &str, d: &DeviceRec) -> DeviceInfo {
         device_info(&self.1, key, d)
+    }
+
+    /// Device `d` as collaborator `person` sees it: a device with
+    /// capabilities only if it has something for them, signed again with
+    /// only their part (no one else's entries). `None`: not shown to them.
+    pub fn for_person(&self, mut d: DeviceInfo, person: u64) -> Option<DeviceInfo> {
+        use ed25519_dalek::Signer;
+        let Some(signed) = &d.caps else {
+            return Some(d);
+        };
+        let body = signed.peek()?;
+        if !body.caps.mentions(person) {
+            return None;
+        }
+        let theirs = caps::Body {
+            caps: body.caps.for_person(person),
+            ..body
+        };
+        d.caps = Some(caps::Signed::new(&theirs, |m| self.1.sign(m).to_bytes()));
+        Some(d)
     }
 
     /// Runs `f` in one write transaction and commits it.
@@ -1500,7 +1521,7 @@ mod tests {
         let db = Db::memory().unwrap();
         let caps = Caps {
             receive: true,
-            ssh_in: true,
+            ssh_in: vec![9],
             tunnel: vec![(8080, 8080)],
             ..Caps::default()
         };
@@ -1532,6 +1553,37 @@ mod tests {
         let again = d.caps.unwrap().open(&db.caps_key()).unwrap();
         assert_eq!(again.caps, more);
         assert!(again.issued_ms >= body.issued_ms);
+    }
+
+    #[test]
+    fn collaborators_see_only_what_is_theirs() {
+        use remotesync_coord::caps::{Accept, Entry, Gets, Who};
+        let db = Db::memory().unwrap();
+        let entry = |who| Entry {
+            who,
+            gets: Gets::default(),
+        };
+        let caps = Caps {
+            receive: true,
+            accept: Accept::Selection(vec![entry(Who::Person(2)), entry(Who::Person(3))]),
+            ssh_in: vec![4],
+            ..Caps::default()
+        };
+        db.register_device(1, &dev("c1", "sink"), 4, Some(KeyGives::caps(caps)), false)
+            .unwrap();
+        let d = db.device("c1").unwrap().unwrap().1;
+        // Person 2: shown, with their entry only, signed for them.
+        let theirs = db.for_person(d.clone(), 2).unwrap();
+        let body = theirs.caps.unwrap().open(&db.caps_key()).unwrap();
+        assert_eq!(body.account, 1);
+        assert_eq!(
+            body.caps.accept,
+            Accept::Selection(vec![entry(Who::Person(2))])
+        );
+        assert!(body.caps.ssh_in.is_empty());
+        // Person 4 (SSH only): shown. Person 5: not at all.
+        assert!(db.for_person(d.clone(), 4).is_some());
+        assert!(db.for_person(d, 5).is_none());
     }
 
     #[test]

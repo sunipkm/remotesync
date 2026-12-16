@@ -116,4 +116,8 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   `CreateKey.caps`; a key without (and devices signed in before) has none: its role and the
   device's own settings decide, as before. `set_caps {key, caps}` sets them on a command-line
   device, from a full device of the account other than the device itself (its sponsor), or an
-  admin.
+  admin. The signed body names the device's account (its sponsor). `caps.accept` says who gets
+  which (`any`: the sponsor's app devices; or a `selection` of entries for people and the
+  sponsor's command-line devices), and `caps.ssh_in` the collaborators who may SSH in besides the
+  sponsor. A collaborator is sent a command-line device only if it names them, signed again with
+  only their part.

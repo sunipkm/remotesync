@@ -425,7 +425,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // Not changed by the device itself, nor by another account...
     let more = Caps {
         send: true,
-        ssh_in: true,
+        ssh_in: vec![9],
         ..Caps::default()
     };
     let tk = t.key();

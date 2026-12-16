@@ -495,3 +495,6 @@ fieldset.plain:disabled .chip { cursor: default; }
 .caps .field { display: flex; flex-direction: column; gap: 5px; color: var(--dim); }
 .caps .field input { width: 100%; }
 .caps .field .seg { align-self: flex-start; }
+.caps .entry { border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.caps .entry-head { display: flex; align-items: center; justify-content: space-between; color: var(--text); }
+.chip.add { border-style: dashed; color: var(--dim); }

@@ -29,30 +29,15 @@ export function parsePorts(text: string): Ports[] | string {
 }
 
 export function isEmpty(c: Caps): boolean {
-  return !c.receive && !c.send && !c.browse && !c.ssh_in
+  return !c.receive && !c.send && !c.browse
     && (c.ssh_out ?? "none") === "none"
-    && !c.tunnel?.length && !c.listen?.length;
+    && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length
+    && (c.accept ?? "any") === "any";
 }
 
 /** How many are given: "4", or "None". */
 export function count(c: Caps): string {
-  const n = [c.receive, c.send, c.browse, c.ssh_in, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length, !!c.from]
+  const n = [c.receive, c.send, c.browse, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length]
     .filter(Boolean).length;
   return n ? `${n}` : "None";
-}
-
-/** "Receive · Browse · SSH in · Listening ports 8080". */
-export function summary(c: Caps, name: (id: string) => string): string {
-  const out: string[] = [];
-  if (c.receive) out.push("Receive");
-  if (c.send) out.push("Send");
-  if (c.browse) out.push("Browse");
-  if (c.ssh_in) out.push("SSH In");
-  const so = c.ssh_out ?? "none";
-  if (so === "any") out.push("SSH Out");
-  else if (so !== "none") out.push(`SSH Out to ${so.only.map(name).join(", ")}`);
-  if (c.tunnel?.length) out.push(`Listening Ports ${portsText(c.tunnel)}`);
-  if (c.listen?.length) out.push(`Incoming Ports ${portsText(c.listen)}`);
-  if (c.from) out.push(`Only from ${c.from.map(name).join(", ") || "no one"}`);
-  return out.length ? out.join(" · ") : "None";
 }

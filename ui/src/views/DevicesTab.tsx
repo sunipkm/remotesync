@@ -239,9 +239,21 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
 const NAME_MIN = 6;
 const EXPIRES: [number, string][] = [[1, "1 hour"], [24, "1 day"], [24 * 7, "7 days"], [24 * 30, "30 days"], [0, "Never"]];
 
-/** The account's devices but `except`, to pick from. */
+/** Who the capabilities editor offers: the account's devices but
+ *  `except` (SSH Out), the account and its collaborators (Accept, SSH In),
+ *  and the account's command-line devices (Accept). */
 function pickable(shell: Shell, except?: string) {
-  return shell.snap.peers.filter((p) => !p.contact && p.id !== except).map((p) => ({ id: p.id, name: p.name }));
+  const { snap } = shell;
+  const mine = snap.peers.filter((p) => !p.contact && p.id !== except);
+  const me = Number(snap.account.id);
+  return {
+    devices: mine.map((p) => ({ id: p.id, name: p.name })),
+    people: [
+      ...(Number.isFinite(me) ? [{ id: me, name: "My devices", sponsor: true }] : []),
+      ...snap.account.contacts.map((c) => ({ id: c.accountId, name: `@${c.login}`, sponsor: false })),
+    ],
+    cliDevices: mine.filter((p) => p.cli).map((p) => ({ id: p.id, name: p.name })),
+  };
 }
 
 
@@ -275,7 +287,7 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
       </label>
       {name !== "" && problem && <div className="faint">{problem}</div>}
       <div className="field">Expires<Seg value={hours} options={EXPIRES} set={setHours} label="Expires" /></div>
-      <div className="field">Capabilities<CapsEditor caps={caps} set={setCaps} devices={pickable(shell)} /></div>
+      <div className="field">Capabilities<CapsEditor caps={caps} set={setCaps} {...pickable(shell)} /></div>
       <div className="faint" style={{ marginTop: 6 }}>Keys are uniquely assigned to devices.</div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
@@ -349,7 +361,7 @@ export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
       </div>
       <div className="info-scroll">
         <fieldset className="plain" disabled={!p.capsEditable} style={{ padding: "4px 16px" }}>
-          <CapsEditor caps={caps} set={setCaps} devices={pickable(shell, p.id)} />
+          <CapsEditor caps={caps} set={setCaps} {...pickable(shell, p.id)} />
         </fieldset>
       </div>
       {p.capsEditable && (

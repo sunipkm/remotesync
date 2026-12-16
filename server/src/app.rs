@@ -1598,6 +1598,9 @@ impl App {
                     .devices(a.id)?
                     .into_iter()
                     .filter(|d| d.status == DeviceStatus::Approved)
+                    // A command-line device only if it has something for
+                    // this person, and only their part of it.
+                    .filter_map(|d| self.db.for_person(d, account))
                     .collect();
                 Ok(Contact {
                     account: a,

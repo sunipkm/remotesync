@@ -22,6 +22,7 @@ use remotesync_coord::proto::Role;
 use remotesync_net::Locked;
 use remotesync_net::transport::Stream;
 
+use crate::config::Grant;
 use crate::config::Relation;
 use crate::node::{Node, Target};
 use crate::protocol::{Msg, Request, expect_msg, write_msg};
@@ -151,17 +152,24 @@ impl Node {
         let (relation, role, peer_name, refused) = {
             let cfg = self.config.locked();
             let relation = cfg.relation(&peer_id);
+            // A device with capabilities: Accept decides, except for SSH
+            // and tunnels (`tunnel.rs` decides, collaborators included)
+            // and renaming (its sponsor's devices, whatever Accept says).
+            let grant = cfg.grant(&peer_id);
+            let tunnel = name == crate::tunnel::SERVICE;
+            let rename = name == crate::naming::SERVICE;
             let refused = match (&service, relation) {
                 (None, _) => Some(format!("No service “{name}” present")),
                 (_, None) => Some("Not associated with this account or a collaborator".into()),
+                (Some(_), Some(_)) if tunnel && grant != Grant::Usual => None,
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Personal device access only".into())
                 }
-                (Some(s), Some(_)) => cfg.shuts_out(&peer_id).map(String::from).or_else(|| {
-                    flow_allowed(&cfg, &peer_id, s.flow)
-                        .err()
-                        .map(|e| e.to_string())
-                }),
+                (Some(_), Some(_)) if rename => None,
+                (Some(_), Some(_)) if grant == Grant::Refused => Some("Not allowed".into()),
+                (Some(s), Some(_)) => flow_allowed(&cfg, &peer_id, s.flow)
+                    .err()
+                    .map(|e| e.to_string()),
             };
             let name = cfg
                 .peer(&peer_id)
