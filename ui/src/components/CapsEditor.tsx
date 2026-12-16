@@ -26,23 +26,35 @@ function Pick({ ids, set, devices }: { ids: string[]; set: (ids: string[]) => vo
 }
 
 function PortsField({ label, value, set }: { label: string; value: Caps["tunnel"]; set: (v: Caps["tunnel"]) => void }) {
-  const [text, setText] = useState(portsText(value));
-  const parsed = parsePorts(text);
-  // Changed elsewhere (the Basic "Ports"): shown here. Not while a
-  // half-typed list doesn't read yet.
+  const shown = portsText(value);
+  const mode = shown === "" ? "none" : shown === "any" ? "any" : "selection";
+  const [chosen, setChosen] = useState<"none" | "any" | "selection">(mode);
+  const [text, setText] = useState(mode === "selection" ? shown : "");
+  // Changed elsewhere (Basic): shown here.
   useEffect(() => {
-    if (typeof parsed !== "string" && portsText(parsed) !== portsText(value)) setText(portsText(value));
-  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+    setChosen(mode);
+    if (mode === "selection") setText(shown);
+  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = parsePorts(text);
   return (
-    <label className="field">{label}
-      <input value={text} placeholder="none · any · 22, 8000-8100" className={typeof parsed === "string" ? "invalid" : ""}
-        onChange={(e) => {
-          setText(e.target.value);
-          const p = parsePorts(e.target.value);
-          if (typeof p !== "string") set(p);
+    <div className="field">{label}
+      <Seg value={chosen} options={[["none", "None"], ["any", "Any"], ["selection", "Selection"]]} label={label}
+        set={(m) => {
+          setChosen(m);
+          if (m === "none") set([]);
+          else if (m === "any") set([ANY_PORT]);
+          else if (typeof parsed !== "string" && parsed.length) set(parsed);
         }} />
-      {typeof parsed === "string" && <span className="faint">{parsed}</span>}
-    </label>
+      {chosen === "selection" && <>
+        <input value={text} placeholder="22, 8000-8100" aria-label={label} className={typeof parsed === "string" ? "invalid" : ""}
+          onChange={(e) => {
+            setText(e.target.value);
+            const p = parsePorts(e.target.value);
+            if (typeof p !== "string") set(p);
+          }} />
+        {typeof parsed === "string" && <span className="faint">{parsed}</span>}
+      </>}
+    </div>
   );
 }
 
@@ -62,19 +74,19 @@ export function CapsEditor({ caps, set, devices }: {
         {FLAGS.map(([k, label]) => <Chip key={k} on={!!caps[k]} set={(v) => set({ ...caps, [k]: v })}>{label}</Chip>)}
         {mode === "basic" && <>
           <Chip on={sshOut !== "none"} set={(v) => set({ ...caps, ssh_out: v ? "any" : "none" })}>SSH out</Chip>
-          <Chip on={!!caps.tunnel?.length} set={(v) => set({ ...caps, tunnel: v ? [ANY_PORT] : [] })}>Ports</Chip>
+          <Chip on={!!caps.tunnel?.length} set={(v) => set({ ...caps, tunnel: v ? [ANY_PORT] : [] })}>Listening ports</Chip>
         </>}
       </div>
       {mode === "advanced" && <>
-        <PortsField label="Ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
-        <PortsField label="Listen ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
+        <PortsField label="Listening ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
+        <PortsField label="Incoming ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
         <div className="field">SSH out
-          <Seg value={sshOutMode} options={[["none", "None"], ["any", "Any"], ["some", "These"]]} label="SSH out"
+          <Seg value={sshOutMode} options={[["none", "None"], ["any", "Any"], ["some", "Selection"]]} label="SSH out"
             set={(m) => set({ ...caps, ssh_out: m === "some" ? { only: typeof sshOut === "object" ? sshOut.only : [] } : m })} />
           {typeof sshOut === "object" && <Pick ids={sshOut.only} devices={devices} set={(only) => set({ ...caps, ssh_out: { only } })} />}
         </div>
         <div className="field">Reached by
-          <Seg value={caps.from ? "some" : "any"} options={[["any", "Any"], ["some", "These"]]} label="Reached by"
+          <Seg value={caps.from ? "some" : "any"} options={[["any", "Any"], ["some", "Selection"]]} label="Reached by"
             set={(m) => set({ ...caps, from: m === "some" ? caps.from ?? [] : null })} />
           {caps.from && <Pick ids={caps.from} devices={devices} set={(from) => set({ ...caps, from })} />}
         </div>

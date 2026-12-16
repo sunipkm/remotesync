@@ -432,7 +432,7 @@ function PortList({ shell, listen, now }: { shell: Shell; listen: boolean; now: 
   return (
     <div className="vstack" style={{ gap: 6, alignItems: "flex-end" }}>
       <Seg<"none" | "any" | "list"> value={chosen} label={listen ? "Incoming ports" : "Listening ports"}
-        options={[["none", "None"], ["any", "Any"], ["list", "Ports"]]}
+        options={[["none", "None"], ["any", "Any"], ["list", "Selection"]]}
         set={(v) => { setChosen(v); if (v !== "list") save(v); else if (text.trim()) save(text); }} />
       {chosen === "list" && (
         <input value={text} placeholder="22, 5432, 8000-8100" style={{ width: 200 }}

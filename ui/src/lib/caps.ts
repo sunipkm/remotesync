@@ -41,7 +41,7 @@ export function count(c: Caps): string {
   return n ? `${n}` : "None";
 }
 
-/** "Receive · Browse · SSH in · Ports 8080". */
+/** "Receive · Browse · SSH in · Listening ports 8080". */
 export function summary(c: Caps, name: (id: string) => string): string {
   const out: string[] = [];
   if (c.receive) out.push("Receive");
@@ -51,8 +51,8 @@ export function summary(c: Caps, name: (id: string) => string): string {
   const so = c.ssh_out ?? "none";
   if (so === "any") out.push("SSH out");
   else if (so !== "none") out.push(`SSH out to ${so.only.map(name).join(", ")}`);
-  if (c.tunnel?.length) out.push(`Ports ${portsText(c.tunnel)}`);
-  if (c.listen?.length) out.push(`Listen ${portsText(c.listen)}`);
+  if (c.tunnel?.length) out.push(`Listening ports ${portsText(c.tunnel)}`);
+  if (c.listen?.length) out.push(`Incoming ports ${portsText(c.listen)}`);
   if (c.from) out.push(`Only from ${c.from.map(name).join(", ") || "no one"}`);
   return out.length ? out.join(" · ") : "None";
 }
