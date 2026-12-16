@@ -57,7 +57,14 @@ $cli = Join-Path $dist "remotesync-cli-windows-x86_64.exe"
 Copy-Item target\release\remotesync-cli.exe $cli -Force
 
 Step "App and installer"
-npx tauri build --bundles nsis; Check "tauri build"
+# The installer carries this build's own version (a test build's, like
+# 0.1.2-dev.4+gabc1234.dirty), as the app reports it.
+$version = (& $cli --version).Split(" ")[1]
+# As a file: PowerShell mangles quotes passed to a program.
+$conf = Join-Path $env:TEMP "remotesync-build-version.json"
+[IO.File]::WriteAllText($conf, "{""version"":""$version""}")
+npx tauri build --bundles nsis --config $conf; Check "tauri build"
+Remove-Item $conf -ErrorAction SilentlyContinue
 $setup = Get-ChildItem "target\release\bundle\nsis\*-setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $setup) { throw "no NSIS installer was built" }
 $zip = Join-Path $dist ([IO.Path]::ChangeExtension($setup.Name, ".zip"))

@@ -97,7 +97,9 @@ cli=remotesync-cli-macos-aarch64
 cp "$out/remotesync-cli" "dist/$cli"
 
 step "App and DMG"
-npx tauri build --bundles app,dmg --target "$target"
+# The DMG and the app carry this build's own version (see build-linux.sh).
+version=$("$out/remotesync-cli" --version | awk '{print $2}')
+npx tauri build --bundles app,dmg --target "$target" --config "{\"version\":\"$version\"}"
 app="$out/bundle/macos/RemoteSync.app"
 dmg=$(ls -t "$out"/bundle/dmg/*.dmg | head -1)
 
