@@ -1,127 +1,169 @@
-# Protocol versions
+# Protocol Versioning
 
-RemoteSync speaks two protocols. Each has its own version, `MAJOR.MINOR`, independent of the
-app's and the server's release versions:
+This document is intended for developers changing RemoteSync's wire protocols.
+It defines how protocol versions are numbered, negotiated and protected by tests, and lists the changes in each version.
 
-| Protocol | Between | Encoding | Defined in | Now |
-|---|---|---|---|---|
-| Device-to-device | two devices (LAN QUIC/TCP, or iroh direct/relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1 |
-| Device-to-server | a device and the coordination server (WebSocket) | JSON | `coord/src/proto.rs` (`PROTOCOL`) | 1.2 |
+RemoteSync uses two protocols.
+Each carries a `MAJOR.MINOR` version, independent of the release versions of the apps and the server.
 
-The version type and the agreement rule are in `coord/src/version.rs`.
+| Protocol         | Between                                                  | Encoding        | Defined in                          | Current |
+| ---------------- | -------------------------------------------------------- | --------------- | ----------------------------------- | ------- |
+| Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
+| Device-to-server | A device and the coordination server (WebSocket)         | JSON            | `coord/src/proto.rs` (`PROTOCOL`)   | 1.2     |
 
-## The rules
+The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
-- A **minor** version only adds. Sides with the same major always talk.
-- A **major** version breaks. Sides talk only if they share a major. Each side speaks a window
-  of majors, `min_major..=current.major`. They use the newest major both speak, and the
-  smaller minor when both are at that major.
-- When two sides share no major, the user is told which one to update. Nothing fails silently,
-  and the error isn't an obscure decoding failure.
+> [!NOTE]
+> Version 1.2 of the device-to-server protocol is not yet released.
+> Every change made before its release is part of 1.2.
+> Message and field names of 1.1 must not change.
 
-### What a minor version may do
+## Rules
 
-**Device-to-device (postcard).** postcard encodes by position, with no field names, so:
+- A **minor** version is additive.
+  Peers with the same major version always interoperate.
+- A **major** version is breaking.
+  Peers interoperate only if they share a major version.
+- Each peer supports a range of major versions, `min_major..=current.major`.
+  Peers use the newest major version both support, and the lower minor version when both are at that major version.
+- When peers share no major version, the user is told which one to update.
+  The failure is never silent, and never reported as a decoding error.
 
-- a new message kind is appended at the end of `Request` (or `Msg`). An older device reads it
-  as unknown and answers `Msg::Unsupported { version }`. The newer device then knows to fall
-  back, or tells the user to update the other device (`expect_msg` turns it into that error).
-- existing messages, and the structs inside them (`PushOffer`, `chat::Message`, …), never
-  change. A new field means a new message kind.
-- replies a 1.0 device doesn't know may only answer requests it doesn't know either.
+### Permitted Changes in a Minor Version
+
+**Device-to-device (postcard).**
+The postcard format encodes fields by position, without names, so:
+
+- A new message kind is appended at the end of `Request` or `Msg`.
+  An older device reads it as unknown and answers `Msg::Unsupported { version }`.
+  The newer device then falls back, or tells the user to update the other device (`expect_msg` converts the answer into that error).
+- Existing messages, and the structures they contain (`PushOffer`, `chat::Message` and others), never change.
+  A new field requires a new message kind.
+- A reply unknown to a 1.0 device may only answer a request that is also unknown to it.
 
 **Device-to-server (JSON).**
 
-- New messages are fine: an older side reads an unknown `t` as `Unknown` and ignores it.
-- New fields must be optional (`#[serde(default)]`): an older side ignores them.
-- Renaming or removing a field or message, or changing what one means, is a new major.
+- New messages are permitted: an older peer reads an unknown `t` value as `Unknown` and ignores it.
+- New fields must be optional (`#[serde(default)]`), so that an older peer ignores them.
+- Renaming or removing a field or message, or changing its meaning, requires a new major version.
 
-### How versions are agreed
+### Negotiation
 
-**Device-to-device.** In the TLS handshake (ALPN): each side offers `remotesync/<major>` for
-every major it speaks, newest first, and the handshake picks the newest both offer. Every
-stream records it (`Stream::alpn`, `protocol::major_of`). With no common major, the handshake
-fails with TLS alert 120. `transport::is_version_mismatch` recognises that, and the app says:
-"… runs a RemoteSync that can't talk to this one: update the older of the two". The full
-version travels in `Hello` and in the mDNS record (`v`).
+**Device-to-device.**
+Versions are negotiated in the TLS handshake, through ALPN.
 
-**Device-to-server.** The server's `Challenge` carries its window (`info.protocol`,
-`info.protocol_min_major`). The device checks it before signing in, and if there's no common
-major it keeps retrying with a clear message: "the server is too old …, ask its administrator
-to update it", or "… update this app". Either side may be updated meanwhile, so it keeps
-trying. The device's `Hello` carries its window too, and the server refuses a device outside
-its own.
+1. Each device offers `remotesync/<major>` for every major version it supports, newest first.
+2. The handshake selects the newest major version both offer, and every stream records it (`Stream::alpn`, `protocol::major_of`).
+3. With no common major version, the handshake fails with TLS alert 120.
+   `transport::is_version_mismatch` recognizes the alert, and the app reports that the other device "runs a RemoteSync that can't talk to this one: update the older of the two".
 
-### What guards the rules
+The full version is also sent in `Hello` and in the mDNS record (`v`).
 
-- `core/src/wire-v1.txt` pins the encoding of one sample of every device-to-device message
-  kind. The test `wire_format_is_pinned` fails:
-  - when a pinned line no longer matches: a breaking change, which needs a new major (and a new
-    `wire-v2.txt`);
-  - when a message kind isn't pinned yet: append the printed lines and raise the minor version.
-- `coord`'s `newer_messages_and_fields_are_tolerated` checks that unknown JSON messages and
-  fields are skipped.
-- `net`'s `versions_are_agreed_in_the_handshake` checks the ALPN agreement, and the plain
-  failure, over QUIC and TCP.
+**Device-to-server.**
 
-### Raising a major
+1. The server's `challenge` carries its supported range (`info.protocol`, `info.protocol_min_major`).
+2. The device checks the range before signing in.
+   Without a common major version, it reports "the server is too old for this version of RemoteSync; ask its administrator to update it", or "the server needs a newer version of RemoteSync; update this app".
+3. The device keeps retrying, since either peer may be updated in the meantime.
+4. The device's `hello` carries its supported range as well, and the server rejects a device outside its range.
 
-Bump `PROTOCOL.current` to `N.0`. Keep `min_major` at the old major for as long as the old
-messages are still understood (both sides then meet at the older major), and only raise it
-when support for the old major ends. Start `wire-vN.txt` for the new major.
+### Tests
+
+- `core/src/wire-v1.txt` pins the encoding of one sample of every device-to-device message kind.
+  The test `wire_format_is_pinned` fails:
+  - when a pinned line no longer matches, which indicates a breaking change and requires a new major version (and a new `wire-v2.txt`);
+  - when a message kind is not yet pinned; append the printed lines and raise the minor version.
+- `newer_messages_and_fields_are_tolerated` (`coord`) verifies that unknown JSON messages and fields are ignored.
+- `versions_are_agreed_in_the_handshake` (`net`) verifies ALPN negotiation, and the reported failure, over QUIC and TCP.
+
+### Raising the Major Version
+
+1. Set `PROTOCOL.current` to `N.0`.
+2. Keep `min_major` at the previous major version for as long as the previous messages remain supported; peers then meet at the previous major version.
+3. Raise `min_major` only when support for the previous major version ends.
+4. Start `wire-vN.txt` for the new major version.
 
 ## Changes
 
-### Device-to-device
+### Device-to-Device
 
-- **1.0**: the first versioned protocol (development builds counted up to 6, unnegotiated).
-  Includes `Request::Service`, streams for a host program's own services.
+**1.0**
 
-- **1.1**: `Request::Echo` (8-byte pings echoed, for latency) and `Request::Fill { bytes }`
-  (download speed), for speed tests. Own devices only; a 1.0 device answers `Unsupported`.
+- The first versioned protocol.
+  Development builds counted up to 6, without negotiation.
+- `Request::Service` opens streams for services of an application embedding the engine.
 
-### Device-to-server
+**1.1**
 
-- **1.0**: the first versioned protocol.
-- **1.1**: `ServerInfo` (in `Challenge` and `Welcome`) also carries the server's release
-  `version` and the `commit` it was built from, for the app's *Settings → About*. Empty from
-  1.0 servers; 1.0 apps ignore them.
-- **1.2**: `Hello.login_with` asks to sign in with a GitHub device code (the server answers
-  `LoginCode { url, code }` for the person to enter, then `LoggedIn`) or a GitHub token. A
-  device signed in either way is `Pending` until an approved device of the account sends
-  `Approve { key }` (the account's first device excepted); only 1.2 apps are shown pending
-  devices. `ServerInfo::punch_ports` and `Punch { key | from, offer }` set up direct paths of
-  the devices' own (scrambled UDP; see `docs/DESIGN.md`); a device that doesn't answer (older)
-  is simply reached through iroh. `Sleeping { asleep }` (and `Hello.asleep`, for a dark wake's
-  reconnection) marks a device asleep: `DeviceInfo::asleep`, and `online` false, so older apps
-  just see it offline.
-  Absent from older apps, so they get the browser link; a 1.1 server ignores it, so a newer
-  app asking it for a code gets a link instead.
-  `Away { away }` (and `Hello.away`) says a device's user hasn't used it for the account's away
-  time (`DeviceInfo::away`), kept with the account: `away_time { minutes }` both ways (set by
-  the device; sent by the server after `welcome` and when it changes). Apps that don't say count
-  as in use while online. `busy { until, reason }` both ways: Do not disturb until then (Unix
-  ms, at most 24 h ahead; absent to end it), with an optional reason of at most 60 characters.
-  The server keeps it with the account, sends it to the account's devices after `welcome` and
-  when it changes, and shows it to contacts as `Account` `busy_until` and `busy_reason`. A
-  server that sends neither `away_time` nor `busy` doesn't keep them: apps then don't offer
-  them.
-  To a 1.2 device the server sends each `DeviceInfo::cert` once per connection, leaving it out
-  of later `devices`, `contacts` and `welcome` messages; the device fills it back in. Fields at
-  their default (false, 0, empty, `null`, role `both`) are left out, both ways; every such field
-  was already optional in 1.1.
-  Command-line devices have capabilities (`remotesync_coord::caps`; docs/proposals/cli-devices.md):
-  `DeviceInfo::caps`, signed by the server with the key in `ServerInfo::caps_key`, over the exact
-  JSON text of their body. `role` is derived from them, for 1.1 apps. An enrollment key gives
-  `CreateKey.caps`; a key without (and devices signed in before) has none: its role and the
-  device's own settings decide, as before. `set_caps {key, caps}` sets them on a command-line
-  device, from a full device of the account other than the device itself (its sponsor), or an
-  admin. The signed body names the device's account (its sponsor). `caps.accept` says who gets
-  which (`any`: the sponsor's app devices; or a `selection` of entries for people and the
-  sponsor's command-line devices), and `caps.ssh_in` the collaborators who may SSH in besides the
-  sponsor. A collaborator is sent a command-line device only if it names them, signed again with
-  only their part. `ServerInfo::caps_handover`: the previous signing key's signature over the
-  current one, after the administrator changed it; devices follow only such a key. To an admin's
-  personal devices: `managed {accounts}`, every managed device on the server with its whole
-  capabilities; `take_over {key}` moves one to the admin's account (its sessions too: it
-  reconnects there), keeping only capabilities valid on that account.
+- `Request::Echo` echoes 8-byte pings, for latency measurement.
+- `Request::Fill { bytes }` sends data, for download speed measurement.
+- Both are limited to devices of the same account.
+  A 1.0 device answers `Unsupported`.
+
+### Device-to-Server
+
+JSON message names below are the values of the `t` field.
+
+**1.0**
+
+- The first versioned protocol.
+
+**1.1**
+
+- `ServerInfo`, in `challenge` and `welcome`, carries the server's release `version` and the `commit` it was built from, displayed under *Settings → About*.
+  Both are empty from 1.0 servers, and 1.0 apps ignore them.
+
+**1.2** (unreleased)
+
+*Sign-in and approval*
+
+- `hello.login_with` requests sign-in with a GitHub device code or a GitHub token.
+  For a device code, the server answers `login_code { url, code }`, which the user enters on GitHub, and then `logged_in`.
+- Apps without `login_with` receive the browser link.
+  A 1.1 server ignores `login_with`, so a newer app receives a link instead of a code.
+- A device signed in with a device code or a token is `pending` until a personal device of the account sends `approve { key }`, except for the account's first device.
+  Only 1.2 apps are shown pending devices.
+
+*NAT traversal*
+
+- `ServerInfo::punch_ports` and `punch { key | from, offer }` establish punched paths (scrambled UDP; see [DESIGN.md](DESIGN.md#paths-in-order)).
+  A device that does not answer (an older app) is reached through iroh.
+
+*Presence*
+
+- `sleeping { asleep }`, and `hello.asleep` for reconnections during a dark wake, mark a device as asleep (`DeviceInfo::asleep`, with `online` false).
+  Older apps show the device as offline.
+- `away { away }`, and `hello.away`, report that the device's user has been inactive for the account's away time (`DeviceInfo::away`).
+  Apps that send neither count as in use while online.
+- `away_time { minutes }`, in both directions, carries the account's away time.
+  The device sets it; the server stores it with the account and sends it after `welcome` and whenever it changes.
+- `busy { until, reason }`, in both directions, carries Do Not Disturb: the end time (Unix milliseconds, at most 24 hours ahead; absent to end it) and an optional reason of at most 60 characters.
+  The server stores it with the account, sends it to the account's devices after `welcome` and whenever it changes, and shows it to collaborators as `busy_until` and `busy_reason` on `Account`.
+- A server that sends neither `away_time` nor `busy` does not store them, and apps then do not offer these settings.
+
+*Message size*
+
+- The server sends each `DeviceInfo::cert` to a 1.2 device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages; the device restores it.
+- Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
+  Every such field was already optional in 1.1.
+
+*Capabilities of command-line devices* (`remotesync_coord::caps`; see [proposals/cli-devices.md](proposals/cli-devices.md))
+
+- `DeviceInfo::caps` carries a managed device's capabilities, signed by the server with the key in `ServerInfo::caps_key`, over the exact JSON text of their body.
+  The signed body names the device's account, which is its sponsor.
+- `role` is derived from the capabilities, for 1.1 apps.
+- `create_key.caps` sets the capabilities granted by an enrollment key.
+  A key without capabilities, and every device signed in before 1.2, has none: its role and the device's settings apply, as in 1.1.
+- `set_caps { key, caps }` sets a managed device's capabilities.
+  It is accepted from a personal device of the device's account (its sponsor), or from a server administrator.
+- `caps.accept` determines which callers receive which capabilities: `any` (the sponsor's app devices), or a `selection` of entries for people and for the sponsor's command-line devices.
+- `caps.ssh_in` lists the collaborators permitted to connect over SSH, in addition to the sponsor.
+- A collaborator is sent a managed device only if an entry names them, signed again with only their part.
+- `ServerInfo::caps_handover` carries the previous signing key's signature over the current one, after the administrator replaces the key.
+  Devices follow a new key only with such a signature.
+
+*Administration*
+
+- `managed { accounts }` is sent to the personal devices of server administrators: every managed device on the server, with its complete capabilities.
+- `take_over { key }` moves a managed device, with its sessions, to the administrator's account; the device reconnects there.
+  Only capabilities valid on that account are kept.
