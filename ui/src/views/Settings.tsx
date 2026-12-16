@@ -301,6 +301,9 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
     <Page shell={shell} title="Keyboard and mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
+      <Row label="Keep screens on while I use this desk">
+        <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while I use this desk" />
+      </Row>
       <div className="sect">Natural scrolling on other devices</div>
       <Row label="Mouse">
         <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />

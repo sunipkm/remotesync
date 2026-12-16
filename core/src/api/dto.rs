@@ -56,6 +56,8 @@ pub struct KeyboardMouseDto {
     pub allow_control: bool,
     pub natural_scrolling_mouse: bool,
     pub natural_scrolling_trackpad: bool,
+    /// This screen stays on while another device at the desk is used.
+    pub keep_screens_on: bool,
     /// The arranged devices: their screens' top-left corners (this
     /// computer's screen at 0, 0) and sizes.
     pub screens: Vec<crate::kvm::Screen>,
@@ -701,6 +703,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             allow_control: cfg.keyboard_mouse.allow_control,
             natural_scrolling_mouse: cfg.keyboard_mouse.natural_scrolling_mouse,
             natural_scrolling_trackpad: cfg.keyboard_mouse.natural_scrolling_trackpad,
+            keep_screens_on: !cfg.keyboard_mouse.let_screens_sleep,
             screens: node.arranged_screens(),
             status: node.keyboard_mouse_status(),
         },

@@ -228,6 +228,12 @@ The computer you last touched is in charge. While another computer's keyboard an
 it, its own don't cross its edges; moving its own mouse takes it back: the other computer lets go,
 and its pointer reappears just inside the edge it left by.
 
+**Screens stay on while you use the desk**: working on one device, you may be reading another's
+screen, so while any device at the desk is used (or input crosses between them), the others keep
+their displays on, and a display gone dark wakes as the pointer arrives. *Settings → Keyboard and
+mouse → Keep screens on while I use this desk* turns it off for a device. A MacBook with its lid
+closed still sleeps.
+
 **Ctrl + Shift + Alt + Super** (the Windows or Command key) held together always brings your
 keyboard and mouse back to the computer they belong to, whatever the other one does. Windows and X11 lock screens
 take input from the other computer, so you can type the password from there. On Wayland, a

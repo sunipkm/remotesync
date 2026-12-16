@@ -513,6 +513,11 @@ fn place_screen(node: &Arc<Node>, device: String, x: Option<i32>, y: Option<i32>
     node.place_screen(&device, x.zip(y)).map_err(plain)
 }
 
+/// Keep this screen on while another device at the desk is used.
+fn set_keep_screens_on(node: &Arc<Node>, on: bool) -> Res<()> {
+    node.set_keep_screens_on(on).map_err(plain)
+}
+
 fn set_keyboard_mouse(
     node: &Arc<Node>,
     allow_control: bool,
@@ -642,6 +647,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "account_clear_new_key" => account_clear_new_key();
         "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>);
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
+        "set_keep_screens_on" => set_keep_screens_on(on: bool);
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);

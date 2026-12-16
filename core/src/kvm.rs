@@ -28,6 +28,7 @@
 //! On the wire: length-prefixed (u32 big-endian) postcard frames of
 //! [`ToTarget`] and [`ToSource`], one stream per pair of devices.
 
+mod awake;
 mod layout;
 
 use std::collections::HashMap;
@@ -375,6 +376,10 @@ pub struct KeyboardMouse {
     /// The same for a trackpad's scrolling.
     #[serde(default)]
     pub natural_scrolling_trackpad: bool,
+    /// Don't keep this screen on while another device at the desk is used
+    /// (see `kvm/awake.rs`; on unless this is set).
+    #[serde(default)]
+    pub let_screens_sleep: bool,
     /// Before desks: the one arrangement's version (moved into its desk).
     #[serde(default, skip_serializing)]
     pub layout_version: u64,
@@ -536,6 +541,8 @@ pub struct State {
     /// tries under way (a link's own task holds `linking` while it's up).
     upgrade_tried: Mutex<HashMap<String, Instant>>,
     upgrading: Mutex<std::collections::HashSet<String>>,
+    /// Screens on while the desk is in use (see `kvm/awake.rs`).
+    awake: awake::State,
     next_link: std::sync::atomic::AtomicU64,
     /// The escape keys were pressed while this computer's input was
     /// elsewhere (see [`ESCAPE`]): it comes back.
@@ -687,6 +694,7 @@ impl Node {
         });
         let node = self.clone();
         self.rt.spawn(async move { node.keep_layout().await });
+        self.start_desk_awake();
         {
             let mut st = self.kvm.status.locked();
             match self.kvm.desktop() {
@@ -831,6 +839,15 @@ impl Node {
         }
         self.save_config()?;
         self.forget_unarranged();
+        self.notify();
+        Ok(())
+    }
+
+    /// Keep this screen on while another device at the desk is used (or
+    /// let it sleep on its own timer).
+    pub fn set_keep_screens_on(&self, on: bool) -> Result<()> {
+        self.config.locked().keyboard_mouse.let_screens_sleep = !on;
+        self.save_config()?;
         self.notify();
         Ok(())
     }
@@ -1778,6 +1795,9 @@ impl Node {
                     }
                     let d = desktop.clone();
                     let at = tokio::task::spawn_blocking(move || {
+                        // A display gone dark wakes (macOS doesn't for
+                        // posted input).
+                        crate::console::user_active();
                         if let Ok(displays) = d.displays()
                             && let Some(b) = remotesync_input::around(&displays)
                         {

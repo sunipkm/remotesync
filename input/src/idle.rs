@@ -14,19 +14,38 @@
 use std::time::Duration;
 
 /// Whether no one has used this computer for `threshold`. `None`: it
-/// can't be told here (yet).
+/// can't be told here (yet). Any number of thresholds can be asked about.
 pub fn idle_for(threshold: Duration) -> Option<bool> {
     imp::idle_for(threshold)
 }
 
+static OWN_HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This program keeps the display awake itself (see [`crate::awake`]):
+/// that isn't someone using the computer, so it's left out where the
+/// system tells requests apart only by count (all but Wayland, whose idle
+/// notifications honour it: a computer kept awake doesn't look idle there).
+pub(crate) fn set_own_hold(on: bool) {
+    OWN_HOLD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn own_hold() -> bool {
+    OWN_HOLD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::collections::BTreeMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
+    /// What's known: from a polled monitor, the time since input and
+    /// whether something keeps the display awake; from notifications (one
+    /// per threshold asked for), idle or not at each.
+    #[derive(Default)]
     struct Watch {
-        threshold: Duration,
-        idle: Option<bool>,
+        polled: Option<(Duration, bool)>,
+        thresholds: BTreeMap<Duration, Option<bool>>,
     }
 
     fn watch() -> &'static Mutex<Watch> {
@@ -35,10 +54,7 @@ mod imp {
             if let Err(e) = std::thread::Builder::new().name("idle".into()).spawn(run) {
                 log::info!("idle: not followed ({e})");
             }
-            Mutex::new(Watch {
-                threshold: Duration::from_secs(300),
-                idle: None,
-            })
+            Mutex::default()
         })
     }
 
@@ -48,16 +64,27 @@ mod imp {
 
     pub fn idle_for(threshold: Duration) -> Option<bool> {
         let mut w = lock();
-        w.threshold = threshold;
-        w.idle
+        let at = *w.thresholds.entry(threshold).or_insert(None);
+        match w.polled {
+            Some((since, kept_awake)) => {
+                // This program's own request isn't someone using it.
+                let kept_awake = kept_awake && !super::own_hold();
+                Some(since >= threshold && !kept_awake)
+            }
+            None => at,
+        }
     }
 
-    fn threshold() -> Duration {
-        lock().threshold
+    fn thresholds() -> Vec<Duration> {
+        lock().thresholds.keys().copied().collect()
     }
 
-    fn set(idle: Option<bool>) {
-        lock().idle = idle;
+    fn set_polled(p: Option<(Duration, bool)>) {
+        lock().polled = p;
+    }
+
+    fn set_at(threshold: Duration, idle: bool) {
+        lock().thresholds.insert(threshold, Some(idle));
     }
 
     fn run() {
@@ -81,7 +108,7 @@ mod imp {
             log::debug!("idle: no X11 screensaver extension ({e:#})");
         }
         log::info!("idle: can't tell here");
-        set(None);
+        set_polled(None);
     }
 
     const EVERY: Duration = Duration::from_secs(5);
@@ -110,7 +137,7 @@ mod imp {
             let ms: u64 = monitor.call("GetIdletime", &()).await?;
             // 8: idle (screensaver) inhibitors.
             let inhibited: bool = session.call("IsInhibited", &(8u32,)).await.unwrap_or(false);
-            set(Some(Duration::from_millis(ms) >= threshold() && !inhibited));
+            set_polled(Some((Duration::from_millis(ms), inhibited)));
             tokio::time::sleep(EVERY).await;
         }
     }
@@ -124,16 +151,19 @@ mod imp {
         log::info!("idle: X11 screensaver extension");
         loop {
             let info = conn.screensaver_query_info(root)?.reply()?;
-            set(Some(
-                Duration::from_millis(info.ms_since_user_input.into()) >= threshold(),
-            ));
+            set_polled(Some((
+                Duration::from_millis(info.ms_since_user_input.into()),
+                false,
+            )));
             std::thread::sleep(EVERY);
         }
     }
 
-    /// ext-idle-notify: a notification at the threshold, made again when
-    /// the threshold changes.
+    /// ext-idle-notify: a notification at each threshold asked for. It
+    /// honours what keeps the display awake, this program's own request
+    /// included: while that's held, this computer doesn't look idle.
     mod wayland {
+        use std::collections::BTreeMap;
         use std::os::fd::AsRawFd;
         use std::time::Duration;
 
@@ -162,16 +192,14 @@ mod imp {
                 bail!("the compositor has no idle notifications");
             };
             log::info!("idle: Wayland idle notifications");
-            let mut current: Option<(Duration, ExtIdleNotificationV1)> = None;
+            let mut made: BTreeMap<Duration, ExtIdleNotificationV1> = BTreeMap::new();
             loop {
-                let t = super::threshold();
-                if current.as_ref().is_none_or(|(c, _)| *c != t) {
-                    if let Some((_, n)) = current.take() {
-                        n.destroy();
-                    }
-                    let ms = u32::try_from(t.as_millis()).unwrap_or(u32::MAX);
-                    current = Some((t, notifier.get_idle_notification(ms, &seat, &qh, ())));
-                    super::set(Some(false));
+                for t in super::thresholds() {
+                    made.entry(t).or_insert_with(|| {
+                        super::set_at(t, false);
+                        let ms = u32::try_from(t.as_millis()).unwrap_or(u32::MAX);
+                        notifier.get_idle_notification(ms, &seat, &qh, t)
+                    });
                 }
                 queue.dispatch_pending(&mut state)?;
                 conn.flush()?;
@@ -227,18 +255,18 @@ mod imp {
             }
         }
 
-        impl Dispatch<ExtIdleNotificationV1, ()> for State {
+        impl Dispatch<ExtIdleNotificationV1, Duration> for State {
             fn event(
                 _: &mut Self,
                 _: &ExtIdleNotificationV1,
                 event: ext_idle_notification_v1::Event,
-                _: &(),
+                threshold: &Duration,
                 _: &Connection,
                 _: &QueueHandle<Self>,
             ) {
                 match event {
-                    ext_idle_notification_v1::Event::Idled => super::set(Some(true)),
-                    ext_idle_notification_v1::Event::Resumed => super::set(Some(false)),
+                    ext_idle_notification_v1::Event::Idled => super::set_at(*threshold, true),
+                    ext_idle_notification_v1::Event::Resumed => super::set_at(*threshold, false),
                     _ => {}
                 }
             }
@@ -293,7 +321,10 @@ mod imp {
         if !secs.is_finite() || secs < 0.0 {
             return None;
         }
-        Some(Duration::from_secs_f64(secs) >= threshold && !display_kept_awake())
+        Some(
+            Duration::from_secs_f64(secs) >= threshold
+                && (super::own_hold() || !display_kept_awake()),
+        )
     }
 }
 
@@ -335,7 +366,10 @@ mod imp {
         // SAFETY: no arguments. Both wrap every 49.7 days: the difference
         // still holds.
         let idle_ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
-        Some(Duration::from_millis(idle_ms.into()) >= threshold && !display_kept_awake())
+        Some(
+            Duration::from_millis(idle_ms.into()) >= threshold
+                && (super::own_hold() || !display_kept_awake()),
+        )
     }
 }
 
