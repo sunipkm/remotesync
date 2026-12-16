@@ -6,17 +6,12 @@ It defines how protocol versions are numbered, negotiated and protected by tests
 RemoteSync uses two protocols.
 Each carries a `MAJOR.MINOR` version, independent of the release versions of the apps and the server.
 
-| Protocol         | Between                                                  | Encoding        | Defined in                          | Current |
-| ---------------- | -------------------------------------------------------- | --------------- | ----------------------------------- | ------- |
-| Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay) | postcard frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server (WebSocket)         | JSON            | `coord/src/proto.rs` (`PROTOCOL`)   | 1.2     |
+| Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
+| ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
+| Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.2     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
-
-> [!NOTE]
-> Version 1.2 of the device-to-server protocol is not yet released.
-> Every change made before its release is part of 1.2.
-> Message and field names of 1.1 must not change.
 
 ## Rules
 
@@ -26,7 +21,9 @@ The version type and the negotiation rule are defined in `coord/src/version.rs`.
   Peers interoperate only if they share a major version.
 - Each peer supports a range of major versions, `min_major..=current.major`.
   Peers use the newest major version both support, and the lower minor version when both are at that major version.
-- When peers share no major version, the user is told which one to update.
+- A version that has not been released may still change; every change made before its release belongs to it.
+  Once released, its messages and fields are fixed.
+- When peers share no major version, the user is told which peer to update.
   The failure is never silent, and never reported as a decoding error.
 
 ### Permitted Changes in a Minor Version
@@ -39,25 +36,26 @@ The postcard format encodes fields by position, without names, so:
   The newer device then falls back, or tells the user to update the other device (`expect_msg` converts the answer into that error).
 - Existing messages, and the structures they contain (`PushOffer`, `chat::Message` and others), never change.
   A new field requires a new message kind.
-- A reply unknown to a 1.0 device may only answer a request that is also unknown to it.
+- A new reply kind may only answer a request kind added in the same version or later.
+  An older device never sends that request, so it never receives a reply it cannot decode.
 
 **Device-to-server (JSON).**
 
 - New messages are permitted: an older peer reads an unknown `t` value as `Unknown` and ignores it.
 - New fields must be optional (`#[serde(default)]`), so that an older peer ignores them.
-- Renaming or removing a field or message, or changing its meaning, requires a new major version.
+- Renaming or removing a field or message, changing its meaning, or changing whether a field is required or optional, requires a new major version.
 
 ### Negotiation
 
 **Device-to-device.**
-Versions are negotiated in the TLS handshake, through ALPN.
+Versions are negotiated in the TLS handshake, through [ALPN](https://www.rfc-editor.org/rfc/rfc7301).
 
 1. Each device offers `remotesync/<major>` for every major version it supports, newest first.
 2. The handshake selects the newest major version both offer, and every stream records it (`Stream::alpn`, `protocol::major_of`).
-3. With no common major version, the handshake fails with TLS alert 120.
+3. With no common major version, the handshake fails with TLS alert 120 (`no_application_protocol`).
    `transport::is_version_mismatch` recognizes the alert, and the app reports that the other device "runs a RemoteSync that can't talk to this one: update the older of the two".
 
-The full version is also sent in `Hello` and in the mDNS record (`v`).
+The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-editor.org/rfc/rfc6762) record (`v`).
 
 **Device-to-server.**
 
@@ -113,7 +111,7 @@ JSON message names below are the values of the `t` field.
 - `ServerInfo`, in `challenge` and `welcome`, carries the server's release `version` and the `commit` it was built from, displayed under *Settings → About*.
   Both are empty from 1.0 servers, and 1.0 apps ignore them.
 
-**1.2** (unreleased)
+**1.2**
 
 *Sign-in and approval*
 

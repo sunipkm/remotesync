@@ -56,6 +56,7 @@ Apply every rule to the whole document being edited, not only to the sentence th
 | Machines that belong to no person                    | Machines that belong to no single person                  |
 | its devices are disconnected                         | associated devices are disconnected                       |
 | Both sides then probe each other                     | Both peers then probe each other                          |
+| the user is told which one to update                 | the user is told which peer to update                     |
 | the server's own firewall                            | the server-side firewall                                  |
 | It is a read-only system… (referring to the service) | The sandbox provides a read-only file system…             |
 
@@ -69,8 +70,14 @@ Apply every rule to the whole document being edited, not only to the sentence th
 - **Write procedures in order**, with sequence words: "Install the application. Then open the app…".
 - **Verify every claim against the code** before writing it.
   Never leave placeholders (`XXX`, example links) in committed text.
-- **Link protocols and external concepts to their specification**: mDNS to RFC 6762.
+- **Link protocols and external concepts to their specification** at first mention in each document: mDNS to RFC 6762, ALPN to RFC 7301, WebSocket to RFC 6455.
+  A placeholder link left by the maintainer is a request to find the authoritative source.
 - Do not include implementation detail a reader of that document does not need; move it to the design documents.
+- **Do not record status that changes over time**, such as "not yet released" or "(unreleased)".
+  It becomes stale, and can reach a release commit.
+  State the lasting rule instead: "A version that has not been released may still change; once released, its messages and fields are fixed."
+- **State rules generally**, not for one version or case: "an older device", not "a 1.0 device".
+- **State rules completely**: name every case a rule covers, with the correct noun ("whether a field is required or optional", not "whether the message is…").
 
 ### Sentences and Lines
 
