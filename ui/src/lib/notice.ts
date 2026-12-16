@@ -8,10 +8,10 @@ export type System = "macos" | "windows" | "linux-x11" | "linux-wayland";
 export type Item = string | [string, string[]];
 
 export const GENERAL: Item[] = [
-  "Other devices of your account can browse, copy and write the folders this device shares, and can delete files in writable folders when mirroring. By default, the home folder is shared and writable. Sharing only the folders other devices need, under *Settings → Shared Folders*, is recommended.",
+  "Other devices in your account can browse, copy and write the folders this device shares, and can delete files in writable folders when mirroring. By default, the home folder is shared and writable. Sharing only the folders other devices need, under *Settings → Shared Folders*, is recommended.",
   "Collaborators can send messages and offer files and folders. Each transfer, which may contain several files and folders, must be accepted, and is saved to a folder you choose. Chat attachments of up to 10 MB are received without confirmation, and stored with the chat history. Collaborators have no access to your files.",
-  "Messages reach every online device of your account. A file offered to you is delivered to the first of your devices that accepts it.",
-  "With *Allow control from my devices* enabled, other devices of your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
+  "Messages reach every online device in your account. A file offered to you is delivered to the first of your devices that accepts it.",
+  "With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
   "When control passes between devices, the text on the clipboard is transferred to the device receiving control.",
   "SSH and tunnels are disabled until enabled under *Settings → Remote Access*.",
   "All connections are end-to-end encrypted. Devices connect directly when possible; otherwise the relay forwards traffic it cannot decrypt. The server coordinates connections and stores account data, but cannot read files or messages.",
@@ -25,8 +25,8 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
   ] },
   { system: "windows", title: "Windows", items: [
     "**Keyboard and mouse input:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer. Required to forward input to another computer when the pointer crosses a screen edge.",
-    "With *Keep running when signed out* enabled, a RemoteSync component runs with system privileges. Other devices of your account can then type into the lock screen and into administrator prompts, and approve them.",
-    "With *Keep running when signed out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices of your account and of your collaborators.",
+    "With *Keep running when signed out* enabled, a RemoteSync component runs with system privileges. Other devices in your account can then type into the lock screen and into administrator prompts, and approve them.",
+    "With *Keep running when signed out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.",
   ] },
   { system: "linux-x11", title: "Linux (X11)", items: [
     "X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission. RemoteSync uses this access; other programs have it as well.",
