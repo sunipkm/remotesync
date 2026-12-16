@@ -137,6 +137,10 @@ elif [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
 else
   echo "Ad-hoc signed: allow it under Privacy & Security on first open."
 fi
+# Mounted, Launch Services took note of this copy: forget it (with stray
+# copies about, launchd can lose the installed app's background agent).
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$lsregister" -u "$inner" 2>/dev/null || true
 hdiutil detach -quiet "$mnt"
 trap - EXIT
 security delete-keychain "$build_keychain" 2>/dev/null || true
@@ -150,6 +154,8 @@ cp "$dmg" dist/
 version=$(basename "$dmg" | sed -E 's/^RemoteSync_([^_]+)_.*/\1/')
 update="RemoteSync_${version}_aarch64.app.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "dist/$update" -C "$(dirname "$app")" RemoteSync.app
+# Nor the build's own copy: the installed app is the one to launch.
+"$lsregister" -u "$app" 2>/dev/null || true
 
 step "Checksums"
 (
@@ -166,7 +172,7 @@ if $install; then
   pkill -x remotesync 2>/dev/null || true
   rm -rf /Applications/RemoteSync.app
   ditto "$app" /Applications/RemoteSync.app
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/RemoteSync.app
+  "$lsregister" -f /Applications/RemoteSync.app
   echo "Installed /Applications/RemoteSync.app"
 fi
 echo
