@@ -961,6 +961,7 @@ fn run_primary(
     node.start_tunnels();
     node.watch_power();
     node.watch_away();
+    std::thread::spawn(crate::integration::ensure_switched_on);
     node.start_renames();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {

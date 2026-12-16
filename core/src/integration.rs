@@ -36,6 +36,14 @@ pub fn is_installed() -> bool {
     imp::is_installed()
 }
 
+/// macOS: a Quick Action installed before it was switched on as it's
+/// installed (see `imp::switch_on`) is switched on once, unless the user
+/// set it either way. Elsewhere nothing.
+pub fn ensure_switched_on() {
+    #[cfg(target_os = "macos")]
+    imp::switch_on_if_unset();
+}
+
 // ─────────────────────────────── Windows ───────────────────────────────
 
 #[cfg(windows)]
@@ -108,6 +116,7 @@ mod imp {
 
     pub fn install(exe: &Path) -> Result<String> {
         write_workflow(&workflow_dir()?, exe)?;
+        switch_on();
         // Ask the services registry to pick it up now rather than at next login.
         let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
             .arg("-update")
@@ -116,6 +125,46 @@ mod imp {
             "Installed the Finder Quick Action \"{MENU_LABEL}\" (right-click > Quick Actions). \
              If it doesn't show up, enable it in System Settings > Keyboard > Keyboard Shortcuts > Services."
         ))
+    }
+
+    /// Where macOS keeps whether a service shows, and where: a workflow
+    /// without an entry there isn't in Finder's right-click menu.
+    fn status_key() -> String {
+        format!("(null) - {MENU_LABEL} - runWorkflowAsService")
+    }
+
+    /// Shows it in Finder's right-click menu and Quick Actions, and the
+    /// Services menu.
+    fn switch_on() {
+        let modes = "<dict><key>presentation_modes</key><dict>\
+            <key>ContextMenu</key><true/><key>FinderPreview</key><true/>\
+            <key>ServicesMenu</key><true/><key>TouchBar</key><false/></dict></dict>";
+        let r = std::process::Command::new("defaults")
+            .args(["write", "pbs", "NSServicesStatus", "-dict-add"])
+            // Quoted: the key's parentheses are property-list syntax.
+            .arg(format!("\"{}\"", status_key()))
+            .arg(modes)
+            .status();
+        if !r.is_ok_and(|s| s.success()) {
+            log::info!("couldn't switch the Finder Quick Action on");
+        }
+    }
+
+    pub fn switch_on_if_unset() {
+        if !is_installed() {
+            return;
+        }
+        let set = std::process::Command::new("defaults")
+            .args(["read", "pbs", "NSServicesStatus"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&status_key()));
+        if !set {
+            switch_on();
+            let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
+                .arg("-update")
+                .status();
+            log::info!("switched the Finder Quick Action on");
+        }
     }
 
     pub(super) fn write_workflow(dir: &Path, exe: &Path) -> Result<()> {
