@@ -168,6 +168,9 @@ function listing(path: string): DirEntry[] {
 }
 
 type MockRect = { x: number; y: number; width: number; height: number };
+/** The mock speed test: when it started (0: none), and whether it was cancelled. */
+let speedStart = 0;
+let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
 const tunnelConnect: string[] = ["22"];
@@ -222,10 +225,27 @@ export const mock = {
       case "account_remove": case "account_approve": case "account_rename": case "account_invite": case "account_answer":
         return undefined as T;
       case "speed_test": {
-        await new Promise((r) => setTimeout(r, 1500));
+        speedStart = Date.now();
+        speedCancelled = false;
+        while (Date.now() - speedStart < 6000) {
+          await new Promise((r) => setTimeout(r, 100));
+          if (speedCancelled) { speedStart = 0; throw "cancelled"; }
+        }
+        speedStart = 0;
         const l = (m: number) => ({ minMs: m * 0.8, medianMs: m, samples: 10 });
         return { device: "bravo", path: "punched", bytes: 10 << 20, idle: l(12.4), upMbps: 231.4, upLoaded: l(38), downMbps: 198.7, downLoaded: l(44) } as T;
       }
+      case "speed_progress": {
+        if (!speedStart) return null as T;
+        const t = (Date.now() - speedStart) / 1000;
+        const step = t < 1 ? "latency" : t < 3.5 ? "upload" : "download";
+        const f = step === "latency" ? t : step === "upload" ? (t - 1) / 2.5 : (t - 3.5) / 2.5;
+        const total = step === "latency" ? 10 : 10 << 20;
+        return { step, done: Math.floor(Math.min(f, 1) * total), total, mbps: step === "latency" ? 0 : 212.5 } as T;
+      }
+      case "speed_cancel":
+        speedCancelled = true;
+        return undefined as T;
       case "test_connection": {
         // After a while, like the real test: bravo on this network, atlas
         // (away) through the relay only.

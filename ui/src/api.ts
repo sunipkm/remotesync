@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest } from "./types";
+import type { CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -80,6 +80,8 @@ export const api = {
     testConnection: (deviceId: string) => call<ConnTest>("test_connection", { deviceId }),
     /** Speed and latency to one of your devices, `mb` each way. */
     speedTest: (deviceId: string, mb: number) => call<SpeedTest>("speed_test", { deviceId, mb }),
+    speedProgress: (deviceId: string) => call<SpeedProgress | null>("speed_progress", { deviceId }),
+    speedCancel: (deviceId: string) => call<void>("speed_cancel", { deviceId }),
     removeCollaborator: (accountId: number) => call<void>("account_uncontact", { accountId }),
     block: (accountId: number) => call<void>("account_block", { accountId }),
     unblock: (accountId: number) => call<void>("account_unblock", { accountId }),

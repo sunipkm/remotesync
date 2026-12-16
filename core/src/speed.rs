@@ -6,9 +6,15 @@
 //! Over the path operations use (LAN, punched, iroh's direct or relay),
 //! which the result names. The other device answers `Echo` (latency),
 //! `Probe` (upload) and `Fill` (download), protocol 1.1.
+//!
+//! A running test shows its [`Progress`] ([`progress`]), can be cancelled
+//! ([`cancel`]), and ends by itself if nothing moves for [`STALL`].
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use remotesync_net::Locked;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -23,6 +29,86 @@ pub const DEFAULT_MB: u64 = 10;
 const IDLE_PINGS: usize = 10;
 /// Between pings under load.
 const LOADED_EVERY: Duration = Duration::from_millis(100);
+/// Nothing moving for this long: the test ends.
+const STALL: Duration = Duration::from_secs(15);
+
+/// Where a running test is.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// `latency`, `upload` or `download`.
+    pub step: &'static str,
+    /// Of the step: pings or bytes.
+    pub done: u64,
+    pub total: u64,
+    /// The step's speed so far (upload and download).
+    pub mbps: f64,
+}
+
+struct Run {
+    progress: Mutex<Progress>,
+    /// When the step started, and when anything last moved.
+    started: Mutex<Instant>,
+    moved: Mutex<Instant>,
+    cancel: tokio::sync::Notify,
+}
+
+impl Run {
+    fn step(&self, step: &'static str, total: u64) {
+        *self.progress.locked() = Progress {
+            step,
+            done: 0,
+            total,
+            mbps: 0.0,
+        };
+        *self.started.locked() = Instant::now();
+        *self.moved.locked() = Instant::now();
+    }
+
+    fn add(&self, n: u64) {
+        let secs = self.started.locked().elapsed().as_secs_f64();
+        let mut p = self.progress.locked();
+        p.done = (p.done + n).min(p.total);
+        if p.step != "latency" {
+            p.mbps = p.done as f64 * 8.0 / secs.max(1e-3) / 1e6;
+        }
+        *self.moved.locked() = Instant::now();
+    }
+}
+
+/// The tests running, by device.
+fn runs() -> &'static Mutex<HashMap<String, Arc<Run>>> {
+    static RUNS: OnceLock<Mutex<HashMap<String, Arc<Run>>>> = OnceLock::new();
+    RUNS.get_or_init(Default::default)
+}
+
+/// The progress of the test running to `device`, if one is.
+pub fn progress(device: &str) -> Option<Progress> {
+    runs()
+        .locked()
+        .get(device)
+        .map(|r| r.progress.locked().clone())
+}
+
+/// Cancels the test running to `device`; false if none was.
+pub fn cancel(device: &str) -> bool {
+    match runs().locked().get(device) {
+        Some(r) => {
+            r.cancel.notify_one();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Takes the test off the list when it ends, however.
+struct Registered(String);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        runs().locked().remove(&self.0);
+    }
+}
 
 /// Round trips, in milliseconds.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -63,6 +149,7 @@ pub struct SpeedTest {
 struct Pinger {
     s: remotesync_net::transport::Stream,
     seq: u64,
+    run: Arc<Run>,
 }
 
 impl Pinger {
@@ -87,6 +174,7 @@ impl Pinger {
             }
         };
         tokio::time::timeout(Duration::from_secs(10), mine).await??;
+        *self.run.moved.locked() = Instant::now();
         Ok(t.elapsed().as_secs_f64() * 1000.0)
     }
 
@@ -122,8 +210,49 @@ impl Node {
         Ok(s)
     }
 
-    /// Tests the connection to device `id` with `bytes` each way.
+    /// Tests the connection to device `id` with `bytes` each way: one
+    /// test per device at a time; cancelled by [`cancel`], or ended when
+    /// nothing moves for [`STALL`].
     pub async fn speed_test(self: &Arc<Self>, id: &str, bytes: u64) -> Result<SpeedTest> {
+        let run = Arc::new(Run {
+            progress: Mutex::new(Progress {
+                step: "latency",
+                total: IDLE_PINGS as u64,
+                ..Default::default()
+            }),
+            started: Mutex::new(Instant::now()),
+            moved: Mutex::new(Instant::now()),
+            cancel: tokio::sync::Notify::new(),
+        });
+        {
+            let mut runs = runs().locked();
+            if runs.contains_key(id) {
+                bail!("a speed test to it is already running");
+            }
+            runs.insert(id.to_string(), run.clone());
+        }
+        let _registered = Registered(id.to_string());
+        let stalled = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if run.moved.locked().elapsed() > STALL {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            r = self.speed_test_run(id, bytes, run.clone()) => r,
+            _ = run.cancel.notified() => bail!("cancelled"),
+            _ = stalled => bail!("the test stalled: nothing moved for {} s", STALL.as_secs()),
+        }
+    }
+
+    async fn speed_test_run(
+        self: &Arc<Self>,
+        id: &str,
+        bytes: u64,
+        run: Arc<Run>,
+    ) -> Result<SpeedTest> {
         let device = self.target_label(&Target::Device(id.to_string()));
         let mut echo = self.speed_stream(id, Request::Echo).await?;
         match expect_msg(&mut echo).await? {
@@ -131,23 +260,31 @@ impl Node {
             other => bail!("unexpected answer {other:?}"),
         }
         let path = echo.kind().to_string();
-        let mut pinger = Pinger { s: echo, seq: 0 };
+        run.step("latency", IDLE_PINGS as u64);
+        let mut pinger = Pinger {
+            s: echo,
+            seq: 0,
+            run: run.clone(),
+        };
         let mut idle = Vec::new();
         for _ in 0..IDLE_PINGS {
             idle.push(pinger.ping().await?);
+            run.add(1);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
         // Upload: `bytes` out, until the other side says it has them all.
         let upload = async {
             let mut s = self.speed_stream(id, Request::Probe { bytes }).await?;
-            let chunk = vec![0x5Au8; 256 << 10];
+            let chunk = vec![0x5Au8; 64 << 10];
+            run.step("upload", bytes);
             let t = Instant::now();
             let mut left = bytes;
             while left > 0 {
                 let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
                 s.write_all(&chunk[..n]).await?;
                 left -= n as u64;
+                run.add(n as u64);
             }
             s.flush().await?;
             match expect_msg(&mut s).await? {
@@ -167,10 +304,20 @@ impl Node {
                 Msg::Accepted => {}
                 other => bail!("unexpected answer {other:?}"),
             }
+            run.step("download", bytes);
             let t = Instant::now();
-            let n = tokio::io::copy(&mut (&mut s).take(bytes), &mut tokio::io::sink()).await?;
-            if n != bytes {
-                bail!("the download stopped after {n} bytes");
+            let mut buf = vec![0u8; 64 << 10];
+            let mut n = 0u64;
+            while n < bytes {
+                let want = buf
+                    .len()
+                    .min(usize::try_from(bytes - n).unwrap_or(usize::MAX));
+                let got = s.read(&mut buf[..want]).await?;
+                if got == 0 {
+                    bail!("the download stopped after {n} bytes");
+                }
+                n += got as u64;
+                run.add(got as u64);
             }
             let secs = t.elapsed().as_secs_f64();
             s.finish().await;
@@ -190,6 +337,20 @@ impl Node {
             down_mbps: mbps(down_secs),
             down_loaded: Latency::of(down_rtts),
         })
+    }
+}
+
+/// A running test, on one line, for the CLI.
+pub fn progress_line(p: &Progress) -> String {
+    let pct = p.done as f64 * 100.0 / p.total.max(1) as f64;
+    match p.step {
+        "latency" => format!("Latency  {}/{}", p.done, p.total),
+        step => format!(
+            "{}{}  {pct:5.1}%  {:.0} Mbit/s",
+            step[..1].to_uppercase(),
+            &step[1..],
+            p.mbps
+        ),
     }
 }
 

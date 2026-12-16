@@ -51,6 +51,17 @@ async fn test_connection(node: &Arc<Node>, device_id: String) -> Res<crate::conn
     node.test_connection(&device_id).await.map_err(plain)
 }
 
+/// The speed test running to `device_id`, if one is.
+fn speed_progress(_node: &Arc<Node>, device_id: String) -> Res<Option<crate::speed::Progress>> {
+    Ok(crate::speed::progress(&device_id))
+}
+
+/// Cancels the speed test running to `device_id`.
+fn speed_cancel(_node: &Arc<Node>, device_id: String) -> Res<()> {
+    crate::speed::cancel(&device_id);
+    Ok(())
+}
+
 /// Speed and latency to one of the account's devices, `mb` each way.
 async fn speed_test(node: &Arc<Node>, device_id: String, mb: u64) -> Res<crate::speed::SpeedTest> {
     node.speed_test(&device_id, mb.clamp(1, 4096) << 20)
@@ -581,6 +592,8 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "get_state" => get_state();
         "test_connection" => test_connection(device_id: String).await;
         "speed_test" => speed_test(device_id: String, mb: u64).await;
+        "speed_progress" => speed_progress(device_id: String);
+        "speed_cancel" => speed_cancel(device_id: String);
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);
         "pull" => pull(peer: String, paths: Vec<String>, dest: String, delete: bool, include_ignored: bool);

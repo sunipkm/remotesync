@@ -104,6 +104,9 @@ export interface SpeedTest {
   idle: Latency; upMbps: number; upLoaded: Latency; downMbps: number; downLoaded: Latency;
 }
 
+/** A running speed test: `done` of `total` pings (latency) or bytes. */
+export interface SpeedProgress { step: "latency" | "upload" | "download"; done: number; total: number; mbps: number }
+
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";
 /** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
