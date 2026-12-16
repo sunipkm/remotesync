@@ -35,7 +35,7 @@ The privileged components never access the network or hold any keys.
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Linux    | The systemd template unit `remotesync@<user>.service` runs `remotesync daemon` as the user (`User=%i`) on boot; no root process is involved                                                                                |
 | Windows  | A scheduled task, `\RemoteSync\<user>`, runs `remotesync daemon --service` at startup as the user, with an S4U logon (without a stored password or network credentials), in session 0; the service restarts it if it exits |
-| macOS    | A launchd agent in the app bundle (`com.sunipkm.remotesync.agent`, registered with `SMAppService`) runs the node as the user on login                                                                                      |
+| macOS    | A launchd agent in the app bundle (`com.sunipkm.remotesync.agent`, registered with `SMAppService`) runs the node as the user on login; the node continues after the app quits, and launchd restarts it if it exits         |
 
 ### Linux
 
@@ -49,7 +49,7 @@ The privileged components never access the network or hold any keys.
 
 `core/src/winservice.rs` and `desktop/src/console/`.
 
-- **The service** (`RemoteSync`, LocalSystem) runs a copy of the program in `Program Files\RemoteSync`, made at enrollment, so that SYSTEM never runs a file the user could replace.
+- **The service** (`RemoteSync`, LocalSystem) runs a copy of the program in `Program Files\RemoteSync`, installed at each enrollment, so that SYSTEM never runs a file the user could replace.
 - It listens on `\\.\pipe\remotesync-console` (signed-in users may connect; only SYSTEM may create it).
   For a node whose user is on the console, it starts the console agent in the console session (SYSTEM's token, moved to that session) and relays between them; other nodes are refused.
   When the console changes hands, the agent ends, and the node reconnects.
