@@ -195,24 +195,50 @@ impl WaylandDesktop {
         st.streams.iter().map(|s| s.1).collect()
     }
 
+    /// Each monitor as the compositor lays it out (where edges are looked
+    /// for, and input comes in), with the portal stream input is placed
+    /// through. The two can differ in scale (a portal may give a scaled
+    /// monitor's stream in pixels): positions are kept in the layout's
+    /// units and converted for the stream.
+    fn targets(st: &St) -> Vec<(Bounds, u32, Bounds)> {
+        if st.outputs.is_empty() || st.outputs.len() != st.streams.len() {
+            return st.streams.iter().map(|&(n, b)| (b, n, b)).collect();
+        }
+        // The same monitors in the same order: by position.
+        let mut outs = st.outputs.clone();
+        outs.sort_by_key(|b| (b.x, b.y));
+        let mut streams = st.streams.clone();
+        streams.sort_by_key(|(_, b)| (b.x, b.y));
+        outs.into_iter()
+            .zip(streams)
+            .map(|(o, (n, s))| (o, n, s))
+            .collect()
+    }
+
+    /// Where the pointer can go: the monitors, in the layout's units.
+    fn layout(st: &St) -> Vec<Bounds> {
+        Self::targets(st).into_iter().map(|t| t.0).collect()
+    }
+
     /// Moves the pointer to (x, y) (onto the nearest monitor the portal
     /// allows).
     fn place(&self, st: &mut St, x: i32, y: i32) -> Result<(i32, i32)> {
         if st.rd != Portal::On {
             bail!("not allowed to move the pointer here yet");
         }
-        let Some(&(node, b)) = st.streams.iter().min_by_key(|(_, b)| {
-            let (cx, cy) = b.clamp(x, y);
+        let Some((o, node, s)) = Self::targets(st).into_iter().min_by_key(|(o, _, _)| {
+            let (cx, cy) = o.clamp(x, y);
             (cx - x).abs() + (cy - y).abs()
         }) else {
             bail!("no monitors to move the pointer on");
         };
-        let (x, y) = b.clamp(x, y);
+        let (x, y) = o.clamp(x, y);
         st.pos = Some((x, y));
+        let scale = |v: i32, from: i32, to: i32| v as f64 * to as f64 / from.max(1) as f64;
         self.send(Cmd::Motion {
             stream: node,
-            x: (x - b.x) as f64,
-            y: (y - b.y) as f64,
+            x: scale(x - o.x, o.width, s.width),
+            y: scale(y - o.y, o.height, s.height),
         });
         Ok((x, y))
     }
@@ -259,17 +285,15 @@ impl Desktop for WaylandDesktop {
             None => {
                 // Input just arrived: start in the middle of the first
                 // monitor (Enter warps to where it really comes in).
-                let b = *st
-                    .streams
+                let b = *Self::layout(&st)
                     .first()
-                    .map(|s| &s.1)
                     .ok_or_else(|| anyhow!("no monitors"))?;
                 (b.x + b.width / 2, b.y + b.height / 2)
             }
         };
         match *event {
             Event::Motion { dx, dy } => {
-                let to = confine(&Self::stream_bounds(&st), here, (here.0 + dx, here.1 + dy));
+                let to = confine(&Self::layout(&st), here, (here.0 + dx, here.1 + dy));
                 return self.place(&mut st, to.0, to.1);
             }
             Event::Button { button, down } => {
