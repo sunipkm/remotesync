@@ -892,7 +892,7 @@ impl App {
             }
             ClientMsg::Connect { key: target } => self.introduce(key, account, conn_id, &target)?,
             ClientMsg::Punch { key: target, offer } => {
-                self.may_reach(key, account, &target)?;
+                let (t, _) = self.may_reach(key, account, &target)?;
                 let conns = self.conns.locked();
                 // Its server connection is all a punch needs (not an iroh
                 // address).
@@ -901,7 +901,7 @@ impl App {
                     .filter(|(_, c)| c.key == target)
                     .max_by_key(|(id, _)| **id)
                     .map(|(_, c)| c)
-                    .ok_or_else(|| anyhow!("offline"))?;
+                    .ok_or_else(|| anyhow!("{} is offline", t.name))?;
                 let _ = theirs.tx.send(ServerMsg::Punch {
                     from: key.to_string(),
                     offer,

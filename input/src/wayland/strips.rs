@@ -500,8 +500,16 @@ impl State {
 
 /// An anonymous file of `size` zero bytes (transparent pixels).
 fn memfd(size: u64) -> std::io::Result<File> {
+    // The system call itself: glibc before 2.27 (the aarch64 build's)
+    // has no wrapper for it.
     // SAFETY: a constant C string; the descriptor returned is owned here.
-    let fd = unsafe { libc::memfd_create(c"remotesync-edge".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_memfd_create,
+            c"remotesync-edge".as_ptr(),
+            libc::MFD_CLOEXEC,
+        )
+    } as libc::c_int;
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
