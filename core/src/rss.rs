@@ -529,6 +529,21 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    #[test]
+    fn destinations_with_a_sponsor() {
+        // user@system@sponsor: the user, and the collaborator's device.
+        assert_eq!(
+            split_dest("me@lab-nas@bob"),
+            (Some("me".to_string()), "lab-nas@bob".to_string())
+        );
+        assert_eq!(split_dest("lab-nas"), (None, "lab-nas".to_string()));
+        assert_eq!(
+            ssh_target(Some("me"), "Lab NAS@Bob"),
+            "me@lab-nas.bob.rs.internal"
+        );
+        assert_eq!(ssh_target(None, "lab-nas"), "lab-nas.rs.internal");
+    }
+
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
     }
