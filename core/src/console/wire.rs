@@ -1,0 +1,113 @@
+//! The pipe's messages: the same in every build, so a variant keeps its
+//! place (postcard numbers them). Without the desktop, the input payloads
+//! are an empty stand-in: such calls are never made, and refused if read.
+
+use std::io::{Read, Write};
+
+use anyhow::{Result, bail};
+#[cfg(feature = "desktop")]
+use remotesync_input::{Access, Bounds, Event, Exit};
+use serde::{Deserialize, Serialize};
+
+#[cfg(not(feature = "desktop"))]
+use stand_in::{Access, Bounds, Event, Exit};
+
+/// Input types, in builds without the desktop: no values at all.
+#[cfg(not(feature = "desktop"))]
+mod stand_in {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub enum Never {}
+
+    pub type Access = Never;
+    pub type Bounds = Never;
+    pub type Event = Never;
+    pub type Exit = Never;
+}
+
+/// This protocol's version: the agent and the node must speak the same.
+pub const VERSION: u32 = 1;
+/// Largest frame (a clipboard's text is the big one).
+const FRAME_MAX: usize = 4 << 20;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Call {
+    Hello {
+        version: u32,
+    },
+    Bounds,
+    Displays,
+    Pointer,
+    Warp {
+        x: i32,
+        y: i32,
+    },
+    Inject(Event),
+    ReleaseAll,
+    Access,
+    RequestAccess,
+    SetExits(Vec<Exit>),
+    Capture,
+    /// Ends the capture, with the pointer put at `to` if given.
+    Uncapture {
+        to: Option<(i32, i32)>,
+    },
+    ClipboardGet,
+    ClipboardSet(String),
+    /// To the service, from the user's app or installer (not to the agent):
+    /// start `user`'s RemoteSync that runs from startup, now.
+    StartNode {
+        user: String,
+    },
+    /// To the service: don't start it again for a while (an installer is
+    /// replacing the program).
+    HoldNode {
+        user: String,
+    },
+    /// Whether no one has used the console for `secs` (see
+    /// `remotesync_input::idle`).
+    IdleFor {
+        secs: u64,
+    },
+    /// Keep the console's display on, or not (see `remotesync_input::awake`).
+    KeepAwake(bool),
+    /// Input from elsewhere arrived.
+    UserActive,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Msg {
+    Done,
+    Bounds(Bounds),
+    Displays(Vec<Bounds>),
+    Point((i32, i32)),
+    Access(Access),
+    /// Whether ending the capture put the pointer where asked.
+    Released(bool),
+    Text(Option<String>),
+    Failed(String),
+    /// Captured input, not an answer.
+    Event(Event),
+    Idle(Option<bool>),
+}
+
+pub fn write_frame<T: Serialize>(w: &mut impl Write, v: &T) -> Result<()> {
+    let bytes = postcard::to_stdvec(v)?;
+    w.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    w.write_all(&bytes)?;
+    w.flush()?;
+    Ok(())
+}
+
+pub fn read_frame<T: for<'a> Deserialize<'a>>(r: &mut impl Read) -> Result<T> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > FRAME_MAX {
+        bail!("frame of {len} bytes");
+    }
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf)?;
+    Ok(postcard::from_bytes(&buf)?)
+}

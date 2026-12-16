@@ -22,10 +22,21 @@ use crate::node::Node;
 /// How often to look.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
+/// Whether no one has used this computer for `threshold`.
+#[cfg(feature = "desktop")]
+fn idle_for(threshold: Duration) -> bool {
+    crate::console::idle_for(threshold) == Some(true)
+}
+
+#[cfg(not(feature = "desktop"))]
+fn idle_for(_threshold: Duration) -> bool {
+    false
+}
+
 impl Node {
     /// Starts following whether this computer is in use (apps only).
     pub fn watch_away(self: &Arc<Self>) {
-        if self.cli.load(Ordering::Relaxed) {
+        if self.cli.load(Ordering::Relaxed) || !cfg!(feature = "desktop") {
             return;
         }
         let me = Arc::downgrade(self);
@@ -41,7 +52,7 @@ impl Node {
                         continue;
                     }
                     let threshold = Duration::from_secs(u64::from(node.away_minutes()) * 60);
-                    let idle = crate::console::idle_for(threshold) == Some(true);
+                    let idle = idle_for(threshold);
                     let sharing = {
                         let s = node.keyboard_mouse_status();
                         s.controlling.is_some() || s.controlled_by.is_some()

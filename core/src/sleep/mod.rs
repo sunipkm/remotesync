@@ -1,15 +1,18 @@
 //! This computer going to sleep and waking up (see
-//! `remotesync_input::power`): the other devices are told, so they show it
+//! [`system`]): the other devices are told, so they show it
 //! asleep rather than online-but-unreachable, don't hand it the keyboard
 //! and mouse, and don't wait on connections to it. Asleep, it also gives
 //! back any keyboard and mouse input that's on it and drops its links; a
 //! dark wake (macOS) reconnecting to the server keeps saying "asleep".
 
+mod system;
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use remotesync_coord::proto::ClientMsg;
-use remotesync_input::power::Power;
+
+use system::Power;
 
 use crate::node::Node;
 
@@ -22,7 +25,7 @@ impl Node {
                 node.set_asleep(p == Power::Sleep);
             }
         });
-        if let Err(e) = remotesync_input::power::watch(on) {
+        if let Err(e) = system::watch(on) {
             log::info!("sleep and wake not followed: {e:#}");
         }
     }

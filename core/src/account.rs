@@ -895,7 +895,7 @@ impl Node {
         self.listed_device(id).is_some_and(|d| d.cli)
     }
 
-    /// Whether device `id` said it's asleep (see `sleep.rs`).
+    /// Whether device `id` said it's asleep (see `sleep/`).
     pub fn device_asleep(&self, id: &str) -> bool {
         self.listed_device(id).is_some_and(|d| d.asleep)
     }

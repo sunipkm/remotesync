@@ -17,7 +17,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-remotesync-core = { workspace = true, features = ["tui"] }
+remotesync-core = { workspace = true, features = ["tui", "desktop"] }
 remotesync-coord.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"

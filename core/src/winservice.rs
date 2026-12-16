@@ -223,7 +223,16 @@ fn stop_node() {
 // ───────────────────────────── the agent ─────────────────────────────
 
 /// `remotesync agent`: the console's desktop, for the service's line on
+/// stdin and stdout, until the service closes it. Not in builds without
+/// the desktop: their nodes never ask for it.
+#[cfg(not(feature = "desktop"))]
+pub fn run_agent() -> Result<()> {
+    bail!("no console agent in this build")
+}
+
+/// `remotesync agent`: the console's desktop, for the service's line on
 /// stdin and stdout, until the service closes it.
+#[cfg(feature = "desktop")]
 pub fn run_agent() -> Result<()> {
     remotesync_input::follow_input_desktop();
     let desktop = remotesync_input::open()?;

@@ -17,7 +17,6 @@ pub mod awake;
 pub mod idle;
 pub mod keymap;
 pub mod lock;
-pub mod power;
 
 #[cfg(target_os = "macos")]
 mod macos;

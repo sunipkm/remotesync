@@ -121,7 +121,7 @@ pub struct Config {
     /// lives apart, in `session.token`.
     #[serde(default)]
     pub account: Option<AccountConfig>,
-    /// Keyboard and mouse sharing (see `kvm.rs`).
+    /// Keyboard and mouse sharing (see `kvm/`).
     #[serde(default)]
     pub keyboard_mouse: crate::kvm::KeyboardMouse,
     /// Tunnels to this device: ssh, port forwards (see `tunnel.rs`).

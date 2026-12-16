@@ -346,7 +346,7 @@ pub struct PeerDto {
     pub short_id: String,
     pub name: String,
     pub online: bool,
-    /// It said it's asleep (see `sleep.rs`): not online, whatever else.
+    /// It said it's asleep (see `sleep/`): not online, whatever else.
     pub asleep: bool,
     /// Online, but its user hasn't used it for the away time (see
     /// `away.rs`).

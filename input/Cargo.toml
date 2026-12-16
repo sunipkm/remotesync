@@ -24,7 +24,7 @@ ashpd = { version = "0.14", default-features = false, features = ["tokio", "inpu
 reis = { version = "0.7", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 futures-util = "0.3"
-# logind's sleep signals (see power.rs); already in the tree through ashpd.
+# Portals and logind (lock screens, keeping the screen on, idle time).
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }

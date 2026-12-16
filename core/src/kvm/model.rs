@@ -1,0 +1,163 @@
+//! Keyboard and mouse sharing's settings, and what the UI shows: in every
+//! build, the terminal-only one too.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// A screen whose size isn't known yet.
+pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
+
+/// A side of a screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// A display (monitor): its top-left corner and size, in pointer units.
+/// Relative to its computer's desktop box (the box around its displays) in
+/// [`Screen::displays`], or placed in the arrangement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub(super) fn default_displays() -> Vec<Rect> {
+    vec![Rect {
+        x: 0,
+        y: 0,
+        width: DEFAULT_SIZE.0,
+        height: DEFAULT_SIZE.1,
+    }]
+}
+
+/// The settings, in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyboardMouse {
+    /// Arrangements ("desks"): the account's other devices around this
+    /// computer's screens (its desktop box at 0, 0), one per place it's
+    /// used. The one whose devices are reachable directly is in use (see
+    /// [`layout`]).
+    #[serde(default)]
+    pub desks: Vec<Desk>,
+    /// Before desks, the one arrangement: moved into a desk when read.
+    #[serde(default, skip_serializing)]
+    pub screens: Vec<Screen>,
+    /// Let the account's other devices use this computer with their
+    /// keyboard and mouse.
+    #[serde(default)]
+    pub allow_control: bool,
+    /// Scroll other devices in the "natural" direction (content follows
+    /// the fingers), whatever this computer does for itself.
+    #[serde(default, alias = "natural_scrolling")]
+    pub natural_scrolling_mouse: bool,
+    /// The same for a trackpad's scrolling.
+    #[serde(default)]
+    pub natural_scrolling_trackpad: bool,
+    /// Don't keep this screen on while another device at the desk is used
+    /// (see `kvm/awake.rs`; on unless this is set).
+    #[serde(default)]
+    pub let_screens_sleep: bool,
+    /// Before desks: the one arrangement's version (moved into its desk).
+    #[serde(default, skip_serializing)]
+    pub layout_version: u64,
+    #[serde(default, skip_serializing)]
+    pub layout_by: String,
+}
+
+/// One arrangement: the devices used together in one place, around this
+/// computer. Shared with them (see [`layout`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Desk {
+    pub id: String,
+    /// When it was last changed (Unix milliseconds; 0: never) and on which
+    /// device: the latest change wins.
+    #[serde(default)]
+    pub version: u64,
+    #[serde(default)]
+    pub by: String,
+    /// Devices taken out of it, so the change still reaches them.
+    #[serde(default)]
+    pub left: Vec<String>,
+    /// When it was last the one in use here (Unix milliseconds; here only).
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default)]
+    pub screens: Vec<Screen>,
+}
+
+/// An arranged device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Screen {
+    /// The device's ID.
+    pub device: String,
+    /// Where its desktop box's top-left corner is in the arrangement.
+    pub x: i32,
+    pub y: i32,
+    /// Its displays, relative to its desktop box, as it last said (one
+    /// [`DEFAULT_SIZE`] display until then).
+    #[serde(default = "default_displays")]
+    pub displays: Vec<Rect>,
+}
+
+/// What the UI shows for an arranged device.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum LinkStatus {
+    /// Not reachable now.
+    Offline,
+    /// `path`: where the device is ("local": the only kind used).
+    Connected { path: String },
+    /// Only reachable through the relay, which this doesn't use.
+    RelayOnly,
+    /// Reachable, but not on a local network (a VPN's counts): keyboard
+    /// and mouse sharing is for devices used together.
+    NotLocal,
+    /// The device said no (sharing not allowed there, or it can't inject).
+    Refused { why: String },
+}
+
+/// What's going on, for the UI.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// Why this computer can't share or receive input at all (e.g. a
+    /// Wayland session), if so.
+    pub unavailable: Option<String>,
+    /// macOS permissions (true elsewhere).
+    pub can_inject: bool,
+    pub can_capture: bool,
+    /// This computer's displays, relative to its desktop box.
+    pub displays: Vec<Rect>,
+    pub links: HashMap<String, LinkStatus>,
+    /// The device this computer's keyboard and mouse are on now.
+    pub controlling: Option<String>,
+    /// The device whose keyboard and mouse are on this computer now.
+    pub controlled_by: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_scrolling_setting_carries_over_to_the_mouse() {
+        let km: KeyboardMouse = toml::from_str("natural_scrolling = true").unwrap_or_default();
+        assert!(km.natural_scrolling_mouse);
+        assert!(!km.natural_scrolling_trackpad);
+    }
+
+    #[test]
+    fn settings_default_off() {
+        let km: KeyboardMouse = toml::from_str("").unwrap_or_default();
+        assert!(!km.allow_control);
+        assert!(km.desks.is_empty());
+    }
+}
