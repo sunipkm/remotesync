@@ -200,8 +200,8 @@ pub trait Desktop: Send + Sync {
     fn alive(&self) -> bool {
         true
     }
-    /// The screen is locked: input from elsewhere does nothing there (see
-    /// [`lock`]).
+    /// The screen is locked, and input from elsewhere does nothing there
+    /// (Wayland; see [`lock`]).
     fn locked(&self) -> bool {
         false
     }
