@@ -603,34 +603,61 @@ impl Node {
         });
 
         // QUIC on the same port number, over UDP.
-        match self.transports.bind_server(port) {
-            Ok(endpoint) => {
-                let node = self.clone();
-                self.rt.spawn(async move {
-                    while let Some(incoming) = endpoint.accept().await {
-                        // "TCP only" holds whichever side connects: turn
-                        // QUIC away so the other device switches to TCP.
-                        if node.config.locked().transport == transport::Preference::Tcp {
-                            incoming.refuse();
-                            continue;
-                        }
-                        let node = node.clone();
-                        tokio::spawn(async move {
-                            let addr = incoming.remote_address();
-                            let res = async {
-                                let stream = transport::accept_quic(incoming).await?;
-                                node.handle_stream(stream).await
-                            };
-                            if let Err(e) = res.await {
-                                log::debug!("QUIC connection from {addr}: {e:#}");
-                            }
-                        });
+        if let Err(e) = self.serve_quic(port) {
+            self.log(format!("QUIC unavailable on UDP {port} ({e:#}); TCP only"));
+        }
+        Ok(port)
+    }
+
+    /// Opens the QUIC server on `port` and takes its connections.
+    fn serve_quic(self: &Arc<Self>, port: u16) -> Result<()> {
+        let endpoint = self.transports.bind_server(port)?;
+        let node = self.clone();
+        self.rt.spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                // "TCP only" holds whichever side connects: turn
+                // QUIC away so the other device switches to TCP.
+                if node.config.locked().transport == transport::Preference::Tcp {
+                    incoming.refuse();
+                    continue;
+                }
+                let node = node.clone();
+                tokio::spawn(async move {
+                    let addr = incoming.remote_address();
+                    let res = async {
+                        let stream = transport::accept_quic(incoming).await?;
+                        node.handle_stream(stream).await
+                    };
+                    if let Err(e) = res.await {
+                        log::debug!("QUIC connection from {addr}: {e:#}");
                     }
                 });
             }
-            Err(e) => self.log(format!("QUIC unavailable on UDP {port} ({e:#}); TCP only")),
-        }
-        Ok(port)
+        });
+        Ok(())
+    }
+
+    /// Closes the QUIC server and opens a fresh one on the same port (in
+    /// the background, as soon as the port is free): after the system
+    /// slept, a Mac's stopped answering new connections.
+    pub(crate) fn reopen_quic(self: &Arc<Self>) {
+        let Some(port) = self.transports.close_server() else {
+            return;
+        };
+        let node = self.clone();
+        self.rt.spawn(async move {
+            let mut last = None;
+            for _ in 0..50 {
+                match node.serve_quic(port) {
+                    Ok(()) => return log::info!("QUIC: opened again on UDP {port}"),
+                    Err(e) => last = Some(e),
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if let Some(e) = last {
+                node.log(format!("QUIC unavailable on UDP {port} ({e:#}); TCP only"));
+            }
+        });
     }
 
     pub(crate) async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
