@@ -413,6 +413,9 @@ impl Node {
         role: Role,
         caps: Option<remotesync_coord::caps::Caps>,
     ) -> Result<()> {
+        if caps.as_ref().is_some_and(|c| c.is_empty()) {
+            bail!("Capabilities required");
+        }
         use remotesync_coord::keys;
         let name = keys::name(name).map_err(|e| anyhow!(e))?;
         let (id, secret) = {

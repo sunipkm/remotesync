@@ -31,8 +31,7 @@ export function parsePorts(text: string): Ports[] | string {
 export function isEmpty(c: Caps): boolean {
   return !c.receive && !c.send && !c.browse
     && (c.ssh_out ?? "none") === "none"
-    && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length
-    && (c.accept ?? "any") === "any";
+    && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length;
 }
 
 /** How many are given: "4", or "None". */

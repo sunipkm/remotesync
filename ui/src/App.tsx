@@ -8,7 +8,7 @@ import type { Snapshot, Target } from "./types";
 import { ChatList } from "./views/ChatList";
 import { Conversation } from "./views/Conversation";
 import { People } from "./views/People";
-import { CapsPage, DevicePage, DevicesTab, NewKeyDialog } from "./views/DevicesTab";
+import { CapsPage, DevicePage, DevicesTab, NewKeyDialog, NewKeyPage } from "./views/DevicesTab";
 import { TransferPage, TransfersList } from "./views/Transfers";
 import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Settings";
 import { BrowsePage } from "./views/Browse";
@@ -29,6 +29,8 @@ export type Route =
   | { kind: "device"; id: string }
   /** A command-line device's capabilities, a level below its page. */
   | { kind: "caps"; id: string }
+  /** A new CLI device key: its capabilities first. */
+  | { kind: "newKey"; name: string; hours: number }
   | { kind: "transfer"; id: number }
   | { kind: "settings"; page: SettingsPage }
   | { kind: "browse"; peer: string | null };
@@ -352,6 +354,7 @@ export default function App() {
     <Conversation key={convo.key} shell={shell} convo={convo} own={convo.key === mine} infoOpen={infoShown} />
   ) : shown.kind === "device" ? <DevicePage key={shown.id} shell={shell} id={shown.id} />
     : shown.kind === "caps" ? <CapsPage key={shown.id} shell={shell} id={shown.id} />
+    : shown.kind === "newKey" ? <NewKeyPage key={shown.name} shell={shell} name={shown.name} hours={shown.hours} />
     : shown.kind === "transfer" ? <TransferPage shell={shell} id={shown.id} />
     : shown.kind === "settings" ? <SettingsPageView key={shown.page} shell={shell} page={shown.page} />
     : shown.kind === "browse" ? <BrowsePage shell={shell} peer={shown.peer} />

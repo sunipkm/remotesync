@@ -1090,6 +1090,10 @@ impl App {
         let gives = match caps {
             Some(c) => {
                 c.check()?;
+                // A key isn't handed out without capabilities.
+                if c.is_empty() {
+                    bail!("Capabilities required");
+                }
                 crate::db::KeyGives::caps(c.clone())
             }
             None => crate::db::KeyGives::role(*role),

@@ -260,22 +260,15 @@ function pickable(shell: Shell, except?: string) {
 function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   const [name, setName] = useState("");
   const [hours, setHours] = useState(24);
-  const [caps, setCaps] = useState<Caps>({});
-  const [busy, setBusy] = useState(false);
   const clean = name.trim();
   const problem = clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
     : shell.snap.account.keys.some((k) => k.label.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
     : null;
-  const create = async () => {
-    if (problem || busy || isEmpty(caps)) return;
-    setBusy(true);
-    try {
-      await api.account.createKey(clean, hours, caps);
-      close();
-    } catch (e) {
-      shell.fail(e);
-      setBusy(false);
-    }
+  // Its capabilities next, on their own page: no key without them.
+  const next = () => {
+    if (problem) return;
+    close();
+    shell.open({ kind: "newKey", name: clean, hours });
   };
   return (
     <Modal onClose={close} width={440}>
@@ -283,15 +276,13 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
       <div className="faint">Creates a one-time key to enroll a command-line device.</div>
       <label className="field">Name
         <input value={name} placeholder="Usually the device's name, e.g. lab-nas01" data-autofocus
-          onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+          onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && next()} />
       </label>
       {name !== "" && problem && <div className="faint">{problem}</div>}
       <div className="field">Expires<Seg value={hours} options={EXPIRES} set={setHours} label="Expires" /></div>
-      <div className="field">Capabilities<CapsEditor caps={caps} set={setCaps} {...pickable(shell)} /></div>
-      <div className="faint" style={{ marginTop: 6 }}>Keys are uniquely assigned to devices.</div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={!!problem || busy || isEmpty(caps)} onClick={create}>{busy ? "Creating…" : "Create Key"}</button>
+        <button className="btn primary" disabled={!!problem} onClick={next}>Next</button>
       </div>
     </Modal>
   );
@@ -326,27 +317,64 @@ export function NewKeyDialog({ shell }: { shell: Shell }) {
   );
 }
 
-/** A command-line device's capabilities, a level below its page: changed
- *  by its sponsor or an admin, shown to others. Without any yet, editing
- *  starts from its role. */
-export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
-  const p = shell.snap.peers.find((x) => x.id === id);
-  const start: Caps = p?.caps ?? { receive: p?.role !== "sender", send: p?.role !== "receiver", browse: p?.role === "both" };
+/** Capabilities to start from, copied from another command-line device.
+ *  Entries naming `except` (the device being edited) are dropped: it
+ *  doesn't accept itself. */
+function ImportCaps({ shell, except, pick, close }: {
+  shell: Shell; except?: string; pick: (c: Caps) => void; close: () => void;
+}) {
+  const from = shell.snap.peers.filter((p) => !p.contact && p.cli && p.caps && p.id !== except);
+  return (
+    <Modal onClose={close} width={420} sheet>
+      <h2>Import</h2>
+      {from.length === 0 ? <div className="faint">No CLI device has capabilities yet.</div> : (
+        <div className="vstack" style={{ gap: 6 }}>
+          {from.map((p) => (
+            <button key={p.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => {
+              const c = structuredClone(p.caps!);
+              if (except && c.accept && c.accept !== "any") {
+                c.accept = { selection: c.accept.selection.filter((e) => !("device" in e.who && e.who.device === except)) };
+              }
+              pick(c);
+              close();
+            }}><TerminalWindowIcon size={16} />{p.name}</button>
+          ))}
+        </div>
+      )}
+      <div className="actions"><button className="btn" onClick={close}>Cancel</button></div>
+    </Modal>
+  );
+}
+
+/** The capabilities page: a device's (a level below its page), or a new
+ *  key's (before it's made). Import copies another device's. */
+function CapsView({ shell, title, start, editable, except, saveLabel, save, back }: {
+  shell: Shell;
+  title: string;
+  start: Caps;
+  editable: boolean;
+  /** The device being edited, if any. */
+  except?: string;
+  saveLabel: string;
+  /** Saves; then the page is left. */
+  save: (c: Caps) => Promise<void>;
+  back: () => void;
+}) {
   const [caps, setCaps] = useState<Caps>(start);
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
   const dirty = JSON.stringify(caps) !== JSON.stringify(start);
   useEffect(() => {
     shell.setLeaveGuard(dirty ? () => api.confirm("Your changes to its capabilities haven't been saved.", "Discard changes?", "Discard") : null);
     return () => shell.setLeaveGuard(null);
   }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!p) return null;
-  const save = async () => {
-    if (!p.key || busy) return;
+  const run = async () => {
+    if (busy || isEmpty(caps)) return;
     setBusy(true);
     try {
-      await api.account.setCaps(p.key, caps);
+      await save(caps);
       shell.setLeaveGuard(null);
-      shell.open({ kind: "device", id });
+      back();
     } catch (e) {
       shell.fail(e);
     } finally {
@@ -356,19 +384,43 @@ export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
   return (
     <div className="main-col">
       <div className="pane-head" data-tauri-drag-region>
-        <button className="btn round" title="Back" aria-label="Back" onClick={() => shell.open({ kind: "device", id })}><ArrowLeftIcon size={17} /></button>
-        <h2>Capabilities · {p.name}</h2>
+        <button className="btn round" title="Back" aria-label="Back" onClick={back}><ArrowLeftIcon size={17} /></button>
+        <h2>{title}</h2>
+        {editable && <button className="btn" onClick={() => setImporting(true)}>Import</button>}
       </div>
       <div className="info-scroll">
-        <fieldset className="plain" disabled={!p.capsEditable} style={{ padding: "4px 16px" }}>
-          <CapsEditor caps={caps} set={setCaps} {...pickable(shell, p.id)} />
+        <fieldset className="plain" disabled={!editable} style={{ padding: "4px 16px" }}>
+          <CapsEditor caps={caps} set={setCaps} {...pickable(shell, except)} />
         </fieldset>
       </div>
-      {p.capsEditable && (
+      {editable && (
         <div className="actions-foot">
-          <button className="btn primary" disabled={!dirty || busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+          <button className="btn primary" disabled={!dirty || busy || isEmpty(caps)} onClick={run}>{busy ? "Saving…" : saveLabel}</button>
         </div>
       )}
+      {importing && <ImportCaps shell={shell} except={except} pick={setCaps} close={() => setImporting(false)} />}
     </div>
+  );
+}
+
+/** A command-line device's capabilities: changed by its sponsor or an
+ *  admin, shown to others. Without any yet, editing starts from its
+ *  role. */
+export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
+  const p = shell.snap.peers.find((x) => x.id === id);
+  if (!p) return null;
+  const start: Caps = p.caps ?? { receive: p.role !== "sender", send: p.role !== "receiver", browse: p.role === "both" };
+  return (
+    <CapsView shell={shell} title={`Capabilities · ${p.name}`} start={start} editable={!!p.capsEditable && !!p.key}
+      except={p.id} saveLabel="Save" back={() => shell.open({ kind: "device", id })}
+      save={(c) => api.account.setCaps(p.key!, c)} />
+  );
+}
+
+/** A new key's capabilities: the key is made with them, never without. */
+export function NewKeyPage({ shell, name, hours }: { shell: Shell; name: string; hours: number }) {
+  return (
+    <CapsView shell={shell} title={`Capabilities · ${name}`} start={{}} editable saveLabel="Create Key"
+      back={shell.back} save={(c) => api.account.createKey(name, hours, c)} />
   );
 }
