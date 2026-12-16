@@ -631,7 +631,10 @@ impl Node {
                     return;
                 }
                 tokio::select! {
-                    _ = remote.addr_changed() => {}
+                    _ = remote.addr_changed() => {
+                        // A new network: on its LAN at once, too.
+                        crate::discovery::refresh(&node);
+                    }
                     // Re-announce now and then (the server forgets on reconnect).
                     _ = tokio::time::sleep(Duration::from_secs(300)) => {}
                 }

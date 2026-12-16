@@ -46,6 +46,12 @@ impl Node {
         self.pause_keyboard_mouse(asleep);
         if asleep {
             self.drop_punched();
+        } else if let Some(node) = self.me.upgrade() {
+            // Awake: a fresh UDP socket (a Mac's stopped answering new
+            // connections after sleep), and found and findable on the LAN
+            // again at once.
+            node.reopen_quic();
+            crate::discovery::refresh(&node);
         }
         self.notify();
     }

@@ -38,16 +38,58 @@ pub fn start(node: &Arc<Node>, advertise_port: Option<u16>) -> Result<()> {
     }
     let rx = daemon.browse(SERVICE_TYPE)?;
     *node.mdns.locked() = Some(daemon);
+    follow(node, rx)
+}
 
+/// Handles a browse's events until it's stopped (see [`refresh`]).
+fn follow(node: &Arc<Node>, rx: mdns_sd::Receiver<ServiceEvent>) -> Result<()> {
     let node = node.clone();
     std::thread::Builder::new()
         .name("mdns-browse".into())
         .spawn(move || {
             while let Ok(event) = rx.recv() {
+                if matches!(event, ServiceEvent::SearchStopped(_)) {
+                    break;
+                }
                 handle_event(&node, event);
             }
         })?;
     Ok(())
+}
+
+/// After waking or a network change: announces this device again and asks
+/// for the others now, rather than when the last answers expire (others
+/// re-ask less and less often, up to about an hour). Discovery is still a
+/// convenience: devices are reached without it too.
+pub fn refresh(node: &Arc<Node>) {
+    // Address changes come in bursts: once in a while is enough.
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let port = *node.listen_port.locked();
+    let guard = node.mdns.locked();
+    let Some(daemon) = guard.as_ref() else { return };
+    if let Some(port) = port
+        && !advertising_disabled()
+        && let Err(e) = advertise(node, daemon, port)
+    {
+        log::debug!("mDNS: announcing again: {e}");
+    }
+    let _ = daemon.stop_browse(SERVICE_TYPE);
+    match daemon.browse(SERVICE_TYPE) {
+        Ok(rx) => {
+            drop(guard);
+            if let Err(e) = follow(node, rx) {
+                log::debug!("mDNS: browsing again: {e}");
+            }
+        }
+        Err(e) => log::debug!("mDNS: browsing again: {e}"),
+    }
 }
 
 fn instance_name(node: &Node) -> String {

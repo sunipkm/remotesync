@@ -543,6 +543,17 @@ impl Transports {
         Ok(ep)
     }
 
+    /// Closes the QUIC server endpoint (its connections end), for
+    /// [`Transports::bind_server`] to open a fresh one on the same port:
+    /// after the system slept, a Mac's went on carrying its own
+    /// connections' traffic but answered no new ones. Its port, if open.
+    pub fn close_server(&self) -> Option<u16> {
+        let ep = self.endpoint.locked().take()?;
+        let port = ep.local_addr().ok().map(|a| a.port());
+        ep.close(0u32.into(), b"reopening");
+        port
+    }
+
     /// An endpoint on a punched socket (see `punch.rs`): scrambled, and a
     /// server too if `server` (the side that was asked).
     pub fn punched_endpoint(
@@ -780,6 +791,56 @@ mod tests {
             };
             assert!(is_version_mismatch(&e), "{pref:?}: {e:#}");
         }
+    }
+
+    /// The server's endpoint closed and opened again on the same port
+    /// (after sleep): new connections reach it.
+    #[tokio::test]
+    async fn the_server_opens_again_on_its_port() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (_, ta) = transports(da.path());
+        let (_, tb) = transports(db.path());
+        let serve = |ep: quinn::Endpoint| {
+            tokio::spawn(async move {
+                while let Some(inc) = ep.accept().await {
+                    tokio::spawn(async move {
+                        let mut s = accept_quic(inc).await.unwrap();
+                        let mut buf = [0u8; 4];
+                        while s.read_exact(&mut buf).await.is_ok() {
+                            let _ = s.write_all(&buf).await;
+                        }
+                    });
+                }
+            })
+        };
+        let ep = tb.bind_server(0).unwrap();
+        let port = ep.local_addr().unwrap().port();
+        serve(ep);
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let echo = async |s: &mut Stream| {
+            s.write_all(b"ping").await.unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+        };
+        let mut before = ta.connect(addr, Preference::Quic).await.unwrap();
+        echo(&mut before).await;
+
+        assert_eq!(tb.close_server(), Some(port));
+        let mut again = None;
+        for _ in 0..50 {
+            match tb.bind_server(port) {
+                Ok(ep) => {
+                    again = Some(ep);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+        serve(again.expect("the port free again"));
+        let mut after = ta.connect(addr, Preference::Quic).await.unwrap();
+        assert_eq!(after.kind(), Kind::Quic);
+        echo(&mut after).await;
     }
 
     /// Both transports complete a mutually authenticated TLS 1.3
