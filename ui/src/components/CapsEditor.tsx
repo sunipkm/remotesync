@@ -105,7 +105,7 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
   const accept = caps.accept ?? "any";
   const entries = typeof accept === "string" ? null : accept.selection;
   const pickable: Pickable[] = [
-    ...people.map((p) => ({ who: { person: p.id }, name: p.sponsor ? "My devices" : p.name })),
+    ...people.map((p) => ({ who: { person: p.id }, name: p.name })),
     ...cliDevices.map((d) => ({ who: { device: d.id }, name: d.name })),
   ];
   const nameOf = (w: Who) => pickable.find((p) => same(p.who, w))?.name ?? ("device" in w ? w.device.slice(0, 8) : `#${w.person}`);
@@ -141,7 +141,7 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
                 remove={() => setEntries(entries.filter((_, j) => j !== i))} />
             ))}
             {people.some((p) => p.sponsor) && !entries.some((e) => "person" in e.who && people.some((p) => p.sponsor && p.id === (e.who as { person: number }).person)) && (
-              <span className="faint">My devices aren't accepted.</span>
+              <span className="faint">{people.find((p) => p.sponsor)!.name === "My devices" ? "My devices aren't accepted." : `${people.find((p) => p.sponsor)!.name} isn't accepted.`}</span>
             )}
             <div className="chips">
               {pickable.filter((p) => !entries.some((e) => same(e.who, p.who))).map((p) => (

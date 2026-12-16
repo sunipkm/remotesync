@@ -367,6 +367,13 @@ impl Config {
         ))
     }
 
+    /// Signed capabilities of device `key`, checked against the server's
+    /// key; `None` if they don't check.
+    pub fn verify_caps(&self, signed: &caps::Signed, key: &str) -> Option<Caps> {
+        let body = signed.open(&self.caps_key()?).ok()?;
+        (body.device == key).then_some(body.caps)
+    }
+
     /// This device's capabilities and its sponsor (the account it's on),
     /// if it has any (a command-line device).
     fn mine(&self) -> Option<(Caps, u64)> {

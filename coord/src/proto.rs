@@ -386,6 +386,11 @@ pub enum ClientMsg {
     RevokeKey {
         id: String,
     },
+    /// An admin takes managed device `key` over (protocol 1.2): it moves
+    /// to the admin's account, which becomes its sponsor.
+    TakeOver {
+        key: String,
+    },
     /// Sets command-line device `key`'s capabilities (protocol 1.2): from
     /// a device of its account (its sponsor), or an admin.
     SetCaps {
@@ -488,6 +493,12 @@ pub enum ServerMsg {
     /// whenever that changes).
     Admins {
         admins: Vec<Account>,
+    },
+    /// To an admin's personal devices: every managed device on the server
+    /// (with capabilities), by account, its capabilities whole (protocol
+    /// 1.2). After `Welcome`, and whenever they change.
+    Managed {
+        accounts: Vec<Contact>,
     },
     /// Sign-in refused or session ended; don't retry until the user acts.
     Denied {

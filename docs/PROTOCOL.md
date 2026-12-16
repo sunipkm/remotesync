@@ -121,4 +121,7 @@ when support for the old major ends. Start `wire-vN.txt` for the new major.
   sponsor's command-line devices), and `caps.ssh_in` the collaborators who may SSH in besides the
   sponsor. A collaborator is sent a command-line device only if it names them, signed again with
   only their part. `ServerInfo::caps_handover`: the previous signing key's signature over the
-  current one, after the administrator changed it; devices follow only such a key.
+  current one, after the administrator changed it; devices follow only such a key. To an admin's
+  personal devices: `managed {accounts}`, every managed device on the server with its whole
+  capabilities; `take_over {key}` moves one to the admin's account (its sessions too: it
+  reconnects there), keeping only capabilities valid on that account.

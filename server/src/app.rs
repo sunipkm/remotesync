@@ -156,6 +156,9 @@ struct Conn {
     /// Its app knows pending devices (protocol 1.2): it's shown them, to
     /// approve. Older ones would take them for the account's own.
     sees_pending: bool,
+    /// One of its person's own devices (signed in through GitHub, no
+    /// capabilities): an admin's gets the managed devices' list.
+    personal: bool,
     /// The device said it's asleep (see `DeviceInfo::asleep`).
     asleep: bool,
     /// Its user isn't using it (see `DeviceInfo::away`).
@@ -497,6 +500,7 @@ impl App {
             .await?;
             return Ok(());
         };
+        let personal = me.user && me.caps.is_none();
         self.db.seen(&key)?;
         send(
             ws,
@@ -536,6 +540,7 @@ impl App {
                 tx,
                 addr: None,
                 sees_pending: protocol >= remotesync_coord::version::Version::new(1, 2),
+                personal,
                 asleep,
                 away,
             },
@@ -1040,6 +1045,30 @@ impl App {
                         self.push_to_contacts(owner);
                     }
                     None => bail!("Only command-line devices have capabilities"),
+                }
+            }
+            ClientMsg::TakeOver { key: target } => {
+                self.sponsor_device(account, key)?;
+                if !self.db.account(account)?.is_some_and(|a| a.admin) {
+                    bail!("Only an admin can take a device over");
+                }
+                let collaborators: Vec<u64> = self
+                    .db
+                    .contacts(account)?
+                    .0
+                    .into_iter()
+                    .map(|a| a.id)
+                    .collect();
+                let managed = self.db.managed_ids(account)?;
+                let from = self
+                    .db
+                    .move_device(&target, account, &collaborators, &managed)?;
+                log::info!("admin {} took over {}", &key[..8], &target[..8]);
+                // It reconnects, on its new account.
+                self.conns.locked().retain(|_, c| c.key != target);
+                for a in [from, account] {
+                    self.push_devices(a);
+                    self.push_to_contacts(a);
                 }
             }
             ClientMsg::Remove { key: target } => {
@@ -1631,6 +1660,7 @@ impl App {
         for a in accounts {
             self.push_contacts(a);
         }
+        self.push_managed();
     }
 
     fn send_account(&self, account: u64, msg: &ServerMsg) {
@@ -1644,6 +1674,35 @@ impl App {
     /// The account's devices, to each of its connections: a pending
     /// device sees only itself; an app that doesn't know pending devices
     /// doesn't see them (it would take them for the account's own).
+    /// Every managed device, to the admins' personal devices.
+    fn push_managed(&self) {
+        let Ok(list) = self.db.managed() else {
+            return;
+        };
+        let accounts: Vec<Contact> = list
+            .into_iter()
+            .filter_map(|(a, devices)| {
+                Some(Contact {
+                    account: self.db.account(a).ok()??,
+                    devices: self.with_presence(devices),
+                })
+            })
+            .collect();
+        let msg = ServerMsg::Managed { accounts };
+        let admins: HashSet<u64> = self
+            .db
+            .admins()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        for c in self.conns.locked().values() {
+            if admins.contains(&c.account) && c.personal {
+                let _ = c.tx.send(msg.clone());
+            }
+        }
+    }
+
     fn push_devices(&self, account: u64) {
         let all = match self.db.devices(account) {
             Ok(d) => self.with_presence(d),
@@ -1677,6 +1736,7 @@ impl App {
             };
             let _ = c.tx.send(ServerMsg::Devices { devices });
         }
+        self.push_managed();
     }
 
     fn contacts_of(&self, account: u64) -> Result<Contacts> {

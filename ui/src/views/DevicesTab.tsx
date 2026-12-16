@@ -1,7 +1,7 @@
 // The Devices tab: this device, your other devices, and the keys that sign
 // in CLI devices (NAS boxes, servers, instruments). A device opens its page.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
@@ -348,7 +348,7 @@ function ImportCaps({ shell, except, pick, close }: {
 
 /** The capabilities page: a device's (a level below its page), or a new
  *  key's (before it's made). Import copies another device's. */
-function CapsView({ shell, title, start, editable, except, saveLabel, save, back, requireSome = false, note }: {
+function CapsView({ shell, title, start, editable, except, saveLabel, save, back, requireSome = false, note, lists, extra }: {
   shell: Shell;
   title: string;
   start: Caps;
@@ -363,6 +363,10 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
   requireSome?: boolean;
   /** Shown above the editor (e.g. why it can't be edited). */
   note?: string;
+  /** Who to offer (default: this account's devices and collaborators). */
+  lists?: ReturnType<typeof pickable>;
+  /** More in the header (an admin's Take Over). */
+  extra?: ReactNode;
 }) {
   const [caps, setCaps] = useState<Caps>(start);
   const [busy, setBusy] = useState(false);
@@ -390,12 +394,13 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
       <div className="pane-head" data-tauri-drag-region>
         <button className="btn round" title="Back" aria-label="Back" onClick={back}><ArrowLeftIcon size={17} /></button>
         <h2>{title}</h2>
+        {extra}
         {editable && <button className="btn" onClick={() => setImporting(true)}>Import</button>}
       </div>
       <div className="info-scroll">
         {note && <div className="hint" style={{ padding: "8px 16px 0" }}>{note}</div>}
         <fieldset className="plain" disabled={!editable} style={{ padding: "4px 16px" }}>
-          <CapsEditor caps={caps} set={setCaps} {...pickable(shell, except)} />
+          <CapsEditor caps={caps} set={setCaps} {...(lists ?? pickable(shell, except))} />
         </fieldset>
       </div>
       {editable && (
@@ -428,5 +433,33 @@ export function NewKeyPage({ shell, name, hours }: { shell: Shell; name: string;
   return (
     <CapsView shell={shell} title={`Capabilities · ${name}`} start={{}} editable saveLabel="Create Key" requireSome
       back={shell.back} save={(c) => api.account.createKey(name, hours, c)} />
+  );
+}
+
+/** To an admin: a managed device of any account, its capabilities whole.
+ *  Entries of an account that isn't this one's show as they are (its
+ *  collaborators and devices aren't known here). Take Over moves it to
+ *  this account. */
+export function ManagedCapsPage({ shell, devKey }: { shell: Shell; devKey: string }) {
+  const d = shell.snap.account.managed.find((x) => x.key === devKey);
+  if (!d) return null;
+  const mine = String(d.sponsorId) === shell.snap.account.id;
+  const takeOver = async () => {
+    if (!await api.confirm(`${d.name} moves to your account: you become its sponsor, and @${d.sponsor} can no longer change it.`, `Take over ${d.name}?`, "Take Over")) return;
+    try {
+      await api.account.takeOver(d.key);
+      shell.toast(`${d.name} is now yours`);
+      shell.open({ kind: "settings", page: "managed" });
+    } catch (e) {
+      shell.fail(e);
+    }
+  };
+  return (
+    <CapsView shell={shell} title={`${d.name}@${d.sponsor}`} start={d.caps ?? {}} editable={!!d.caps}
+      saveLabel="Save" back={() => shell.open({ kind: "settings", page: "managed" })}
+      note={d.caps ? undefined : "Not signed by this server: not used, and can't be changed here."}
+      lists={mine ? undefined : { devices: [], people: [{ id: d.sponsorId, name: `@${d.sponsor}`, sponsor: true }], cliDevices: [] }}
+      extra={mine ? undefined : <button className="btn" onClick={takeOver}>Take Over</button>}
+      save={(c) => api.account.setCaps(d.key, c)} />
   );
 }

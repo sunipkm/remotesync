@@ -98,6 +98,9 @@ pub struct AccountDto {
     pub busy_reason: Option<String>,
     pub dnd: bool,
     pub keys: Vec<KeyDto>,
+    /// To an admin: every managed device on the server, with its sponsor
+    /// and whole capabilities (empty otherwise).
+    pub managed: Vec<ManagedDto>,
     /// An enrollment key just created here: shown once, for ten minutes.
     pub new_key: Option<NewKeyDto>,
 }
@@ -151,6 +154,22 @@ pub struct KeyDto {
     pub caps: Option<remotesync_coord::caps::Caps>,
 }
 
+/// A managed device, as an admin sees it.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedDto {
+    /// Its key on its account (to set its capabilities, or take it over).
+    pub key: String,
+    pub short_id: String,
+    pub name: String,
+    /// Its sponsor: the account it's on.
+    pub sponsor: String,
+    pub sponsor_id: u64,
+    pub online: bool,
+    /// Checked against the server's key; none if they don't check.
+    pub caps: Option<remotesync_coord::caps::Caps>,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct NewKeyDto {
@@ -194,6 +213,9 @@ pub fn account(node: &Node) -> AccountDto {
     use remotesync_coord::ids;
     // Signed in earlier: known even while the server is unreachable.
     let saved = node.config.locked().account.clone();
+    // For checking managed devices' capabilities (taken before the account
+    // lock: never the config's while holding it).
+    let cfg = node.config.locked().clone();
     let mut st = node.account.locked();
     let new_key = st.shown_key().map(|k| NewKeyDto {
         key: k.key.clone(),
@@ -272,6 +294,21 @@ pub fn account(node: &Node) -> AccountDto {
         busy_until_ms: busy_now(&st.busy).map(|b| b.0),
         busy_reason: busy_now(&st.busy).and_then(|b| b.1.clone()),
         dnd: st.busy_kept,
+        managed: {
+            st.managed
+                .iter()
+                .flat_map(|c| c.devices.iter().map(move |d| (c, d)))
+                .map(|(c, d)| ManagedDto {
+                    key: d.key.clone(),
+                    short_id: ids::device_id(d).map(|i| short_id(&i)).unwrap_or_default(),
+                    name: d.name.clone(),
+                    sponsor: c.account.login.clone(),
+                    sponsor_id: c.account.id,
+                    online: d.online,
+                    caps: d.caps.as_ref().and_then(|s| cfg.verify_caps(s, &d.key)),
+                })
+                .collect()
+        },
         keys: st
             .keys
             .iter()
