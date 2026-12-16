@@ -1036,6 +1036,10 @@ static AS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// hasn't come up yet (just enrolled, or starting at boot), the app waits
 /// for it a little rather than run RemoteSync itself.
 fn await_service(home: &std::path::Path) {
+    // macOS: an agent from before (managed, or for another path) set up
+    // for this copy first.
+    #[cfg(target_os = "macos")]
+    crate::enroll::migrate();
     let running = crate::api::client::running(home);
     // A daemon is there already; or another app is (a second launch, which
     // shows it). But not the app this one restarts from, still on its way

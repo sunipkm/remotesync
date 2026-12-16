@@ -178,82 +178,292 @@ mod agent {
     }
 }
 
-/// The agent is registered but launchd doesn't start it: it finds the
-/// program through the app bundle it was registered from, and after the
-/// app was replaced (an update), or with other copies about (a build's
-/// output, a mounted disk image), it can lose it ("Could not find and/or
-/// execute program"). Registers this bundle with Launch Services afresh,
-/// then the agent again.
+/// The managed agent (`SMAppService`, the bundle's
+/// `Contents/Library/LaunchAgents`): macOS ties it to the code it was
+/// registered from, which without a Developer ID (a Team ID) is that one
+/// build: after an update launchd kills it ("Launch Constraint
+/// Violation"). Used with the `macos-managed-agent` feature, for builds
+/// signed with a Developer ID; plain builds only take it out (see
+/// [`migrate`]).
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "macos-managed-agent"), allow(dead_code))]
+mod managed {
+    use super::*;
+
+    /// The agent is registered but launchd doesn't start it: it finds the
+    /// program through the app bundle it was registered from, and after the
+    /// app was replaced (an update), or with other copies about (a build's
+    /// output, a mounted disk image), it can lose it ("Could not find and/or
+    /// execute program"). Registers this bundle with Launch Services afresh,
+    /// then the agent again.
+    pub fn repair() -> Result<()> {
+        const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+        let (Some(bundle), Some(service)) = (super::agent::bundle(), super::agent::service())
+        else {
+            bail!("this copy of RemoteSync has no background agent");
+        };
+        use objc2_service_management::SMAppServiceStatus;
+        let _ = std::process::Command::new(LSREGISTER)
+            .arg("-f")
+            .arg(&bundle)
+            .status();
+        let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
+            anyhow::anyhow!("{}", e.localizedDescription())
+        };
+        unsafe { service.unregisterAndReturnError() }.map_err(err)?;
+        // Registered again at once, the old record (the old build's code
+        // requirement, the old bundle) stays: launchd then kills the new
+        // program, or can't find it. Off for good first, then a moment.
+        for _ in 0..50 {
+            if unsafe { service.status() } != SMAppServiceStatus::Enabled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        unsafe { service.registerAndReturnError() }.map_err(err)?;
+        Ok(())
+    }
+
+    pub fn state() -> ServiceState {
+        use objc2_service_management::SMAppServiceStatus;
+        let service = super::agent::service();
+        ServiceState {
+            available: service.is_some(),
+            enabled: service.is_some_and(|s| unsafe { s.status() } == SMAppServiceStatus::Enabled),
+            stale: false,
+            label: super::LABEL,
+            hint: super::HINT,
+        }
+    }
+
+    /// Registers the agent (launchd starts it now, and at each login; it asks
+    /// the app to hand over), or unregisters it (launchd stops it).
+    pub fn set(on: bool) -> Result<String> {
+        use objc2_service_management::{SMAppService, SMAppServiceStatus};
+        let Some(service) = super::agent::service() else {
+            bail!("this copy of RemoteSync has no background agent");
+        };
+        let status = unsafe { service.status() };
+        let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
+            anyhow::anyhow!("{}", e.localizedDescription())
+        };
+        if on {
+            if status != SMAppServiceStatus::Enabled {
+                unsafe { service.registerAndReturnError() }.map_err(err)?;
+            }
+            if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
+                unsafe { SMAppService::openSystemSettingsLoginItems() };
+                return Ok(
+                    "Allow RemoteSync in System Settings → General → Login Items to finish".into(),
+                );
+            }
+            Ok("RemoteSync now keeps running in the background".into())
+        } else {
+            if status == SMAppServiceStatus::Enabled
+                || status == SMAppServiceStatus::RequiresApproval
+            {
+                unsafe { service.unregisterAndReturnError() }.map_err(err)?;
+            }
+            Ok("RemoteSync now runs only while the app is open".into())
+        }
+    }
+}
+
+/// A plain launch agent (`~/Library/LaunchAgents`), the default: launchd
+/// runs the program at its path, with no record of its code to go stale
+/// when the app is updated (see [`managed`]). It runs while the program is
+/// there (an app deleted, it rests), and the app writes the path again as
+/// it starts (an app moved).
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "macos-managed-agent", allow(dead_code))]
+mod plain {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    pub const JOB: &str = "com.sunipkm.remotesync.daemon";
+
+    fn plist_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(format!("Library/LaunchAgents/{JOB}.plist")))
+    }
+
+    /// The program, when it runs from an app bundle.
+    fn exe() -> Option<PathBuf> {
+        super::agent::bundle()?;
+        let exe = crate::fsutil::current_exe().ok()?;
+        Some(exe.canonicalize().unwrap_or(exe))
+    }
+
+    fn domain() -> String {
+        // SAFETY: getuid can't fail.
+        format!("gui/{}", unsafe { libc::getuid() })
+    }
+
+    fn xml(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    fn plist(exe: &std::path::Path) -> String {
+        let exe = xml(&exe.to_string_lossy());
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- RemoteSync's background agent ("Keep running in the background"),
+     written by RemoteSync: it runs this user's RemoteSync from login,
+     whether or not the app is open, while the program is there. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{JOB}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe}</string>
+        <string>daemon</string>
+        <string>--service</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>PathState</key>
+        <dict>
+            <key>{exe}</key>
+            <true/>
+        </dict>
+    </dict>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.sunipkm.remotesync</string>
+    </array>
+</dict>
+</plist>
+"#
+        )
+    }
+
+    pub fn available() -> bool {
+        exe().is_some()
+    }
+
+    pub fn enabled() -> bool {
+        plist_path().is_some_and(|p| p.is_file())
+    }
+
+    fn launchctl(args: &[&str]) -> bool {
+        Command::new("launchctl")
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Writes the agent for this program and (re)loads it: launchd starts
+    /// it now.
+    pub fn load() -> Result<()> {
+        let (Some(path), Some(exe)) = (plist_path(), exe()) else {
+            bail!("this copy of RemoteSync can't run in the background");
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, plist(&exe))?;
+        let target = format!("{}/{JOB}", domain());
+        launchctl(&["bootout", &target]);
+        launchctl(&["enable", &target]);
+        if !launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
+            bail!("launchd didn't take RemoteSync's background agent");
+        }
+        Ok(())
+    }
+
+    /// The agent is written for this program as it is (else it's written
+    /// and loaded again: the app moved, or the agent's from another build).
+    pub fn up_to_date() -> bool {
+        let (Some(path), Some(exe)) = (plist_path(), exe()) else {
+            return true;
+        };
+        std::fs::read_to_string(path).is_ok_and(|s| s == plist(&exe))
+    }
+
+    pub fn unload() -> Result<()> {
+        launchctl(&["bootout", &format!("{}/{JOB}", domain())]);
+        if let Some(path) = plist_path()
+            && path.is_file()
+        {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+/// The agent doesn't come up (after an update, or launchd lost it): set
+/// up again from this copy of the app.
 #[cfg(target_os = "macos")]
 pub fn repair() -> Result<()> {
-    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    let (Some(bundle), Some(service)) = (agent::bundle(), agent::service()) else {
-        bail!("this copy of RemoteSync has no background agent");
-    };
-    use objc2_service_management::SMAppServiceStatus;
-    let _ = std::process::Command::new(LSREGISTER)
-        .arg("-f")
-        .arg(&bundle)
-        .status();
-    let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
-        anyhow::anyhow!("{}", e.localizedDescription())
-    };
-    unsafe { service.unregisterAndReturnError() }.map_err(err)?;
-    // Registered again at once, the old record (the old build's code
-    // requirement, the old bundle) stays: launchd then kills the new
-    // program, or can't find it. Off for good first, then a moment.
-    for _ in 0..50 {
-        if unsafe { service.status() } != SMAppServiceStatus::Enabled {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    if cfg!(feature = "macos-managed-agent") {
+        managed::repair()
+    } else {
+        plain::load()
     }
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    unsafe { service.registerAndReturnError() }.map_err(err)?;
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub fn state() -> ServiceState {
-    use objc2_service_management::SMAppServiceStatus;
-    let service = agent::service();
+    if cfg!(feature = "macos-managed-agent") {
+        return managed::state();
+    }
     ServiceState {
-        available: service.is_some(),
-        enabled: service.is_some_and(|s| unsafe { s.status() } == SMAppServiceStatus::Enabled),
+        available: plain::available(),
+        enabled: plain::enabled(),
         stale: false,
         label: LABEL,
         hint: HINT,
     }
 }
 
-/// Registers the agent (launchd starts it now, and at each login; it asks
-/// the app to hand over), or unregisters it (launchd stops it).
+/// Turns the agent on (launchd starts it now, and at each login; it asks
+/// the app to hand over) or off (launchd stops it).
 #[cfg(target_os = "macos")]
 pub fn set(on: bool) -> Result<String> {
-    use objc2_service_management::{SMAppService, SMAppServiceStatus};
-    let Some(service) = agent::service() else {
-        bail!("this copy of RemoteSync has no background agent");
-    };
-    let status = unsafe { service.status() };
-    let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
-        anyhow::anyhow!("{}", e.localizedDescription())
-    };
+    if cfg!(feature = "macos-managed-agent") {
+        return managed::set(on);
+    }
     if on {
-        if status != SMAppServiceStatus::Enabled {
-            unsafe { service.registerAndReturnError() }.map_err(err)?;
-        }
-        if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
-            unsafe { SMAppService::openSystemSettingsLoginItems() };
-            return Ok(
-                "Allow RemoteSync in System Settings → General → Login Items to finish".into(),
-            );
-        }
+        plain::load()?;
         Ok("RemoteSync now keeps running in the background".into())
     } else {
-        if status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval {
-            unsafe { service.unregisterAndReturnError() }.map_err(err)?;
-        }
+        plain::unload()?;
         Ok("RemoteSync now runs only while the app is open".into())
+    }
+}
+
+/// Plain builds: a managed agent registered by an earlier build is taken
+/// out (it can't be started after an update) and a plain one set up in
+/// its place; an agent written for another path is written again for
+/// this one. Once at each start of the app.
+#[cfg(target_os = "macos")]
+pub fn migrate() {
+    if cfg!(feature = "macos-managed-agent") {
+        return;
+    }
+    let was_managed = managed::state().enabled;
+    if was_managed {
+        log::info!("background agent: moving to a plain launch agent");
+        if let Err(e) = managed::set(false) {
+            log::warn!("background agent: taking out the managed one: {e:#}");
+        }
+    }
+    if (was_managed || (plain::enabled() && !plain::up_to_date()))
+        && let Err(e) = plain::load()
+    {
+        log::warn!("background agent: {e:#}");
     }
 }
 
