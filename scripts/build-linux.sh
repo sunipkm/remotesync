@@ -72,7 +72,11 @@ if ! $cli_only; then
   # One build, two packages: Debian/Ubuntu and Fedora/openSUSE. Each is
   # also its own update file (the updater installs the kind it came from).
   step "Desktop app (.deb and .rpm)"
-  npx tauri build --bundles deb,rpm
+  # The packages carry this build's own version (a test build's, like
+  # 0.1.2-dev.4+gabc1234.dirty), as the app reports it, not the last
+  # release's from tauri.conf.json.
+  version=$("./dist/$cli" --version | awk '{print $2}')
+  npx tauri build --bundles deb,rpm --config "{\"version\":\"$version\"}"
   deb=$(ls -t target/release/bundle/deb/*.deb | head -1)
   rpm=$(ls -t target/release/bundle/rpm/*.rpm | head -1)
   cp "$deb" "$rpm" dist/
