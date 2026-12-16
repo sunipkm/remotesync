@@ -117,6 +117,16 @@ curl -fsSL https://<server>/install | sh -s -- --cli               # again to up
 curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 ```
 
+Or install the package from a release, for Debian 12 and 13 and Ubuntu 22.04 and later
+(`remotesync-cli_<version>_amd64.deb` or `_arm64.deb`):
+
+```sh
+sudo apt install ./remotesync-cli_<version>_arm64.deb
+sudo systemctl enable --now remotesync@$USER                      # from boot
+```
+
+It can't be installed alongside the app's package: the app has the same command line.
+
 ### Roles: senders and receivers
 
 A key also sets what the device it signs in may do with files (`--role`, or *Role* in Settings):
@@ -695,6 +705,7 @@ outputs, with `.sha256` checksums, in `dist/`:
 | Script | Builds |
 |---|---|
 | `scripts/build-linux.sh [--cli-only] [--deps] [--install] [--skip-tests]` | the app as a `.deb` and an `.rpm` (one build), and `remotesync-cli-linux-<arch>` |
+| `scripts/build-cli.sh [--arch aarch64\|x86_64] [--skip-tests]` | `remotesync-cli` as a `.deb` (installed as `remotesync`, with `rss`, the service, man pages and completions), for this machine's architecture by default; built with `cross` like the server, for Debian 12/13 and Ubuntu 22.04+; needs `cargo-deb` |
 | `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb] [--skip-tests]` | the server's `.deb` and bare binary, for Linux aarch64 by default (the Oracle A1); built with `cross` (Docker or Podman) in an old-glibc image so they run on Ubuntu 22.04+; needs `cargo-deb` |
 | `scripts/build-macos.sh [--install] [--skip-tests]` | an Apple-silicon DMG, the app as `.app.tar.gz` (its update file), and `remotesync-cli-macos-aarch64` |
 | `scripts\build-windows.ps1 [-Install] [-SkipTests]` | the NSIS installer (zipped, and bare as the update file), and `remotesync-cli-windows-x86_64.exe` |
