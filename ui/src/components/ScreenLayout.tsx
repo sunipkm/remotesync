@@ -17,6 +17,10 @@ const DEFAULT: Rect[] = [{ x: 0, y: 0, width: 1920, height: 1080 }];
 /** Narrower than this, the arrangement is only shown, and arranged in a
  *  window of its own (`popOut`). */
 const COMPACT_BELOW = 460;
+/** Back to the full drawing only this much wider than that: wider than a
+ *  scrollbar, whose coming and going (the full drawing is taller) would
+ *  otherwise switch it back and forth. */
+const COMPACT_SLACK = 32;
 const PAD = 16;
 /** Edges within this many pixels on screen line up. */
 const ALIGN_PX = 10;
@@ -67,7 +71,12 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
     return () => ro.disconnect();
   }, []);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const compact = !!popOut && width < COMPACT_BELOW;
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (width < COMPACT_BELOW) setNarrow(true);
+    else if (width >= COMPACT_BELOW + COMPACT_SLACK) setNarrow(false);
+  }, [width]);
+  const compact = !!popOut && narrow;
   const HEIGHT = compact ? 170 : height;
   useEffect(() => { if (drag && !groups.some((s) => s.device === drag.device)) setDrag(null); }, [groups, drag]);
 
