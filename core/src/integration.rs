@@ -11,7 +11,7 @@
 //!   shown under right-click > Quick Actions.
 //! - **Linux**: Nautilus/Caja scripts, a Nemo action and a KDE Dolphin
 //!   service menu. Thunar keeps custom actions in one shared `uca.xml`,
-//!   so it isn't touched automatically (see the README).
+//!   so it isn't touched automatically (see docs/GUIDE.md).
 
 use std::path::{Path, PathBuf};
 

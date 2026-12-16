@@ -45,7 +45,7 @@ pay-as-you-go: Always Free resources stay free, and idle reclamation no longer a
 ## 3. Install and set up
 
 Download `remotesync-server_<version>_arm64.deb` from a release, or build it with
-`scripts/build-server.sh` (see the README), copy it to the VM, then:
+`scripts/build-server.sh` (see [DEVELOPMENT.md](DEVELOPMENT.md#release-builds)), copy it to the VM, then:
 
 ```sh
 sudo apt install ./remotesync-server_0.1.1-1_arm64.deb
@@ -182,7 +182,7 @@ rsadmin key create nasd --name spectrometer-1 --role sender
 device: `remotesync-cli login <server> --key rsk_…`, then `remotesync-cli daemon` (for example
 as a systemd service). `--hours` is how long the key can be used (default 24; 0: until used or
 revoked). `--role` limits what the device may do with files: a `sender` gives files out and takes
-none in, a `receiver` takes files in and gives none out (see the README's *Roles*). Its devices
+none in, a `receiver` takes files in and gives none out (see [cli-devices.md](cli-devices.md)). Its devices
 keep to the role, and the other devices refuse what it rules out.
 
 `<account>` is a login, a service account's name or an account ID (shown by `accounts`). If a

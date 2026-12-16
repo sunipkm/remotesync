@@ -5,7 +5,7 @@ name: ci
 # same scripts this workflow calls (scripts/build-*.sh / .ps1).
 #
 # The apps and the server are released separately, each with its own
-# version (see README, "Releases and updates"):
+# version (see docs/DEVELOPMENT.md, "Releases and updates"):
 #   v<version>         the apps, remotesync-cli and the library crates
 #     Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
 #     Linux aarch64 and x86-64: remotesync-cli as a .deb (Debian 12/13,
@@ -236,7 +236,7 @@ jobs:
           if-no-files-found: error
 
   # Publishes a tag's builds as a GitHub release, with the signed update
-  # files the app installs itself (see README, "Releases and updates").
+  # files the app installs itself (see docs/DEVELOPMENT.md, "Releases and updates").
   # Only after checking that the tag is signed by the release GPG key and
   # names the version being released. The updater's signing key is a secret
   # of the "release" environment, which admits only v* tags: a branch or

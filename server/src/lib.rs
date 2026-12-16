@@ -1,5 +1,5 @@
 //! RemoteSync's coordination server and relay. See `docs/DESIGN.md` and
-//! the README's "Running the server" section.
+//! `docs/SERVER.md`.
 
 pub mod admin;
 pub mod app;

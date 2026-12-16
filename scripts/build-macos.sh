@@ -18,7 +18,7 @@
 # ~/.config/remotesync-signing (signing.p12, password) if there is one, else
 # signs ad-hoc. Signed with one certificate, every build is the same app to
 # macOS, so its permissions (Accessibility, Input Monitoring) survive
-# rebuilds and updates; ad-hoc, each build is a new app (see the README).
+# rebuilds and updates; ad-hoc, each build is a new app (see docs/DEVELOPMENT.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
