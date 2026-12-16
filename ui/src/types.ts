@@ -118,7 +118,25 @@ export interface SpeedProgress { step: "latency" | "upload" | "download"; done: 
 /** What a device may do with files (from its enrollment key). */
 export type Role = "both" | "sender" | "receiver";
 /** A live enrollment key (each signs in one device). `expiresMs` 0: never. */
-export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number; role: Role }
+export interface EnrollKey { id: string; fingerprint: string; label: string; expiresMs: number; createdMs: number; role: Role; caps?: Caps | null }
+
+/** Ports, both ends included. */
+export type Ports = [number, number];
+/** Which devices: none, any, or these (device IDs). */
+export type Devices = "none" | "any" | { only: string[] };
+/** What may be done with a command-line device (docs/cli-devices.md).
+ *  Missing fields are off or empty. */
+export interface Caps {
+  receive?: boolean;
+  send?: boolean;
+  browse?: boolean;
+  ssh_in?: boolean;
+  ssh_out?: Devices;
+  tunnel?: Ports[];
+  listen?: Ports[];
+  /** Only these devices may reach it (unset: any). */
+  from?: string[] | null;
+}
 export interface NewKey { key: string; fingerprint: string; name: string }
 
 export interface Settings {
@@ -164,6 +182,10 @@ export interface Peer {
   key: string | null;
   /** What it may do with files (its enrollment key's). */
   role: Role;
+  /** A command-line device's capabilities, checked. */
+  caps?: Caps | null;
+  /** This device may change them (their sponsor, or an admin). */
+  capsEditable?: boolean;
 }
 
 /** A folder on this computer, for the built-in picker. */

@@ -147,6 +147,8 @@ pub struct KeyDto {
     pub created_ms: i64,
     /// "both" | "sender" | "receiver"
     pub role: &'static str,
+    /// The capabilities it gives; none for keys made with a role only.
+    pub caps: Option<remotesync_coord::caps::Caps>,
 }
 
 #[derive(Serialize, Clone)]
@@ -280,6 +282,7 @@ pub fn account(node: &Node) -> AccountDto {
                 expires_ms: k.expires_ms,
                 created_ms: k.created_ms,
                 role: k.role.as_str(),
+                caps: k.caps.clone(),
             })
             .collect(),
         new_key,
@@ -368,6 +371,11 @@ pub struct PeerDto {
     pub key: Option<String>,
     /// What it may do with files: "both" | "sender" | "receiver".
     pub role: &'static str,
+    /// A command-line device's capabilities, checked (see `config.rs`).
+    pub caps: Option<remotesync_coord::caps::Caps>,
+    /// This device may change them: it's the device's sponsor (a full
+    /// device of its account) or an admin's.
+    pub caps_editable: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -561,6 +569,15 @@ pub fn snapshot(node: &Node) -> Snapshot {
     let cfg = node.config.locked().clone();
     let disc = node.discovered.locked().clone();
     let port = node.listen_port.locked().unwrap_or(cfg.port);
+    // Sponsor: a full device of the account (as the server checks); or an
+    // admin, for any command-line device.
+    let admin = node
+        .account
+        .locked()
+        .account
+        .as_ref()
+        .is_some_and(|a| a.admin);
+    let sponsor = cfg.my_role() == remotesync_coord::proto::Role::Both;
 
     let peers = cfg
         .peers
@@ -589,6 +606,9 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 person: cfg.person_of(&p.id).map(|x| x.id.clone()),
                 key: p.key.clone(),
                 role: p.role.as_str(),
+                caps: cfg.caps_of(&p.id),
+                caps_editable: (p.caps.is_some() || node.device_cli(&p.id))
+                    && (admin || (sponsor && p.relation == crate::config::Relation::Device)),
             }
         })
         .collect();

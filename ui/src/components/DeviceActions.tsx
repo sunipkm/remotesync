@@ -35,7 +35,7 @@ export function DeviceActions({ shell, p, close }: { shell: Shell; p: Peer; clos
       <div className="hstack" style={{ gap: 12, marginBottom: 6 }}>
         <DevIcon p={p} size={40} />
         <div className="vstack">
-          <span className="hstack" style={{ gap: 6, fontWeight: 600, fontSize: 15 }}>{p.name}<RoleBadge role={p.role} /></span>
+          <span className="hstack" style={{ gap: 6, fontWeight: 600, fontSize: 15 }}>{p.name}{!p.caps && <RoleBadge role={p.role} />}</span>
           <span className="faint"><DeviceStatus p={p} /></span>
         </div>
       </div>

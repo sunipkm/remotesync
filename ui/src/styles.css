@@ -481,3 +481,11 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .dnd.on .dnd-slash line { stroke-dashoffset: 0; }
 .modal .field .dnd-time { display: flex; align-items: center; gap: 6px; }
 .modal .field .dnd-time input { width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* ── capabilities (CapsEditor) ───────────────────────────── */
+.caps { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.caps > .seg { align-self: flex-start; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--border); background: var(--raised); color: var(--text); border-radius: 999px; padding: 7px 13px; font-size: 13px; cursor: pointer; min-height: 32px; }
+.chip:hover { background: var(--raised-hover); }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }

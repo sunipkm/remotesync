@@ -98,7 +98,8 @@ function snapshot(): Snapshot {
     },
     peers: [
       { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32), role: "both" },
-      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, cli: true, path: "relay", contact: false, person: "7", key: "dd".repeat(32), role: "receiver" },
+      { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, cli: true, path: "relay", contact: false, person: "7", key: "dd".repeat(32), role: "receiver",
+        caps: { receive: true, ssh_in: true, tunnel: [[8080, 8080]] }, capsEditable: true },
       { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, away: true, lan: false, path: "internet", contact: true, person: "42", key: "ee".repeat(32), role: "both" },
       { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32), role: "both" },
     ],
@@ -291,7 +292,7 @@ export const mock = {
               ],
             }) as T;
       }
-      case "account_uncontact": case "account_block": case "account_unblock": case "account_create_key": case "account_revoke_key": case "account_clear_new_key":
+      case "account_uncontact": case "account_block": case "account_unblock": case "account_create_key": case "set_device_caps": case "account_revoke_key": case "account_clear_new_key":
         return undefined as T;
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;

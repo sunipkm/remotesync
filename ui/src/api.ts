@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, Role, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { Caps, CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -90,7 +90,8 @@ export const api = {
     block: (accountId: number) => call<void>("account_block", { accountId }),
     unblock: (accountId: number) => call<void>("account_unblock", { accountId }),
     /** A key for one device, valid `hours` (0: until used or revoked). */
-    createKey: (name: string, hours: number, role: Role = "both") => call<void>("account_create_key", { name, hours, role }),
+    createKey: (name: string, hours: number, caps: Caps) => call<void>("account_create_key", { name, hours, caps }),
+    setCaps: (key: string, caps: Caps) => call<void>("set_device_caps", { key, caps }),
     revokeKey: (id: string) => call<void>("account_revoke_key", { id }),
     clearNewKey: () => call<void>("account_clear_new_key"),
   },
