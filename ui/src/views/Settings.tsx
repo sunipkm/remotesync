@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TrashIcon, UserIcon, WifiHighIcon, XIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -11,7 +11,6 @@ import type { CliToolState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
-import { TextDialog } from "../components/Modal";
 import { ScreenLayout } from "../components/ScreenLayout";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
@@ -335,19 +334,6 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   const t = shell.snap.tunnel;
   const [service, setService] = useState<ServiceState | null>(null);
   useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
-  const [adding, setAdding] = useState<"connect" | "listen" | null>(null);
-  const port = (listen: boolean, p: string, add: boolean) => api.tunnelPort(listen, p, add).catch(shell.fail);
-  const ports = (list: string[], listen: boolean) => (
-    <div className="hstack" style={{ gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
-      {list.map((p) => (
-        <span key={p} className="chip">{p}
-          <button className="btn round tiny" title={`Remove ${p}`} aria-label={`Remove ${p}`} onClick={() => port(listen, p, false)}><XIcon size={11} /></button>
-        </span>
-      ))}
-      {list.length === 0 && <span className="faint">None</span>}
-      <button className="btn small" onClick={() => setAdding(listen ? "listen" : "connect")}>Add…</button>
-    </div>
-  );
   return (
     <Page shell={shell} title="Remote access">
       <div className="sect">Keyboard and mouse</div>
@@ -365,8 +351,12 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         <Switch on={t.allow} label="SSH and tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
       </Row>
       {t.allow && <>
-        <Row label="Ports they may reach">{ports(t.connect, false)}</Row>
-        <Row label="Ports they may listen on">{ports(t.listen, true)}</Row>
+        <Row label="Listening ports" hint="Your devices connect to these here.">
+          <PortList shell={shell} listen={false} now={t.connect} />
+        </Row>
+        <Row label="Incoming ports" hint="Your devices attach their ports to these here.">
+          <PortList shell={shell} listen now={t.listen} />
+        </Row>
       </>}
       <Row label="SSH entries" hint="ssh, scp, rsync, git and VS Code reach your devices as name.rs.internal. Kept up to date.">
         <button className="btn" onClick={async () => {
@@ -392,13 +382,34 @@ function RemoteAccess({ shell }: { shell: Shell }) {
           }} />
         </Row>
       </>}
-      {adding && (
-        <TextDialog title={adding === "listen" ? "Port they may listen on" : "Port they may reach"} label="Port (5432, or udp/53)" initial="" okLabel="Add"
-          validate={(v) => (/^(udp\/)?\d{1,5}$/.test(v.trim()) && Number(v.trim().replace("udp/", "")) >= 1 && Number(v.trim().replace("udp/", "")) <= 65535 ? null : "A port, 1 to 65535 (udp/53 for UDP)")}
-          onClose={() => setAdding(null)}
-          onOk={(v) => { const l = adding === "listen"; setAdding(null); port(l, v.trim(), true); }} />
-      )}
     </Page>
+  );
+}
+
+/** A port list: None, Any, or ports and ranges ("22, 5432, 8000-8100",
+ *  udp/53 for UDP), saved as it's set. */
+function PortList({ shell, listen, now }: { shell: Shell; listen: boolean; now: string[] }) {
+  const mode = now.length === 0 ? "none" : now.length === 1 && now[0] === "any" ? "any" : "list";
+  const [chosen, setChosen] = useState<"none" | "any" | "list">(mode);
+  const [text, setText] = useState(mode === "list" ? now.join(", ") : "");
+  useEffect(() => {
+    setChosen(mode);
+    if (mode === "list") setText(now.join(", "));
+  }, [mode, now.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = (v: string) => api.setTunnelPorts(listen, v).catch(shell.fail);
+  return (
+    <div className="vstack" style={{ gap: 6, alignItems: "flex-end" }}>
+      <Seg<"none" | "any" | "list"> value={chosen} label={listen ? "Incoming ports" : "Listening ports"}
+        options={[["none", "None"], ["any", "Any"], ["list", "Ports"]]}
+        set={(v) => { setChosen(v); if (v !== "list") save(v); else if (text.trim()) save(text); }} />
+      {chosen === "list" && (
+        <input value={text} placeholder="22, 5432, 8000-8100" style={{ width: 200 }}
+          aria-label={listen ? "Incoming ports" : "Listening ports"}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => { if (text.trim()) save(text); }}
+          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+      )}
+    </div>
   );
 }
 

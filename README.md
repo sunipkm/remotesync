@@ -272,12 +272,12 @@ RemoteSync can carry ssh, scp, sftp and rsync, and forward ports between your de
 LAN, a direct connection or the relay, end to end encrypted either way. RemoteSync doesn't log
 you in: the other device's own `sshd` does, as usual.
 
-On the device to reach, turn it on: *Settings → Network → SSH and tunnels*, or
+On the device to reach, turn it on: *Settings → Remote access → SSH and tunnels*, or
 
 ```sh
 remotesync tunnel allow on        # your other devices may reach port 22 here
-remotesync tunnel allow 5432      # and these ports (udp/53 for UDP)
-remotesync tunnel allow listen 3000   # and show their services here on these ports
+remotesync tunnel allow 5432 8000-8100   # listening ports: they connect to these (udp/53 for UDP; any)
+remotesync tunnel allow incoming 3000    # incoming ports: they attach their own services here
 remotesync tunnel status
 ```
 
@@ -286,7 +286,7 @@ device's own localhost. A terminal-only device (`remotesync-cli`: a server, NAS 
 exception: there your app devices may reach any of its ports by default (so `rss nas` and
 forwards to its services work from your laptop), not your other terminal-only devices, until you
 set it either way there (`remotesync tunnel allow on|off`). Listening there (`forward here:3000 to
-nas:3000`) still needs `remotesync tunnel allow listen 3000` on it. The device needs an ssh server: Linux usually has one; on a Mac, turn on
+nas:3000`) still needs `remotesync tunnel allow incoming 3000` on it. The device needs an ssh server: Linux usually has one; on a Mac, turn on
 *Remote Login*; Windows has an optional *OpenSSH Server*.
 
 On the device you work from:

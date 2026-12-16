@@ -359,10 +359,11 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum TunnelCmd {
-    /// Let your other devices tunnel here: `on`, ports to reach (`5432`,
-    /// `udp/53`), `listen` and ports they may listen on.
+    /// Let your other devices tunnel here: `on`, listening ports they
+    /// connect to (`5432`, `udp/53`, `8000-8100`, `any`), then `incoming`
+    /// and the ports they attach theirs to.
     Allow { what: Vec<String> },
-    /// The opposite: `off`, ports, `listen` and ports.
+    /// The opposite: `off`, ports, `incoming` and ports.
     Deny { what: Vec<String> },
     /// What's allowed here.
     Status,

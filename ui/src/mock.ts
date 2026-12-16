@@ -284,12 +284,10 @@ export const mock = {
       }
       case "write_ssh_config": return "Added studio.rs, maya-phone.rs. Try: ssh studio.rs" as T;
       case "set_tunnel_allow": tunnelAllow = args.allow as boolean; push(); return undefined as T;
-      case "tunnel_port": {
+      case "set_tunnel_ports": {
         const list = args.listen ? tunnelListen : tunnelConnect;
-        const p = String(args.port);
-        const i = list.indexOf(p);
-        if (args.add && i < 0) list.push(p);
-        if (!args.add && i >= 0) list.splice(i, 1);
+        const t = String(args.ports).trim().toLowerCase();
+        list.splice(0, list.length, ...(t === "none" || t === "" ? [] : t === "any" ? ["any"] : t.split(",").map((x) => x.trim()).filter(Boolean)));
         push();
         return undefined as T;
       }

@@ -532,15 +532,10 @@ fn set_tunnel_allow(node: &Arc<Node>, allow: bool) -> Res<()> {
         .map_err(plain)
 }
 
-/// Adds or removes a port the account's devices may reach here (`22`,
-/// `udp/53`), or, with `listen`, listen on here.
-fn tunnel_port(node: &Arc<Node>, listen: bool, port: String, add: bool) -> Res<()> {
-    let mut what = Vec::new();
-    if listen {
-        what.push("listen".to_string());
-    }
-    what.push(port.trim().to_string());
-    node.tunnel_settings(&what, add).map(|_| ()).map_err(plain)
+/// Sets the listening ports here (or, `listen`, the incoming ones):
+/// `none`, `any`, or `22, 5432, 8000-8100` (`udp/53` for UDP).
+fn set_tunnel_ports(node: &Arc<Node>, listen: bool, ports: String) -> Res<()> {
+    node.set_tunnel_ports(listen, &ports).map_err(plain)
 }
 
 /// The app's desktop session (its display variables), for a daemon to
@@ -631,7 +626,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);
-        "tunnel_port" => tunnel_port(listen: bool, port: String, add: bool);
+        "set_tunnel_ports" => set_tunnel_ports(listen: bool, ports: String);
         "desktop_session" => desktop_session(env: std::collections::BTreeMap<String, String>);
     }
 }
