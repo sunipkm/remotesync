@@ -6,24 +6,27 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 
 ## Layers
 
-| Layer                               | Runs as                                    | Function                                                                            | Holds keys  | Faces the network                         |
-| ----------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------- | ----------- | ----------------------------------------- |
-| **Supervisor** (the service)        | root or LocalSystem, one per machine       | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | No          | No                                        |
-| **Console agent** (Windows)         | LocalSystem, in the active console session | Input for the console user's node                                                   | No          | No; communicates only with the supervisor |
-| **Node** (the engine)               | The user, one per OS user                  | Identity, account, networking, files, chat, tunnels, input sharing, policy          | That user's | Yes                                       |
-| **Clients**: app, command line, TUI | The user                                   | The user interface, over the node's local socket                                    | No          | No                                        |
+| Layer                               | Runs as                                    | Function                                                                            | Keys Held  | Network Access                            |
+| ----------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------- | ---------- | ----------------------------------------- |
+| **Supervisor** (the service)        | root or LocalSystem, one per machine       | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | None       | No                                        |
+| **Console agent** (Windows)         | LocalSystem, in the active console session | Input for the console user's node                                                   | None       | No; communicates only with the supervisor |
+| **Node** (the engine)               | The user, one per OS user                  | Identity, account, networking, files, chat, tunnels, input sharing, policy          | The user's | Yes                                       |
+| **Clients**: app, command line, TUI | The user                                   | The user interface, over the node's local socket                                    | None       | No                                        |
 
-Networking stays in each user's node.
-A device's network identity is the user's device key: it is both the TLS certificate peers verify and the iroh endpoint ID.
+Only the node accesses the network.
+The network identity of a device is the device key in the user's RemoteSync home: it is both the TLS certificate peers verify and the iroh endpoint ID.
 A machine-wide network process would have to hold every user's keys, or route encrypted connections to users by key before decrypting them.
-Instead, the process facing the network runs with one user's rights and holds only that user's keys; the privileged components never touch the network or any keys.
+Instead, the process that accesses the network runs with the privileges of a single user and holds only that user's keys.
+The privileged components never access the network or hold any keys.
 
 ## Nodes per User
 
 - Each OS user who signs in to RemoteSync has a separate node: a separate GitHub account, device identity and keys, collaborators, chats, folders and transfers.
   Two users of one computer are two devices.
   Each node listens on a separate port and announces it.
-- A node is the existing engine, run for that user from its RemoteSync home; the supervisor only starts, supervises and enrolls it.
+- Each node is the RemoteSync engine, run as `remotesync daemon` for that user from the user's RemoteSync home.
+  The app runs the same engine itself when no node is running.
+  The supervisor only starts, restarts and enrolls nodes.
 - On Linux and Windows, nodes start at boot, so synchronization, chat and incoming transfers work before the user signs in.
 - Each node's keys and session token stay in that user's RemoteSync home: mode `0700` on Linux; on Windows, an ACL for the user and SYSTEM.
   An administrator can read them, as with any of the user's files.
