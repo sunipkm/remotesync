@@ -67,7 +67,7 @@ A Wayland program cannot observe or move the pointer, or take the keyboard and m
 
 ### Windows Console Agent
 
-On Windows, a node can run as a service in session 0, which has no desktop (*Keep running when signed out*).
+On Windows, a node can run as a service in session 0, which has no desktop (*Keep running when logged out*).
 
 - The service's supervisor (`core/src/winservice.rs`) starts an agent in the console session, running as `SYSTEM`, which performs input on the real desktop, including administrator windows, UAC prompts and the lock screen.
 - To the node, the agent is a `Desktop` like any other: `console::AgentDesktop` forwards each call over the service's pipe, and the agent (`console::serve`) runs it and sends captured input back as it arrives.
@@ -171,7 +171,7 @@ Other platforms are tested manually.
   The input capture portal requests consent in every run, since it cannot remember it.
 - **Multiple monitors on Wayland** use the remote desktop portal, whose input does not reach the lock screen.
 - **Windows elevated windows.**
-  Without *Keep running when signed out*, Windows does not permit input into programs running as administrator, or onto the lock screen.
+  Without *Keep running when logged out*, Windows does not permit input into programs running as administrator, or onto the lock screen.
 - **Trackpad gestures** are not transmitted.
   On macOS, gestures are held back while the keyboard and mouse are elsewhere; on Windows, three-finger gestures are processed before applications receive them.
 - **Scrolling** on X11 and Windows does not distinguish trackpad from mouse.

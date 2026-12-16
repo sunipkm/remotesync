@@ -2,7 +2,7 @@
 ; bundle.windows.nsis.installerHooks): register / remove the Explorer
 ; "Send with RemoteSync" verb, and remove the start-at-login entry on
 ; uninstall, and take the user out of RemoteSync's service (Settings: Keep
-; running when signed out; it asks for an administrator then). The app owns
+; running when logged out; it asks for an administrator then). The app owns
 ; these registrations (`remotesync integrate …`,
 ; `remotesync autostart …`), so the installer and the in-app Settings
 ; share one implementation.

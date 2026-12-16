@@ -44,9 +44,9 @@ The sheet it opens has the same title.
 
 - **Keyboard and mouse input:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer.
   Required to forward input to another computer when the pointer crosses a screen edge.
-- With *Keep running when signed out* enabled, a RemoteSync component runs with system privileges.
+- With *Keep running when logged out* enabled, a RemoteSync component runs with system privileges.
   Other devices in your account can then type into the lock screen and into administrator prompts, and approve them.
-- With *Keep running when signed out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile.
+- With *Keep running when logged out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile.
   RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.
 
 ## Linux (X11)

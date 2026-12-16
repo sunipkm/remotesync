@@ -83,7 +83,7 @@ pub fn adopt(node: &Arc<Node>, env: BTreeMap<String, String>) -> bool {
 }
 
 /// The desktop session this daemon was started with ended (the user
-/// signed out, or the compositor restarted): starts again, to work with
+/// logged out, or the compositor restarted): starts again, to work with
 /// the next one at the same place. Whether it will.
 pub fn session_ended(node: &Arc<Node>) -> bool {
     if !cfg!(target_os = "linux") || !DAEMON.load(Ordering::Relaxed) {

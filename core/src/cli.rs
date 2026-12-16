@@ -138,7 +138,7 @@ enum Cmd {
         #[arg(long, hide = true)]
         service: bool,
     },
-    /// RemoteSync's Windows service ("Keep running when signed out"): the
+    /// RemoteSync's Windows service ("Keep running when logged out"): the
     /// app runs these (elevated).
     #[command(hide = true)]
     Service {

@@ -1,4 +1,4 @@
-//! "Keep running when signed out": this user's RemoteSync as a system
+//! "Keep running when logged out": this user's RemoteSync as a system
 //! service, from boot, with the app (and the CLI) as its front ends.
 //!
 //! - **Linux**: the template unit `remotesync@.service` (installed by the
@@ -13,7 +13,7 @@
 //!   app bundle (`Contents/Library/LaunchAgents`, from
 //!   `packaging/macos`), registered with `SMAppService`, runs `remotesync
 //!   daemon --service` from login whether or not the app is open. No
-//!   administrator; macOS lists it under Login Items. Not while signed out:
+//!   administrator; macOS lists it under Login Items. Not while logged out:
 //!   keyboard and mouse need the login session.
 
 use anyhow::{Result, bail};
@@ -34,7 +34,7 @@ pub struct ServiceState {
 }
 
 #[cfg(not(target_os = "macos"))]
-const LABEL: &str = "Keep running when signed out";
+const LABEL: &str = "Keep running when logged out";
 #[cfg(target_os = "macos")]
 const LABEL: &str = "Keep running in the background";
 #[cfg(not(target_os = "macos"))]
@@ -43,7 +43,7 @@ const HINT: &str = "Requires administrator privileges.";
 const HINT: &str = "From login.";
 
 #[cfg(not(target_os = "macos"))]
-const ON: &str = "Runs when signed out";
+const ON: &str = "Runs when logged out";
 #[cfg(not(target_os = "macos"))]
 const OFF: &str = "Runs only while signed in";
 

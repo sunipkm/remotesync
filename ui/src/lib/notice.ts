@@ -25,8 +25,8 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
   ] },
   { system: "windows", title: "Windows", items: [
     "**Keyboard and mouse input:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer. Required to forward input to another computer when the pointer crosses a screen edge.",
-    "With *Keep running when signed out* enabled, a RemoteSync component runs with system privileges. Other devices in your account can then type into the lock screen and into administrator prompts, and approve them.",
-    "With *Keep running when signed out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.",
+    "With *Keep running when logged out* enabled, a RemoteSync component runs with system privileges. Other devices in your account can then type into the lock screen and into administrator prompts, and approve them.",
+    "With *Keep running when logged out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.",
   ] },
   { system: "linux-x11", title: "Linux (X11)", items: [
     "X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission. RemoteSync uses this access; other programs have it as well.",

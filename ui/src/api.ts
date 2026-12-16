@@ -141,7 +141,7 @@ export const api = {
     call<void>("set_app_icons", { accent, tray, window, appIcon }),
   setIntegration: (install: boolean) => call<string>("set_integration", { install }),
   setAutostart: (enabled: boolean) => call<string>("set_autostart", { enabled }),
-  /** RemoteSync as a system service, running when the user is signed out. */
+  /** RemoteSync as a system service, running when the user is logged out. */
   serviceState: () => call<ServiceState>("service_state"),
   setService: (enabled: boolean) => call<string>("set_service", { enabled }),
   updateService: () => call<string>("update_service"),
