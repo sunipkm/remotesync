@@ -45,6 +45,9 @@ const PIXELS_PER_NOTCH: f32 = 15.0;
 /// Pressing against a barrier with nothing taking input (the device
 /// beyond isn't reachable): let go after this.
 const UNCLAIMED: Duration = Duration::from_millis(150);
+/// How long where input put the pointer counts as where it is: this
+/// computer's own mouse moves it unseen.
+const PLACED_FOR: Duration = Duration::from_secs(1);
 /// How often the monitors' layout is read again.
 const OUTPUTS_EVERY: Duration = Duration::from_secs(3);
 
@@ -80,8 +83,10 @@ struct St {
     rd: Portal,
     /// The monitors the portal lets input go to: (PipeWire node, where).
     streams: Vec<(u32, Bounds)>,
-    /// Where injected input put the pointer (None when none is coming in).
+    /// Where injected input put the pointer (None when none is coming in),
+    /// and when.
     pos: Option<(i32, i32)>,
+    placed: Option<Instant>,
     keys: HashSet<u32>,
     buttons: HashSet<u32>,
     /// Scrolling not yet a whole notch (x, y).
@@ -240,6 +245,7 @@ impl WaylandDesktop {
         };
         let (x, y) = o.clamp(x, y);
         st.pos = Some((x, y));
+        st.placed = Some(Instant::now());
         let scale = |v: i32, from: i32, to: i32| v as f64 * to as f64 / from.max(1) as f64;
         self.send(Cmd::Motion {
             stream: node,
@@ -273,6 +279,7 @@ impl Desktop for WaylandDesktop {
             return Ok(a.at);
         }
         st.pos
+            .filter(|_| st.placed.is_some_and(|t| t.elapsed() < PLACED_FOR))
             .ok_or_else(|| anyhow!("where the pointer is isn't known here"))
     }
 
