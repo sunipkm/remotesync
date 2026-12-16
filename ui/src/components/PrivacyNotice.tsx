@@ -1,6 +1,6 @@
 // The Privacy & Security notice: a banner on the chat list until accepted
 // (again when its text changes, see lib/notice.ts), and a sheet: the
-// general points, this computer's system, then the others, folded.
+// general points, then each platform's, this computer's first and open.
 import { useState } from "react";
 import { CaretDownIcon, CaretRightIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 import { GENERAL, SYSTEMS, noticeSeen, setNoticeSeen, type Item, type System } from "../lib/notice";
@@ -39,20 +39,17 @@ export function PrivacyBanner({ system }: { system?: System }) {
 }
 
 export function PrivacySheet({ system, close, accept }: { system?: System; close: () => void; accept: () => void }) {
-  const [shown, setShown] = useState<string | null>(null);
+  // This computer's system first, open; the others folded.
   const here = SYSTEMS.find((s) => s.system === system);
-  const others = SYSTEMS.filter((s) => s !== here);
+  const [shown, setShown] = useState<string | null>(here?.system ?? null);
+  const systems = here ? [here, ...SYSTEMS.filter((s) => s !== here)] : SYSTEMS;
   return (
     <Modal onClose={close} sheet height="86vh">
       <h2>Privacy & Security</h2>
       <div className="notice-scroll">
         <Items items={GENERAL} />
-        {here && <>
-          <div className="sect">{here.title}</div>
-          <Items items={here.items} />
-        </>}
-        <div className="sect">{here ? "Other systems" : "Systems"}</div>
-        {others.map((s) => (
+        <div className="sect">Platform-specific</div>
+        {systems.map((s) => (
           <div key={s.system}>
             <button className="notice-row" aria-expanded={shown === s.system} onClick={() => setShown(shown === s.system ? null : s.system)}>
               {shown === s.system ? <CaretDownIcon size={14} /> : <CaretRightIcon size={14} />}{s.title}

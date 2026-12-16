@@ -1,8 +1,8 @@
 # Privacy & Security notice
 
 The text of the app's Privacy & Security notice: a banner on the chat list
-until it's accepted, and a sheet: the general points, then this computer's
-system under its name, then the other systems, folded. Also under
+until it's accepted, and a sheet: the general points, then "Platform-specific"
+with each system, this computer's first and open, the others folded. Also under
 *Settings → About*. The app's copy is `ui/src/lib/notice.ts`: change both,
 and raise `NOTICE_VERSION` there so the banner shows again.
 
