@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GaugeIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Latency, Peer, SpeedTest } from "../types";
+import type { Latency, Peer, SpeedProgress, SpeedTest } from "../types";
 import { CONNECTION } from "../views/Transfers";
 import { Modal } from "./Modal";
 
@@ -27,16 +27,30 @@ function SpeedSheet({ shell, p, close }: { shell: Shell; p: Peer; close: () => v
   const [mb, setMb] = useState(10);
   const [running, setRunning] = useState(false);
   const [r, setR] = useState<SpeedTest | null>(null);
+  const [prog, setProg] = useState<SpeedProgress | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => { api.account.speedProgress(p.id).then(setProg, () => {}); }, 250);
+    return () => clearInterval(t);
+  }, [running, p.id]);
   const run = async () => {
     setRunning(true);
+    setCancelled(false);
+    setProg(null);
     setR(null);
     try {
       setR(await api.account.speedTest(p.id, mb));
     } catch (e) {
-      shell.fail(e);
+      if (String(e) !== "cancelled") shell.fail(e);
     } finally {
       setRunning(false);
+      setProg(null);
     }
+  };
+  const cancel = () => {
+    setCancelled(true);
+    api.account.speedCancel(p.id).catch(() => {});
   };
   return (
     <Modal onClose={() => !running && close()} sheet>
@@ -59,12 +73,29 @@ function SpeedSheet({ shell, p, close }: { shell: Shell; p: Peer; close: () => v
         <div className="set"><div className="lbl">Upload</div><div className="val">{mbps(r.upMbps)} · {ms(r.upLoaded)} loaded</div></div>
         <div className="set"><div className="lbl">Download</div><div className="val">{mbps(r.downMbps)} · {ms(r.downLoaded)} loaded</div></div>
       </>}
+      {running && <Running prog={prog} />}
       <div className="actions">
         <button className="btn" disabled={running} onClick={close}>Done</button>
-        <button className="btn primary" disabled={running} onClick={run}>
-          {running ? <><span className="spinner" />Testing…</> : r ? "Again" : "Start"}
-        </button>
+        {running
+          ? <button className="btn" disabled={cancelled} onClick={cancel}>Cancel</button>
+          : <button className="btn primary" onClick={run}>{r ? "Again" : "Start"}</button>}
       </div>
     </Modal>
+  );
+}
+
+const STEP = { latency: "Latency", upload: "Upload", download: "Download" } as const;
+
+/** The step under way, its bar, and (moving data) its speed so far. */
+function Running({ prog }: { prog: SpeedProgress | null }) {
+  const f = prog && prog.total ? prog.done / prog.total : 0;
+  return (
+    <div className="set">
+      <div className="lbl">{prog ? STEP[prog.step] : "Connecting"}</div>
+      <div className="val speed-run">
+        <div className="bar"><div style={{ width: `${f * 100}%` }} /></div>
+        {prog && prog.step !== "latency" && <span>{Math.round(f * 100)}% · {mbps(prog.mbps)}</span>}
+      </div>
+    </div>
   );
 }

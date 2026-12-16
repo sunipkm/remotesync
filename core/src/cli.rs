@@ -1393,8 +1393,21 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                 "Testing {}…",
                 node.target_label(&Target::Device(id.clone()))
             );
-            let t = node.speed_test(&id, mb.max(1) << 20).await?;
-            outln!("{}", crate::speed::report(&t));
+            let shown = {
+                let id = id.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        if let Some(p) = crate::speed::progress(&id) {
+                            errp!("\r{:60}\r{}", "", crate::speed::progress_line(&p));
+                        }
+                    }
+                })
+            };
+            let t = node.speed_test(&id, mb.max(1) << 20).await;
+            shown.abort();
+            errp!("\r{:60}\r", "");
+            outln!("{}", crate::speed::report(&t?));
         }
         Cmd::Id => {
             let cfg = node.config.locked();
