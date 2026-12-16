@@ -1056,10 +1056,21 @@ fn await_service(home: &std::path::Path) {
     if let Err(e) = crate::winservice::ask_service(false) {
         log::warn!("starting RemoteSync's service: {e:#}");
     }
-    for _ in 0..40 {
+    for i in 0..40 {
         if crate::api::client::running(home).as_deref() == Some("daemon") {
             return;
         }
+        // macOS: launchd may have lost the app (replaced by an update):
+        // registered afresh, it starts the agent from this copy.
+        #[cfg(target_os = "macos")]
+        if i == 8 {
+            log::info!("RemoteSync's service isn't starting: registering it again");
+            if let Err(e) = crate::enroll::repair() {
+                log::warn!("registering RemoteSync's service again: {e:#}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = i;
         std::thread::sleep(Duration::from_millis(500));
     }
     log::warn!("RemoteSync's service didn't start: running it here");

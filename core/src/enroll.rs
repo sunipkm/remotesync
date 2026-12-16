@@ -161,18 +161,45 @@ mod agent {
     /// In the bundle's `Contents/Library/LaunchAgents`.
     const PLIST: &str = "com.sunipkm.remotesync.agent.plist";
 
-    /// The agent, when RemoteSync runs from an app bundle that has it.
-    pub fn service() -> Option<Retained<SMAppService>> {
+    /// The app bundle this runs from, when it has the agent.
+    pub fn bundle() -> Option<std::path::PathBuf> {
         let exe = crate::fsutil::current_exe().ok()?;
         // …/RemoteSync.app/Contents/MacOS/remotesync
         let contents = exe.parent()?.parent()?;
-        if contents.parent()?.extension()? != "app"
-            || !contents.join("Library/LaunchAgents").join(PLIST).is_file()
-        {
-            return None;
-        }
+        let app = contents.parent()?;
+        (app.extension()? == "app" && contents.join("Library/LaunchAgents").join(PLIST).is_file())
+            .then(|| app.to_path_buf())
+    }
+
+    /// The agent, when RemoteSync runs from an app bundle that has it.
+    pub fn service() -> Option<Retained<SMAppService>> {
+        bundle()?;
         Some(unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(PLIST)) })
     }
+}
+
+/// The agent is registered but launchd doesn't start it: it finds the
+/// program through the app bundle it was registered from, and after the
+/// app was replaced (an update), or with other copies about (a build's
+/// output, a mounted disk image), it can lose it ("Could not find and/or
+/// execute program"). Registers this bundle with Launch Services afresh,
+/// then the agent again.
+#[cfg(target_os = "macos")]
+pub fn repair() -> Result<()> {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    let (Some(bundle), Some(service)) = (agent::bundle(), agent::service()) else {
+        bail!("this copy of RemoteSync has no background agent");
+    };
+    let _ = std::process::Command::new(LSREGISTER)
+        .arg("-f")
+        .arg(&bundle)
+        .status();
+    let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
+        anyhow::anyhow!("{}", e.localizedDescription())
+    };
+    unsafe { service.unregisterAndReturnError() }.map_err(err)?;
+    unsafe { service.registerAndReturnError() }.map_err(err)?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
