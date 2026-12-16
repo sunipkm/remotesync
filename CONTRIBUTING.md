@@ -66,6 +66,8 @@ Apply every rule to the whole document being edited, not only to the sentence th
 - **Follow every risk with its mitigation**, phrased as a recommendation: "Restricting sign-in to a GitHub organization is recommended."
 - **State responsibility boundaries**: what RemoteSync does, and what it leaves to other components (for example, SSH authentication is handled by the SSH daemon on the target device).
 - **State what data is collected and stored**, and link to the complete list.
+- **User-facing notices describe access and its effect, not implementation**: what RemoteSync can do, for whom, and what it means for the user.
+  Omit mechanisms ("a udev rule for `/dev/uinput`", "an invisible strip at the screen edges", "a keyboard hook") and internal limits; keep facts that affect security, such as running with system privileges.
 - **Give operational guidance** where it simplifies administration (for example, the organization administrator should also be the server administrator, and sign in first).
 - **Write procedures in order**, with sequence words: "Install the application. Then open the app…".
 - **Verify every claim against the code** before writing it.

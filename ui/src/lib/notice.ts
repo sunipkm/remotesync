@@ -12,7 +12,7 @@ export const GENERAL: Item[] = [
   "Collaborators can send messages and offer files and folders. Each transfer, which may contain several files and folders, must be accepted, and is saved to a folder you choose. Chat attachments of up to 10 MB are received without confirmation, and stored with the chat history. Collaborators have no access to your files.",
   "Messages reach every online device of your account. A file offered to you is delivered to the first of your devices that accepts it.",
   "With *Allow control from my devices* enabled, other devices of your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
-  "When control passes between devices, the text on the clipboard (up to 1 MB) is transferred to the device receiving control.",
+  "When control passes between devices, the text on the clipboard is transferred to the device receiving control.",
   "SSH and tunnels are disabled until enabled under *Settings → Remote Access*.",
   "All connections are end-to-end encrypted. Devices connect directly when possible; otherwise the relay forwards traffic it cannot decrypt. The server coordinates connections and stores account data, but cannot read files or messages.",
 ];
@@ -24,8 +24,8 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
     "Input from other devices reaches the lock screen, but macOS prevents RemoteSync from reading text typed into password fields.",
   ] },
   { system: "windows", title: "Windows", items: [
-    "**Keyboard and mouse hook:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer. Required to forward input to another computer when the pointer crosses a screen edge.",
-    "With *Keep running when signed out* enabled, a RemoteSync helper runs as SYSTEM on this computer's screen. Other devices of your account can then type into the lock screen and into administrator prompts, and approve them.",
+    "**Keyboard and mouse input:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer. Required to forward input to another computer when the pointer crosses a screen edge.",
+    "With *Keep running when signed out* enabled, a RemoteSync component runs with system privileges. Other devices of your account can then type into the lock screen and into administrator prompts, and approve them.",
     "With *Keep running when signed out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices of your account and of your collaborators.",
   ] },
   { system: "linux-x11", title: "Linux (X11)", items: [
@@ -33,13 +33,13 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
     "Input from other devices reaches the lock screen, so the password can be typed from another computer.",
   ] },
   { system: "linux-wayland", title: "Linux (Wayland)", items: [
-    "**Virtual keyboard and pointer:** the package permits the signed-in user to create virtual input devices (a udev rule for /dev/uinput). Any program run by that user can use them to type and click, including on the lock screen. RemoteSync uses them so that other devices can unlock this computer. The login screen, shown before a user signs in, does not accept input from other devices.",
+    "**Virtual keyboard and pointer:** the package permits the signed-in user to create virtual input devices. Any program run by that user can use them to type and click, including on the lock screen. RemoteSync uses them so that other devices can unlock this computer. The login screen, shown before a user signs in, does not accept input from other devices.",
     "**Clipboard:** RemoteSync reads and writes the clipboard of every application, not only the application in the foreground.",
     ["**Sharing this keyboard and mouse:**", [
       "On GNOME and KDE, the desktop requests permission each time RemoteSync starts.",
-      "On COSMIC and other desktops without that request, RemoteSync places a thin, invisible strip at each screen edge that has a device beyond it. Moving the pointer onto a strip transfers the keyboard and pointer to that device until they return.",
+      "On desktops without that request, such as COSMIC, no permission is requested. RemoteSync takes the keyboard and pointer when the pointer reaches a screen edge with another device beyond it.",
     ]],
-    "**Receiving control without virtual devices:** the desktop requests permission once, and records it.",
+    "**Receiving control without the virtual keyboard and pointer:** the desktop requests permission once, and records it.",
   ] },
 ];
 
