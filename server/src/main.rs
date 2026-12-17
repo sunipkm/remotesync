@@ -114,6 +114,10 @@ enum KeyCmd {
         /// What the device may do: sender, receiver or both.
         #[arg(long, default_value = "both")]
         role: Role,
+        /// The device enrolls and configures a fleet of devices (Manage),
+        /// such as a NASd system and its instruments.
+        #[arg(long)]
+        manage: bool,
     },
     /// List an account's live keys.
     List { account: String },
@@ -136,12 +140,17 @@ impl KeyCmd {
         use remotesync_server::admin::Request;
         match self {
             KeyCmd::Create {
-                name, hours, role, ..
+                name,
+                hours,
+                role,
+                manage,
+                ..
             } => Request::CreateKey {
                 account,
                 name: name.clone(),
                 hours: *hours,
                 role: *role,
+                manage: *manage,
             },
             KeyCmd::List { .. } => Request::Keys { account },
             KeyCmd::Revoke { key, .. } => Request::RevokeKey {
@@ -286,8 +295,12 @@ fn main() -> Result<()> {
             let id = find(&db, cmd.account())?.id;
             let out = match cmd {
                 KeyCmd::Create {
-                    name, hours, role, ..
-                } => app::issue_key(&db, &cfg.public_url, id, &name, hours, role)?.message,
+                    name,
+                    hours,
+                    role,
+                    manage,
+                    ..
+                } => app::issue_key(&db, &cfg.public_url, id, &name, hours, role, manage)?.message,
                 KeyCmd::List { .. } => app::list_keys(&db, id)?,
                 KeyCmd::Revoke { key, .. } => app::revoke_key(&db, id, &key)?,
             };

@@ -54,6 +54,9 @@ pub enum Request {
         /// 0: until used or revoked.
         hours: u32,
         role: remotesync_coord::proto::Role,
+        /// The device it signs in manages a fleet (Manage).
+        #[serde(default)]
+        manage: bool,
     },
     /// Deletes the account (as `DeleteAccount`) and refuses it from now on,
     /// by its GitHub ID (renaming doesn't get around it).
