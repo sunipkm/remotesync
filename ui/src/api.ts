@@ -10,7 +10,7 @@ export const isWindows = /Win/.test(navigator.platform);
 
 /** The app's own commands; every other one is the engine's, run by this
  *  app or by the user's RemoteSync daemon (`engine`). */
-const APP_COMMANDS = new Set([
+export const APP_COMMANDS = new Set([
   "ui_ready",
   "paths_info",
   "account_open_sign_in",
@@ -21,6 +21,8 @@ const APP_COMMANDS = new Set([
   "chat_open_file",
   "chat_reveal_file",
   "set_integration",
+  "login_screen_state",
+  "set_login_screen",
   "update_state",
   "update_check",
   "update_install",
