@@ -88,6 +88,54 @@ pub fn check_server(
     Ok(key)
 }
 
+/// The TCP connection to `url`'s host, trying each address it resolves to
+/// in turn (a server with IPv6 and IPv4 addresses stays reachable from a
+/// network whose IPv6 doesn't work), with TLS for `wss`.
+async fn connect_stream(
+    url: &str,
+    tls: Option<&tokio_websockets::Connector>,
+) -> Result<tokio_websockets::MaybeTlsStream<tokio::net::TcpStream>> {
+    let uri: http::Uri = url.parse().context("bad server URL")?;
+    let host = uri
+        .host()
+        .context("bad server URL")?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let secure = uri.scheme_str() == Some("wss");
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    let mut last = None;
+    let mut tcp = None;
+    for addr in tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("looking up {host}"))?
+    {
+        match tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        {
+            Ok(Ok(s)) => {
+                tcp = Some(s);
+                break;
+            }
+            Ok(Err(e)) => last = Some(anyhow!(e)),
+            Err(_) => last = Some(anyhow!("{addr} did not answer")),
+        }
+    }
+    let tcp = match (tcp, last) {
+        (Some(t), _) => t,
+        (None, Some(e)) => return Err(e.context("connecting to the server")),
+        (None, None) => bail!("{host} has no address"),
+    };
+    let stream = match (secure, tls) {
+        (false, _) => tokio_websockets::Connector::Plain.wrap(host, tcp).await,
+        (true, Some(c)) => c.wrap(host, tcp).await,
+        (true, None) => tokio_websockets::Connector::new()?.wrap(host, tcp).await,
+    };
+    stream.context("connecting to the server")
+}
+
 /// The bytes the server's proof covers, from the TLS connection under
 /// `ws`; `None` over plain TCP.
 fn exported(ws: &Ws) -> Option<[u8; SERVER_PROOF_LEN]> {
@@ -218,25 +266,24 @@ async fn session(
 ) -> End {
     let res: Result<End> = async {
         let url = ws_url(&cfg.server)?;
-        let mut builder = ClientBuilder::new()
+        let builder = ClientBuilder::new()
             .uri(&url)
             .context("bad server URL")?
             .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
-        if let Some(tls) = &cfg.tls {
-            builder = builder.connector(tls);
-        }
-        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(20), builder.connect())
+        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(20), async {
+            let stream = connect_stream(&url, cfg.tls.as_deref()).await?;
+            builder.connect_on(stream).await.map_err(|e| {
+                // Something answers there, but not RemoteSync's API (e.g. the
+                // relay on 443 when the API is on another port).
+                if e.to_string().contains("got status code 404") {
+                    anyhow!("no RemoteSync server at {} (check the address)", cfg.server)
+                } else {
+                    anyhow!(e).context("connecting to the server")
+                }
+            })
+        })
         .await
-        .map_err(|_| anyhow!("connecting to the server timed out"))?
-        .map_err(|e| {
-            // Something answers there, but not RemoteSync's API (e.g. the
-            // relay on 443 when the API is on another port).
-            if e.to_string().contains("got status code 404") {
-                anyhow!("no RemoteSync server at {} (check the address)", cfg.server)
-            } else {
-                anyhow!(e).context("connecting to the server")
-            }
-        })?;
+        .map_err(|_| anyhow!("connecting to the server timed out"))??;
 
         // The server speaks first: a nonce to sign.
         let nonce = match recv(&mut ws).await? {
