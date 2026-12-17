@@ -92,6 +92,7 @@
     "windows": {
       "nsis": {
         "installMode": "both",
+        "template": "../packaging/windows/installer.nsi",
         "installerHooks": "../packaging/windows/hooks.nsh"
       }
     }
