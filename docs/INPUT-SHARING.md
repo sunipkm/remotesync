@@ -110,12 +110,14 @@ The app, running in the user's session, hands the session's environment to the d
   A sharer that stops hearing it takes its keyboard and mouse back, and leaves that device's edges alone for 5 seconds (`COOL_DOWN`).
 - **Clipboard.** The sharer's clipboard text (up to 1 MB) travels with `ToTarget::Enter`; the receiver's travels back with `AtEdge` or `TakenBack` if it changed.
 
-**Wire format.** One stream per pair of devices, carrying length-prefixed (`u32`, big-endian) postcard frames:
+**Wire format.** One stream per pair of devices, carrying length-prefixed (`u32`, big-endian) postcard frames.
+Pointer motion after a pause is sent at once and opens a 4 ms window; motion within the window is summed and sent as one message when it ends (`write_link` in `desktop/src/kvm/wire.rs`).
+Any other message sends the pending motion first, so the order of events is preserved.
 
 | Message                                      | Direction         | Meaning                                                                                                                  |
 | -------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `ToTarget::Enter { x, y, clipboard }`        | Sharer → receiver | Input enters at (x, y) of the receiver's desktop box, with the sharer's clipboard text                                   |
-| `ToTarget::Input(Event)`                     | Sharer → receiver | One input event                                                                                                          |
+| `ToTarget::Input(Event)`                     | Sharer → receiver | One input event; pointer motion is combined over 4 ms (`MOTION_EVERY`)                                                   |
 | `ToTarget::Leave`                            | Sharer → receiver | Input left the receiver: release everything                                                                              |
 | `ToSource::Ready { displays }`               | Receiver → sharer | Ready, with the receiver's displays                                                                                      |
 | `ToSource::Refused(reason)`                  | Receiver → sharer | Control refused                                                                                                          |

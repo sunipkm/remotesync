@@ -39,6 +39,9 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 ## Paths, in Order
 
 1. **Local** (LAN): addresses discovered by mDNS, then remembered addresses, over quinn (QUIC) with TCP fallback.
+   - The QUIC connection is kept per address, with one stream per operation, until it fails or is unused for 90 seconds (`POOL_IDLE` in `net/src/transport.rs`), so periodic exchanges do not repeat the handshake.
+   - On each later stream of a kept connection, the two peers first exchange one byte; a peer that accepts only one stream per connection never answers, and the operation goes on a new connection within 1.5 s, before anything is sent.
+   - A TCP connection carries one operation.
 2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): quinn over a scrambled UDP socket, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
    - Scrambling prefixes 4 random bytes and masks the first 32 bytes of the packet with a keyed hash of them.
    - The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address; comparing the two answers shows whether the router keeps one port for all destinations.
