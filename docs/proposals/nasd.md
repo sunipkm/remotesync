@@ -15,7 +15,7 @@ This proposal defines how RemoteSync runs on a NASd system, what kind of device 
 - NASd controls the service through the daemon's local control socket, with the same JSON interface the app uses (`core/src/api`): calls, a state snapshot, and events.
   NASd's web UI presents RemoteSync's state and settings through this interface.
 - The RemoteSync user writes only to the stream staging folder and the stream repository.
-  The repository is the archive inbox, so NASd's mover takes each file after RemoteSync moves it into the repository.
+  The repository is the archive's inbox, so NASd's mover takes each file after RemoteSync moves it into the repository.
 - NASd's apt repository carries the `remotesync-cli` package, and the `nasd` package depends on it.
 - RemoteSync and NASd are released separately.
 
@@ -63,7 +63,8 @@ A compromised NASd system can then affect its fleet, but not the rest of its spo
 ## Streams on NASd
 
 - `stream-in` is a capability of the NASd system, granted by its sponsor; the system may narrow it to individual fleet devices through its own Accept entries.
-- NASd maps each sender's streams to the inbox of an archive dataset (`remotesync stream map`), so instrument `inst1`'s streams arrive in the inbox of `InstrumentData/inst1`.
+- The stream repository is the archive's inbox, a scratch directory organized as the archived files are (`<device name>@<device ID>/<name>/…`), with the staging folder inside it.
+  NASd's mover moves each file from the inbox into the open archive volume at the same relative path.
 - The division of decisions in [streams.md](streams.md#who-decides-what) applies: the instrument decides each stream's layout, and NASd decides acceptance and placement.
 
 ## Links Between NASd Systems

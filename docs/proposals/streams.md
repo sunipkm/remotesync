@@ -72,7 +72,6 @@ The approach follows comic-dashboard's `TimeSource`.
 - The receiver may map a sender's streams, or one stream, to another folder inside the repository.
   NASd, for example, may map a device's streams to its archive dataset's inbox.
   The stream's own layout continues below that folder unchanged.
-  A mapped stream's staging folder is `.staging` inside the folder it is mapped to, so that the move is a rename within one file system; NASd's inboxes are separate datasets.
 
 ### Records
 
