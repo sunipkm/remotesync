@@ -264,12 +264,9 @@ impl Kvm {
                 path: probe.reach().to_string(),
             },
         );
+        // Pointer motion combined over a few milliseconds (see `write_link`).
         let mut writer = tokio::spawn(async move {
-            while let Some(m) = rx.recv().await {
-                if write_frame(&mut wr, &m).await.is_err() {
-                    break;
-                }
-            }
+            let _ = write_link(&mut rx, &mut wr).await;
         });
         loop {
             // The writer ends when the link is let go here (the device
