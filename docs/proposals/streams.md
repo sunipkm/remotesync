@@ -4,15 +4,26 @@ This document is a proposal, not yet implemented.
 It is intended for developers working on RemoteSync.
 It extends the capabilities of managed devices ([CAPABILITIES.md](../CAPABILITIES.md)).
 
-A stream carries messages from one device into files on another device, in the layout produced by the `datastor` crate.
+A stream carries data from one device into files on another device.
+A stream carries either records or whole files.
+Records are small messages, such as a GPS fix every second or a temperature reading; the receiver collects them into files in the layout produced by the `datastor` crate.
+Whole files, such as a camera's images, arrive as they are.
+One device may open several streams, for example one for its camera and one for its GPS.
+
+The receiver is intended to be NASd, whose archive takes finished files from an inbox and writes them to sequential storage.
+For that reason, a file reaches the repository only when it is complete.
 
 ## Opening a Stream
 
 The sender opens a stream with:
 
 - a name (its service); a device cannot open two streams with the same name;
+- its content: records or whole files.
+
+A stream of records also states:
+
 - a format: binary (`FRME` frames), JSONL, or raw;
-- a file boundary: every UTC hour or day, every N messages, every N bytes, or one file per message;
+- a file boundary: every UTC hour or day, every N records, every N bytes, or one file per record;
 - whether finished days are packed into a tar.gz archive.
 
 ## Acceptance
@@ -22,33 +33,69 @@ The sender opens a stream with:
 
 ## Storage
 
-- The receiver has a repository (a folder).
-  Each stream writes under `<repository>/<device name>@<device ID>/<name>/`, in the `datastor` layout (`YYYYMMDD/YYYYMMDDHHMM.ext`, header frame first), so existing tools read the files.
-- RemoteSync's responsibility ends where `datastor`'s does today: writing messages into files in that layout.
-  Further handling (writing to a temporary location first, or moving files elsewhere) is configured on the receiver, outside RemoteSync.
+- The receiver has a repository (a folder) and a staging folder.
+  The staging folder is `.staging` inside the repository unless set otherwise.
+- Files are written in the staging folder while they are open.
+  When a file closes, the receiver moves it into the repository.
+- The move is atomic: a file appears in the repository either complete or not at all.
+  When the staging folder is on another file system, the receiver copies the file under a temporary name in the repository, writes it to disk, and then renames it.
+- Each stream's files go under `<repository>/<device name>@<device ID>/<name>/`.
+- A stream of records uses the `datastor` layout (`YYYYMMDD/YYYYMMDDHHMM.ext`, header frame first), so existing tools read the files.
+  A file closes at the stream's boundary.
+  When finished days are packed, a day's files stay in the staging folder until the day ends, and its archive is moved instead.
+- A whole file keeps its path relative to the sender's folder and its modification time.
+  It closes once all of it has arrived and its BLAKE3 hash matches the one the sender stated.
+- RemoteSync's responsibility ends when the file is in the repository.
+  Further handling, such as NASd's mover taking files from its inbox, belongs to the receiver.
 
 ## Delivery
 
-- Every message has a sequence number.
-- The receiver acknowledges messages as it receives them; one acknowledgement can cover a range.
-- The sender stores unacknowledged messages on disk, up to a limit; beyond the limit, the oldest are dropped.
-- After a connection loss, the sender resumes from the first unacknowledged message.
+### Records
+
+- Every record has a sequence number.
+- The receiver acknowledges records as it receives them; one acknowledgement can cover a range.
+- The sender stores unacknowledged records on disk, up to a limit; beyond the limit, the oldest are dropped.
+- After a connection loss, the sender resumes from the first unacknowledged record.
 - Order is preserved, and the receiver discards duplicates.
+
+### Whole Files
+
+- The sender offers each file with its relative path, size, modification time and BLAKE3 hash.
+- The receiver answers with one of:
+  - "have it": the file was already delivered, identical;
+  - "continue from byte N": an earlier attempt stopped partway;
+  - "start".
+- The receiver acknowledges a file only after it is in the repository.
+- The receiver keeps a list of the files each stream has delivered, so that a file sent again after a lost acknowledgement receives "have it" and is stored once.
+- Files are offered in the order of their modification times, then their paths.
+
+## Senders
+
+- A program sends records to a stream through the command line or the library.
+- For whole files, the sender watches a folder.
+  It offers each file once the file is complete, and deletes the file, or moves it to a folder of sent files, only after the receiver acknowledges it.
+- A file in the watched folder is complete when it has not changed for a set time, or when it is renamed to its final name, as rsync does.
 
 ## Protocol
 
-- A new device-to-device service, `stream/1`: opening (name, format, boundaries), messages with sequence numbers, and acknowledgements.
+- A new device-to-device service, `stream/1`: opening (name, content, and for records the format and boundaries), records with sequence numbers, file offers and data, and acknowledgements.
 - The `stream-in` capability is added to the signed capabilities.
 
 ## Commands
 
-- On a receiver: `remotesync stream repository <folder>` sets the repository, and incoming streams are listed.
+- On a receiver:
+  - `remotesync stream repository <folder>` sets the repository, and incoming streams are listed;
+  - `remotesync stream staging <folder>` sets the staging folder.
+- On a sender:
+  - `remotesync stream send <device> <name> --format <format> --every <boundary>` sends records read from its standard input;
+  - `remotesync stream watch <device> <name> <folder>` sends the folder's whole files, with `--sent <folder>` to keep them after delivery instead of deleting them.
 
 ## Implementation
 
 1. The `stream/1` service and the `stream-in` capability.
-2. The writer for the `datastor` layout.
-3. The sender's on-disk queue and acknowledgements.
+2. The staging folder and the atomic move into the repository.
+3. Records: the writer for the `datastor` layout, and the sender's on-disk queue and acknowledgements.
+4. Whole files: offers, resumption, the list of delivered files, and the folder watcher.
 
 ## Appendix: Design Questions and Answers
 
@@ -114,3 +161,8 @@ A person can be picked as a whole, but only from their non-CLI devices. Only spo
 
 19. **SSH In for collaborators.** Selection only, or also "Any collaborator"?
 Selection only.
+
+### Round 5
+
+20. **Whole files and records (from the NASd ingest plan).** Instruments produce whole files, which a different protocol would deliver; streams carry records only?
+No - instruments can produce whole files, as well as messages. e.g. an instrument can have a camera to take pictures, which are transmitted as whole files. It can also have a GPS, that reports once a second, temperature sensors, that report with some cadence. Those records would have to be aggregated to a temporary file somewhere and then moved to the sequential storage.
