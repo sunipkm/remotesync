@@ -3,9 +3,9 @@
 // same capabilities, so what's chosen under Basic shows under Advanced.
 
 import { useEffect, useState } from "react";
-import type { Caps, Devices, Entry, Gets, Who } from "../types";
+import type { Caps, Devices, Entry, Gets, Names, Who } from "../types";
 import { Seg } from "./Bits";
-import { ANY_PORT, parsePorts, portsText } from "../lib/caps";
+import { ANY_PORT, namesText, parseNames, parsePorts, portsText } from "../lib/caps";
 
 type Flag = "receive" | "send" | "browse";
 const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"]];
@@ -60,6 +60,47 @@ function PortsField({ label, value, set }: { label: string; value: Caps["tunnel"
   );
 }
 
+type NamesKey = "services" | "topics" | "commands";
+const NAMES: [NamesKey, string, string][] = [
+  ["services", "Services", "nasd-link"],
+  ["topics", "Topics", "gps/, temp/"],
+  ["commands", "Commands", "camera/"],
+];
+
+function NamesField({ label, value, set, placeholder }: { label: string; value: Names | undefined; set: (v: Names) => void; placeholder: string }) {
+  const shown = namesText(value);
+  const mode = shown === "" ? "none" : shown === "any" ? "any" : "selection";
+  const [chosen, setChosen] = useState<"none" | "any" | "selection">(mode);
+  const [text, setText] = useState(mode === "selection" ? shown : "");
+  useEffect(() => {
+    if (!(chosen === "selection" && mode === "none")) setChosen(mode);
+    if (mode === "selection") setText(shown);
+  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = parseNames(text);
+  return (
+    <div className="field">{label}
+      <Seg value={chosen} options={[["none", "None"], ["any", "Any"], ["selection", "Selection"]]} label={label}
+        set={(m) => {
+          setChosen(m);
+          if (m === "none") set("none");
+          else if (m === "any") set("any");
+          else set("names" in parsed && typeof parsed.names === "object" ? parsed.names : "none");
+        }} />
+      {chosen === "selection" && <>
+        <input value={text} placeholder={placeholder} aria-label={label} className={"error" in parsed ? "invalid" : ""}
+          onChange={(e) => {
+            setText(e.target.value);
+            const p = parseNames(e.target.value);
+            if ("names" in p && typeof p.names === "object") set(p.names);
+          }} />
+        {"error" in parsed && <span className="faint">{parsed.error}</span>}
+      </>}
+    </div>
+  );
+}
+
+const given = (n: Names | undefined) => (n ?? "none") !== "none";
+
 /** Someone to pick: a person (account) or a device. */
 export interface Pickable { who: Who; name: string }
 
@@ -76,6 +117,8 @@ function EntryRow({ entry, name, caps, set, remove, collaborator }: {
     caps[k] ? <Chip key={k} on={!!g[k]} set={(v) => set({ ...g, [k]: v })}>{label}</Chip> : null;
   const ports = (k: "tunnel" | "listen", label: string) =>
     caps[k]?.length ? <Chip key={k} on={!!g[k]?.length} set={(v) => set({ ...g, [k]: v ? [ANY_PORT] : [] })}>{label}</Chip> : null;
+  const names = (k: NamesKey, label: string) =>
+    given(caps[k]) ? <Chip key={k} on={given(g[k])} set={(v) => set({ ...g, [k]: v ? "any" : "none" })}>{label}</Chip> : null;
   return (
     <div className="entry">
       <div className="entry-head"><span className="nm">{name}{collaborator && !Object.values(g).some((v) => Array.isArray(v) ? v.length : v) && <span className="faint"> · Nothing given</span>}</span>
@@ -84,6 +127,8 @@ function EntryRow({ entry, name, caps, set, remove, collaborator }: {
         {FLAGS.map(([k, label]) => flag(k, label))}
         {ports("tunnel", "Listening Ports")}
         {ports("listen", "Incoming Ports")}
+        {caps.stream_in && <Chip on={!!g.stream_in} set={(v) => set({ ...g, stream_in: v })}>Stream In</Chip>}
+        {NAMES.map(([k, label]) => names(k, label))}
       </div>
     </div>
   );
@@ -121,10 +166,19 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
           <Chip on={sshOut !== "none"} set={(v) => set({ ...caps, ssh_out: v ? "any" : "none" })}>SSH Out</Chip>
           <Chip on={!!caps.tunnel?.length} set={(v) => set({ ...caps, tunnel: v ? [ANY_PORT] : [] })}>Listening Ports</Chip>
         </>}
+        <Chip on={!!caps.stream_in} set={(v) => set({ ...caps, stream_in: v })}>Stream In</Chip>
+        {mode === "basic" && <>
+          <Chip on={given(caps.topics)} set={(v) => set({ ...caps, topics: v ? "any" : "none" })}>Topics</Chip>
+          <Chip on={given(caps.commands)} set={(v) => set({ ...caps, commands: v ? "any" : "none" })}>Commands</Chip>
+        </>}
+        <Chip on={!!caps.manage} set={(v) => set({ ...caps, manage: v })}>Manage</Chip>
       </div>
       {mode === "advanced" && <>
         <PortsField label="Listening Ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
         <PortsField label="Incoming Ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
+        {NAMES.map(([k, label, placeholder]) => (
+          <NamesField key={k} label={label} value={caps[k]} placeholder={placeholder} set={(v) => set({ ...caps, [k]: v })} />
+        ))}
         <div className="field">SSH Out
           <Seg value={sshOutMode} options={[["none", "None"], ["any", "Any"], ["some", "Selection"]]} label="SSH Out"
             set={(m) => set({ ...caps, ssh_out: m === "some" ? { only: typeof sshOut === "object" ? sshOut.only : [] } : m })} />

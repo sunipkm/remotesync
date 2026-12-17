@@ -104,6 +104,38 @@ fn find_device(node: &Node, query: &str) -> Result<DeviceInfo> {
     }
 }
 
+/// This device's capabilities, if it is a manager (a managed device with
+/// Manage), with its device ID.
+fn as_manager(node: &Node) -> Option<(remotesync_coord::caps::Caps, String)> {
+    let st = node.account.locked();
+    let me = st.me.as_ref().filter(|m| !m.user)?;
+    let caps = me.caps.as_ref()?.peek()?.caps;
+    caps.manage
+        .then(|| Some((caps, ids::device_id(me).ok()?)))?
+}
+
+/// What a manager's key gives a device of its fleet: `role`'s
+/// capabilities, and everything of them to the manager.
+fn fleet_key_caps(role: Role, manager_id: &str) -> remotesync_coord::caps::Caps {
+    use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Names, Who};
+    Caps {
+        accept: Accept::Selection(vec![Entry {
+            who: Who::Device(manager_id.to_string()),
+            gets: Gets {
+                receive: true,
+                send: true,
+                browse: true,
+                stream_in: true,
+                services: Names::Any,
+                topics: Names::Any,
+                commands: Names::Any,
+                ..Gets::default()
+            },
+        }]),
+        ..Caps::preset(role)
+    }
+}
+
 fn contact_account(node: &Node, login: &str) -> Result<u64> {
     let login = login.trim_start_matches('@').to_lowercase();
     let st = node.account.locked();
@@ -151,6 +183,18 @@ fn print_status(node: &Node) {
     if let Some(me) = st.me.as_ref().filter(|m| m.role != Role::Both) {
         outln!("This device's role: {} only", me.role.as_str());
     }
+    let manages = |d: &DeviceInfo| {
+        d.caps
+            .as_ref()
+            .and_then(|c| c.peek())
+            .is_some_and(|b| b.caps.manage)
+    };
+    let name_of = |key: &str| {
+        st.devices
+            .iter()
+            .find(|d| d.key == key)
+            .map_or_else(|| "a removed device".to_string(), |d| d.name.clone())
+    };
     outln!("\nDevices:");
     for d in &st.devices {
         let id = ids::device_id(d).unwrap_or_default();
@@ -166,8 +210,13 @@ fn print_status(node: &Node) {
         } else {
             format!("seen {}", ago(d.last_seen_ms))
         };
+        let fleet = match &d.manager {
+            _ if manages(d) => "  manager".to_string(),
+            Some(m) => format!("  fleet of {}", name_of(m)),
+            None => String::new(),
+        };
         outln!(
-            "  {:<24} {}  {:<10} {:<12} {}",
+            "  {:<24} {}  {:<10} {:<12} {}{fleet}",
             d.name,
             identity::short_id(&id),
             seen,
@@ -273,15 +322,42 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                 login.trim_start_matches('@')
             );
         }
+        AccountCmd::Caps { device, json } => {
+            let d = find_device(node, &device)?;
+            match json {
+                None => {
+                    let caps = d
+                        .caps
+                        .as_ref()
+                        .and_then(|c| c.peek())
+                        .map(|b| b.caps)
+                        .ok_or_else(|| {
+                            anyhow!("{} has no capabilities (a personal device)", d.name)
+                        })?;
+                    outln!("{}", serde_json::to_string_pretty(&caps)?);
+                }
+                Some(json) => {
+                    let json = if json == "-" {
+                        std::io::read_to_string(std::io::stdin())?
+                    } else {
+                        json
+                    };
+                    let caps: remotesync_coord::caps::Caps =
+                        serde_json::from_str(&json).map_err(|e| anyhow!("capabilities: {e}"))?;
+                    node.set_device_caps(&d.key, caps)?;
+                    outln!("Sent {}'s capabilities to the server.", d.name);
+                }
+            }
+        }
         AccountCmd::Key { cmd } => match cmd {
             KeyCmd::Create { name, hours, role } => {
-                // Never a key without capabilities: its role's.
-                node.create_enroll_key(
-                    &name,
-                    hours,
-                    role,
-                    Some(remotesync_coord::caps::Caps::preset(role)),
-                )?;
+                // Never a key without capabilities: its role's; on a
+                // manager, for its fleet, giving the manager all of them.
+                let caps = match as_manager(node) {
+                    Some((_, my_id)) => fleet_key_caps(role, &my_id),
+                    None => remotesync_coord::caps::Caps::preset(role),
+                };
+                node.create_enroll_key(&name, hours, role, Some(caps))?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let new = loop {
                     if let Some(k) = node.account.locked().new_key.take() {
