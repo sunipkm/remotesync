@@ -1806,7 +1806,9 @@ mod tests {
         // Pick, then get it into the download folder.
         ui.on_key(key(KeyCode::Char(' ')));
         ui.on_key(key(KeyCode::Char('p')));
-        assert!(screen(&ui).contains("/home/me/Downloads"));
+        // As the TUI makes it absolute (on Windows, on the current drive).
+        let dest = local_path("/home/me/Downloads");
+        assert!(screen(&ui).contains(&dest));
         let acts = ui.on_key(key(KeyCode::Enter));
         let [
             Act::Call {
@@ -1817,7 +1819,7 @@ mod tests {
             panic!("{acts:?}");
         };
         assert_eq!(args["paths"], json!(["a.txt"]));
-        assert_eq!(args["dest"], "/home/me/Downloads");
+        assert_eq!(args["dest"], dest);
     }
 
     #[test]
