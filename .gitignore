@@ -5,3 +5,4 @@ node_modules
 /ui/dist
 /ui-screenshots
 /src-tauri/gen
+__pycache__/
