@@ -30,5 +30,9 @@
   ${If} $0 != "1"
     ExecWait '"$INSTDIR\remotesync.exe" autostart off'
     ExecWait '"$INSTDIR\remotesync.exe" service uninstall'
+  ${Else}
+    ; The service and its nodes stop while the program is replaced; the
+    ; installation starts them again (service install).
+    ExecWait '"$INSTDIR\remotesync.exe" service stop'
   ${EndIf}
 !macroend
