@@ -135,6 +135,7 @@ async fn lab() -> Lab {
         accept: Accept::Selection(vec![Entry {
             who: Who::Device(nas.id().to_string()),
             gets: Gets::default(),
+            extra: Default::default(),
         }]),
         ..Caps::preset(Role::Sender)
     };
@@ -170,6 +171,7 @@ async fn lab() -> Lab {
                     stream_in: true,
                     ..Gets::default()
                 },
+                extra: Default::default(),
             }]),
             ..Caps::preset(Role::Both)
         },

@@ -459,6 +459,7 @@ async fn sign_in_introduce_relay_and_remove() {
                 remotesync_coord::caps::Entry {
                     who: remotesync_coord::caps::Who::Person(2),
                     gets: Default::default(),
+                    extra: Default::default(),
                 },
             ]),
             ..more.clone()
@@ -957,6 +958,7 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
         accept: Accept::Selection(vec![Entry {
             who: Who::Device(nas_id.clone()),
             gets,
+            extra: Default::default(),
         }]),
         ..Caps::default()
     };
@@ -982,12 +984,19 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
             accept: Accept::Selection(vec![Entry {
                 who: Who::Person(svc.id),
                 gets: Gets::default(),
+                extra: Default::default(),
             }]),
             send: true,
             ..Caps::default()
         },
     ));
     assert!(nas.wait(refused).await.contains("people"));
+    // A capability this server doesn't know (from a newer app): refused,
+    // not signed.
+    let mut newer = fleet_caps(Gets::default());
+    newer.extra.insert("radio".into(), serde_json::json!(true));
+    nas.client.send(create("0d0d0d0d", newer));
+    assert!(nas.wait(refused).await.contains("radio"));
     nas.client
         .send(create("0f0f0f0f", fleet_caps(Gets::default())));
     nas.wait(|m| matches!(m, ServerMsg::KeyCreated { .. }).then_some(()))
@@ -1027,6 +1036,7 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
                 stream_in: true,
                 ..Gets::default()
             },
+            extra: Default::default(),
         }]),
         stream_in: true,
         ..Caps::preset(Role::Receiver)

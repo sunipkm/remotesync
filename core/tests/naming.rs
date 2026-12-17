@@ -231,6 +231,7 @@ async fn fleet() {
         accept: Accept::Selection(vec![Entry {
             who: Who::Device(nas.id().to_string()),
             gets: Gets::default(),
+            extra: Default::default(),
         }]),
         ..Caps::preset(Role::Sender)
     };

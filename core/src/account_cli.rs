@@ -119,9 +119,9 @@ fn as_manager(node: &Node) -> Option<(remotesync_coord::caps::Caps, String)> {
 fn fleet_key_caps(role: Role, manager_id: &str) -> remotesync_coord::caps::Caps {
     use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Names, Who};
     Caps {
-        accept: Accept::Selection(vec![Entry {
-            who: Who::Device(manager_id.to_string()),
-            gets: Gets {
+        accept: Accept::Selection(vec![Entry::new(
+            Who::Device(manager_id.to_string()),
+            Gets {
                 receive: true,
                 send: true,
                 browse: true,
@@ -131,7 +131,7 @@ fn fleet_key_caps(role: Role, manager_id: &str) -> remotesync_coord::caps::Caps 
                 commands: Names::Any,
                 ..Gets::default()
             },
-        }]),
+        )]),
         ..Caps::preset(role)
     }
 }

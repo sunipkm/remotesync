@@ -558,6 +558,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                         tunnel: vec![(echo, echo)],
                         ..Gets::default()
                     },
+                    extra: Default::default(),
                 }]),
                 ssh_in: vec![2],
                 ..Caps::default()
@@ -608,6 +609,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                         tunnel: vec![(echo, echo)],
                         ..Gets::default()
                     },
+                    extra: Default::default(),
                 }]),
                 ..caps
             });
@@ -633,6 +635,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                 accept: Accept::Selection(vec![Entry {
                     who: Who::Person(1),
                     gets: Gets::default(),
+                    extra: Default::default(),
                 }]),
                 ssh_in: vec![],
                 ..caps

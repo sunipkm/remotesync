@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { count, granted, intersectNames, isEmpty, namesText, parseNames } from "./caps";
+import type { Caps } from "../types";
+import { count, granted, intersectNames, isEmpty, namesText, normalize, parseNames } from "./caps";
 
 describe("names", () => {
   it("read and show", () => {
@@ -24,5 +25,16 @@ describe("new capabilities", () => {
     expect(g.stream_in).toBe(true);
     expect(g.topics).toEqual({ only: ["gps/"] });
     expect(g.commands).toBe("none");
+  });
+});
+
+describe("fields of a later version", () => {
+  it("are kept when saving", () => {
+    const later = {
+      receive: true,
+      radio: { band: "L1" },
+      accept: { selection: [{ who: { person: 2 }, gets: { receive: true, radio: true }, note: "x" }] },
+    } as unknown as Caps;
+    expect(normalize(later)).toEqual(later);
   });
 });
