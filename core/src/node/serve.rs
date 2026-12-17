@@ -115,12 +115,33 @@ impl Node {
                 let node = node.clone();
                 tokio::spawn(async move {
                     let addr = incoming.remote_address();
-                    let res = async {
-                        let stream = transport::accept_quic(incoming).await?;
-                        node.handle_stream(stream).await
+                    let first = match transport::accept_quic(incoming).await {
+                        Ok(s) => s,
+                        Err(e) => return log::debug!("QUIC connection from {addr}: {e:#}"),
                     };
-                    if let Err(e) = res.await {
-                        log::debug!("QUIC connection from {addr}: {e:#}");
+                    // The other device keeps the connection for its next
+                    // operations: each a stream, served as it comes.
+                    let conn = first.quic_connection();
+                    let serve = |stream: transport::Stream| {
+                        let node = node.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = node.handle_stream(stream).await {
+                                log::debug!("QUIC stream from {addr}: {e:#}");
+                            }
+                        });
+                    };
+                    serve(first);
+                    if let Some(conn) = conn {
+                        loop {
+                            match transport::next_quic_stream(&conn).await {
+                                Ok(stream) => serve(stream),
+                                // One stream gone wrong: the next ones still come.
+                                Err(e) if conn.close_reason().is_none() => {
+                                    log::debug!("QUIC stream from {addr}: {e:#}");
+                                }
+                                Err(_) => break,
+                            }
+                        }
                     }
                 });
             }

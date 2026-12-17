@@ -36,6 +36,24 @@ use crate::identity;
 pub const QUIC_ATTEMPT: Duration = Duration::from_millis(2500);
 /// QUIC alone this long, then TCP races it.
 pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
+
+/// A QUIC connection to another device on the local network is kept for
+/// its next operations, each a new stream on it, rather than a handshake
+/// (with certificates) each: periodic exchanges (the desk's state, the
+/// screen layout, the sync) would otherwise make a new connection every few
+/// seconds. One unused this long leaves the pool; it closes once no stream
+/// holds it either.
+const POOL_IDLE: Duration = Duration::from_secs(90);
+
+/// On a kept connection, the receiving side answers each stream after the
+/// first with this byte as it accepts it: a device that takes one stream
+/// per connection (an earlier build) never does, and the stream is opened
+/// on a new connection instead.
+const STREAM_ACCEPTED: u8 = 0x01;
+
+/// How long to wait for [`STREAM_ACCEPTED`] on a kept connection (on the
+/// local network, a device that does answers within milliseconds).
+const ACCEPT_WAIT: Duration = Duration::from_millis(1500);
 /// After QUIC lost to an address: TCP alone for this long, doubling with
 /// each loss in a row up to [`UDP_HOLD_MAX`].
 const UDP_HOLD: Duration = Duration::from_secs(30);
@@ -276,6 +294,15 @@ impl Stream {
         })
     }
 
+    /// The QUIC connection a local-network stream runs on, which carries
+    /// the other device's next operations too (see `POOL_IDLE`).
+    pub fn quic_connection(&self) -> Option<quinn::Connection> {
+        match &self.inner {
+            Inner::Quic { conn, .. } => Some(conn.clone()),
+            _ => None,
+        }
+    }
+
     pub fn probe(&self) -> PathProbe {
         PathProbe(match &self.inner {
             Inner::Iroh { conn, .. } => Probe::Iroh {
@@ -303,15 +330,12 @@ impl Stream {
             Inner::Tcp(mut s) => {
                 let _ = tokio::time::timeout(Duration::from_secs(5), s.shutdown()).await;
             }
-            Inner::Quic {
-                mut send,
-                recv,
-                conn,
-            } => {
+            // The connection stays for the device's next operations (see
+            // `POOL_IDLE`); it closes once nothing holds it.
+            Inner::Quic { mut send, recv, .. } => {
                 let _ = send.finish();
                 let _ = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
                 drop(recv);
-                conn.close(0u32.into(), b"done");
             }
             Inner::Iroh {
                 mut send,
@@ -510,6 +534,8 @@ pub struct Transports {
     quic_server: quinn::ServerConfig,
     endpoint: Mutex<Option<quinn::Endpoint>>,
     udp_held: Mutex<HashMap<SocketAddr, UdpHold>>,
+    /// Kept QUIC connections, by address, with when each was last used.
+    pool: Mutex<HashMap<SocketAddr, (quinn::Connection, std::time::Instant)>>,
 }
 
 impl Transports {
@@ -535,6 +561,7 @@ impl Transports {
             quic_server,
             endpoint: Mutex::new(None),
             udp_held: Mutex::new(HashMap::new()),
+            pool: Mutex::new(HashMap::new()),
         })
     }
 
@@ -563,6 +590,7 @@ impl Transports {
     pub fn close_server(&self) -> Option<u16> {
         let ep = self.endpoint.locked().take()?;
         let port = ep.local_addr().ok().map(|a| a.port());
+        self.forget_connections();
         ep.close(0u32.into(), b"reopening");
         port
     }
@@ -625,6 +653,14 @@ impl Transports {
     /// Connects to `addr`: per `pref`; by default QUIC and TCP race (see
     /// the module's notes).
     pub async fn connect(&self, addr: SocketAddr, pref: Preference) -> Result<Stream> {
+        // A kept QUIC connection first, apart from the race below: a device
+        // that doesn't take another stream on it is then connected afresh,
+        // without counting against QUIC.
+        if pref != Preference::Tcp
+            && let Some(s) = self.kept_stream(addr).await
+        {
+            return Ok(s);
+        }
         let quic = async {
             match tokio::time::timeout(QUIC_ATTEMPT, self.connect_quic(addr)).await {
                 Ok(r) => r,
@@ -685,17 +721,54 @@ impl Transports {
         }
     }
 
+    /// A new stream on the kept QUIC connection to `addr`, if there is one
+    /// that takes it.
+    async fn kept_stream(&self, addr: SocketAddr) -> Option<Stream> {
+        let kept = {
+            let mut pool = self.pool.locked();
+            let now = std::time::Instant::now();
+            pool.retain(|_, (c, used)| {
+                c.close_reason().is_none() && now.duration_since(*used) < POOL_IDLE
+            });
+            pool.get_mut(&addr).map(|(c, used)| {
+                *used = now;
+                c.clone()
+            })
+        };
+        let conn = kept?;
+        match quic_stream(conn.clone(), addr).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::debug!("kept QUIC connection to {addr}: {e:#}; connecting again");
+                let mut pool = self.pool.locked();
+                if pool
+                    .get(&addr)
+                    .is_some_and(|(c, _)| c.stable_id() == conn.stable_id())
+                {
+                    pool.remove(&addr);
+                }
+                None
+            }
+        }
+    }
+
+    /// A new QUIC connection to `addr`, kept for the next operations, and
+    /// its first stream.
     async fn connect_quic(&self, addr: SocketAddr) -> Result<Stream> {
         let ep = self.client_endpoint()?;
         let conn = ep.connect(addr, identity::SERVER_NAME)?.await?;
-        let peer_id = quic_peer_id(&conn)?;
-        let (send, recv) = conn.open_bi().await?;
-        Ok(Stream {
-            alpn: quic_alpn(&conn),
-            inner: Inner::Quic { send, recv, conn },
-            peer_id,
-            peer_addr: addr,
-        })
+        self.pool
+            .locked()
+            .insert(addr, (conn.clone(), std::time::Instant::now()));
+        quic_stream(conn, addr).await
+    }
+
+    /// Closes the kept QUIC connections (an endpoint reopened, a network
+    /// change): the next operations connect afresh.
+    pub fn forget_connections(&self) {
+        for (_, (c, _)) in self.pool.locked().drain() {
+            c.close(0u32.into(), b"forgotten");
+        }
     }
 
     async fn connect_tcp(&self, addr: SocketAddr) -> Result<Stream> {
@@ -777,17 +850,68 @@ pub async fn accept_tcp(
 }
 
 /// Server side: completes an incoming QUIC connection and accepts its
-/// operation stream.
+/// first operation stream; [`next_quic_stream`] takes the next ones, on
+/// [`Stream::quic_connection`].
 pub async fn accept_quic(incoming: quinn::Incoming) -> Result<Stream> {
     let conn = tokio::time::timeout(Duration::from_secs(10), incoming).await??;
+    tokio::time::timeout(Duration::from_secs(30), next_quic_stream(&conn)).await?
+}
+
+/// Server side: the next operation stream on a QUIC connection the other
+/// device keeps (see `POOL_IDLE`); an error once it closed. On each stream
+/// after the first, the other device first sends [`STREAM_ACCEPTED`], and
+/// gets it back.
+pub async fn next_quic_stream(conn: &quinn::Connection) -> Result<Stream> {
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    if send.id().index() > 0 {
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte)).await??;
+        if byte[0] != STREAM_ACCEPTED {
+            return Err(anyhow!(
+                "unexpected first byte {} on a kept connection",
+                byte[0]
+            ));
+        }
+        send.write_all(&[STREAM_ACCEPTED]).await?;
+    }
+    Ok(Stream {
+        alpn: quic_alpn(conn),
+        inner: Inner::Quic {
+            send,
+            recv,
+            conn: conn.clone(),
+        },
+        peer_id: quic_peer_id(conn)?,
+        peer_addr: conn.remote_address(),
+    })
+}
+
+/// Client side: a new operation stream on `conn`. On a kept connection
+/// (not its first stream), the two devices exchange [`STREAM_ACCEPTED`]
+/// first: a device that takes a single stream per connection (an earlier
+/// build) never accepts this one, and this fails within [`ACCEPT_WAIT`] for
+/// the caller to connect afresh, before anything of the operation is sent.
+async fn quic_stream(conn: quinn::Connection, addr: SocketAddr) -> Result<Stream> {
     let peer_id = quic_peer_id(&conn)?;
-    let peer_addr = conn.remote_address();
-    let (send, recv) = tokio::time::timeout(Duration::from_secs(30), conn.accept_bi()).await??;
+    let (mut send, mut recv) = conn.open_bi().await?;
+    if send.id().index() > 0 {
+        send.write_all(&[STREAM_ACCEPTED]).await?;
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte))
+            .await
+            .map_err(|_| anyhow!("the other device didn't take a second stream"))??;
+        if byte[0] != STREAM_ACCEPTED {
+            return Err(anyhow!(
+                "unexpected answer {} on a kept connection",
+                byte[0]
+            ));
+        }
+    }
     Ok(Stream {
         alpn: quic_alpn(&conn),
         inner: Inner::Quic { send, recv, conn },
         peer_id,
-        peer_addr,
+        peer_addr: addr,
     })
 }
 
@@ -809,6 +933,114 @@ mod tests {
         )
         .unwrap();
         (id, t)
+    }
+
+    /// A server that answers each stream with its first byte plus one, on
+    /// every stream of every connection (as `serve.rs` serves them).
+    fn echo_server(t: &Transports) -> SocketAddr {
+        let ep = t.bind_server(0).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], ep.local_addr().unwrap().port()));
+        tokio::spawn(async move {
+            while let Some(inc) = ep.accept().await {
+                tokio::spawn(async move {
+                    let Ok(first) = accept_quic(inc).await else {
+                        return;
+                    };
+                    let conn = first.quic_connection().unwrap();
+                    let answer = |mut s: Stream| {
+                        tokio::spawn(async move {
+                            let mut b = [0u8; 1];
+                            if s.read_exact(&mut b).await.is_ok() {
+                                let _ = s.write_all(&[b[0] + 1]).await;
+                                s.finish().await;
+                            }
+                        });
+                    };
+                    answer(first);
+                    loop {
+                        match next_quic_stream(&conn).await {
+                            Ok(s) => answer(s),
+                            Err(_) if conn.close_reason().is_none() => {}
+                            Err(_) => break,
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    async fn ask(t: &Transports, addr: SocketAddr, n: u8) -> (u8, usize) {
+        let mut s = t.connect(addr, Preference::Quic).await.unwrap();
+        let id = s.quic_connection().unwrap().stable_id();
+        s.write_all(&[n]).await.unwrap();
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b).await.unwrap();
+        s.finish().await;
+        (b[0], id)
+    }
+
+    /// Operations to a device on the local network share one QUIC
+    /// connection, each a stream: no handshake each time.
+    #[tokio::test]
+    async fn operations_share_a_kept_connection() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (_, ta) = transports(da.path());
+        let (_, tb) = transports(db.path());
+        let addr = echo_server(&tb);
+        let (r1, c1) = ask(&ta, addr, 1).await;
+        let (r2, c2) = ask(&ta, addr, 10).await;
+        let (r3, c3) = ask(&ta, addr, 20).await;
+        assert_eq!((r1, r2, r3), (2, 11, 21));
+        assert!(c1 == c2 && c2 == c3, "one connection: {c1} {c2} {c3}");
+        // Two at once on it.
+        let (a, b) = tokio::join!(ask(&ta, addr, 30), ask(&ta, addr, 40));
+        assert_eq!((a.0, b.0), (31, 41));
+        assert_eq!((a.1, b.1), (c1, c1));
+        // Forgotten (an endpoint reopened): a new one.
+        ta.forget_connections();
+        let (r, c) = ask(&ta, addr, 50).await;
+        assert_eq!(r, 51);
+        assert_ne!(c, c1);
+    }
+
+    /// A device that takes one stream per connection (an earlier build)
+    /// never accepts a second: the operation goes on a new connection
+    /// instead, within `ACCEPT_WAIT`, and works.
+    #[tokio::test]
+    async fn a_device_taking_one_stream_per_connection_still_works() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (_, ta) = transports(da.path());
+        let (_, tb) = transports(db.path());
+        let ep = tb.bind_server(0).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], ep.local_addr().unwrap().port()));
+        tokio::spawn(async move {
+            while let Some(inc) = ep.accept().await {
+                tokio::spawn(async move {
+                    // The earlier way: the first stream, held open a while.
+                    let Ok(conn) = inc.await else { return };
+                    let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+                        return;
+                    };
+                    let mut b = [0u8; 1];
+                    if recv.read_exact(&mut b).await.is_ok() {
+                        let _ = send.write_all(&[b[0] + 1]).await;
+                        let _ = send.finish();
+                    }
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+            }
+        });
+        let (r1, c1) = ask(&ta, addr, 1).await;
+        let t = Instant::now();
+        let (r2, c2) = ask(&ta, addr, 5).await;
+        assert_eq!((r1, r2), (2, 6));
+        assert_ne!(c1, c2, "a new connection");
+        assert!(
+            t.elapsed() < ACCEPT_WAIT + Duration::from_secs(2),
+            "took {:?}",
+            t.elapsed()
+        );
     }
 
     /// Each side lists the versions it speaks, newest first; a connection
