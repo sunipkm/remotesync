@@ -307,3 +307,4 @@ I would rather have the file in memory and only when a buffer (e.g. for images, 
 25. **Default (from 24).** Memory first by default, with a durable setting per stream that writes every item to disk, or the reverse?
 Memory-first by default, durable only when memory spills, or it's time to turn off and the files are not sent.
 Durability should be opt-out, not opt-in
+That risk is acceptable.
