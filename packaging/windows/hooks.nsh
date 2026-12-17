@@ -21,9 +21,14 @@
 !macroend
 
 ; Every enrolled user's key goes back to their RemoteSync home, and the
-; service is removed.
+; service is removed. Not when the installer runs the uninstaller over an
+; earlier installation (REMOTESYNC_REINSTALL, set by installer.nsi): that
+; is an update, which keeps the service, its users and the start at login.
 !macro NSIS_HOOK_PREUNINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate uninstall'
-  ExecWait '"$INSTDIR\remotesync.exe" autostart off'
-  ExecWait '"$INSTDIR\remotesync.exe" service uninstall'
+  ReadEnvStr $0 REMOTESYNC_REINSTALL
+  ${If} $0 != "1"
+    ExecWait '"$INSTDIR\remotesync.exe" autostart off'
+    ExecWait '"$INSTDIR\remotesync.exe" service uninstall'
+  ${EndIf}
 !macroend
