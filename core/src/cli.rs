@@ -1152,6 +1152,12 @@ fn run_remote_gui(home: PathBuf, paths: Vec<PathBuf>, gui: GuiRunner) -> Result<
     };
     log::info!("RemoteSync runs as a daemon here: the app shows it");
     let rt = runtime()?;
+    // The window's own node never connects as this device: where the
+    // Windows service holds the device's key, it gets a stand-in.
+    if remotesync_net::identity::Identity::held(&home) {
+        let _ =
+            crate::node::PROVIDED_IDENTITY.set(remotesync_net::identity::Identity::ephemeral()?);
+    }
     let node = Node::new(home.clone(), rt.handle().clone())?;
     if let Some(l) = listener {
         ipc::serve_app(l, node.clone());

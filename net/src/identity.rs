@@ -96,6 +96,19 @@ impl Identity {
         })
     }
 
+    /// A new identity in memory only, never saved: for a process that needs
+    /// a `Node` but never connects as this device (the app as the window of
+    /// the Windows service's node, which holds the key).
+    pub fn ephemeral() -> Result<Identity> {
+        let (cert_pem, key_pem) = generate()?;
+        Identity::from_pem(&cert_pem, &key_pem)
+    }
+
+    /// Whether `home`'s key is held by the Windows service ([`HELD_FILE`]).
+    pub fn held(home: &Path) -> bool {
+        home.join(HELD_FILE).exists() && !home.join(KEY_FILE).exists()
+    }
+
     /// The Ed25519 signing key (also the iroh secret key).
     pub fn signing_key(&self) -> Result<ed25519_dalek::SigningKey> {
         signing_key(&self.key_pem)
@@ -394,6 +407,24 @@ impl ClientCertVerifier for AnyCert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let id = Identity::load_or_create(home).unwrap();
+        // The service took the key: the home keeps the certificate and the
+        // marker, and refuses to make a new identity (another device).
+        std::fs::remove_file(home.join(KEY_FILE)).unwrap();
+        std::fs::write(home.join(HELD_FILE), "held").unwrap();
+        assert!(Identity::held(home));
+        assert!(Identity::load_or_create(home).is_err());
+        assert!(!home.join(KEY_FILE).exists());
+        // The stand-in for the service's window is another identity, unsaved.
+        let stand_in = Identity::ephemeral().unwrap();
+        assert_ne!(stand_in.id, id.id);
+        assert!(!home.join(KEY_FILE).exists());
+    }
 
     #[test]
     fn pairing_code_is_symmetric_and_six_digits() {
