@@ -15,6 +15,7 @@ mod local;
 pub mod outbox;
 pub mod receive;
 pub mod records;
+pub mod room;
 pub mod send;
 pub mod wire;
 
@@ -51,6 +52,9 @@ pub struct StreamSettings {
     /// default, [`MEMORY_MAX_MIB`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max_mib: Option<u64>,
+    /// Making room and rate limits, by stream name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, room::StreamOptions>,
 }
 
 /// The most memory one program stream may keep by default (MiB).
@@ -232,6 +236,44 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             node.config.locked().streams.staging = folder;
             node.save_config()?;
         }
+        StreamCmd::Room {
+            name,
+            mib,
+            priority,
+            off,
+        } => {
+            check_name(&name)?;
+            let keep = match (mib, off) {
+                (_, true) => None,
+                (Some(m), false) if m > 0 => Some(m),
+                _ => bail!("a size in MiB, or --off"),
+            };
+            let mut cfg = node.config.locked();
+            let o = cfg.streams.options.entry(name.clone()).or_default();
+            o.keep_free_mib = keep;
+            o.priority = if keep.is_some() { priority } else { 0 };
+            if *o == room::StreamOptions::default() {
+                cfg.streams.options.remove(&name);
+            }
+            drop(cfg);
+            node.save_config()?;
+        }
+        StreamCmd::Rate { name, kib, off } => {
+            check_name(&name)?;
+            let rate = match (kib, off) {
+                (_, true) => None,
+                (Some(k), false) if k > 0 => Some(k),
+                _ => bail!("a rate in KiB/s, or --off"),
+            };
+            let mut cfg = node.config.locked();
+            let o = cfg.streams.options.entry(name.clone()).or_default();
+            o.rate_kib = rate;
+            if *o == room::StreamOptions::default() {
+                cfg.streams.options.remove(&name);
+            }
+            drop(cfg);
+            node.save_config()?;
+        }
         StreamCmd::Memory { mib } => {
             if mib == Some(0) {
                 bail!("at least 1 MiB");
@@ -309,23 +351,103 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
         "Program streams: up to {} MiB of memory each",
         cfg.streams.memory_max() >> 20
     );
-    let states = send::status(node);
+    let peer_name = |id: &str| {
+        cfg.peer(id)
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    };
+    let ago = |ms: i64| {
+        if ms <= 0 {
+            return "never".to_string();
+        }
+        let s = ((chrono::Utc::now().timestamp_millis() - ms) / 1000).max(0);
+        match s {
+            0..60 => format!("{s} s ago"),
+            60..3600 => format!("{} min ago", s / 60),
+            3600..86400 => format!("{} h ago", s / 3600),
+            _ => format!("{} days ago", s / 86400),
+        }
+    };
+    let mut states = send::status(node);
+    // Watched folders not yet looked at.
     for w in &cfg.streams.watches {
-        let to = cfg
-            .peer(&w.device)
-            .map_or_else(|| w.device.clone(), |p| p.name.clone());
-        outln!("\n{} → {to}: {}", w.name, w.folder.display());
-        if let Some(s) = states.iter().find(|s| s.name == w.name) {
+        if !states.iter().any(|s| s.name == w.name) {
+            states.push(send::Status {
+                name: w.name.clone(),
+                device: w.device.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    states.sort_by(|a, b| a.name.cmp(&b.name));
+    if !states.is_empty() || !cfg.streams.options.is_empty() {
+        outln!("\nOutgoing:");
+    }
+    for s in &states {
+        let source = match cfg.streams.watches.iter().find(|w| w.name == s.name) {
+            Some(w) => w.folder.display().to_string(),
+            None => "from programs".to_string(),
+        };
+        outln!("  {} → {} ({source})", s.name, peer_name(&s.device));
+        outln!(
+            "    {}; waiting {} item(s), {} bytes{}; delivered {}, last {}",
+            if s.connected { "Sending" } else { "Idle" },
+            s.backlog_files,
+            s.backlog_bytes,
+            if s.oldest_ms > 0 {
+                format!(" (oldest {})", ago(s.oldest_ms))
+            } else {
+                String::new()
+            },
+            s.delivered,
+            ago(s.last_delivery_ms)
+        );
+        if s.dropped > 0 || s.lost > 0 {
             outln!(
-                "  {}; waiting {} file(s), {} bytes; delivered {}",
-                if s.connected { "sending" } else { "idle" },
-                s.backlog_files,
-                s.backlog_bytes,
-                s.delivered
+                "    Dropped {} record(s); deleted {} file(s) to make room",
+                s.dropped,
+                s.lost
             );
-            if let Some(e) = &s.last_error {
-                outln!("  last error: {e}");
+        }
+        if let Some(o) = cfg.streams.options.get(&s.name) {
+            for line in room::describe(o) {
+                outln!("    {line}");
             }
+        }
+        if let Some(e) = &s.last_error {
+            outln!("    Last error: {e}");
+        }
+    }
+    for (name, o) in &cfg.streams.options {
+        if !states.iter().any(|s| &s.name == name) {
+            outln!("  {name} (not running): {}", room::describe(o).join("; "));
+        }
+    }
+    let incoming = receive::in_status(node);
+    if !incoming.is_empty() {
+        outln!("\nIncoming:");
+    }
+    for s in &incoming {
+        outln!(
+            "  {} ← {}: {}; {}, last {}",
+            s.name,
+            peer_name(&s.device),
+            if s.connected { "Receiving" } else { "Idle" },
+            if s.records {
+                format!("records through {}", s.received)
+            } else {
+                format!("{} file(s)", s.received)
+            },
+            ago(s.last_ms)
+        );
+        if s.dropped > 0 || s.lost > 0 {
+            outln!(
+                "    The sender dropped {} record(s) and deleted {} file(s)",
+                s.dropped,
+                s.lost
+            );
+        }
+        if let Some(e) = &s.last_error {
+            outln!("    Last error: {e}");
         }
     }
     Ok(())

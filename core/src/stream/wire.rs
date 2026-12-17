@@ -7,7 +7,8 @@
 //! Sender: `Open`; receiver: `Opened` or `Refused`. Then, for files, per
 //! file: `Offer`; receiver: `Have`, `From`, or `Fail`. After the data:
 //! `Ack` or `Fail`. For records: `Batch` messages, each followed by its
-//! deflate-compressed records, and `Dropped` for records the sender lost;
+//! deflate-compressed records, and `Dropped` for records the sender lost
+//! (for files, `Lost` lists those the sender deleted to make room);
 //! the receiver answers `Acked` as it writes them to disk, every so many
 //! records or after a while. Last, the sender's `Done`.
 
@@ -44,6 +45,10 @@ pub enum Up {
         from: u64,
         to: u64,
     },
+    /// The sender deleted these files, undelivered, to make room.
+    Lost {
+        files: Vec<LostFile>,
+    },
     /// No more files for now.
     Done,
 }
@@ -58,6 +63,18 @@ pub struct Offer {
     /// Its time for grouping (Unix ms), by `clock`.
     pub time_ms: i64,
     pub clock: Clock,
+    /// BLAKE3, hex.
+    pub hash: String,
+}
+
+/// A file deleted, undelivered, to make room on the sender.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LostFile {
+    /// Relative to the sender's folder, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    /// Its time (Unix ms).
+    pub time_ms: i64,
     /// BLAKE3, hex.
     pub hash: String,
 }

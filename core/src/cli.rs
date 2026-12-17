@@ -135,6 +135,26 @@ pub(crate) enum StreamCmd {
     },
     /// Write open files here first (default: `.staging` in the repository).
     Staging { folder: Option<PathBuf> },
+    /// Make room for new data: when free space where the stream `name`
+    /// keeps its backlog falls below `mib`, delete its oldest undelivered
+    /// files or records (`--off`: never, the default).
+    Room {
+        name: String,
+        mib: Option<u64>,
+        /// Streams of lower priority are reduced first.
+        #[arg(long, default_value_t = 0)]
+        priority: u8,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Limit the bandwidth the stream `name` uses, in KiB/s (`--off`: no
+    /// limit, the default).
+    Rate {
+        name: String,
+        kib: Option<u64>,
+        #[arg(long)]
+        off: bool,
+    },
     /// The most memory a program's stream may keep, in MiB (none: the
     /// default, 512); beyond what it keeps, items go to disk.
     Memory { mib: Option<u64> },
@@ -1432,6 +1452,8 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
                     StreamCmd::Repository { .. }
                         | StreamCmd::Staging { .. }
                         | StreamCmd::Memory { .. }
+                        | StreamCmd::Room { .. }
+                        | StreamCmd::Rate { .. }
                         | StreamCmd::Watch { .. }
                         | StreamCmd::Unwatch { .. }
                 ),
@@ -1484,6 +1506,8 @@ fn in_session(cmd: &Cmd) -> bool {
                             | StreamCmd::Repository { .. }
                             | StreamCmd::Staging { .. }
                             | StreamCmd::Memory { .. }
+                            | StreamCmd::Room { .. }
+                            | StreamCmd::Rate { .. }
                             | StreamCmd::Watch { .. }
                             | StreamCmd::Unwatch { .. }
                     ),

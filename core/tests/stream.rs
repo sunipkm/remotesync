@@ -302,6 +302,51 @@ async fn run() {
     })
     .await;
     assert!(other_out.join("x.bin").exists());
+
+    // Making room, with a threshold above any free space: the camera's
+    // undelivered file (its device unreachable) is deleted and recorded,
+    // and the NAS hears of it once the stream reaches it again.
+    camera.config.locked().streams.watches[0].device = "nowhere".into();
+    until("the camera's stream points nowhere", || {
+        remotesync_core::stream::send::status(&camera)
+            .iter()
+            .any(|s| s.name == "camera" && s.device == "nowhere")
+    })
+    .await;
+    image("lost.fits", b"lost", 1_797_515_112_000);
+    camera
+        .config
+        .locked()
+        .streams
+        .options
+        .entry("camera".into())
+        .or_default()
+        .keep_free_mib = Some(1 << 40);
+    until("the camera made room", || !out.join("lost.fits").exists()).await;
+    let lost = |n: &Node| {
+        remotesync_core::stream::send::status(n)
+            .iter()
+            .find(|s| s.name == "camera")
+            .map_or(0, |s| s.lost)
+    };
+    assert_eq!(lost(&camera), 1);
+    {
+        let mut cfg = camera.config.locked();
+        cfg.streams.options.clear();
+        cfg.streams.watches[0].device = nid.clone();
+    }
+    let nas_lost = dirs[0]
+        .path()
+        .join("streams/in")
+        .join(&cid)
+        .join("camera.lost");
+    until("the NAS heard of the deleted file", || {
+        std::fs::read_to_string(&nas_lost).is_ok_and(|t| t.contains("lost.fits"))
+    })
+    .await;
+    let incoming = remotesync_core::stream::receive::in_status(&_nas);
+    let s = incoming.iter().find(|s| s.name == "camera").unwrap();
+    assert_eq!((s.received, s.lost, s.records), (2, 1, false));
 }
 
 #[test]
