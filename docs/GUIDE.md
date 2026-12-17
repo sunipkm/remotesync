@@ -285,15 +285,16 @@ Collaborators see you as Active when any of your devices is active.
 
 ## Background Operation
 
-| Setting                        | Location                   | Platforms      | Effect                                                                                    |
-| ------------------------------ | -------------------------- | -------------- | ----------------------------------------------------------------------------------------- |
-| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                   |
-| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                              |
-| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; requires administrator approval once |
-| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                  |
+| Setting                        | Location                   | Platforms      | Effect                                                                                                                                                              |
+| ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                             |
+| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                        |
+| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer |
+| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                            |
 
 When the service runs, the app and the command line act as its front ends.
-On Windows, the service also allows input sharing to reach elevated windows and UAC prompts.
+On Windows, the service also allows input sharing to reach elevated windows and UAC prompts, and holds the device's key out of other programs' reach.
+The Windows installer offers RemoteSync for everyone on the computer, which requires an administrator, or for the current user only; *Keep running when logged out* requires the installation for everyone.
 The service is described in [SERVICE.md](SERVICE.md).
 
 On a headless computer, `remotesync daemon` runs without a window; `remotesync prompts`, `accept` and `reject` handle incoming offers.

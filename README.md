@@ -28,7 +28,7 @@ Server setup is described in [docs/SERVER.md](docs/SERVER.md) for system adminis
 
 | Platform              | Package                                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------------------------ |
-| Windows               | `RemoteSync_<version>_x64-setup.exe`                                                                   |
+| Windows               | `RemoteSync_<version>_x64-setup.exe` (for everyone on the computer, or the current user only)          |
 | macOS (Apple silicon) | `RemoteSync_<version>_aarch64.dmg`                                                                     |
 | Linux                 | `RemoteSync_<version>_amd64.deb`, `RemoteSync-<version>-1.x86_64.rpm`                                  |
 | Linux, headless       | `remotesync-cli_<version>_amd64.deb`, `remotesync-cli_<version>_arm64.deb` (Debian 12+, Ubuntu 22.04+) |
