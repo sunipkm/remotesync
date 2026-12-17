@@ -67,6 +67,7 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 - The server stores each managed device's capabilities and signs them with the CSK (Ed25519) over the exact JSON text of their body.
   The body names the device, its account (the sponsor) and the time of issue.
 - Devices receive the CSK's public key (`ServerInfo::caps_key`) and pin it at first sign-in.
+  The server also proves on every connection that it holds the CSK, and devices refuse a server that cannot ([PROTOCOL.md](PROTOCOL.md#device-to-server), 1.3).
 - The server sends capabilities whenever they change, and with every device list.
 - Each device stores the signed capabilities of the devices it deals with in `state.redb`.
   A modified copy fails verification and is ignored.
@@ -74,8 +75,8 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
   The last signed capabilities remain valid for 7 days without confirmation from the server.
   After that, a managed device accepts no caller, SSH included, until the server confirms its capabilities again.
 - **Replacing the CSK.**
-  `remotesync-server rotate-caps-key` replaces the key; the previous key signs the new one (`ServerInfo::caps_handover`), so devices accept it.
-  A key not signed by the pinned key, such as after the loss of the server's database, is not accepted until the device signs in again.
+  `remotesync-server rotate-caps-key` replaces the key; the previous key signs the new one, and the server keeps the chain of these signatures (`ServerInfo::caps_handovers`), so devices accept it.
+  A key not signed through the chain from the pinned key, such as after the loss of the server's database, is not accepted: the device refuses the server until it signs out and signs in again.
 - A user with root access on a device can still modify its program.
   The protection for other devices is that each device verifies every caller.
 
@@ -121,7 +122,7 @@ SSH is independent of Accept: Accept neither grants nor blocks SSH.
 
 ## Protocol
 
-Capabilities are part of version 1.2 of the device-to-server protocol: `DeviceInfo::caps`, `ServerInfo::caps_key` and `caps_handover`, `create_key.caps`, `set_caps`, `managed` and `take_over`.
+Capabilities are part of version 1.2 of the device-to-server protocol: `DeviceInfo::caps`, `ServerInfo::caps_key` and `caps_handover` (with `caps_handovers` and the server's proof in 1.3), `create_key.caps`, `set_caps`, `managed` and `take_over`.
 See [PROTOCOL.md](PROTOCOL.md#device-to-server).
 
 ## User Interface
