@@ -84,7 +84,8 @@ The approach follows comic-dashboard's `TimeSource`.
 ### Whole Files
 
 - A whole file keeps its path relative to the sender's folder and its modification time.
-  The boundary adds a folder in front of that path: `YYYYMMDD/` for each UTC day, or `YYYYMMDD/HH/` for each UTC hour.
+  The boundary adds a folder in front of that path: `YYYYMMDD/` for each UTC day, or `YYYYMMDD/YYYYMMDDHH0000/` for each UTC hour.
+  Every folder name is a complete UTC date or date and time.
 - A file closes once all of it has arrived and its BLAKE3 hash matches the one the sender stated.
 
 RemoteSync's responsibility ends when a file is in the repository.
