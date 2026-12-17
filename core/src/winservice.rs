@@ -1,26 +1,39 @@
-//! Windows: "Keep running when logged out" (see `enroll.rs`).
+//! Windows: "Keep running when logged out", in a system-wide installation
+//! (see `enroll.rs`).
 //!
-//! - **Each enrolled user's node** runs from startup as that user: a
-//!   scheduled task, `\RemoteSync\<user>`, runs `remotesync daemon --service`
-//!   without a stored password (S4U logon), with the user's own files and
-//!   rights. It runs in session 0, which has no desktop.
-//! - **The supervisor**, the `RemoteSync` service (LocalSystem), gives that
-//!   node the keyboard and mouse: for the user on the console, it starts the
-//!   **console agent** in the console session as SYSTEM, which can reach
-//!   administrator windows and UAC prompts, and relays between the agent and
-//!   that user's node ([`crate::console`]). It holds no keys and doesn't
-//!   touch the network. The agent listens to nothing: its only line is its
-//!   stdin and stdout, to the service.
-//! - SYSTEM never runs a file the user could replace: enrolling (as an
-//!   administrator) copies the program to `Program Files\RemoteSync`, and
-//!   the service and the agent run that copy.
+//! - **The installation.** The installer offers RemoteSync for everyone on
+//!   the computer (in Program Files, which only administrators can change;
+//!   it installs the `RemoteSync` service, LocalSystem) or for one user
+//!   (no service). The service runs the installed program.
+//! - **Each enrolled user's node** is started by the service: it logs the
+//!   user on without a password (S4U, `LsaLogonUser`) and starts `remotesync
+//!   daemon --service --identity-stdin` with that token, in session 0,
+//!   with a process security descriptor that lets the user's other programs
+//!   neither open it for more than its name and exit nor change that (the
+//!   OWNER RIGHTS entry takes the owner's implicit rights away). It
+//!   restarts the node when it ends.
+//! - **The device's key** is held by the service, under
+//!   `ProgramData\RemoteSync\users\<SID>`, which only SYSTEM and
+//!   administrators can read, and handed to the node through a pipe as it
+//!   starts. The user's RemoteSync home keeps the certificate and a marker
+//!   ([`remotesync_net::identity::HELD_FILE`]) in place of the key.
+//! - **Enrolling** is the user's own request over the service's pipe (no
+//!   administrator): the service reads the key from the user's home and
+//!   writes the marker while impersonating them, so it reaches only what
+//!   they can. Leaving puts the key back.
+//! - **The console agent**: for the user on the console, the service starts
+//!   it in the console session as SYSTEM, which can reach administrator
+//!   windows and UAC prompts, and relays between the agent and that user's
+//!   node ([`crate::console`]), only for a node the service itself started.
+//!   The service holds no network connection; the agent listens to nothing.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListenerOptions, pipe_mode};
@@ -33,25 +46,35 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
+    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LUID, LocalFree, SetHandleInformation,
     WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authentication::Identity::{
+    KERB_S4U_LOGON, KerbS4ULogon, LSA_STRING, LSA_UNICODE_STRING, LsaDeregisterLogonProcess,
+    LsaFreeReturnBuffer, LsaLogonUser, LsaLookupAuthenticationPackage, LsaNtStatusToWinError,
+    LsaRegisterLogonProcess, MSV1_0_S4U_LOGON, MsV1_0S4ULogon, SECURITY_LOGON_TYPE,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+};
 use windows_sys::Win32::Security::{
-    DuplicateTokenEx, GetTokenInformation, SECURITY_ATTRIBUTES, SecurityImpersonation,
-    SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_QUERY, TOKEN_USER, TokenPrimary, TokenSessionId,
+    AllocateLocallyUniqueId, DuplicateTokenEx, GetTokenInformation, PSECURITY_DESCRIPTOR,
+    QUOTA_LIMITS, RevertToSelf, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
+    TOKEN_ALL_ACCESS, TOKEN_QUERY, TOKEN_SOURCE, TOKEN_USER, TokenPrimary, TokenSessionId,
     TokenUser,
 };
-use windows_sys::Win32::System::Pipes::{CreatePipe, DisconnectNamedPipe};
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::System::Pipes::{CreatePipe, DisconnectNamedPipe, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
-    GetCurrentProcessId, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
-    TerminateProcess, WaitForSingleObject,
+    GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::{LoadUserProfileW, PROFILEINFOW, UnloadUserProfile};
 
 use crate::Locked;
 use crate::cli::ServiceCmd;
@@ -59,54 +82,68 @@ use crate::console::{Call, Msg, read_frame, write_frame};
 
 /// The service's name.
 pub const SERVICE: &str = "RemoteSync";
-/// Where nodes reach the console agent.
+/// Where nodes reach the console agent, and users' apps the service.
 const PIPE: &str = r"\\.\pipe\remotesync-console";
-/// SYSTEM may do anything with the pipe; signed-in users may open it to
-/// read and write. Who gets the agent is checked per connection. (Write
-/// access to a pipe also lets one add instances of it: nodes check that
-/// the server is the service, see [`connect_console`].)
+/// SYSTEM may do anything with the pipe; logged-in users may open it to
+/// read and write. Who gets what is checked per connection. (Write access
+/// to a pipe also lets one add instances of it: clients check that the
+/// server is the service, see [`open_pipe`].)
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;AU)";
+/// The service's records: SYSTEM and administrators only, inherited by
+/// everything in them.
+const DATA_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// No console session.
 const NO_SESSION: u32 = 0xFFFF_FFFF;
+/// A node's process: SYSTEM may do anything; the user, and the owner
+/// whoever that is (OWNER RIGHTS, which takes away the owner's implicit
+/// right to change this), may only query its name and wait for it
+/// (`PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`).
+fn node_process_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;SY)(A;;0x101000;;;{sid})(A;;0x101000;;;OW)")
+}
+/// Its first thread, likewise (`THREAD_QUERY_LIMITED_INFORMATION |
+/// SYNCHRONIZE`).
+fn node_thread_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;SY)(A;;0x100800;;;{sid})(A;;0x100800;;;OW)")
+}
 
-/// The service's folder: the program it runs, its log, and who's enrolled.
-/// Under Program Files, so only administrators can change what SYSTEM runs.
+/// The service's records: who's enrolled, their keys, and its log.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
+    std::env::var_os("ProgramData")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    base.join("RemoteSync")
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("RemoteSync")
 }
 
-fn service_exe() -> PathBuf {
-    data_dir().join("remotesync-service.exe")
-}
-
-/// Who's enrolled: a file each, named for the user.
+/// One folder per enrolled user, named for their SID: `user` (their
+/// `DOMAIN\name`), `home` (their RemoteSync home), and the device's
+/// certificate and key.
 fn users_dir() -> PathBuf {
     data_dir().join("users")
 }
 
-fn user_file(user: &str) -> PathBuf {
-    users_dir().join(task_part(user))
+fn user_dir(sid: &str) -> PathBuf {
+    users_dir().join(sid)
 }
 
-/// `DOMAIN\name` as part of a file or task name.
-fn task_part(user: &str) -> String {
-    user.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || "-_.".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// Whether this copy is installed for everyone on the computer: under
+/// Program Files, which only administrators can change.
+pub fn system_wide() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe = exe.display().to_string().to_lowercase();
+    ["ProgramW6432", "ProgramFiles"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .any(|p| exe.starts_with(&format!("{}\\", PathBuf::from(p).display()).to_lowercase()))
 }
 
-fn task_name(user: &str) -> String {
-    format!(r"\RemoteSync\{}", task_part(user))
+/// Whether the service is installed.
+pub fn installed() -> bool {
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|m| m.open_service(SERVICE, ServiceAccess::QUERY_STATUS))
+        .is_ok()
 }
 
 /// This user, as Windows names accounts: `DOMAIN\name` (the computer's
@@ -117,20 +154,11 @@ pub fn current_user() -> Option<String> {
     Some(format!(r"{domain}\{name}"))
 }
 
-/// The build the service's copy is (see [`stale`]).
-fn version_file() -> PathBuf {
-    data_dir().join("version")
-}
-
-/// Whether the service runs another build than this one (an update came
-/// since enrolling): enrolling again brings it up to date.
-pub fn stale() -> bool {
-    std::fs::read_to_string(version_file()).map_or(true, |v| v.trim() != crate::cli::build())
-}
-
-/// Whether `user` is enrolled (the service installed, and them in it).
-pub fn enrolled(user: &str) -> bool {
-    user_file(user).is_file() && service_exe().is_file()
+/// Whether the service holds this user's key (they're enrolled).
+pub fn enrolled() -> bool {
+    let home = crate::config::home_dir();
+    home.join(remotesync_net::identity::HELD_FILE).exists()
+        && !home.join(remotesync_net::identity::KEY_FILE).exists()
 }
 
 /// Whether this process runs in session 0 (a service's, with no desktop).
@@ -166,23 +194,41 @@ pub fn connect_console() -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)
     Ok((Box::new(Shared(conn.clone())), Box::new(Shared(conn))))
 }
 
-/// Asks the service to start this user's RemoteSync that runs from startup
-/// (or, `hold`, not to for a while).
-pub fn ask_service(hold: bool) -> Result<()> {
-    let user = current_user().context("can't tell which user this is")?;
+/// One request to the service, for this user: done, or why not.
+fn ask(call: &Call) -> Result<()> {
     let conn = open_pipe()?;
     let mut w: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
-    let call = if hold {
-        Call::HoldNode { user }
-    } else {
-        Call::StartNode { user }
-    };
-    write_frame(&mut w, &call)?;
+    write_frame(&mut w, call)?;
     match read_frame::<Msg>(&mut w)? {
         Msg::Done => Ok(()),
         Msg::Failed(e) => bail!("{e}"),
         other => bail!("the service answered {other:?}"),
     }
+}
+
+/// Asks the service to start this user's RemoteSync now (or, `hold`, not to
+/// for a while).
+pub fn ask_service(hold: bool) -> Result<()> {
+    let user = current_user().context("can't tell which user this is")?;
+    ask(&if hold {
+        Call::HoldNode { user }
+    } else {
+        Call::StartNode { user }
+    })
+}
+
+/// Asks the service to keep this user's RemoteSync running when logged out
+/// (it takes the device's key into its keeping and starts their node).
+pub fn enroll() -> Result<()> {
+    let home = crate::config::home_dir();
+    ask(&Call::Enroll {
+        home: home.display().to_string(),
+    })
+}
+
+/// Asks the service to stop doing so (it gives the key back).
+pub fn leave() -> Result<()> {
+    ask(&Call::Leave)
 }
 
 /// The service's pipe, checked to be the service's.
@@ -202,24 +248,6 @@ fn open_pipe() -> Result<DuplexPipeStream<pipe_mode::Bytes>> {
     Ok(conn)
 }
 
-/// Asks this user's daemon to quit (over their own control socket: no
-/// administrator needed), and waits for it to be gone.
-fn stop_node() {
-    let home = crate::config::home_dir();
-    if crate::api::client::running(&home).as_deref() != Some("daemon") {
-        return;
-    }
-    let _ = crate::ipc::request(&home, &crate::ipc::IpcRequest::Quit);
-    for _ in 0..50 {
-        if crate::api::client::running(&home).is_none() {
-            // And its file let go of.
-            std::thread::sleep(Duration::from_millis(500));
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
 // ───────────────────────────── the service ─────────────────────────────
 
 /// `remotesync service …`.
@@ -232,37 +260,39 @@ pub fn command(cmd: ServiceCmd) -> Result<()> {
                 .context("not started by the service manager")?;
             Ok(())
         }
-        ServiceCmd::Enroll { user } => {
-            let r = enroll(&user);
+        ServiceCmd::Install => {
+            if !system_wide() {
+                return Ok(());
+            }
+            let r = install();
             if let Err(e) = &r {
-                log::error!("enrolling {user}: {e:#}");
+                log::error!("installing the service: {e:#}");
+            }
+            r
+        }
+        ServiceCmd::Uninstall => {
+            if !system_wide() || !installed() {
+                return Ok(());
+            }
+            let r = uninstall();
+            if let Err(e) = &r {
+                log::error!("removing the service: {e:#}");
             }
             r
         }
         ServiceCmd::Stop => {
-            // Not started again while the installer works (then `start`).
-            if let Err(e) = ask_service(true) {
-                log::debug!("holding: {e:#}");
+            // Before an installer replaces the program: the service, and
+            // with it every node, stops (an administrator's installer).
+            if let Ok(s) = manager().and_then(|m| Ok(m.open_service(SERVICE, ACCESS)?)) {
+                stop(&s);
             }
-            stop_node();
             Ok(())
         }
         ServiceCmd::Start => {
-            if current_user().is_some_and(|u| enrolled(&u)) {
+            if enrolled() {
                 ask_service(false)?;
             }
             Ok(())
-        }
-        ServiceCmd::Leave => match current_user() {
-            Some(user) if enrolled(&user) => elevated(&format!("unenroll --user \"{user}\"")),
-            _ => Ok(()),
-        },
-        ServiceCmd::Unenroll { user } => {
-            let r = unenroll(&user);
-            if let Err(e) = &r {
-                log::error!("unenrolling {user}: {e:#}");
-            }
-            r
         }
     }
 }
@@ -315,6 +345,12 @@ fn supervise() -> Result<()> {
         })?;
     let _ = stop_rx.recv();
     log::info!("service: stopping");
+    // The nodes end with it (an installer replacing the program waits for
+    // the file to be let go of).
+    for (sid, node) in NODES.locked().drain() {
+        log::info!("stopping {sid}'s RemoteSync");
+        node.end();
+    }
     handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     Ok(())
 }
@@ -338,7 +374,7 @@ fn accept_nodes() -> Result<()> {
             .name("console-relay".into())
             .spawn(move || {
                 if let Err(e) = relay(conn) {
-                    log::warn!("console agent: {e:#}");
+                    log::warn!("console pipe: {e:#}");
                 }
             });
     }
@@ -413,26 +449,10 @@ pub fn own_pipe_security() -> Result<SecurityDescriptor> {
     Ok(SecurityDescriptor::deserialize(&sddl)?)
 }
 
-/// Whether process `pid` is a node the console agent serves: in session 0
-/// (started by the service's task, not from a desktop), running the
-/// service's copy of the program.
-fn trusted_node(pid: u32) -> bool {
-    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
-    let mut session = NO_SESSION;
-    if unsafe { ProcessIdToSessionId(pid, &mut session) } == 0 || session != 0 {
-        return false;
-    }
-    let process = Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
-    if process.0.is_null() {
-        return false;
-    }
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(process.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
-        return false;
-    }
-    let image = String::from_utf16_lossy(&buf[..len as usize]);
-    image.eq_ignore_ascii_case(&service_exe().display().to_string())
+/// Whether process `pid` is a node the console agent serves: one the
+/// service started, for user `sid`.
+fn trusted_node(pid: u32, sid: &str) -> bool {
+    NODES.locked().get(sid).is_some_and(|n| n.pid == pid)
 }
 
 /// Whether the kernel object behind `handle` (a pipe) is owned by this
@@ -470,22 +490,10 @@ pub fn owned_by_me(handle: std::os::windows::io::RawHandle) -> bool {
     sid.is_some_and(|sid| own_sid().is_ok_and(|me| me == sid))
 }
 
-/// The console session and its user (SID), if someone's signed in there.
-fn console() -> Option<(u32, String)> {
-    let session = unsafe { WTSGetActiveConsoleSessionId() };
-    if session == NO_SESSION {
-        return None;
-    }
-    let mut token: HANDLE = std::ptr::null_mut();
-    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
-        return None; // nobody signed in (the sign-in screen)
-    }
-    let token = Owned(token);
-    Some((session, token_user(token.0).ok()?))
-}
-
-/// A node connected: if it's the console user's, starts an agent there and
-/// relays until either ends or the console changes hands.
+/// A connection on the pipe: a request from a user's app or installer
+/// (answered, then closed), or a node asking for the console agent (if it's
+/// the console user's node, an agent starts there, relayed to until either
+/// ends or the console changes hands).
 fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let pid = conn.client_process_id()?;
     let user = process_user(pid)?;
@@ -494,28 +502,44 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
         let mut r: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
         read_frame(&mut r)?
     };
+    let answer = |conn: &mut DuplexPipeStream<pipe_mode::Bytes>, r: Result<()>| {
+        let msg = match r {
+            Ok(()) => Msg::Done,
+            Err(e) => Msg::Failed(format!("{e:#}")),
+        };
+        write_frame(conn, &msg)
+    };
     match &first {
         // The console agent drives administrator windows and UAC prompts:
-        // only for the user's RemoteSync that runs from startup (session
-        // 0, the service's copy, which only administrators can change),
-        // not any program of theirs.
-        Call::Hello { .. } if !trusted_node(pid) => {
-            log::warn!("console agent: refused process {pid} of {user}: not RemoteSync's");
+        // only for a node this service started, not any program of the
+        // user's.
+        Call::Hello { .. } if !trusted_node(pid, &user) => {
+            log::warn!("console agent: refused process {pid} of {user}: not a node it started");
             write_frame(
                 &mut conn,
-                &Msg::Failed("only RemoteSync running from startup gets the console".into()),
+                &Msg::Failed("only RemoteSync's service's own node gets the console".into()),
             )?;
             return Ok(());
         }
         Call::Hello { .. } => {}
-        Call::StartNode { user: name } | Call::HoldNode { user: name } => {
+        Call::StartNode { .. } | Call::HoldNode { .. } => {
             let hold = matches!(first, Call::HoldNode { .. });
-            let answer = match node_request(name, &user, hold) {
-                Ok(()) => Msg::Done,
-                Err(e) => Msg::Failed(format!("{e:#}")),
-            };
-            write_frame(&mut conn, &answer)?;
-            return Ok(());
+            let r = node_request(&user, hold);
+            return answer(&mut conn, r);
+        }
+        Call::Enroll { home } => {
+            let r = enroll_user(&conn, &user, Path::new(home));
+            if let Err(e) = &r {
+                log::warn!("enrolling {user}: {e:#}");
+            }
+            return answer(&mut conn, r);
+        }
+        Call::Leave => {
+            let r = leave_user(&conn, &user);
+            if let Err(e) = &r {
+                log::warn!("taking {user} out: {e:#}");
+            }
+            return answer(&mut conn, r);
         }
         _ => {
             write_frame(&mut conn, &Msg::Failed("say hello first".into()))?;
@@ -552,7 +576,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let answers = std::thread::spawn(move || {
         let _ = std::io::copy(&mut from_agent, &mut to_node);
     });
-    // The console changing hands (switch user, sign out) ends it too.
+    // The console changing hands (switch user, log out) ends it too.
     loop {
         if unsafe { WaitForSingleObject(process.0, 500) } == WAIT_OBJECT_0 {
             break;
@@ -570,94 +594,617 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     Ok(())
 }
 
-/// When the service may start each user's node again (see `HoldNode`).
-static HELD: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
-
-/// How long an installer gets to replace the program.
-const HOLD: Duration = Duration::from_secs(120);
-
-/// `StartNode` or `HoldNode` for `name`, asked by a process of `sid`: only
-/// for one's own account, and only if enrolled.
-fn node_request(name: &str, sid: &str, hold: bool) -> Result<()> {
-    if account_sid(name)? != sid {
-        bail!("not your RemoteSync");
+/// The console session and its user (SID), if someone's logged in there.
+fn console() -> Option<(u32, String)> {
+    let session = unsafe { WTSGetActiveConsoleSessionId() };
+    if session == NO_SESSION {
+        return None;
     }
-    if !user_file(name).is_file() {
-        bail!("{name} doesn't keep RemoteSync running");
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        return None; // nobody logged in (the login screen)
     }
-    let mut held = HELD.locked();
-    held.retain(|(u, _)| u != name);
-    if hold {
-        held.push((name.to_string(), std::time::Instant::now() + HOLD));
-        log::info!("holding {name}'s RemoteSync (being updated)");
-        return Ok(());
-    }
-    drop(held);
-    log::info!("starting {name}'s RemoteSync");
-    schtasks(&["/Run", "/TN", &task_name(name)])
+    let token = Owned(token);
+    Some((session, token_user(token.0).ok()?))
 }
 
-/// Everyone enrolled (`DOMAIN\\name` each).
-fn enrolled_users() -> Vec<String> {
-    std::fs::read_dir(users_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+// ───────────────────────────── nodes ─────────────────────────────
+
+/// A node the service started.
+struct Node {
+    pid: u32,
+    process: Owned,
+    /// Its user's token and loaded profile, unloaded when it ends.
+    token: Owned,
+    profile: HANDLE,
+    started: Instant,
 }
 
-/// Keeps each enrolled user's RemoteSync running: starts their task again
-/// now and then (running it while it runs does nothing), unless held.
-fn keep_nodes() {
-    loop {
-        std::thread::sleep(Duration::from_secs(60));
-        let users = enrolled_users();
-        let now = std::time::Instant::now();
-        HELD.locked().retain(|(_, until)| *until > now);
-        for user in users {
-            if HELD.locked().iter().any(|(u, _)| *u == user) {
-                continue;
-            }
-            if let Err(e) = schtasks(&["/Run", "/TN", &task_name(&user)]) {
-                log::warn!("keeping {user}'s RemoteSync running: {e:#}");
-            }
+unsafe impl Send for Node {}
+
+impl Node {
+    fn alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.process.0, 0) } != WAIT_OBJECT_0
+    }
+
+    fn end(self) {
+        if self.alive() {
+            unsafe { TerminateProcess(self.process.0, 1) };
+            unsafe { WaitForSingleObject(self.process.0, 5000) };
         }
     }
 }
 
-/// An account's SID, by name (`DOMAIN\name`).
-fn account_sid(name: &str) -> Result<String> {
-    use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
-    let wname = widestring::U16CString::from_str(name)?;
-    let mut sid = vec![0u64; 16];
-    let mut sid_len = (sid.len() * 8) as u32;
+impl Drop for Node {
+    fn drop(&mut self) {
+        if !self.profile.is_null() {
+            unsafe { UnloadUserProfile(self.token.0, self.profile) };
+        }
+    }
+}
+
+/// The nodes running, by their user's SID.
+static NODES: Mutex<HashMap<String, Node>> = Mutex::new(HashMap::new());
+
+/// When the service may start each user's node again (see `HoldNode`), by
+/// SID.
+static HELD: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// How long an installer gets to replace the program.
+const HOLD: Duration = Duration::from_secs(120);
+
+/// A node that ended this soon after starting waits [`BACKOFF`] before the
+/// next try.
+const QUICK_EXIT: Duration = Duration::from_secs(10);
+const BACKOFF: Duration = Duration::from_secs(30);
+
+/// `StartNode` or `HoldNode`, asked by a process of `sid`: for their own
+/// node only, and only if enrolled.
+fn node_request(sid: &str, hold: bool) -> Result<()> {
+    if !user_dir(sid).is_dir() {
+        bail!("this user doesn't keep RemoteSync running");
+    }
+    let mut held = HELD.locked();
+    held.retain(|(u, _)| u != sid);
+    if hold {
+        held.push((sid.to_string(), Instant::now() + HOLD));
+        log::info!("holding {sid}'s RemoteSync (being updated)");
+        return Ok(());
+    }
+    drop(held);
+    ensure_node(sid)
+}
+
+/// Everyone enrolled, by SID.
+fn enrolled_sids() -> Vec<String> {
+    std::fs::read_dir(users_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// Keeps each enrolled user's node running, unless held.
+fn keep_nodes() {
+    let mut wait_until: HashMap<String, Instant> = HashMap::new();
+    loop {
+        let now = Instant::now();
+        HELD.locked().retain(|(_, until)| *until > now);
+        for sid in enrolled_sids() {
+            if HELD.locked().iter().any(|(u, _)| *u == sid) {
+                continue;
+            }
+            // Ended: let go of it, waiting a while if it ended at once.
+            {
+                let mut nodes = NODES.locked();
+                if let Some(n) = nodes.get(&sid)
+                    && !n.alive()
+                {
+                    if n.started.elapsed() < QUICK_EXIT {
+                        wait_until.insert(sid.clone(), now + BACKOFF);
+                    }
+                    log::info!("{sid}'s RemoteSync ended");
+                    nodes.remove(&sid);
+                }
+            }
+            if wait_until.get(&sid).is_some_and(|t| *t > now) {
+                continue;
+            }
+            if let Err(e) = ensure_node(&sid) {
+                log::warn!("starting {sid}'s RemoteSync: {e:#}");
+                wait_until.insert(sid.clone(), now + BACKOFF);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Starts `sid`'s node unless it runs.
+fn ensure_node(sid: &str) -> Result<()> {
+    let mut nodes = NODES.locked();
+    if nodes.get(sid).is_some_and(Node::alive) {
+        return Ok(());
+    }
+    let node = start_node(sid)?;
+    log::info!("started {sid}'s RemoteSync (process {})", node.pid);
+    nodes.insert(sid.to_string(), node);
+    Ok(())
+}
+
+/// The record `name` in `sid`'s folder.
+fn record(sid: &str, name: &str) -> Result<String> {
+    let path = user_dir(sid).join(name);
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Starts `sid`'s node: logs them on (S4U), loads their profile, and starts
+/// the program with their token, protected from their other programs,
+/// with the device's certificate and key on its standard input.
+fn start_node(sid: &str) -> Result<Node> {
+    let user = record(sid, "user")?;
+    let user = user.trim();
+    let home = record(sid, "home")?;
+    let home = home.trim();
+    let cert = record(sid, remotesync_net::identity::CERT_FILE)?;
+    let key = record(sid, remotesync_net::identity::KEY_FILE)?;
+    let token = s4u_logon(user)?;
+    if token_user(token.0)? != sid {
+        bail!("{user} is no longer the account enrolled as {sid}");
+    }
+    let profile = load_profile(&token, user)?;
+    let _one = SPAWNING.locked();
+    unsafe {
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
+            UnloadUserProfile(token.0, profile);
+            bail!("can't make {user}'s environment ({})", GetLastError());
+        }
+        let started = spawn_protected(&token, sid, home, env);
+        DestroyEnvironmentBlock(env);
+        let (process, pid, stdin) = match started {
+            Ok(v) => v,
+            Err(e) => {
+                UnloadUserProfile(token.0, profile);
+                return Err(e);
+            }
+        };
+        // The certificate and key, then the end of its input.
+        let mut stdin = stdin;
+        let _ = stdin.write_all(cert.as_bytes());
+        let _ = stdin.write_all(key.as_bytes());
+        drop(stdin);
+        Ok(Node {
+            pid,
+            process,
+            token,
+            profile,
+            started: Instant::now(),
+        })
+    }
+}
+
+/// `remotesync daemon --service --identity-stdin` with `token`, its window
+/// station the logon session's own, its process and thread protected (see
+/// [`node_process_sddl`]); its standard input a pipe, returned.
+unsafe fn spawn_protected(
+    token: &Owned,
+    sid: &str,
+    home: &str,
+    env: *mut core::ffi::c_void,
+) -> Result<(Owned, u32, std::fs::File)> {
+    unsafe {
+        let process_sd = Sd::new(&node_process_sddl(sid))?;
+        let thread_sd = Sd::new(&node_thread_sddl(sid))?;
+        let psa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: process_sd.0,
+            bInheritHandle: 0,
+        };
+        let tsa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: thread_sd.0,
+            bInheritHandle: 0,
+        };
+        let inherit = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+        let (mut in_r, mut in_w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+        if CreatePipe(&mut in_r, &mut in_w, &inherit, 0) == 0 {
+            bail!("can't make the node's pipe");
+        }
+        let (in_r, in_w) = (Owned(in_r), Owned(in_w));
+        SetHandleInformation(in_w.0, HANDLE_FLAG_INHERIT, 0);
+
+        let exe = std::env::current_exe()?;
+        let mut cmd = widestring::U16CString::from_str(format!(
+            "\"{}\" daemon --service --identity-stdin",
+            exe.display()
+        ))?
+        .into_vec_with_nul();
+        // An empty desktop: the logon session's own window station.
+        let mut desktop = vec![0u16];
+        let dir = widestring::U16CString::from_str(home)?;
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop.as_mut_ptr();
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = in_r.0;
+        si.hStdOutput = std::ptr::null_mut();
+        si.hStdError = std::ptr::null_mut();
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessAsUserW(
+            token.0,
+            std::ptr::null(),
+            cmd.as_mut_ptr(),
+            &psa,
+            &tsa,
+            1,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            env,
+            if Path::new(home).is_dir() {
+                dir.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            &si,
+            &mut pi,
+        ) == 0
+        {
+            bail!("can't start the node ({})", GetLastError());
+        }
+        CloseHandle(pi.hThread);
+        drop(in_r);
+        let stdin = std::fs::File::from_raw_handle(in_w.0);
+        std::mem::forget(in_w);
+        Ok((Owned(pi.hProcess), pi.dwProcessId, stdin))
+    }
+}
+
+/// A security descriptor from SDDL, freed when dropped.
+struct Sd(PSECURITY_DESCRIPTOR);
+
+impl Sd {
+    fn new(sddl: &str) -> Result<Sd> {
+        let w = widestring::U16CString::from_str(sddl)?;
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            bail!("bad security descriptor {sddl} ({})", unsafe {
+                GetLastError()
+            });
+        }
+        Ok(Sd(sd))
+    }
+}
+
+impl Drop for Sd {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+/// An ANSI string for LSA, borrowing `s` (which must outlive it).
+fn lsa_string(s: &[u8]) -> LSA_STRING {
+    LSA_STRING {
+        Length: s.len() as u16,
+        MaximumLength: s.len() as u16,
+        Buffer: s.as_ptr() as *mut u8,
+    }
+}
+
+/// A token for `user` (`DOMAIN\name`) without their password: an S4U logon
+/// through LSA, as the service (which holds the TCB privilege this needs).
+/// MSV1_0 for an account of this computer (a local or Microsoft account),
+/// Kerberos for a domain's.
+fn s4u_logon(user: &str) -> Result<Owned> {
+    let (domain, name) = user
+        .split_once('\\')
+        .with_context(|| format!("not DOMAIN\\name: {user}"))?;
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let local = domain.eq_ignore_ascii_case(&computer);
+    let err = |what: &str, status: i32| {
+        anyhow!("{what} ({})", unsafe { LsaNtStatusToWinError(status) })
+    };
+    unsafe {
+        let process_name = b"RemoteSync";
+        let mut lsa: HANDLE = std::ptr::null_mut();
+        let mut mode = 0u32;
+        let s = LsaRegisterLogonProcess(&lsa_string(process_name), &mut lsa, &mut mode);
+        if s != 0 {
+            return Err(err("can't reach LSA", s));
+        }
+        struct Lsa(HANDLE);
+        impl Drop for Lsa {
+            fn drop(&mut self) {
+                unsafe { LsaDeregisterLogonProcess(self.0) };
+            }
+        }
+        let lsa = Lsa(lsa);
+        let package_name: &[u8] = if local {
+            b"MICROSOFT_AUTHENTICATION_PACKAGE_V1_0"
+        } else {
+            b"Kerberos"
+        };
+        let mut package = 0u32;
+        let s = LsaLookupAuthenticationPackage(lsa.0, &lsa_string(package_name), &mut package);
+        if s != 0 {
+            return Err(err("no authentication package", s));
+        }
+        // The logon structure, followed by its two strings, in one buffer
+        // (the strings point into it). MSV1_0_S4U_LOGON and KERB_S4U_LOGON
+        // share a layout.
+        let name_w: Vec<u16> = name.encode_utf16().collect();
+        let domain_w: Vec<u16> = domain.encode_utf16().collect();
+        let head = std::mem::size_of::<MSV1_0_S4U_LOGON>();
+        let bytes = head + (name_w.len() + domain_w.len()) * 2;
+        let mut buf = vec![0u64; bytes.div_ceil(8)];
+        let base = buf.as_mut_ptr() as *mut u8;
+        let name_at = base.add(head) as *mut u16;
+        std::ptr::copy_nonoverlapping(name_w.as_ptr(), name_at, name_w.len());
+        let domain_at = name_at.add(name_w.len());
+        std::ptr::copy_nonoverlapping(domain_w.as_ptr(), domain_at, domain_w.len());
+        let ustr = |p: *mut u16, len: usize| LSA_UNICODE_STRING {
+            Length: (len * 2) as u16,
+            MaximumLength: (len * 2) as u16,
+            Buffer: p,
+        };
+        if local {
+            *(base as *mut MSV1_0_S4U_LOGON) = MSV1_0_S4U_LOGON {
+                MessageType: MsV1_0S4ULogon,
+                Flags: 0,
+                UserPrincipalName: ustr(name_at, name_w.len()),
+                DomainName: ustr(domain_at, domain_w.len()),
+            };
+        } else {
+            *(base as *mut KERB_S4U_LOGON) = KERB_S4U_LOGON {
+                MessageType: KerbS4ULogon,
+                Flags: 0,
+                ClientUpn: ustr(name_at, name_w.len()),
+                ClientRealm: ustr(domain_at, domain_w.len()),
+            };
+        }
+        let mut source: TOKEN_SOURCE = std::mem::zeroed();
+        for (d, s) in source.SourceName.iter_mut().zip(b"RmtSync") {
+            *d = *s as _;
+        }
+        let mut luid: LUID = std::mem::zeroed();
+        AllocateLocallyUniqueId(&mut luid);
+        source.SourceIdentifier = luid;
+        let origin = b"RemoteSync service";
+        let mut last = 0;
+        // Network first (every user may), then Batch.
+        for kind in [SECURITY_LOGON_TYPE::Network, SECURITY_LOGON_TYPE::Batch] {
+            let mut profile: *mut core::ffi::c_void = std::ptr::null_mut();
+            let mut profile_len = 0u32;
+            let mut logon_id: LUID = std::mem::zeroed();
+            let mut token: HANDLE = std::ptr::null_mut();
+            let mut quotas: QUOTA_LIMITS = std::mem::zeroed();
+            let mut sub = 0i32;
+            let s = LsaLogonUser(
+                lsa.0,
+                &lsa_string(origin),
+                kind,
+                package,
+                buf.as_ptr().cast(),
+                bytes as u32,
+                std::ptr::null(),
+                &source,
+                &mut profile,
+                &mut profile_len,
+                &mut logon_id,
+                &mut token,
+                &mut quotas,
+                &mut sub,
+            );
+            if !profile.is_null() {
+                LsaFreeReturnBuffer(profile);
+            }
+            if s == 0 {
+                return Ok(Owned(token));
+            }
+            last = s;
+        }
+        Err(err(&format!("can't log {user} on"), last))
+    }
+}
+
+/// Loads `user`'s profile (their registry hive, for the node's settings);
+/// unloaded with [`UnloadUserProfile`].
+fn load_profile(token: &Owned, user: &str) -> Result<HANDLE> {
+    let name = user.rsplit('\\').next().unwrap_or(user);
+    let mut name = widestring::U16CString::from_str(name)?.into_vec_with_nul();
+    let mut info: PROFILEINFOW = unsafe { std::mem::zeroed() };
+    info.dwSize = std::mem::size_of::<PROFILEINFOW>() as u32;
+    info.dwFlags = 1; // PI_NOUI
+    info.lpUserName = name.as_mut_ptr();
+    if unsafe { LoadUserProfileW(token.0, &mut info) } == 0 {
+        bail!("can't load {user}'s profile ({})", unsafe { GetLastError() });
+    }
+    Ok(info.hProfile)
+}
+
+// ───────────────────────────── enrolling ─────────────────────────────
+
+/// Acts as the pipe's client until dropped.
+struct AsClient;
+
+impl AsClient {
+    fn new(conn: &DuplexPipeStream<pipe_mode::Bytes>) -> Result<AsClient> {
+        if unsafe { ImpersonateNamedPipeClient(conn.as_handle().as_raw_handle() as HANDLE) } == 0 {
+            bail!("can't act as the user ({})", unsafe { GetLastError() });
+        }
+        Ok(AsClient)
+    }
+}
+
+impl Drop for AsClient {
+    fn drop(&mut self) {
+        unsafe { RevertToSelf() };
+    }
+}
+
+/// `sid` (whose request came on `conn`) keeps RemoteSync running: the
+/// device's certificate and key, read from `home` as the user, go to the
+/// service's records; the user's home keeps the certificate and the
+/// marker in place of the key; their node starts.
+fn enroll_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str, home: &Path) -> Result<()> {
+    use remotesync_net::identity::{CERT_FILE, HELD_FILE, KEY_FILE};
+    if !system_wide() {
+        bail!("RemoteSync isn't installed for everyone on this computer");
+    }
+    if !home.is_absolute() {
+        bail!("not a folder: {}", home.display());
+    }
+    let user = account_name(sid)?;
+    let dir = user_dir(sid);
+    let (cert, key) = {
+        let _as = AsClient::new(conn)?;
+        let cert = std::fs::read_to_string(home.join(CERT_FILE));
+        let key = std::fs::read_to_string(home.join(KEY_FILE));
+        match (cert, key) {
+            (Ok(c), Ok(k)) => (c, k),
+            // Enrolled already (the key is here).
+            (Ok(c), Err(_)) if dir.join(KEY_FILE).is_file() && home.join(HELD_FILE).exists() => {
+                drop(c);
+                drop(_as);
+                return ensure_node(sid);
+            }
+            (c, k) => bail!(
+                "no device identity in {}: {}",
+                home.display(),
+                c.err().or(k.err()).map(|e| e.to_string()).unwrap_or_default()
+            ),
+        }
+    };
+    remotesync_net::identity::validate(&cert, &key)?;
+    make_private_dir(&dir)?;
+    std::fs::write(dir.join("user"), format!("{user}\n"))?;
+    std::fs::write(dir.join("home"), format!("{}\n", home.display()))?;
+    std::fs::write(dir.join(CERT_FILE), &cert)?;
+    std::fs::write(dir.join(KEY_FILE), &key)?;
+    {
+        let _as = AsClient::new(conn)?;
+        std::fs::write(
+            home.join(HELD_FILE),
+            "This device's key is held by RemoteSync's service (Keep running when logged out).\n",
+        )?;
+        std::fs::remove_file(home.join(KEY_FILE))?;
+    }
+    log::info!("enrolled {user} ({sid})");
+    HELD.locked().retain(|(u, _)| u != sid);
+    ensure_node(sid)
+}
+
+/// `sid` no longer keeps RemoteSync running: their node ends, and the key
+/// goes back to their home (written as the user).
+fn leave_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str) -> Result<()> {
+    use remotesync_net::identity::{HELD_FILE, KEY_FILE};
+    let dir = user_dir(sid);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(n) = NODES.locked().remove(sid) {
+        n.end();
+    }
+    let key = std::fs::read_to_string(dir.join(KEY_FILE))?;
+    let home = record(sid, "home")?;
+    let home = PathBuf::from(home.trim());
+    {
+        let _as = AsClient::new(conn)?;
+        remotesync_net::identity::write_private(&home.join(KEY_FILE), key.as_bytes())?;
+        let _ = std::fs::remove_file(home.join(HELD_FILE));
+    }
+    std::fs::remove_dir_all(&dir)?;
+    log::info!("took {sid} out");
+    Ok(())
+}
+
+/// As an administrator, at uninstall: every enrolled user's key goes back
+/// to their home.
+fn give_back_all() {
+    use remotesync_net::identity::{HELD_FILE, KEY_FILE};
+    for sid in enrolled_sids() {
+        let dir = user_dir(&sid);
+        let back = || -> Result<()> {
+            let key = std::fs::read_to_string(dir.join(KEY_FILE))?;
+            let home = PathBuf::from(record(&sid, "home")?.trim());
+            remotesync_net::identity::write_private(&home.join(KEY_FILE), key.as_bytes())?;
+            let _ = std::fs::remove_file(home.join(HELD_FILE));
+            Ok(())
+        };
+        match back() {
+            Ok(()) => log::info!("gave {sid}'s key back"),
+            Err(e) => log::warn!("giving {sid}'s key back: {e:#}"),
+        }
+    }
+}
+
+/// An account's `DOMAIN\name`, by SID.
+fn account_name(sid: &str) -> Result<String> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
+    let w = widestring::U16CString::from_str(sid)?;
+    let mut psid: PSID = std::ptr::null_mut();
+    if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut psid) } == 0 {
+        bail!("bad SID {sid}");
+    }
+    let mut name = vec![0u16; 256];
+    let mut name_len = name.len() as u32;
     let mut domain = vec![0u16; 256];
     let mut domain_len = domain.len() as u32;
     let mut kind: SID_NAME_USE = 0;
-    if unsafe {
-        LookupAccountNameW(
+    let ok = unsafe {
+        LookupAccountSidW(
             std::ptr::null(),
-            wname.as_ptr(),
-            sid.as_mut_ptr().cast(),
-            &mut sid_len,
+            psid,
+            name.as_mut_ptr(),
+            &mut name_len,
             domain.as_mut_ptr(),
             &mut domain_len,
             &mut kind,
         )
-    } == 0
-    {
-        bail!("no account {name} ({})", unsafe { GetLastError() });
+    };
+    unsafe { LocalFree(psid.cast()) };
+    if ok == 0 {
+        bail!("no account for {sid} ({})", unsafe { GetLastError() });
     }
-    let mut s: *mut u16 = std::ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut s) } == 0 {
-        bail!("can't read {name}'s SID");
+    Ok(format!(
+        r"{}\{}",
+        String::from_utf16_lossy(&domain[..domain_len as usize]),
+        String::from_utf16_lossy(&name[..name_len as usize])
+    ))
+}
+
+/// `dir` and the service's folders above it, made with [`DATA_SDDL`].
+fn make_private_dir(dir: &Path) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    let sd = Sd::new(DATA_SDDL)?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    };
+    for d in [data_dir(), users_dir(), dir.to_path_buf()] {
+        if d.is_dir() {
+            continue;
+        }
+        let w = widestring::U16CString::from_os_str(d.as_os_str())?;
+        if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 && !d.is_dir() {
+            bail!("can't make {} ({})", d.display(), unsafe { GetLastError() });
+        }
     }
-    let out = unsafe { widestring::U16CStr::from_ptr_str(s) }.to_string_lossy();
-    unsafe { LocalFree(s.cast()) };
-    Ok(out)
+    Ok(())
 }
 
 struct Agent {
@@ -768,48 +1315,7 @@ fn spawn_agent(session: u32) -> Result<Agent> {
     }
 }
 
-// ───────────────────────────── enrolling ─────────────────────────────
-
-/// Runs `remotesync service <args>` as an administrator (Windows asks):
-/// waits for it, and fails if it did.
-pub fn elevated(args: &str) -> Result<()> {
-    use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    const ERROR_CANCELLED: u32 = 1223;
-    let exe = std::env::current_exe()?;
-    let verb = widestring::U16CString::from_str("runas")?;
-    let file = widestring::U16CString::from_os_str(exe.as_os_str())?;
-    let params = widestring::U16CString::from_str(format!("service {args}"))?;
-    unsafe {
-        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOCLOSEPROCESS;
-        info.lpVerb = verb.as_ptr();
-        info.lpFile = file.as_ptr();
-        info.lpParameters = params.as_ptr();
-        info.nShow = SW_HIDE;
-        if ShellExecuteExW(&mut info) == 0 {
-            let e = GetLastError();
-            if e == ERROR_CANCELLED {
-                bail!("Not changed: no administrator");
-            }
-            bail!("couldn't ask for an administrator ({e})");
-        }
-        let process = Owned(info.hProcess);
-        WaitForSingleObject(process.0, INFINITE);
-        let mut code = 1u32;
-        GetExitCodeProcess(process.0, &mut code);
-        if code != 0 {
-            bail!(
-                "it didn't work: see {}",
-                data_dir().join("remotesync.log").display()
-            );
-        }
-    }
-    Ok(())
-}
+// ───────────────────────────── installing ─────────────────────────────
 
 fn manager() -> Result<ServiceManager> {
     Ok(ServiceManager::local_computer(
@@ -839,38 +1345,24 @@ fn stop(service: &windows_service::service::Service) {
     }
 }
 
-/// As an administrator: the service installed (or updated to this
-/// version), and `user`'s RemoteSync run from startup.
-fn enroll(user: &str) -> Result<()> {
+/// As an administrator (the installer, for everyone on the computer): the
+/// service installed, or updated to this program, and started; nodes of
+/// enrolled users start again with it.
+fn install() -> Result<()> {
+    make_private_dir(&users_dir())?;
+    forget_tasks();
     let manager = manager()?;
     let existing = manager.open_service(SERVICE, ACCESS).ok();
     if let Some(s) = &existing {
         stop(s);
     }
-    std::fs::create_dir_all(users_dir())?;
-    // Users' RemoteSync runs this copy too: ended while it's replaced.
-    for u in enrolled_users() {
-        let _ = schtasks(&["/End", "/TN", &task_name(&u)]);
-    }
-    // The stopped service's agents let go of the file as they end.
-    let exe = std::env::current_exe()?;
-    let mut copied = std::fs::copy(&exe, service_exe());
-    for _ in 0..20 {
-        if copied.is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-        copied = std::fs::copy(&exe, service_exe());
-    }
-    copied.context("copying RemoteSync for the service")?;
-    std::fs::write(version_file(), crate::cli::build())?;
     let info = ServiceInfo {
         name: SERVICE.into(),
         display_name: "RemoteSync".into(),
         service_type: ServiceType::OWN_PROCESS,
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
-        executable_path: service_exe(),
+        executable_path: std::env::current_exe()?,
         launch_arguments: vec!["service".into(), "run".into()],
         dependencies: vec![],
         account_name: None, // LocalSystem
@@ -884,79 +1376,63 @@ fn enroll(user: &str) -> Result<()> {
         None => {
             let s = manager.create_service(&info, ACCESS)?;
             s.set_description(
-                "Gives the keyboard and mouse to RemoteSync for the user on the screen, \
-                 for users who keep it running when logged out.",
+                "Runs RemoteSync for users who keep it running when logged out, and gives \
+                 it the keyboard and mouse of the user on the screen.",
             )?;
             s
         }
     };
     service.start(&[] as &[&std::ffi::OsStr])?;
     // Windows asks about the firewall only for programs started on a
-    // desktop: never for this copy, which then gets no connection it
-    // didn't start (no direct paths, no LAN connections to it).
+    // desktop: never for the nodes, which then get no connection they
+    // didn't start (no direct paths, no LAN connections to them).
     if let Err(e) = firewall(true) {
         log::warn!("firewall: {e:#}");
     }
-
-    std::fs::write(user_file(user), format!("{user}\n"))?;
-    // Every enrolled user's task runs the service's copy (which only
-    // administrators can change: the console agent trusts it, see
-    // `relay`), and starts again now.
-    for u in enrolled_users() {
-        make_task(&u)?;
-        schtasks(&["/Run", "/TN", &task_name(&u)])?;
-    }
-    log::info!("enrolled {user}");
+    log::info!("installed the service");
     Ok(())
 }
 
-/// `user`'s task, running the service's copy of the program.
-fn make_task(user: &str) -> Result<()> {
-    let xml = task_xml(user, &service_exe().display().to_string());
-    let file = std::env::temp_dir().join(format!("remotesync-task-{}.xml", std::process::id()));
-    // Task Scheduler reads UTF-16 with a byte order mark.
-    let mut bytes = vec![0xFF, 0xFE];
-    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    std::fs::write(&file, bytes)?;
-    let made = schtasks(&[
-        "/Create",
-        "/TN",
-        &task_name(user),
-        "/XML",
-        &file.display().to_string(),
-        "/F",
-    ]);
-    let _ = std::fs::remove_file(&file);
-    made
+/// As an administrator (the uninstaller): every key back to its user's
+/// home, the service removed with its records.
+fn uninstall() -> Result<()> {
+    let manager = manager()?;
+    if let Ok(s) = manager.open_service(SERVICE, ACCESS) {
+        stop(&s);
+        s.delete()?;
+    }
+    give_back_all();
+    let _ = firewall(false);
+    let _ = std::fs::remove_dir_all(users_dir());
+    log::info!("removed the service");
+    Ok(())
 }
 
-/// As an administrator: `user`'s RemoteSync no longer runs from startup;
-/// the last one out removes the service.
-fn unenroll(user: &str) -> Result<()> {
-    let name = task_name(user);
-    let _ = schtasks(&["/End", "/TN", &name]);
-    let _ = schtasks(&["/Delete", "/TN", &name, "/F"]);
-    let _ = std::fs::remove_file(user_file(user));
-    log::info!("unenrolled {user}");
-    let others = std::fs::read_dir(users_dir())
-        .map(|d| d.count())
-        .unwrap_or(0);
-    if others == 0 {
-        let manager = manager()?;
-        if let Ok(s) = manager.open_service(SERVICE, ACCESS) {
-            stop(&s);
-            s.delete()?;
+/// The scheduled tasks earlier builds ran nodes from (`\RemoteSync\…`).
+fn forget_tasks() {
+    use std::os::windows::process::CommandExt;
+    let Ok(out) = std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some(name) = line.split(',').next().map(|n| n.trim_matches('"')) else {
+            continue;
+        };
+        if name.starts_with(r"\RemoteSync\") {
+            let _ = std::process::Command::new("schtasks.exe")
+                .args(["/Delete", "/TN", name, "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            log::info!("removed the task {name}");
         }
-        let _ = firewall(false);
-        // The running service's file goes once it has stopped.
-        let _ = std::fs::remove_file(service_exe());
-        let _ = std::fs::remove_file(version_file());
-        log::info!("removed the service");
     }
-    Ok(())
 }
 
-/// The firewall rule letting connections in to the service's copy (all
+/// The firewall rule letting connections in to the installed program (all
 /// network profiles, as others such as Parsec do): put in place again, or
 /// taken out.
 fn firewall(allow: bool) -> Result<()> {
@@ -973,7 +1449,7 @@ fn firewall(allow: bool) -> Result<()> {
     if !allow {
         return Ok(());
     }
-    let program = format!("program={}", service_exe().display());
+    let program = format!("program={}", std::env::current_exe()?.display());
     let out = netsh(&[
         "add",
         "rule",
@@ -988,82 +1464,4 @@ fn firewall(allow: bool) -> Result<()> {
         bail!("netsh: {}", String::from_utf8_lossy(&out.stdout).trim());
     }
     Ok(())
-}
-
-fn schtasks(args: &[&str]) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("schtasks.exe")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if !out.status.success() {
-        return Err(anyhow!(
-            "schtasks {}: {}",
-            args.first().copied().unwrap_or_default(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// The task: at startup, as `user` without a stored password (S4U), runs
-/// `exe daemon --service`, restarted if it fails, never stopped for time.
-fn task_xml(user: &str, exe: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>RemoteSync for {user}, from startup (RemoteSync: Settings, Keep running when logged out).</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <BootTrigger><Enabled>true</Enabled></BootTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>{user}</UserId>
-      <LogonType>S4U</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{exe}</Command>
-      <Arguments>daemon --service</Arguments>
-    </Exec>
-  </Actions>
-</Task>
-"#,
-        user = xml_escape(user),
-        exe = xml_escape(exe),
-    )
 }

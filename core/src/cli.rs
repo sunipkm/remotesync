@@ -137,6 +137,11 @@ enum Cmd {
         /// hand over rather than fail while it runs RemoteSync.
         #[arg(long, hide = true)]
         service: bool,
+        /// Read the device's certificate and key (PEM) from standard input:
+        /// RemoteSync's Windows service holds the key and hands it over
+        /// this way (see `winservice.rs`).
+        #[arg(long, hide = true)]
+        identity_stdin: bool,
     },
     /// RemoteSync's Windows service ("Keep running when logged out"): the
     /// app runs these (elevated).
@@ -381,31 +386,20 @@ pub enum ServiceCmd {
     /// What the service manager starts.
     #[command(hide = true)]
     Run,
-    /// Installs or updates the service, and runs RemoteSync for `user`
-    /// (DOMAIN\name) from startup.
+    /// Windows, as an administrator (the installer, for everyone on the
+    /// computer): installs or updates the service and starts it.
     #[command(hide = true)]
-    Enroll {
-        #[arg(long)]
-        user: String,
-    },
-    /// Stops running RemoteSync for `user` from startup; the last one out
-    /// removes the service.
+    Install,
+    /// Windows, as an administrator (the uninstaller): gives every enrolled
+    /// user's key back and removes the service.
     #[command(hide = true)]
-    Unenroll {
-        #[arg(long)]
-        user: String,
-    },
-    /// Before uninstalling: takes this user out, if they're in (asks for
-    /// an administrator then).
-    #[command(hide = true)]
-    Leave,
-    /// Before installing over this copy: the user's RemoteSync running from
-    /// startup quits (the program file is in use while it runs); the
-    /// service starts it again, from the new file.
+    Uninstall,
+    /// Windows, as an administrator, before installing over this copy: the
+    /// service stops, and every node with it (the program file is in use
+    /// while they run); installing starts it again.
     #[command(hide = true)]
     Stop,
-    /// After installing: the service starts the user's RemoteSync that runs
-    /// from startup again.
+    /// Windows: the service starts this user's RemoteSync now.
     #[command(hide = true)]
     Start,
 }
@@ -724,8 +718,13 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             port,
             no_advertise,
             service,
+            identity_stdin,
         }) => {
             AS_SERVICE.store(service, std::sync::atomic::Ordering::Relaxed);
+            if identity_stdin {
+                let identity = read_identity(std::io::stdin().lock())?;
+                let _ = crate::node::PROVIDED_IDENTITY.set(identity);
+            }
             run_primary(home, Vec::new(), None, port, !no_advertise)
         }
         Some(Cmd::Service {
@@ -1034,6 +1033,18 @@ fn as_rss() -> bool {
 
 /// `daemon --service`: see [`Cmd::Daemon`].
 static AS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The certificate and key, in PEM one after the other, until the end of
+/// `r` (see `daemon --identity-stdin`).
+fn read_identity(mut r: impl std::io::Read) -> Result<remotesync_net::identity::Identity> {
+    let mut text = String::new();
+    r.read_to_string(&mut text)?;
+    let at = text
+        .find("-----BEGIN PRIVATE KEY-----")
+        .context("no key on standard input")?;
+    let (cert, key) = text.split_at(at);
+    remotesync_net::identity::Identity::from_pem(cert, key)
+}
 
 /// When this user's RemoteSync runs as a service (see `enroll.rs`) that
 /// hasn't come up yet (just enrolled, or starting at boot), the app waits

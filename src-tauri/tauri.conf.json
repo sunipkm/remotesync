@@ -91,7 +91,7 @@
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "both",
         "installerHooks": "../packaging/windows/hooks.nsh"
       }
     }

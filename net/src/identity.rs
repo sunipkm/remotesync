@@ -30,6 +30,10 @@ use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 
 pub const CERT_FILE: &str = "identity.crt";
 pub const KEY_FILE: &str = "identity.key";
+/// In place of [`KEY_FILE`] while RemoteSync's Windows service holds the
+/// key (see `remotesync_core::winservice`): a new identity is never made
+/// there, as that would make this a different device.
+pub const HELD_FILE: &str = "identity.held";
 /// SNI name used on every connection. Server certificates are matched by
 /// fingerprint, never by name, so this is just a fixed placeholder.
 pub const SERVER_NAME: &str = "remotesync";
@@ -49,6 +53,12 @@ impl Identity {
         std::fs::create_dir_all(home)?;
         let cert_path = home.join(CERT_FILE);
         let key_path = home.join(KEY_FILE);
+        if !key_path.exists() && home.join(HELD_FILE).exists() {
+            bail!(
+                "this device's key is held by RemoteSync's service, which is not running \
+                 (start the RemoteSync service, or turn off Keep running when logged out)"
+            );
+        }
         if !cert_path.exists() || !key_path.exists() {
             let (cert_pem, key_pem) = generate()?;
             write_private(&key_path, key_pem.as_bytes())?;
@@ -66,6 +76,21 @@ impl Identity {
         Ok(Identity {
             cert,
             key_pem,
+            id,
+            public_key,
+        })
+    }
+
+    /// An identity from its certificate and key in PEM, as the Windows
+    /// service hands them to the node it starts (never written to disk).
+    pub fn from_pem(cert_pem: &str, key_pem: &str) -> Result<Identity> {
+        let id = validate(cert_pem, key_pem)?;
+        let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes())
+            .map_err(|e| anyhow!("invalid identity certificate: {e}"))?;
+        let public_key = cert_public_key(cert.as_ref()).context("invalid identity certificate")?;
+        Ok(Identity {
+            cert,
+            key_pem: key_pem.to_string(),
             id,
             public_key,
         })
