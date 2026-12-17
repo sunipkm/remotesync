@@ -17,6 +17,10 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The login-screen helper's peer credentials (console/login.rs).
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3.27.0"
 remotesync-server.workspace = true

@@ -59,6 +59,7 @@
         "replaces": ["remotesync-cli"],
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/lib/systemd/system/remotesync-login-screen.service": "../packaging/linux/remotesync-login-screen.service",
           "/usr/lib/udev/rules.d/60-remotesync-uinput.rules": "../packaging/linux/60-remotesync-uinput.rules",
           "/usr/lib/modules-load.d/remotesync-uinput.conf": "../packaging/linux/remotesync-uinput.conf",
           "/usr/share/man/man1": "../target/gen/man",
@@ -75,6 +76,7 @@
       "rpm": {
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
+          "/usr/lib/systemd/system/remotesync-login-screen.service": "../packaging/linux/remotesync-login-screen.service",
           "/usr/lib/udev/rules.d/60-remotesync-uinput.rules": "../packaging/linux/60-remotesync-uinput.rules",
           "/usr/lib/modules-load.d/remotesync-uinput.conf": "../packaging/linux/remotesync-uinput.conf",
           "/usr/share/man/man1": "../target/gen/man",

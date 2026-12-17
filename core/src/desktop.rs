@@ -24,6 +24,11 @@ pub trait Part: Send + Sync + 'static {
     fn idle_for(&self, threshold: Duration) -> Option<bool>;
     /// `remotesync agent`: Windows' console agent (see `winservice.rs`).
     fn run_agent(&self) -> anyhow::Result<()>;
+    /// `remotesync login-screen helper`: input at the Linux login screen
+    /// (see `loginscreen.rs`).
+    fn run_login_helper(&self) -> anyhow::Result<()> {
+        anyhow::bail!("no login-screen helper in this build")
+    }
 }
 
 static PART: OnceLock<Box<dyn Part>> = OnceLock::new();

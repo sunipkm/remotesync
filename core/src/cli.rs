@@ -154,6 +154,13 @@ enum Cmd {
     /// session.
     #[command(hide = true)]
     Agent,
+    /// Linux: let your other devices type at the login screen, before
+    /// anyone logs in, through your RemoteSync (an administrator's, running
+    /// from boot). Only the administrator who turned it on turns it off.
+    LoginScreen {
+        #[command(subcommand)]
+        cmd: LoginScreenCmd,
+    },
     /// The RemoteSync Shell, where there's no `rss` link: `remotesync rss
     /// laptop`, `remotesync rss cp …` (see `rss --help`).
     Rss {
@@ -375,6 +382,19 @@ enum TunnelCmd {
 }
 
 #[derive(Subcommand)]
+pub enum LoginScreenCmd {
+    /// Turn it on (asks for an administrator).
+    On,
+    /// Turn it off (asks for an administrator; only for whoever turned it on).
+    Off,
+    /// Whether it's on, and for whom.
+    Status,
+    /// What the system unit runs (root).
+    #[command(hide = true)]
+    Helper,
+}
+
+#[derive(Subcommand)]
 pub enum ServiceCmd {
     /// Run RemoteSync from boot (a terminal-only device on Linux: a
     /// systemd service for you), so it's always there to reach.
@@ -569,7 +589,13 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     BACKGROUND.store(cli.background, std::sync::atomic::Ordering::Relaxed);
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
     // The service's parts: no terminal, and their log where SYSTEM keeps it.
-    let system = matches!(cli.cmd, Some(Cmd::Service { .. }) | Some(Cmd::Agent));
+    let system = matches!(cli.cmd, Some(Cmd::Service { .. }) | Some(Cmd::Agent))
+        || matches!(
+            cli.cmd,
+            Some(Cmd::LoginScreen {
+                cmd: LoginScreenCmd::Helper
+            })
+        );
     if !gui_mode && !system {
         attach_console();
     }
@@ -747,6 +773,21 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             Some(p) => p.run_agent(),
             None => Err(anyhow::anyhow!("no console agent in this build")),
         },
+        #[cfg(target_os = "linux")]
+        Some(Cmd::LoginScreen { cmd }) => {
+            match cmd {
+                LoginScreenCmd::On => println!("{}", crate::loginscreen::on()?),
+                LoginScreenCmd::Off => println!("{}", crate::loginscreen::off()?),
+                LoginScreenCmd::Status => println!("{}", crate::loginscreen::status()),
+                LoginScreenCmd::Helper => match crate::desktop::part() {
+                    Some(p) => p.run_login_helper()?,
+                    None => bail!("no login-screen helper in this build"),
+                },
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(Cmd::LoginScreen { .. }) => bail!("that's for Linux"),
         Some(Cmd::Rss { args }) => crate::rss::main(args),
         Some(Cmd::Completions { shell }) => {
             crate::docs::completions(own_command(), shell, &mut std::io::stdout());
@@ -1801,6 +1842,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Daemon { .. }
         | Cmd::Service { .. }
         | Cmd::Agent
+        | Cmd::LoginScreen { .. }
         | Cmd::Tui
         | Cmd::Completions { .. }
         | Cmd::GenDocs { .. }

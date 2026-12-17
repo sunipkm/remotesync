@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { Caps, CliToolState, ConnTest, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { Caps, CliToolState, ConnTest, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -145,6 +145,8 @@ export const api = {
   serviceState: () => call<ServiceState>("service_state"),
   setService: (enabled: boolean) => call<string>("set_service", { enabled }),
   updateService: () => call<string>("update_service"),
+  loginScreenState: () => call<LoginScreenState>("login_screen_state"),
+  setLoginScreen: (on: boolean) => call<string>("set_login_screen", { on }),
   /** macOS: the `remotesync` command in Terminal, with completions and man pages. */
   cliToolState: () => call<CliToolState>("cli_tool_state"),
   setCliTool: (on: boolean) => call<string>("set_cli_tool", { on }),
