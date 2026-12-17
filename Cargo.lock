@@ -6148,6 +6148,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "remotesync-client"
+version = "0.0.0"
+dependencies = [
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "remotesync-coord"
 version = "0.0.0"
 dependencies = [

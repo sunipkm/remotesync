@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "net", "coord", "input", "desktop", "server", "cli", "src-tauri"]
+members = ["core", "net", "coord", "input", "desktop", "server", "cli", "client", "src-tauri"]
 
 [workspace.package]
 # 0.0.0: the version comes from the v* tags (scripts/version.py stamps it
@@ -16,6 +16,7 @@ readme = "README.md"
 # scripts/publish-crates.sh); their versions follow the workspace's.
 [workspace.dependencies]
 remotesync-net = { path = "net", version = "0.0.0" }
+remotesync-client = { path = "client", version = "0.0.0" }
 remotesync-coord = { path = "coord", version = "0.0.0" }
 remotesync-input = { path = "input", version = "0.0.0" }
 remotesync-core = { path = "core", version = "0.0.0" }
