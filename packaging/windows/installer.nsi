@@ -381,6 +381,11 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
 
+    ; RemoteSync: an uninstaller this installer runs (over an earlier
+    ; installation, the reinstall page) inherits this: it is an update, and
+    ; keeps the service, its users and the start at login (see hooks.nsh).
+    System::Call 'kernel32::SetEnvironmentVariable(t "REMOTESYNC_REINSTALL", t "1")'
+
     ; RemoteSync: started again elevated, or not.
     ${GetOptions} $CMDLINE "/ELEVATED" $0
     ${IfNot} ${Errors}
