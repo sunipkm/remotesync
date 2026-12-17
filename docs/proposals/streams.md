@@ -121,8 +121,13 @@ Data produced meanwhile forms a backlog, which the sender delivers when possible
 
 - The watched folder is the backlog: a file stays there until the receiver acknowledges it.
   The sender does not copy files into a separate queue.
-- The sender never deletes an unacknowledged file, whatever the backlog's size.
+- By default, the sender never deletes an unacknowledged file, whatever the backlog's size.
   When the backlog exceeds a configured size or age, the sender reports it in its status and log, and as an alert once alerts exist.
+- **Making room** is an opt-in setting of each stream: when free space on the watched folder's file system falls below a configured amount, the sender deletes that stream's oldest unacknowledged files until it is restored.
+  - Both policies have costs: without it, a full disk stops the instrument from producing data; with it, the oldest undelivered data is lost.
+  - The file being delivered is never deleted.
+  - When several streams make room on one file system, each stream has a priority; streams of lower priority are reduced first (for example, camera images before GPS data).
+  - The sender records each deleted file (path, size, time and hash), reports the count with the stream's status, and sends the list to the receiver when connected, so the receiver knows which data is missing.
 - The sender keeps, on disk, the state of each file in progress: offered, the number of bytes acknowledged, and acknowledged but not yet deleted.
   After a restart, it continues from that state.
 - Files are delivered oldest first, in the order of their times, then their paths.
