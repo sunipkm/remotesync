@@ -175,8 +175,9 @@ mod tests {
         assert!(check_now(&paths, &Proofs::new()).is_err());
         // Nor with another file's.
         let mut forged = proofs.clone();
-        let file = docs.join("secret.pdf").to_string_lossy().into_owned();
-        forged.insert(file, "0".repeat(64));
+        for fp in forged.values_mut() {
+            *fp = "0".repeat(64);
+        }
         assert!(check_now(&paths, &forged).is_err());
         // A destination that isn't there yet: its folder's listing.
         let paths = from_args(
