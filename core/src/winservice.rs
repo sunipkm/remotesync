@@ -282,9 +282,15 @@ pub fn command(cmd: ServiceCmd) -> Result<()> {
         }
         ServiceCmd::Stop => {
             // Before an installer replaces the program: the service, and
-            // with it every node, stops (an administrator's installer).
+            // with it every node and console agent, stops (an
+            // administrator's installer), and its process is gone before
+            // this returns (the installer then finds nothing running).
             if let Ok(s) = manager().and_then(|m| Ok(m.open_service(SERVICE, ACCESS)?)) {
+                let pid = s.query_status().ok().and_then(|st| st.process_id);
                 stop(&s);
+                if let Some(pid) = pid {
+                    wait_for_exit(pid, Duration::from_secs(20));
+                }
             }
             Ok(())
         }
@@ -350,6 +356,10 @@ fn supervise() -> Result<()> {
     for (sid, node) in std::mem::take(&mut *NODES.locked()) {
         log::info!("stopping {sid}'s RemoteSync");
         node.end();
+    }
+    for agent in std::mem::take(&mut *AGENTS.locked()) {
+        unsafe { TerminateProcess(agent.0, 1) };
+        unsafe { WaitForSingleObject(agent.0, 5000) };
     }
     handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     Ok(())
@@ -562,6 +572,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     write_frame(&mut agent.stdin, &first)?;
     let conn = Arc::new(conn);
     let process = Arc::new(agent.process);
+    AGENTS.locked().push(process.clone());
 
     // The node's calls to the agent. When the node goes away, closing the
     // agent's stdin ends it (it gives back what it held).
@@ -591,8 +602,12 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     unsafe { DisconnectNamedPipe(conn.as_handle().as_raw_handle() as HANDLE) };
     let _ = answers.join();
     let _ = calls.join();
+    AGENTS.locked().retain(|a| !Arc::ptr_eq(a, &process));
     Ok(())
 }
+
+/// The console agents running, ended with the service.
+static AGENTS: Mutex<Vec<Arc<Owned>>> = Mutex::new(Vec::new());
 
 /// The console session and its user (SID), if someone's logged in there.
 fn console() -> Option<(u32, String)> {
@@ -1334,6 +1349,15 @@ const ACCESS: ServiceAccess = ServiceAccess::QUERY_STATUS
     .union(ServiceAccess::CHANGE_CONFIG)
     .union(ServiceAccess::DELETE);
 
+/// Waits up to `limit` for process `pid` to exit.
+fn wait_for_exit(pid: u32, limit: Duration) {
+    use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    let process = Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) });
+    if !process.0.is_null() {
+        unsafe { WaitForSingleObject(process.0, limit.as_millis() as u32) };
+    }
+}
+
 fn stop(service: &windows_service::service::Service) {
     if service.stop().is_err() {
         return; // not running
@@ -1355,6 +1379,14 @@ fn stop(service: &windows_service::service::Service) {
 fn install() -> Result<()> {
     make_private_dir(&users_dir())?;
     forget_tasks();
+    // Earlier builds' service: its copy of the program, version and
+    // records, beside this program (an earlier build, finding them, would
+    // count its user enrolled and remove the service as they leave).
+    if let Some(dir) = std::env::current_exe()?.parent() {
+        let _ = std::fs::remove_file(dir.join("remotesync-service.exe"));
+        let _ = std::fs::remove_file(dir.join("version"));
+        let _ = std::fs::remove_dir_all(dir.join("users"));
+    }
     let manager = manager()?;
     let existing = manager.open_service(SERVICE, ACCESS).ok();
     if let Some(s) = &existing {

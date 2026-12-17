@@ -196,6 +196,9 @@ impl Node {
     /// Connects to the account server if this device is signed in (or
     /// signing in). Called at start-up and after the config changes.
     pub fn start_account(self: &Arc<Self>) {
+        if crate::node::WINDOW_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Some(acct) = self.config.locked().account.clone() else {
             return;
         };
