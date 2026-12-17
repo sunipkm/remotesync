@@ -335,7 +335,20 @@ async fn programs() {
     };
     let sock2 = sock.clone();
     tokio::task::spawn_blocking(move || {
+        // A program of another protocol version is refused.
+        let mut old = open.clone();
+        old.protocol = 0;
+        let e = Stream::open_at(&sock2, &old).err().unwrap();
+        assert!(e.to_string().contains("version 0"), "{e}");
         let mut gps = Stream::open_at(&sock2, &open).unwrap();
+        // The budget asked for, and bytes within the daemon's limit.
+        assert_eq!(
+            gps.memory(),
+            Memory {
+                items: Some(50),
+                bytes: Some(512 << 20)
+            }
+        );
         for i in 0..2500i64 {
             gps.record_at(T0 + i * 3000, format!("{{\"i\":{i}}}").as_bytes())
                 .unwrap();
@@ -372,6 +385,46 @@ async fn programs() {
         }
     }
     assert_eq!(seen, (0..2500).collect::<Vec<_>>());
+
+    // Large records: 3 MiB each, beyond a batch's 1 MiB, each alone in a
+    // batch and in its file.
+    let open = Open::records(&lab.nid, "frames", Format::Raw, Boundary::Each);
+    let sock2 = sock.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut s = Stream::open_at(&sock2, &open).unwrap();
+        for i in 0..4u8 {
+            s.record_at(T0 + i as i64 * 1000, &vec![i; 3 << 20])
+                .unwrap();
+        }
+        s.flush().unwrap();
+    })
+    .await
+    .unwrap();
+    let frames = dir.parent().unwrap().parent().unwrap().join("frames");
+    let files = |d: &std::path::Path| {
+        let mut out = Vec::new();
+        let mut dirs = vec![d.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    until("four files of large records", || files(&frames).len() == 4).await;
+    for (i, f) in files(&frames).iter().enumerate() {
+        assert_eq!(
+            std::fs::read(f).unwrap(),
+            vec![i as u8; 3 << 20],
+            "{}",
+            f.display()
+        );
+    }
 
     // A file, handed over in memory.
     let mut open = Open::files(&lab.nid, "cam", Every::Day);

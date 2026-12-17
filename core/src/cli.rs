@@ -135,6 +135,9 @@ pub(crate) enum StreamCmd {
     },
     /// Write open files here first (default: `.staging` in the repository).
     Staging { folder: Option<PathBuf> },
+    /// The most memory a program's stream may keep, in MiB (none: the
+    /// default, 512); beyond what it keeps, items go to disk.
+    Memory { mib: Option<u64> },
     /// Send the complete files appearing in `folder` to `device` as the
     /// stream `name`; each is deleted (or moved to `--sent`) once the
     /// device has it.
@@ -1428,6 +1431,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
                 cmd: Some(
                     StreamCmd::Repository { .. }
                         | StreamCmd::Staging { .. }
+                        | StreamCmd::Memory { .. }
                         | StreamCmd::Watch { .. }
                         | StreamCmd::Unwatch { .. }
                 ),
@@ -1479,6 +1483,7 @@ fn in_session(cmd: &Cmd) -> bool {
                         StreamCmd::Status
                             | StreamCmd::Repository { .. }
                             | StreamCmd::Staging { .. }
+                            | StreamCmd::Memory { .. }
                             | StreamCmd::Watch { .. }
                             | StreamCmd::Unwatch { .. }
                     ),

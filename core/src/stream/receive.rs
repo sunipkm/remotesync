@@ -249,10 +249,15 @@ struct RecordSpec {
     header: String,
 }
 
-/// Records acknowledged every so many.
+/// Records are acknowledged at whichever comes first: this many records,
+/// this many bytes of them, or this long after the first unacknowledged
+/// one (ms).
 const ACK_RECORDS: u64 = 1000;
-/// Records acknowledged after this long, however few (ms).
+const ACK_BYTES: u64 = 16 << 20;
 const ACK_AFTER_MS: u64 = 60_000;
+/// The largest batch, compressed or not: a sender's batch is 1 MiB, or one
+/// record of up to 64 MiB, and the records' framing.
+const BATCH_MAX: usize = remotesync_stream::proto::RECORD_MAX as usize + (1 << 20);
 
 impl Node {
     /// A stream of records: each written in its file (see `records`), and
@@ -314,6 +319,10 @@ impl Node {
                     bytes,
                 } = &m
                 {
+                    if *bytes as usize > BATCH_MAX {
+                        let _ = tx.send(Err(format!("a batch of {bytes} bytes"))).await;
+                        return rd;
+                    }
                     let mut z = vec![0; *bytes as usize];
                     if let Err(e) = rd.read_exact(&mut z).await {
                         let _ = tx.send(Err(format!("{e:#}"))).await;
@@ -346,7 +355,7 @@ impl Node {
                 }
             }
         });
-        let mut pending = 0u64;
+        let (mut pending, mut pending_bytes) = (0u64, 0u64);
         let mut since = std::time::Instant::now();
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         let result: Result<()> = loop {
@@ -362,11 +371,15 @@ impl Node {
                             log::warn!("stream {name} from {peer_name}: record {}: {e:#}", r.seq);
                         }
                         last = Some(r.seq);
+                        if pending == 0 {
+                            since = std::time::Instant::now();
+                        }
                         pending += 1;
+                        pending_bytes += r.data.len() as u64;
                     }
-                    if pending >= ACK_RECORDS {
+                    if pending >= ACK_RECORDS || pending_bytes >= ACK_BYTES {
                         self.ack_records(&mut writer, &mut wr, &seq_file, last).await?;
-                        (pending, since) = (0, std::time::Instant::now());
+                        (pending, pending_bytes) = (0, 0);
                     }
                 }
                 m = rx.recv() => match m {
@@ -383,7 +396,7 @@ impl Node {
                     writer.tick(chrono::Utc::now().timestamp_millis())?;
                     if pending > 0 && since.elapsed().as_millis() as u64 >= ACK_AFTER_MS {
                         self.ack_records(&mut writer, &mut wr, &seq_file, last).await?;
-                        (pending, since) = (0, std::time::Instant::now());
+                        (pending, pending_bytes) = (0, 0);
                     }
                 }
             }
@@ -442,7 +455,9 @@ impl Node {
 /// Decompresses a batch.
 pub(super) fn inflate(z: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    std::io::Read::take(flate2::read::DeflateDecoder::new(z), 256 << 20).read_to_end(&mut out)?;
+    std::io::Read::take(flate2::read::DeflateDecoder::new(z), BATCH_MAX as u64 + 1)
+        .read_to_end(&mut out)?;
+    anyhow::ensure!(out.len() <= BATCH_MAX, "a batch over {BATCH_MAX} bytes");
     Ok(out)
 }
 

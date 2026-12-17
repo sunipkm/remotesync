@@ -93,11 +93,16 @@ impl Waiting {
 static OUTBOXES: Mutex<BTreeMap<PathBuf, BTreeMap<String, Arc<Outbox>>>> =
     Mutex::new(BTreeMap::new());
 
-/// Records in one batch at most, and how long a batch waits for more.
+/// A batch of records ends at whichever comes first: this many records,
+/// this many bytes of them (a larger record goes alone), or this long
+/// waiting for more.
 const BATCH_RECORDS: usize = 1000;
+const BATCH_BYTES: usize = 1 << 20;
 const BATCH_WAIT: Duration = Duration::from_millis(50);
-/// Records sent and not acknowledged at most, before waiting.
+/// Records sent and not acknowledged at most, by number and by bytes,
+/// before waiting.
 const WINDOW: u64 = 100_000;
+const WINDOW_BYTES: u64 = 64 << 20;
 
 impl Node {
     /// Keeps one sending task per watched folder, following the settings.
@@ -371,6 +376,10 @@ impl Node {
         {
             bail!("a watched folder sends the stream {}", def.name);
         }
+        // The budget asked for, within this device's limit.
+        let max = self.config.locked().streams.memory_max();
+        let mut def = def.clone();
+        def.memory.bytes = Some(def.memory.bytes.map_or(max, |b| b.min(max)));
         let mut all = OUTBOXES.locked();
         let mine = all.entry(self.home.clone()).or_default();
         if let Some(ob) = mine.get(&def.name) {
@@ -437,7 +446,10 @@ impl Node {
                 s.backlog_bytes = held.memory_bytes + held.disk_bytes;
             });
             let result = if ob.is_records() {
-                if ob.records_after(0, 1).is_ok_and(|r| r.is_empty()) {
+                if ob
+                    .records_after(0, 1, usize::MAX)
+                    .is_ok_and(|r| r.is_empty())
+                {
                     let _ =
                         tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
                     continue;
@@ -526,6 +538,9 @@ impl Node {
             })
         };
         let mut sent = last;
+        // Records in flight: (last number of a batch, its bytes).
+        let mut flight: std::collections::VecDeque<(u64, u64)> = Default::default();
+        let mut flight_bytes = 0u64;
         let mut idle_since = std::time::Instant::now();
         let result: Result<()> = loop {
             if reader.is_finished() {
@@ -535,11 +550,14 @@ impl Node {
                 wire::write(&mut wr, &Up::Dropped { from, to }).await?;
             }
             let acked_now = acked.load(Ordering::Relaxed);
-            if sent.saturating_sub(acked_now) >= WINDOW {
+            while flight.front().is_some_and(|&(last, _)| last <= acked_now) {
+                flight_bytes -= flight.pop_front().map_or(0, |(_, b)| b);
+            }
+            if sent.saturating_sub(acked_now) >= WINDOW || flight_bytes >= WINDOW_BYTES {
                 let _ = tokio::time::timeout(Duration::from_secs(1), ob.arrived.notified()).await;
                 continue;
             }
-            let mut batch = ob.records_after(sent, BATCH_RECORDS)?;
+            let mut batch = ob.records_after(sent, BATCH_RECORDS, BATCH_BYTES)?;
             if batch.is_empty() {
                 // Everything sent: done once acknowledged and quiet.
                 if acked_now >= sent && idle_since.elapsed() > Duration::from_secs(30) {
@@ -548,10 +566,11 @@ impl Node {
                 let _ = tokio::time::timeout(Duration::from_secs(1), ob.arrived.notified()).await;
                 continue;
             }
-            if batch.len() < BATCH_RECORDS {
+            let size = |b: &[super::outbox::Rec]| b.iter().map(|r| r.data.len()).sum::<usize>();
+            if batch.len() < BATCH_RECORDS && size(&batch) < BATCH_BYTES {
                 // A moment for more, so records travel together.
                 tokio::time::sleep(BATCH_WAIT).await;
-                batch = ob.records_after(sent, BATCH_RECORDS)?;
+                batch = ob.records_after(sent, BATCH_RECORDS, BATCH_BYTES)?;
             }
             idle_since = std::time::Instant::now();
             // Numbers in a row (a dropped range ends a batch).
@@ -577,6 +596,9 @@ impl Node {
             wr.write_all(&z).await?;
             wr.flush().await?;
             sent = run.last().map_or(sent, |r| r.seq);
+            let bytes = size(&run) as u64;
+            flight.push_back((sent, bytes));
+            flight_bytes += bytes;
         };
         wire::write(&mut wr, &Up::Done).await.ok();
         // The last acknowledgements before closing.
