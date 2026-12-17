@@ -3,7 +3,7 @@
 //! agent's protocol ([`super::serve`]) on a login-screen desktop
 //! (`remotesync_input::login`) to the setting's owner's node only, and only
 //! while the login screen is on the display. See
-//! `remotesync_core::loginscreen` and docs/proposals/linux-login-screen.md.
+//! `remotesync_core::loginscreen` and docs/SERVICE.md ("Login Screen (Linux)").
 
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;

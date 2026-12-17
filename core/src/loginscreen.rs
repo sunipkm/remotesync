@@ -1,4 +1,4 @@
-//! Input at the Linux login screen (docs/proposals/linux-login-screen.md):
+//! Input at the Linux login screen (see docs/SERVICE.md, "Login Screen (Linux)"):
 //! the setting, its owner, and whether the login screen is on the display.
 //!
 //! - **The helper** (`remotesync login-screen-helper`, root, the system

@@ -143,16 +143,19 @@ Any other message sends the pending motion first, so the order of events is pres
 
 `input/src/lock.rs`.
 
-| Platform | Lock screen                    | How                                                                                                        |
-| -------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| Windows  | Accepts input                  | Through the console agent, which runs on the secure desktop                                                |
-| macOS    | Accepts input                  | Injected input reaches the lock screen                                                                     |
-| X11      | Accepts input                  | XTest reaches the lock screen                                                                              |
-| Wayland  | Accepts input with one monitor | Through the virtual keyboard and pointer; the remote desktop portal's input does not reach the lock screen |
+| Platform            | Lock screen                                   | How                                                                                                                         |
+| ------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Windows             | Accepts input                                 | Through the console agent, which runs on the secure desktop                                                                 |
+| macOS               | Accepts input                                 | Injected input reaches the lock screen                                                                                      |
+| X11                 | Accepts input                                 | XTest reaches the lock screen                                                                                               |
+| Wayland             | Accepts input with one monitor                | Through the virtual keyboard and pointer; the remote desktop portal's input does not reach the lock screen                  |
+| Linux, login screen | Accepts input with *Type at the login screen* | Through the login-screen helper's virtual keyboard and absolute pointer, for the node of the administrator who turned it on |
 
 - On Wayland with several monitors, a computer whose screen locks while it is controlled returns the keyboard and mouse, and refuses them while locked.
 - The lock state on Linux comes from logind's `LockedHint` of the user's active graphical session (set by GNOME's and KDE's lock screens), polled in the background, and from that session's `Lock` signal, which COSMIC's lock screen uses; nothing reports the end of a COSMIC lock, so the state is held for a period.
-- On Linux, the login screen shown before a user logs in does not accept input from other computers.
+- **The Linux login screen** (before anyone logs in) belongs to the display manager's user, whose session the user's node cannot reach.
+  With *Type at the login screen*, a root helper serves the setting owner's node instead: a login-screen desktop (`input/src/login.rs`) with a virtual keyboard and an absolute pointer over the display DRM shows, input only, through the console agent's protocol.
+  The helper's rules and trust checks are in [SERVICE.md](SERVICE.md#login-screen-linux).
 
 ## Testing
 

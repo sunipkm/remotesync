@@ -54,6 +54,8 @@ The sheet it opens has the same title.
 - X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission.
   RemoteSync uses this access; other programs have it as well.
 - Input from other devices reaches the lock screen, so the password can be typed from another computer.
+- With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges.
+  That administrator's other devices can then type at the login screen, before anyone logs in.
 
 ## Linux (Wayland)
 
@@ -66,3 +68,5 @@ The sheet it opens has the same title.
   - On desktops without that request, such as COSMIC, no permission is requested.
     RemoteSync takes the keyboard and pointer when the pointer reaches a screen edge with another device beyond it.
 - **Receiving control without the virtual keyboard and pointer:** the desktop requests permission once, and records it.
+- With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges.
+  That administrator's other devices can then type at the login screen, before anyone logs in.
