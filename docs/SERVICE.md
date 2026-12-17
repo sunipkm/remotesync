@@ -6,12 +6,13 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 
 ## Layers
 
-| Layer                               | Runs as                                    | Function                                                                            | Keys Accessed                                 | Network Access                            |
-| ----------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
-| **Supervisor** (the service)        | root or LocalSystem, one per machine       | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
-| **Console agent** (Windows)         | LocalSystem, in the active console session | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
-| **Node** (the engine)               | The user, without elevation                | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
-| **Clients**: app, command line, TUI | The user, without elevation                | The user interface, over the node's local socket                                    | None                                          | No                                        |
+| Layer                               | Runs as                                                       | Function                                                                            | Keys Accessed                                 | Network Access                            |
+| ----------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| **Supervisor** (the service)        | root or LocalSystem, one per machine                          | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
+| **Login-screen helper** (Linux)     | root, one per machine; off until an administrator turns it on | Input at the login screen for that administrator's node                             | None                                          | No; communicates only with that node      |
+| **Console agent** (Windows)         | LocalSystem, in the active console session                    | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
+| **Node** (the engine)               | The user, without elevation                                   | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
+| **Clients**: app, command line, TUI | The user, without elevation                                   | The user interface, over the node's local socket                                    | None                                          | No                                        |
 
 Only the node accesses the network.
 The network identity of a device is the device key in the user's RemoteSync home: it is both the TLS certificate peers verify and the iroh endpoint ID.
@@ -46,6 +47,22 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   The app, attaching as the user logs in, hands over its session's variables (`DISPLAY`, `XAUTHORITY`, the Wayland display, the session bus), and the node restarts itself with them (`exec`), for input sharing and the clipboard (`core/src/desktop.rs`).
 - Enabling: the app enables the unit and restarts; the service waits for the app to release the socket, and the app waits for the service.
   Disabling, or the service stopping permanently: the app runs the node itself again.
+
+### Login Screen (Linux)
+
+`core/src/loginscreen.rs`, `desktop/src/console/login.rs` and `input/src/login.rs`.
+
+- **The setting** (*Type at the login screen*, or `remotesync login-screen on|off|status`) lets one node control the login screen with input from the account's other devices, before anyone logs in.
+  It is offered to an administrator (a member of `sudo`, `wheel` or `admin`) whose node runs from boot, and is turned on and off through `pkexec`.
+  The administrator who turns it on owns it (`/etc/remotesync/login-screen.toml`); only the owner turns it off in RemoteSync, and other administrators see who owns it.
+  It ends when the owner's account is deleted or their node no longer runs from boot.
+- **The helper** (`remotesync login-screen helper`, the system unit `remotesync-login-screen.service`, root) listens on `/run/remotesync/login-screen.sock` and serves the console agent's protocol, so the owner's node uses it as a desktop.
+  It creates a virtual keyboard and an absolute pointer (uinput) over the display that DRM shows (the one at the top left, with several), and captures nothing.
+  The unit runs without a network (`PrivateNetwork`), with Unix sockets only, a read-only system except `/etc/remotesync`, and access to `/dev/uinput` and to DRM for reading.
+- **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's.
+- **Logging in**: the helper releases every key and button, removes its virtual devices and ends the connection; the owner's node takes the user's session over when the app hands it over, as after any boot.
+- The node uses the helper while the login screen is active, or before its user's session exists (`console::agent_desktop`).
+- Removing the package turns the setting off.
 
 ### Windows
 

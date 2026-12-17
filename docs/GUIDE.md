@@ -264,7 +264,7 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 | Windows       | Input reaches elevated programs only with *Keep running when logged out* (see [Background Operation](#background-operation))                                                                                |
 | Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later); sharing must be confirmed each time RemoteSync starts; a controlled Wayland computer cannot reclaim control with its local mouse |
 | Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer                                                                                        |
-| Login screens | On Linux, the login screen shown before a user logs in does not accept input from other computers                                                                                                           |
+| Login screens | On Linux, with *Type at the login screen*, the login screen accepts the password from the other devices of the administrator who turned it on                                                               |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.
@@ -285,12 +285,13 @@ Collaborators see you as Active when any of your devices is active.
 
 ## Background Operation
 
-| Setting                        | Location                   | Platforms      | Effect                                                                                                                                                              |
-| ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                             |
-| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                        |
-| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer |
-| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                            |
+| Setting                        | Location                   | Platforms      | Effect                                                                                                                                                                                     |
+| ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                                                    |
+| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                                               |
+| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer                        |
+| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                                                   |
+| Type at the login screen       | *Settings → Remote Access* | Linux          | Your other devices can type at the login screen, before anyone logs in (`remotesync login-screen on`); for an administrator whose RemoteSync runs from boot, and only they can turn it off |
 
 When the service runs, the app and the command line act as its front ends.
 On Windows, the service also allows input sharing to reach elevated windows and UAC prompts, and holds the device's key out of other programs' reach.
