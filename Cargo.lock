@@ -6148,17 +6148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remotesync-client"
-version = "0.0.0"
-dependencies = [
- "dirs",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "remotesync-coord"
 version = "0.0.0"
 dependencies = [
@@ -6212,10 +6201,10 @@ dependencies = [
  "ratatui",
  "rcgen",
  "redb",
- "remotesync-client",
  "remotesync-coord",
  "remotesync-net",
  "remotesync-server",
+ "remotesync-stream",
  "reqwest",
  "rpassword",
  "rustls",
@@ -6350,6 +6339,17 @@ dependencies = [
  "tower",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "remotesync-stream"
+version = "0.0.0"
+dependencies = [
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

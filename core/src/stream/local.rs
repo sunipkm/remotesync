@@ -1,6 +1,6 @@
 //! The stream socket (`<home>/stream.sock`): programs on this device hand
 //! records and files to their streams' outboxes (the protocol is
-//! `remotesync_client::proto`). One thread per program; the socket is in
+//! `remotesync_stream::proto`). One thread per program; the socket is in
 //! RemoteSync's home, which only its user may enter.
 
 use std::io::Write;
@@ -8,8 +8,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Weak};
 
 use anyhow::{Result, anyhow, bail};
-use remotesync_client::proto::{self, Reply, Request};
-use remotesync_client::unix::FdReader;
+use remotesync_stream::proto::{self, Reply, Request};
+use remotesync_stream::unix::FdReader;
 
 use super::Clock;
 use super::outbox::{FileData, Outbox};

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use remotesync_client::proto::{Boundary, Format};
+use remotesync_stream::proto::{Boundary, Format};
 
 /// How long after its period a file waits for late records.
 pub const GRACE_MS: i64 = 60_000;

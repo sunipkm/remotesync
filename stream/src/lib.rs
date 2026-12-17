@@ -9,7 +9,7 @@
 //! (`memfd`), without copying them between the processes.
 //!
 //! ```no_run
-//! use remotesync_client::{Stream, proto::{Boundary, Content, Format, Open}};
+//! use remotesync_stream::{Stream, proto::{Boundary, Content, Format, Open}};
 //! let mut gps = Stream::open(&Open::records("lab-nas", "gps", Format::Jsonl, Boundary::Hour))?;
 //! gps.record(br#"{"lat":42.6,"lon":-71.3}"#)?;
 //! gps.flush()?;

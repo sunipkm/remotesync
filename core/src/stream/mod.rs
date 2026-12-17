@@ -87,7 +87,7 @@ fn settle_default() -> u64 {
     5
 }
 
-pub use remotesync_client::proto::Every;
+pub use remotesync_stream::proto::Every;
 
 /// The folder for a file of time `ms` (Unix milliseconds, UTC).
 pub fn folder(every: Every, ms: i64) -> PathBuf {
@@ -318,7 +318,7 @@ fn send_stdin(
     pack: bool,
     gps_clock: bool,
 ) -> Result<()> {
-    use remotesync_client::proto::{Boundary, Content, Format, Open};
+    use remotesync_stream::proto::{Boundary, Content, Format, Open};
     use std::io::BufRead;
     let format = match format {
         "jsonl" => Format::Jsonl,
@@ -339,7 +339,7 @@ fn send_stdin(
     if let Content::Records { pack: p, .. } = &mut open.content {
         *p = pack;
     }
-    let mut s = remotesync_client::Stream::open(&open)
+    let mut s = remotesync_stream::Stream::open(&open)
         .map_err(|e| anyhow::anyhow!("{e} (is RemoteSync running?)"))?;
     for line in std::io::stdin().lock().split(b'\n') {
         let mut line = line?;

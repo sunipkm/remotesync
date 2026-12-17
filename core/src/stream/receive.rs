@@ -16,7 +16,7 @@ use crate::Locked;
 use crate::config::{Grant, Relation};
 use crate::node::Node;
 use crate::service::{Flow, ServiceConn, Who};
-use remotesync_client::proto::{Boundary, Format};
+use remotesync_stream::proto::{Boundary, Format};
 use std::io::Read;
 
 /// Streams being received now (device ID, name): one connection each.
