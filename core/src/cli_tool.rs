@@ -240,6 +240,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    // The scripts are macOS's; Windows would join the paths with `\`.
+    #[cfg(unix)]
     #[test]
     fn the_scripts_link_and_unlink() {
         let docs = Path::new("/Users/me/Library/Application Support/remotesync/shell");
