@@ -27,7 +27,7 @@
 //!   node ([`crate::console`]), only for a node the service itself started.
 //!   The service holds no network connection; the agent listens to nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle};
@@ -347,7 +347,7 @@ fn supervise() -> Result<()> {
     log::info!("service: stopping");
     // The nodes end with it (an installer replacing the program waits for
     // the file to be let go of).
-    for (sid, node) in NODES.locked().drain() {
+    for (sid, node) in std::mem::take(&mut *NODES.locked()) {
         log::info!("stopping {sid}'s RemoteSync");
         node.end();
     }
@@ -624,7 +624,7 @@ unsafe impl Send for Node {}
 
 impl Node {
     fn alive(&self) -> bool {
-        unsafe { WaitForSingleObject(self.process.0, 0) } != WAIT_OBJECT_0
+        (unsafe { WaitForSingleObject(self.process.0, 0) }) != WAIT_OBJECT_0
     }
 
     fn end(self) {
@@ -644,7 +644,7 @@ impl Drop for Node {
 }
 
 /// The nodes running, by their user's SID.
-static NODES: Mutex<HashMap<String, Node>> = Mutex::new(HashMap::new());
+static NODES: Mutex<BTreeMap<String, Node>> = Mutex::new(BTreeMap::new());
 
 /// When the service may start each user's node again (see `HoldNode`), by
 /// SID.
