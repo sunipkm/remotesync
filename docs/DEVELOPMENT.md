@@ -117,15 +117,20 @@ The build fails unless the app in the DMG is fully sealed, signed by the configu
 
 The applications and the server are versioned and released independently:
 
-| Tag             | Releases                                                                 | Version source                            |
-| --------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
-| `v1.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `Cargo.toml`, `src-tauri/tauri.conf.json` |
-| `server-v0.4.0` | `remotesync-server`                                                      | `server/Cargo.toml`                       |
+| Tag             | Releases                                                                 | Tag pattern                           |
+| --------------- | ------------------------------------------------------------------------ | ------------------------------------- |
+| `v1.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
+| `server-v0.4.0` | `remotesync-server`                                                      | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
 
 Any application is compatible with any server of the same protocol major version; both are released together only for breaking changes.
 
-**Development versions** follow `git describe`: a build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
-Such versions sort after the preceding release and before the next (`build-support/commit.rs`).
+**Versions come from the tags.**
+The checked-in files (`Cargo.toml`, `server/Cargo.toml`, `src-tauri/tauri.conf.json`) say `0.0.0`; no version is edited by hand.
+Every build derives its version from `git describe` (`build-support/commit.rs`, and `scripts/build-version.sh` for builds in `cross`): at a tag, the tag's version; a build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
+Before the first tag, it is `0.0.1-dev.M+g<commit>`, M counting every commit.
+Such versions sort after the preceding release and before the next.
+The packages carry the same version; Debian packages write `~` in place of the first `-` (`0.1.2~dev.M+g<commit>`), which `dpkg` sorts before the release.
+For a release, `scripts/version.py` stamps the tag's version into the checked-in files and `Cargo.lock`, as the library crates on crates.io require it.
 
 **Updates.**
 The app checks this repository's releases one minute after startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
@@ -136,7 +141,7 @@ Pre-releases and server releases are never marked as GitHub's latest release, so
 They:
 
 1. verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment;
-2. verify that the tag matches the version in the source;
+2. verify that HEAD is exactly at the tag, and stamp its version into the source (`scripts/version.py --release`);
 3. sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`);
 4. for application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
 
@@ -156,7 +161,7 @@ If the key is lost, installed applications cannot be updated; if it is compromis
 
 ### Release Procedure
 
-Update the version (applications: `[workspace.package]` and the `remotesync-*` entries of `[workspace.dependencies]` in `Cargo.toml`, and `src-tauri/tauri.conf.json`; server: `server/Cargo.toml`), commit, and push a signed tag:
+Push a signed tag; the version is the tag's, and no file changes:
 
 ```sh
 git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "Release notes."

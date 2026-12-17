@@ -31,8 +31,7 @@ if described=$(git describe --tags --long --match "${prefix}[0-9]*" HEAD 2>/dev/
   fi
 fi
 if [ -z "$version" ]; then
-  crate=server/Cargo.toml; [ "$prefix" = v ] && crate=Cargo.toml
-  base=$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate" | head -1)
-  version="$base+g$sha$dirty"
+  # No tag yet: before the first release, counting every commit.
+  version="0.0.1-dev.$(git rev-list --count HEAD)+g$sha$dirty"
 fi
 printf 'export REMOTESYNC_VERSION=%q\nexport REMOTESYNC_COMMIT=%q\n' "$version" "$commit"

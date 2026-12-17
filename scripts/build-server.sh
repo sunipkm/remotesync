@@ -95,7 +95,11 @@ if $deb; then
     case "$arch" in aarch64) debarch=arm64 ;; *) debarch=amd64 ;; esac
     rm -f dist/remotesync-server_*_"$debarch".deb dist/remotesync-server_*_"$debarch".deb.sha256
   fi
-  pkg=$(cargo deb -p remotesync-server --no-build --no-strip "${deb_target[@]}" --output dist/ | tail -1)
+  # The package's version is the build's, from the server-v tags (as a
+  # Debian version: ~ before a pre-release or dev part, so it sorts first).
+  deb_version=()
+  [ -n "${REMOTESYNC_VERSION:-}" ] && deb_version=(--deb-version "${REMOTESYNC_VERSION/-/\~}")
+  pkg=$(cargo deb -p remotesync-server --no-build --no-strip "${deb_version[@]}" "${deb_target[@]}" --output dist/ | tail -1)
   files+=("$(basename "$pkg")")
 fi
 (cd dist && for f in "${files[@]}"; do sha256sum "$f" > "$f.sha256"; cat "$f.sha256"; done)
