@@ -13,11 +13,13 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
+use super::outbox::{FileItem, Outbox};
 use super::wire::{self, Content, Down, Offer, Up};
 use super::{Clock, SERVICE, Watch};
 use crate::Locked;
 use crate::node::Node;
 use crate::service::Flow;
+use remotesync_client::proto::Open;
 
 /// Most files offered in one session; the rest wait for the next.
 const BATCH: usize = 1000;
@@ -63,7 +65,7 @@ pub fn status(node: &Node) -> Vec<Status> {
         .unwrap_or_default()
 }
 
-/// A complete file in a watched folder.
+/// A complete file waiting: in a folder, or in an outbox's memory.
 #[derive(Debug, Clone)]
 struct Waiting {
     abs: PathBuf,
@@ -71,7 +73,31 @@ struct Waiting {
     rel: String,
     size: u64,
     mtime_ms: i64,
+    /// In memory (a program handed it over), not at `abs`.
+    mem: Option<FileItem>,
 }
+
+impl Waiting {
+    fn in_memory(f: FileItem) -> Waiting {
+        Waiting {
+            abs: PathBuf::new(),
+            rel: f.path.clone(),
+            size: f.len,
+            mtime_ms: f.time_ms,
+            mem: Some(f),
+        }
+    }
+}
+
+/// Program streams' outboxes, by node home and stream name.
+static OUTBOXES: Mutex<BTreeMap<PathBuf, BTreeMap<String, Arc<Outbox>>>> =
+    Mutex::new(BTreeMap::new());
+
+/// Records in one batch at most, and how long a batch waits for more.
+const BATCH_RECORDS: usize = 1000;
+const BATCH_WAIT: Duration = Duration::from_millis(50);
+/// Records sent and not acknowledged at most, before waiting.
+const WINDOW: u64 = 100_000;
 
 impl Node {
     /// Keeps one sending task per watched folder, following the settings.
@@ -83,6 +109,9 @@ impl Node {
                 let Some(node) = me.upgrade() else { return };
                 let watches = node.config.locked().streams.watches.clone();
                 running.retain(|name, (w, task)| {
+                    if name.starts_with('\0') {
+                        return !task.is_finished();
+                    }
                     let keep = watches.iter().any(|x| x == w) && !task.is_finished();
                     if !keep {
                         task.abort();
@@ -94,6 +123,20 @@ impl Node {
                     }
                     keep
                 });
+                let outboxes: Vec<Arc<Outbox>> = OUTBOXES
+                    .locked()
+                    .get(&node.home)
+                    .map(|m| m.values().cloned().collect())
+                    .unwrap_or_default();
+                for ob in outboxes {
+                    let key = format!("\0{}", ob.def.name);
+                    if running.get(&key).is_some_and(|(_, t)| !t.is_finished()) {
+                        continue;
+                    }
+                    let task = node.rt.spawn(node.clone().run_outbox(ob.clone()));
+                    let w = program_watch(&ob);
+                    running.insert(key, (w, task.abort_handle()));
+                }
                 for w in watches {
                     if running.contains_key(&w.name) {
                         continue;
@@ -134,7 +177,7 @@ impl Node {
                 continue;
             }
             let result = self
-                .deliver_stream(&w, files, &mut hashes, &mut skipped)
+                .deliver_stream(&w, files, &mut hashes, &mut skipped, None)
                 .await;
             update(&self.home, &w.name, |s| {
                 s.connected = false;
@@ -160,19 +203,19 @@ impl Node {
         files: Vec<Waiting>,
         hashes: &mut HashMap<PathBuf, (u64, i64, String)>,
         skipped: &mut HashSet<(PathBuf, u64, i64)>,
+        ob: Option<&Arc<Outbox>>,
     ) -> Result<()> {
         let mut s = self.open_service(&w.device, SERVICE, Flow::Any).await?;
         wire::write(
             &mut s,
             &Up::Open {
                 name: w.name.clone(),
-                content: Content::Files,
-                every: w.every,
+                content: Content::Files { every: w.every },
             },
         )
         .await?;
         match wire::read::<_, Down>(&mut s).await? {
-            Down::Opened => {}
+            Down::Opened { .. } => {}
             Down::Refused { why } => bail!("refused: {why}"),
             other => bail!("unexpected {other:?}"),
         }
@@ -183,14 +226,22 @@ impl Node {
         let clock = Clock::here(w.gps_clock);
         for f in files.into_iter().take(BATCH) {
             // Changed since the scan: next time.
-            let Ok(m) = std::fs::metadata(&f.abs) else {
-                continue;
-            };
-            if m.len() != f.size || mtime_ms(&m) != f.mtime_ms {
-                continue;
+            if f.mem.is_none() {
+                let Ok(m) = std::fs::metadata(&f.abs) else {
+                    continue;
+                };
+                if m.len() != f.size || mtime_ms(&m) != f.mtime_ms {
+                    continue;
+                }
             }
-            let hash = match hashes.get(&f.abs) {
-                Some((size, mtime, h)) if (*size, *mtime) == (f.size, f.mtime_ms) => h.clone(),
+            let hash = match (&f.mem, hashes.get(&f.abs)) {
+                (Some(item), _) => {
+                    let (data, len) = (item.data.clone(), item.len);
+                    tokio::task::spawn_blocking(move || data.hash(len)).await??
+                }
+                (None, Some((size, mtime, h))) if (*size, *mtime) == (f.size, f.mtime_ms) => {
+                    h.clone()
+                }
                 _ => {
                     let abs = f.abs.clone();
                     let h = tokio::task::spawn_blocking(move || super::receive::hash_file(&abs))
@@ -204,11 +255,27 @@ impl Node {
                 size: f.size,
                 mtime_ms: f.mtime_ms,
                 time_ms: f.mtime_ms,
-                clock,
+                clock: f.mem.as_ref().map_or(clock, |m| m.clock),
                 hash,
             };
             wire::write(&mut s, &Up::Offer(offer)).await?;
             let reply = match wire::read::<_, Down>(&mut s).await? {
+                Down::From { offset } if offset <= f.size && f.mem.is_some() => {
+                    let Some(item) = &f.mem else { bail!("no data") };
+                    let mut at = offset;
+                    while at < f.size {
+                        let (data, n) = (item.data.clone(), (f.size - at).min(1 << 20) as usize);
+                        let chunk =
+                            tokio::task::spawn_blocking(move || data.read_at(at, n)).await??;
+                        if chunk.is_empty() {
+                            bail!("{} shrank while being sent", f.rel);
+                        }
+                        s.write_all(&chunk).await?;
+                        at += chunk.len() as u64;
+                    }
+                    s.flush().await?;
+                    wire::read::<_, Down>(&mut s).await?
+                }
                 Down::From { offset } if offset <= f.size => {
                     let mut file = tokio::fs::File::open(&f.abs).await?;
                     file.seek(std::io::SeekFrom::Start(offset)).await?;
@@ -224,7 +291,10 @@ impl Node {
             match reply {
                 Down::Have | Down::Ack => {
                     hashes.remove(&f.abs);
-                    self.sent(w, &f)?;
+                    match (&f.mem, ob) {
+                        (Some(item), Some(ob)) => ob.remove_file(item.id),
+                        _ => self.sent(w, &f)?,
+                    }
                     update(&self.home, &w.name, |s| {
                         s.delivered += 1;
                         s.last_delivery_ms = chrono::Utc::now().timestamp_millis();
@@ -234,7 +304,12 @@ impl Node {
                 }
                 Down::Fail { why, retry: false } => {
                     log::warn!("stream {}: {} refused: {why}", w.name, f.rel);
-                    skipped.insert((f.abs.clone(), f.size, f.mtime_ms));
+                    match (&f.mem, ob) {
+                        (Some(item), Some(ob)) => ob.remove_file(item.id),
+                        _ => {
+                            skipped.insert((f.abs.clone(), f.size, f.mtime_ms));
+                        }
+                    }
                 }
                 Down::Fail { why, retry: true } => bail!("{}: {why}", f.rel),
                 other => bail!("unexpected {other:?}"),
@@ -261,6 +336,261 @@ impl Node {
             }
         }
         Ok(())
+    }
+}
+
+/// A program stream's files as a watched folder: its backlog folder.
+fn program_watch(ob: &Outbox) -> Watch {
+    Watch {
+        device: ob.device.clone(),
+        name: ob.def.name.clone(),
+        folder: ob.files_dir(),
+        every: match ob.def.content {
+            Content::Files { every } => every,
+            Content::Records { .. } => Default::default(),
+        },
+        sent: None,
+        gps_clock: ob.def.gps_clock,
+        settle_seconds: 0,
+    }
+}
+
+impl Node {
+    /// The outbox of the program stream `def` (to device `device`, an ID):
+    /// the one open already, or a new one. Refused if a watched folder, or
+    /// a stream of other content or to another device, has the name.
+    pub fn stream_outbox(&self, def: &Open, device: &str) -> Result<Arc<Outbox>> {
+        super::check_name(&def.name)?;
+        if self
+            .config
+            .locked()
+            .streams
+            .watches
+            .iter()
+            .any(|w| w.name == def.name)
+        {
+            bail!("a watched folder sends the stream {}", def.name);
+        }
+        let mut all = OUTBOXES.locked();
+        let mine = all.entry(self.home.clone()).or_default();
+        if let Some(ob) = mine.get(&def.name) {
+            if ob.def.content != def.content || ob.device != device {
+                bail!("the stream {} is open with other settings", def.name);
+            }
+            return Ok(ob.clone());
+        }
+        let dir = self.home.join("streams").join("out").join(&def.name);
+        let ob = Outbox::open(dir, def.clone(), device.to_string())?;
+        mine.insert(def.name.clone(), ob.clone());
+        Ok(ob)
+    }
+
+    /// The program streams an earlier run left (their backlog is sent).
+    pub(super) fn load_outboxes(&self) {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            open: Open,
+            device: String,
+        }
+        let dir = self.home.join("streams").join("out");
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path().join("stream.json")) else {
+                continue;
+            };
+            match serde_json::from_str::<Saved>(&text) {
+                Ok(s) => {
+                    if let Err(err) = self.stream_outbox(&s.open, &s.device) {
+                        log::warn!("stream {}: {err:#}", s.open.name);
+                    }
+                }
+                Err(err) => log::warn!("{}: {err}", e.path().display()),
+            }
+        }
+    }
+
+    /// Writes every program stream's memory to disk (the daemon stopping).
+    pub fn persist_streams(&self) {
+        let all: Vec<Arc<Outbox>> = OUTBOXES
+            .locked()
+            .get(&self.home)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        for ob in all {
+            if let Err(e) = ob.persist() {
+                log::warn!("stream {}: keeping what's in memory: {e:#}", ob.def.name);
+            }
+        }
+    }
+
+    /// Sends a program stream, retrying after failures.
+    async fn run_outbox(self: Arc<Self>, ob: Arc<Outbox>) {
+        let name = ob.def.name.clone();
+        update(&self.home, &name, |s| s.device = ob.device.clone());
+        let mut backoff = 1;
+        let mut hashes = HashMap::new();
+        let mut skipped = HashSet::new();
+        let w = program_watch(&ob);
+        loop {
+            let held = ob.held();
+            update(&self.home, &name, |s| {
+                s.backlog_files = held.memory_items + held.disk_records;
+                s.backlog_bytes = held.memory_bytes + held.disk_bytes;
+            });
+            let result = if ob.is_records() {
+                if ob.records_after(0, 1).is_ok_and(|r| r.is_empty()) {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
+                    continue;
+                }
+                self.deliver_records(&ob).await
+            } else {
+                let w2 = w.clone();
+                let mut files = tokio::task::spawn_blocking(move || scan(&w2))
+                    .await
+                    .unwrap_or_default();
+                files.retain(|f| !skipped.contains(&(f.abs.clone(), f.size, f.mtime_ms)));
+                files.extend(ob.files().into_iter().map(Waiting::in_memory));
+                if files.is_empty() {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
+                    continue;
+                }
+                self.deliver_stream(&w, files, &mut hashes, &mut skipped, Some(&ob))
+                    .await
+            };
+            update(&self.home, &name, |s| {
+                s.connected = false;
+                if let Err(e) = &result {
+                    s.last_error = Some(format!("{e:#}"));
+                }
+            });
+            match result {
+                Ok(()) => backoff = 1,
+                Err(e) => {
+                    log::info!("stream {name}: {e:#}; again in {backoff} s");
+                    tokio::time::sleep(Duration::from_secs(backoff)).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    /// One session of records: batches out, acknowledgements in. It ends
+    /// once everything is acknowledged and nothing new came for a while.
+    async fn deliver_records(&self, ob: &Arc<Outbox>) -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let name = ob.def.name.clone();
+        let mut s = self.open_service(&ob.device, SERVICE, Flow::Any).await?;
+        wire::write(
+            &mut s,
+            &Up::Open {
+                name: name.clone(),
+                content: ob.def.content.clone(),
+            },
+        )
+        .await?;
+        let last = match wire::read::<_, Down>(&mut s).await? {
+            Down::Opened { last } => last.unwrap_or(0),
+            Down::Refused { why } => bail!("refused: {why}"),
+            other => bail!("unexpected {other:?}"),
+        };
+        ob.ack(last)?;
+        update(&self.home, &name, |s| {
+            s.connected = true;
+            s.last_error = None;
+        });
+        let acked = Arc::new(AtomicU64::new(last));
+        let (mut rd, mut wr) = tokio::io::split(s);
+        // Acknowledgements, as they come.
+        let reader = {
+            let (ob, acked, home, name) =
+                (ob.clone(), acked.clone(), self.home.clone(), name.clone());
+            tokio::spawn(async move {
+                loop {
+                    match wire::read::<_, Down>(&mut rd).await {
+                        Ok(Down::Acked { through }) => {
+                            acked.fetch_max(through, Ordering::Relaxed);
+                            if let Err(e) = ob.ack(through) {
+                                return (rd, Err::<(), anyhow::Error>(e));
+                            }
+                            update(&home, &name, |s| {
+                                s.delivered = through;
+                                s.last_delivery_ms = chrono::Utc::now().timestamp_millis();
+                            });
+                            ob.arrived.notify_one();
+                        }
+                        Ok(other) => return (rd, Err(anyhow::anyhow!("unexpected {other:?}"))),
+                        Err(e) => return (rd, Err(e)),
+                    }
+                }
+            })
+        };
+        let mut sent = last;
+        let mut idle_since = std::time::Instant::now();
+        let result: Result<()> = loop {
+            if reader.is_finished() {
+                break Err(anyhow::anyhow!("the receiver went away"));
+            }
+            for (from, to) in ob.take_dropped() {
+                wire::write(&mut wr, &Up::Dropped { from, to }).await?;
+            }
+            let acked_now = acked.load(Ordering::Relaxed);
+            if sent.saturating_sub(acked_now) >= WINDOW {
+                let _ = tokio::time::timeout(Duration::from_secs(1), ob.arrived.notified()).await;
+                continue;
+            }
+            let mut batch = ob.records_after(sent, BATCH_RECORDS)?;
+            if batch.is_empty() {
+                // Everything sent: done once acknowledged and quiet.
+                if acked_now >= sent && idle_since.elapsed() > Duration::from_secs(30) {
+                    break Ok(());
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(1), ob.arrived.notified()).await;
+                continue;
+            }
+            if batch.len() < BATCH_RECORDS {
+                // A moment for more, so records travel together.
+                tokio::time::sleep(BATCH_WAIT).await;
+                batch = ob.records_after(sent, BATCH_RECORDS)?;
+            }
+            idle_since = std::time::Instant::now();
+            // Numbers in a row (a dropped range ends a batch).
+            let first = batch[0].seq;
+            let run: Vec<_> = batch
+                .iter()
+                .enumerate()
+                .take_while(|(i, r)| r.seq == first + *i as u64)
+                .map(|(_, r)| r.clone())
+                .collect();
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut z, &super::outbox::encode_records(&run))?;
+            let z = z.finish()?;
+            wire::write(
+                &mut wr,
+                &Up::Batch {
+                    first,
+                    count: run.len() as u32,
+                    bytes: z.len() as u32,
+                },
+            )
+            .await?;
+            wr.write_all(&z).await?;
+            wr.flush().await?;
+            sent = run.last().map_or(sent, |r| r.seq);
+        };
+        wire::write(&mut wr, &Up::Done).await.ok();
+        // The last acknowledgements before closing.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while acked.load(Ordering::Relaxed) < sent && !reader.is_finished() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        reader.abort();
+        if let Ok((rd, _)) = reader.await {
+            rd.unsplit(wr).finish().await;
+        }
+        result
     }
 }
 
@@ -305,6 +635,7 @@ fn scan(w: &Watch) -> Vec<Waiting> {
                     rel,
                     size: m.len(),
                     mtime_ms: mtime_ms(&m),
+                    mem: None,
                 });
             }
         }

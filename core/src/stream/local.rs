@@ -1,0 +1,138 @@
+//! The stream socket (`<home>/stream.sock`): programs on this device hand
+//! records and files to their streams' outboxes (the protocol is
+//! `remotesync_client::proto`). One thread per program; the socket is in
+//! RemoteSync's home, which only its user may enter.
+
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::{Arc, Weak};
+
+use anyhow::{Result, anyhow, bail};
+use remotesync_client::proto::{self, Reply, Request};
+use remotesync_client::unix::FdReader;
+
+use super::Clock;
+use super::outbox::{FileData, Outbox};
+use crate::Locked;
+use crate::node::Node;
+
+impl Node {
+    /// Listens on the stream socket.
+    pub(super) fn start_stream_socket(self: &Arc<Self>) {
+        let path = self.home.join(proto::SOCKET_FILE);
+        // One left by a run that ended without removing it.
+        if UnixStream::connect(&path).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let listener = match UnixListener::bind(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                log::warn!("stream socket {}: {e}", path.display());
+                return;
+            }
+        };
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { continue };
+                let me = me.clone();
+                std::thread::spawn(move || {
+                    let mut reply = conn.try_clone();
+                    if let Err(e) = serve(&me, conn)
+                        && let Ok(r) = reply.as_mut()
+                    {
+                        let why = format!("{e:#}");
+                        log::info!("stream socket: {why}");
+                        let _ =
+                            r.write_all(&proto::frame(&Reply::Error { why }).unwrap_or_default());
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn answer(sock: &UnixStream, reply: &Reply) -> Result<()> {
+    (&*sock).write_all(&proto::frame(reply)?)?;
+    Ok(())
+}
+
+/// One program's connection.
+fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
+    let mut r = FdReader::new(conn);
+    let Some(Request::Open(open)) = r.message::<Request>()? else {
+        bail!("a stream's opening first");
+    };
+    let outbox: Result<Arc<Outbox>> = (|| {
+        let node = node.upgrade().ok_or_else(|| anyhow!("stopping"))?;
+        let device = node
+            .config
+            .locked()
+            .find_device(&open.device)
+            .ok_or_else(|| anyhow!("no device {:?}", open.device))?;
+        node.stream_outbox(&open, &device)
+    })();
+    let ob = match outbox {
+        Ok(ob) => ob,
+        Err(e) => {
+            answer(
+                r.socket(),
+                &Reply::Refused {
+                    why: format!("{e:#}"),
+                },
+            )?;
+            return Ok(());
+        }
+    };
+    answer(r.socket(), &Reply::Opened)?;
+    let records = ob.is_records();
+    // The clock, looked at now and then (not for every record).
+    let mut clock = (Clock::here(open.gps_clock), std::time::Instant::now());
+    let mut clock_now = || {
+        if clock.1.elapsed().as_secs() > 60 {
+            clock = (Clock::here(open.gps_clock), std::time::Instant::now());
+        }
+        clock.0
+    };
+    let now = || chrono::Utc::now().timestamp_millis();
+    while let Some(req) = r.message::<Request>()? {
+        match req {
+            Request::Record { time_ms, len } => {
+                if !records {
+                    bail!("a record on a stream of files");
+                }
+                if len as usize > super::records::RECORD_MAX {
+                    bail!("a record of {len} bytes");
+                }
+                let mut data = vec![0; len as usize];
+                r.read_exact(&mut data)?;
+                ob.push_record(time_ms.unwrap_or_else(now), clock_now(), data)?;
+            }
+            Request::File {
+                path,
+                time_ms,
+                len,
+                fd,
+            } => {
+                if records {
+                    bail!("a file on a stream of records");
+                }
+                super::relative_path(&path)?;
+                let data = if fd {
+                    let fd = r
+                        .take_fd()
+                        .ok_or_else(|| anyhow!("{path}: no file descriptor"))?;
+                    FileData::Fd(Arc::new(std::fs::File::from(fd)))
+                } else {
+                    let mut data = vec![0; len as usize];
+                    r.read_exact(&mut data)?;
+                    FileData::Bytes(Arc::new(data))
+                };
+                ob.push_file(path, time_ms.unwrap_or_else(now), clock_now(), len, data)?;
+            }
+            Request::Flush => answer(r.socket(), &Reply::Flushed)?,
+            Request::Open(_) => bail!("one stream per connection"),
+        }
+    }
+    Ok(())
+}

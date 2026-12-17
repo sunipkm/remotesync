@@ -154,7 +154,9 @@ impl FdReader {
         }
         let mut buf = vec![0; len];
         self.read_exact(&mut buf)?;
-        serde_json::from_slice(&buf).map(Some).map_err(io::Error::other)
+        serde_json::from_slice(&buf)
+            .map(Some)
+            .map_err(io::Error::other)
     }
 
     /// The oldest descriptor received and not yet taken.
@@ -172,7 +174,12 @@ mod tests {
     fn a_memfd_travels_with_its_message() {
         let (a, b) = UnixStream::pair().unwrap();
         let file = memfd("img.fits", b"pixels").unwrap();
-        send_with_fd(&a, &crate::proto::frame(&crate::proto::Request::Flush).unwrap(), &file).unwrap();
+        send_with_fd(
+            &a,
+            &crate::proto::frame(&crate::proto::Request::Flush).unwrap(),
+            &file,
+        )
+        .unwrap();
         drop(file);
         let mut r = FdReader::new(b);
         assert_eq!(

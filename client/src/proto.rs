@@ -214,12 +214,14 @@ mod tests {
     fn messages_read_back() {
         let open = Open::records("nas", "gps", Format::Jsonl, Boundary::Records(1000));
         let json = serde_json::to_string(&Request::Open(open.clone())).unwrap();
-        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), Request::Open(open));
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).unwrap(),
+            Request::Open(open)
+        );
         // Defaults: a 64 MiB memory budget, durable.
-        let o: Open = serde_json::from_str(
-            r#"{"device":"nas","name":"cam","content":{"kind":"files"}}"#,
-        )
-        .unwrap();
+        let o: Open =
+            serde_json::from_str(r#"{"device":"nas","name":"cam","content":{"kind":"files"}}"#)
+                .unwrap();
         assert!(o.durable && o.memory.bytes == Some(64 << 20));
         assert_eq!(o.content, Content::Files { every: Every::None });
     }

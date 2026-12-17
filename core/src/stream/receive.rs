@@ -16,6 +16,8 @@ use crate::Locked;
 use crate::config::{Grant, Relation};
 use crate::node::Node;
 use crate::service::{Flow, ServiceConn, Who};
+use remotesync_client::proto::{Boundary, Format};
+use std::io::Read;
 
 /// Streams being received now (device ID, name): one connection each.
 static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -53,12 +55,7 @@ impl Node {
 
     async fn receive_stream(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
         let mut s = conn.stream;
-        let Up::Open {
-            name,
-            content: Content::Files,
-            every,
-        } = wire::read(&mut s).await?
-        else {
+        let Up::Open { name, content } = wire::read(&mut s).await? else {
             bail!("expected a stream's opening");
         };
         let refused = check_name(&name)
@@ -78,9 +75,32 @@ impl Node {
             return Ok(());
         }
         OPEN.locked().push(key.clone());
-        let result = self
-            .receive_files(&mut s, &conn.peer_id, &conn.peer_name, &name, every)
-            .await;
+        let result = match content {
+            Content::Files { every } => {
+                self.receive_files(&mut s, &conn.peer_id, &conn.peer_name, &name, every)
+                    .await
+            }
+            Content::Records {
+                format,
+                boundary,
+                pack,
+                header,
+            } => {
+                let header = header
+                    .unwrap_or_else(|| format!("RemoteSync stream {name} from {}", conn.peer_name));
+                let spec = RecordSpec {
+                    format,
+                    boundary,
+                    pack,
+                    header,
+                };
+                let r = self
+                    .receive_records(s, &conn.peer_id, &conn.peer_name, &name, spec)
+                    .await;
+                OPEN.locked().retain(|k| *k != key);
+                return r;
+            }
+        };
         OPEN.locked().retain(|k| *k != key);
         s.finish().await;
         result
@@ -102,22 +122,18 @@ impl Node {
                 st.staging_dir().context("no repository")?,
             )
         };
-        let dir = repo
-            .join(format!(
-                "{}@{}",
-                crate::account::clean_name(peer_name).replace(['/', '\\'], "_"),
-                remotesync_net::identity::short_id(peer)
-            ))
-            .join(name);
+        let dir = stream_dir(&repo, peer, peer_name, name);
         std::fs::create_dir_all(&staging)?;
         let mut delivered = Delivered::open(&self.home, peer, name)?;
-        wire::write(s, &Down::Opened).await?;
+        wire::write(s, &Down::Opened { last: None }).await?;
         log::info!("stream {name} from {peer_name}: open");
         loop {
             let offer = match wire::read::<_, Up>(s).await {
                 Ok(Up::Offer(o)) => o,
                 Ok(Up::Done) => return Ok(()),
-                Ok(Up::Open { .. }) => bail!("opened twice"),
+                Ok(other @ (Up::Open { .. } | Up::Batch { .. } | Up::Dropped { .. })) => {
+                    bail!("unexpected {other:?}")
+                }
                 // The sender went away; it offers again later.
                 Err(_) => return Ok(()),
             };
@@ -205,13 +221,229 @@ impl Node {
         } else {
             chrono::Utc::now().timestamp_millis()
         };
-        let dest = dir.join(every.folder(time)).join(&rel);
+        let dest = dir.join(super::folder(every, time)).join(&rel);
         let mtime = offer.mtime_ms;
-        let placed = tokio::task::spawn_blocking(move || place(&part, &dest, Some(mtime))).await??;
+        let placed =
+            tokio::task::spawn_blocking(move || place(&part, &dest, Some(mtime))).await??;
         delivered.add(offer)?;
         log::info!("stream: {} in {}", offer.path, placed.display());
         Ok(Some(Down::Ack))
     }
+}
+
+/// A stream's folder in the repository: `<device name>@<short ID>/<name>`.
+fn stream_dir(repo: &Path, peer: &str, peer_name: &str, name: &str) -> PathBuf {
+    repo.join(format!(
+        "{}@{}",
+        crate::account::clean_name(peer_name).replace(['/', '\\'], "_"),
+        remotesync_net::identity::short_id(peer)
+    ))
+    .join(name)
+}
+
+/// How a stream of records is written.
+struct RecordSpec {
+    format: Format,
+    boundary: Boundary,
+    pack: bool,
+    header: String,
+}
+
+/// Records acknowledged every so many.
+const ACK_RECORDS: u64 = 1000;
+/// Records acknowledged after this long, however few (ms).
+const ACK_AFTER_MS: u64 = 60_000;
+
+impl Node {
+    /// A stream of records: each written in its file (see `records`), and
+    /// acknowledged once on disk.
+    async fn receive_records(
+        &self,
+        stream: remotesync_net::transport::Stream,
+        peer: &str,
+        peer_name: &str,
+        name: &str,
+        spec: RecordSpec,
+    ) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let (repo, staging) = {
+            let cfg = self.config.locked();
+            let st = &cfg.streams;
+            (
+                st.repository.clone().context("no repository")?,
+                st.staging_dir().context("no repository")?,
+            )
+        };
+        let dir = stream_dir(&repo, peer, peer_name, name);
+        let staging = staging.join(format!(
+            ".{}-{name}",
+            remotesync_net::identity::short_id(peer)
+        ));
+        let state = self.home.join("streams").join("in").join(peer);
+        std::fs::create_dir_all(&state)?;
+        let seq_file = state.join(format!("{name}.seq"));
+        let mut last: Option<u64> = std::fs::read_to_string(&seq_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok());
+        let mut writer = super::records::Writer::new(
+            dir,
+            staging,
+            spec.format,
+            spec.boundary,
+            spec.pack,
+            spec.header,
+        )?;
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        wire::write(&mut wr, &Down::Opened { last }).await?;
+        log::info!("stream {name} from {peer_name}: open (records)");
+        // The reader: messages and their records, to the writer here.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Up, String>>(64);
+        let (btx, mut brx) = tokio::sync::mpsc::channel::<Vec<super::outbox::Rec>>(64);
+        let reader = tokio::spawn(async move {
+            loop {
+                let m = match wire::read::<_, Up>(&mut rd).await {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("{e:#}"))).await;
+                        return rd;
+                    }
+                };
+                if let Up::Batch {
+                    first,
+                    count,
+                    bytes,
+                } = &m
+                {
+                    let mut z = vec![0; *bytes as usize];
+                    if let Err(e) = rd.read_exact(&mut z).await {
+                        let _ = tx.send(Err(format!("{e:#}"))).await;
+                        return rd;
+                    }
+                    let recs = inflate(&z).and_then(|b| super::outbox::decode_records(&b, false));
+                    match recs {
+                        Ok(mut recs) if recs.len() == *count as usize => {
+                            for (i, r) in recs.iter_mut().enumerate() {
+                                r.seq = first + i as u64;
+                            }
+                            if btx.send(recs).await.is_err() {
+                                return rd;
+                            }
+                        }
+                        Ok(_) => {
+                            let _ = tx.send(Err("a batch's count is wrong".into())).await;
+                            return rd;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("{e:#}"))).await;
+                            return rd;
+                        }
+                    }
+                    continue;
+                }
+                let end = matches!(m, Up::Done);
+                if tx.send(Ok(m)).await.is_err() || end {
+                    return rd;
+                }
+            }
+        });
+        let mut pending = 0u64;
+        let mut since = std::time::Instant::now();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        let result: Result<()> = loop {
+            tokio::select! {
+                recs = brx.recv() => {
+                    let Some(recs) = recs else { break Ok(()) };
+                    for r in recs {
+                        if last.is_some_and(|l| r.seq <= l) {
+                            continue;
+                        }
+                        let time = if r.clock.known() { r.time_ms } else { chrono::Utc::now().timestamp_millis() };
+                        if let Err(e) = writer.write(time, &r.data) {
+                            log::warn!("stream {name} from {peer_name}: record {}: {e:#}", r.seq);
+                        }
+                        last = Some(r.seq);
+                        pending += 1;
+                    }
+                    if pending >= ACK_RECORDS {
+                        self.ack_records(&mut writer, &mut wr, &seq_file, last).await?;
+                        (pending, since) = (0, std::time::Instant::now());
+                    }
+                }
+                m = rx.recv() => match m {
+                    Some(Ok(Up::Dropped { from, to })) => {
+                        log::warn!("stream {name} from {peer_name}: the sender lost records {from}-{to}");
+                        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(state.join(format!("{name}.dropped")))?;
+                        writeln!(f, "{} {from} {to}", chrono::Utc::now().to_rfc3339())?;
+                    }
+                    Some(Ok(Up::Done)) | None => break Ok(()),
+                    Some(Ok(other)) => break Err(anyhow!("unexpected {other:?}")),
+                    Some(Err(e)) => break Err(anyhow!(e)),
+                },
+                _ = tick.tick() => {
+                    writer.tick(chrono::Utc::now().timestamp_millis())?;
+                    if pending > 0 && since.elapsed().as_millis() as u64 >= ACK_AFTER_MS {
+                        self.ack_records(&mut writer, &mut wr, &seq_file, last).await?;
+                        (pending, since) = (0, std::time::Instant::now());
+                    }
+                }
+            }
+        };
+        // What arrived is acknowledged before the session ends.
+        while let Ok(recs) = brx.try_recv() {
+            for r in recs {
+                if last.is_some_and(|l| r.seq <= l) {
+                    continue;
+                }
+                let time = if r.clock.known() {
+                    r.time_ms
+                } else {
+                    chrono::Utc::now().timestamp_millis()
+                };
+                let _ = writer.write(time, &r.data);
+                last = Some(r.seq);
+                pending += 1;
+            }
+        }
+        if pending > 0 {
+            let _ = self
+                .ack_records(&mut writer, &mut wr, &seq_file, last)
+                .await;
+        }
+        drop(writer);
+        if let Ok(rd) = reader.await {
+            let s = rd.unsplit(wr);
+            s.finish().await;
+        }
+        result
+    }
+
+    /// Writes the records so far to disk, keeps the last number, and tells
+    /// the sender.
+    async fn ack_records<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        writer: &mut super::records::Writer,
+        wr: &mut W,
+        seq_file: &Path,
+        last: Option<u64>,
+    ) -> Result<()> {
+        let Some(last) = last else { return Ok(()) };
+        writer.sync()?;
+        let tmp = seq_file.with_extension("seq.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(last.to_string().as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, seq_file)?;
+        wire::write(wr, &Down::Acked { through: last }).await
+    }
+}
+
+/// Decompresses a batch.
+pub(super) fn inflate(z: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    std::io::Read::take(flate2::read::DeflateDecoder::new(z), 256 << 20).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 /// BLAKE3 of a file, hex.

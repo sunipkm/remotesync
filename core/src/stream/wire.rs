@@ -4,15 +4,20 @@
 //! N bytes), and the receiver then answers with an acknowledgement or a
 //! failure.
 //!
-//! Sender: `Open`; receiver: `Opened` or `Refused`. Then, per file:
-//! `Offer`; receiver: `Have`, `From`, or `Fail`. After the data: `Ack` or
-//! `Fail`. Last, the sender's `Done`.
+//! Sender: `Open`; receiver: `Opened` or `Refused`. Then, for files, per
+//! file: `Offer`; receiver: `Have`, `From`, or `Fail`. After the data:
+//! `Ack` or `Fail`. For records: `Batch` messages, each followed by its
+//! deflate-compressed records, and `Dropped` for records the sender lost;
+//! the receiver answers `Acked` as it writes them to disk, every so many
+//! records or after a while. Last, the sender's `Done`.
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{Clock, Every};
+pub use remotesync_client::proto::Content;
+
+use super::Clock;
 
 /// Largest control message.
 const MAX: usize = 64 << 10;
@@ -24,18 +29,23 @@ pub enum Up {
     Open {
         name: String,
         content: Content,
-        #[serde(default)]
-        every: Every,
     },
     Offer(Offer),
+    /// Records numbered `first`, `first + 1`, …: `count` of them, in
+    /// `bytes` of deflate data that follow (each: time i64, clock u8,
+    /// length u32, little-endian, then its data).
+    Batch {
+        first: u64,
+        count: u32,
+        bytes: u32,
+    },
+    /// The sender lost records `from..=to` (see the outbox).
+    Dropped {
+        from: u64,
+        to: u64,
+    },
     /// No more files for now.
     Done,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Content {
-    Files,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,7 +66,15 @@ pub struct Offer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Down {
-    Opened,
+    /// For records: the last record number written (none yet).
+    Opened {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<u64>,
+    },
+    /// Records up to `through` are written to disk.
+    Acked {
+        through: u64,
+    },
     Refused {
         why: String,
     },

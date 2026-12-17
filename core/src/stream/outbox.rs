@@ -236,7 +236,14 @@ impl Outbox {
     }
 
     /// Takes a file.
-    pub fn push_file(&self, path: String, time_ms: i64, clock: Clock, len: u64, data: FileData) -> Result<()> {
+    pub fn push_file(
+        &self,
+        path: String,
+        time_ms: i64,
+        clock: Clock,
+        len: u64,
+        data: FileData,
+    ) -> Result<()> {
         let mut i = self.inner.locked();
         let id = i.next_file;
         i.next_file += 1;
@@ -281,12 +288,16 @@ impl Outbox {
                     || target.memory.bytes.is_some_and(|n| i.mem_bytes > n)
             };
             let mut spill = Vec::new();
-            while half(i) && let Some(r) = i.records.pop_front() {
+            while half(i)
+                && let Some(r) = i.records.pop_front()
+            {
                 i.mem_bytes -= r.data.len() as u64;
                 spill.push(r);
             }
             self.spill_records(i, spill)?;
-            while half(i) && let Some(f) = i.files.pop_front() {
+            while half(i)
+                && let Some(f) = i.files.pop_front()
+            {
                 i.mem_bytes -= f.len;
                 self.spill_file(&f)?;
             }
@@ -347,7 +358,9 @@ impl Outbox {
         }
         let tmp = dest.with_file_name(format!(
             ".{}.tmp",
-            dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            dest.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
         ));
         let mut out = File::create(&tmp)?;
         let mut at = 0;
@@ -368,7 +381,9 @@ impl Outbox {
 
     /// Drops the oldest segments beyond the disk limit.
     fn keep_disk_within(&self, i: &mut Inner) -> Result<()> {
-        while i.segments.iter().map(|s| s.bytes).sum::<u64>() > self.disk_max && i.segments.len() > 1 {
+        while i.segments.iter().map(|s| s.bytes).sum::<u64>() > self.disk_max
+            && i.segments.len() > 1
+        {
             let s = i.segments.remove(0);
             std::fs::remove_file(&s.path)?;
             drop_range(i, s.first, s.last);
@@ -387,7 +402,12 @@ impl Outbox {
     pub fn records_after(&self, after: u64, max: usize) -> Result<Vec<Rec>> {
         let mut i = self.inner.locked();
         let mut out = Vec::new();
-        let segs: Vec<Segment> = i.segments.iter().filter(|s| s.last > after).cloned().collect();
+        let segs: Vec<Segment> = i
+            .segments
+            .iter()
+            .filter(|s| s.last > after)
+            .cloned()
+            .collect();
         for s in segs {
             if out.len() >= max {
                 return Ok(out);
@@ -400,10 +420,20 @@ impl Outbox {
                     r
                 }
             };
-            out.extend(recs.into_iter().filter(|r| r.seq > after).take(max - out.len()));
+            out.extend(
+                recs.into_iter()
+                    .filter(|r| r.seq > after)
+                    .take(max - out.len()),
+            );
         }
         let room = max - out.len();
-        out.extend(i.records.iter().filter(|r| r.seq > after).take(room).cloned());
+        out.extend(
+            i.records
+                .iter()
+                .filter(|r| r.seq > after)
+                .take(room)
+                .cloned(),
+        );
         Ok(out)
     }
 
@@ -411,12 +441,20 @@ impl Outbox {
     pub fn ack(&self, through: u64) -> Result<()> {
         let mut i = self.inner.locked();
         i.acked = i.acked.max(through);
-        let done: Vec<Segment> = i.segments.iter().filter(|s| s.last <= through).cloned().collect();
+        let done: Vec<Segment> = i
+            .segments
+            .iter()
+            .filter(|s| s.last <= through)
+            .cloned()
+            .collect();
         for s in &done {
             let _ = std::fs::remove_file(&s.path);
         }
         i.segments.retain(|s| s.last > through);
-        if i.cache.as_ref().is_some_and(|(p, _)| done.iter().any(|s| &s.path == p)) {
+        if i.cache
+            .as_ref()
+            .is_some_and(|(p, _)| done.iter().any(|s| &s.path == p))
+        {
             i.cache = None;
         }
         while i.records.front().is_some_and(|r| r.seq <= through) {
@@ -448,10 +486,10 @@ impl Outbox {
     /// The receiver has file `id`.
     pub fn remove_file(&self, id: u64) {
         let mut i = self.inner.locked();
-        if let Some(pos) = i.files.iter().position(|f| f.id == id) {
-            if let Some(f) = i.files.remove(pos) {
-                i.mem_bytes -= f.len;
-            }
+        if let Some(pos) = i.files.iter().position(|f| f.id == id)
+            && let Some(f) = i.files.remove(pos)
+        {
+            i.mem_bytes -= f.len;
         }
     }
 
@@ -593,7 +631,8 @@ mod tests {
 
     fn push(ob: &Outbox, n: u64) {
         for k in 0..n {
-            ob.push_record(k as i64, Clock::Network, vec![k as u8]).unwrap();
+            ob.push_record(k as i64, Clock::Network, vec![k as u8])
+                .unwrap();
         }
     }
 
@@ -605,7 +644,10 @@ mod tests {
         let h = ob.held();
         assert!(h.disk_records > 0 && h.memory_items <= 4, "{h:?}");
         let got = ob.records_after(0, 100).unwrap();
-        assert_eq!(got.iter().map(|r| r.seq).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
+        assert_eq!(
+            got.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            (1..=10).collect::<Vec<_>>()
+        );
         // Acknowledged: gone, from disk too.
         ob.ack(7).unwrap();
         assert_eq!(ob.records_after(0, 100).unwrap().len(), 3);
@@ -618,7 +660,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ob = outbox(dir.path(), false, 3);
         push(&ob, 6);
-        assert_eq!(ob.records_after(0, 100).unwrap().iter().map(|r| r.seq).collect::<Vec<_>>(), [4, 5, 6]);
+        assert_eq!(
+            ob.records_after(0, 100)
+                .unwrap()
+                .iter()
+                .map(|r| r.seq)
+                .collect::<Vec<_>>(),
+            [4, 5, 6]
+        );
         assert_eq!(ob.take_dropped(), [(1, 3)]);
         assert_eq!(ob.held().dropped, 3);
     }
@@ -652,15 +701,27 @@ mod tests {
         };
         let ob = Outbox::open(dir.path().to_path_buf(), def, "id".into()).unwrap();
         for n in ["a.fits", "b.fits", "c.fits"] {
-            ob.push_file(n.into(), 1_700_000_000_000, Clock::Network, 3, FileData::Bytes(Arc::new(b"abc".to_vec())))
-                .unwrap();
+            ob.push_file(
+                n.into(),
+                1_700_000_000_000,
+                Clock::Network,
+                3,
+                FileData::Bytes(Arc::new(b"abc".to_vec())),
+            )
+            .unwrap();
         }
         let spilled = dir.path().join("files").join("a.fits");
         assert_eq!(std::fs::read(&spilled).unwrap(), b"abc");
         let m = std::fs::metadata(&spilled).unwrap().modified().unwrap();
-        assert_eq!(m.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(), 1_700_000_000_000);
+        assert_eq!(
+            m.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(),
+            1_700_000_000_000
+        );
         assert_eq!(ob.files().len(), 1);
-        assert_eq!(FileData::Bytes(Arc::new(b"abc".to_vec())).hash(3).unwrap(), blake3::hash(b"abc").to_hex().to_string());
+        assert_eq!(
+            FileData::Bytes(Arc::new(b"abc".to_vec())).hash(3).unwrap(),
+            blake3::hash(b"abc").to_hex().to_string()
+        );
     }
 
     #[test]

@@ -77,10 +77,22 @@ fn a_cameras_files_reach_the_nas() {
         .block_on(run());
 }
 
-async fn run() {
+/// A NAS (a manager with a repository) and a camera of its fleet with
+/// Stream In on the NAS; and another managed device without it.
+struct Lab {
+    _server: remotesync_server::Running,
+    nas: Arc<Node>,
+    camera: Arc<Node>,
+    other: Arc<Node>,
+    dirs: Vec<tempfile::TempDir>,
+    repo: std::path::PathBuf,
+    cid: String,
+    nid: String,
+}
+
+async fn lab() -> Lab {
     use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Who};
     use remotesync_coord::proto::Role;
-    use remotesync_core::stream::{Every, Watch};
     use remotesync_server::admin::Request;
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -173,6 +185,30 @@ async fn run() {
     camera.start_streams();
     other.start_streams();
 
+    Lab {
+        _server: running,
+        nas,
+        camera,
+        other,
+        dirs,
+        repo,
+        cid,
+        nid,
+    }
+}
+
+async fn run() {
+    use remotesync_core::stream::{Every, Watch};
+    let Lab {
+        _server,
+        nas: _nas,
+        camera,
+        other,
+        dirs,
+        repo,
+        cid,
+        nid,
+    } = lab().await;
     // The camera's folder: two images, one of 2026-12-17.
     let out = dirs[1].path().join("out");
     std::fs::create_dir_all(out.join("night")).unwrap();
@@ -266,4 +302,94 @@ async fn run() {
     })
     .await;
     assert!(other_out.join("x.bin").exists());
+}
+
+#[test]
+fn programs_hand_records_and_files_to_the_daemon() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(programs());
+}
+
+/// Records and files from a program, through the camera's stream socket.
+async fn programs() {
+    use remotesync_client::Stream;
+    use remotesync_client::proto::{Boundary, Every, Format, Memory, Open};
+    let lab = lab().await;
+    let sock = lab.dirs[1]
+        .path()
+        .join(remotesync_client::proto::SOCKET_FILE);
+    until("the camera's stream socket", || sock.exists()).await;
+    // 2026-12-15 13:00 UTC: periods long over, so files end at once.
+    const T0: i64 = 1_797_339_600_000;
+
+    // Records, every 3 s for 2 h 5 min: three hourly files. A small memory
+    // budget sends most of them through the disk.
+    let mut open = Open::records(&lab.nid, "gps", Format::Jsonl, Boundary::Hour);
+    open.gps_clock = true;
+    open.memory = Memory {
+        items: Some(50),
+        bytes: None,
+    };
+    let sock2 = sock.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut gps = Stream::open_at(&sock2, &open).unwrap();
+        for i in 0..2500i64 {
+            gps.record_at(T0 + i * 3000, format!("{{\"i\":{i}}}").as_bytes())
+                .unwrap();
+        }
+        gps.flush().unwrap();
+    })
+    .await
+    .unwrap();
+    let dir = lab
+        .repo
+        .join(format!(
+            "camera@{}",
+            remotesync_net::identity::short_id(&lab.cid)
+        ))
+        .join("gps")
+        .join("20261215");
+    let names = [
+        "20261215130000.json",
+        "20261215140000.json",
+        "20261215150000.json",
+    ];
+    until("three hourly files of records", || {
+        names.iter().all(|n| dir.join(n).exists())
+    })
+    .await;
+    let mut seen = Vec::new();
+    for n in names {
+        let text = std::fs::read_to_string(dir.join(n)).unwrap();
+        let mut lines = text.lines();
+        assert!(lines.next().unwrap().starts_with("{\"header\":"));
+        for l in lines {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            seen.push(v["i"].as_i64().unwrap());
+        }
+    }
+    assert_eq!(seen, (0..2500).collect::<Vec<_>>());
+
+    // A file, handed over in memory.
+    let mut open = Open::files(&lab.nid, "cam", Every::Day);
+    open.gps_clock = true;
+    tokio::task::spawn_blocking(move || {
+        let mut cam = Stream::open_at(&sock, &open).unwrap();
+        cam.file("night/x.fits", Some(T0), b"pixels").unwrap();
+        cam.flush().unwrap();
+    })
+    .await
+    .unwrap();
+    let x = lab
+        .repo
+        .join(format!(
+            "camera@{}",
+            remotesync_net::identity::short_id(&lab.cid)
+        ))
+        .join("cam/20261215/night/x.fits");
+    until("the handed-over file", || x.exists()).await;
+    assert_eq!(std::fs::read(&x).unwrap(), b"pixels");
 }
