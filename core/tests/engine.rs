@@ -117,12 +117,12 @@ fn cli_commands_run_in_the_session() {
     assert!(out.contains("session-box"), "{out}");
 
     // Relative paths are the CLI's, and changes are the session's own.
-    let (code, out, _) = run(
-        &["share", "add", "docs", "some/folder"],
-        std::path::Path::new("/srv"),
-    );
+    // (Joined as the platform joins them: `/srv\some/folder` on Windows.)
+    let cwd = std::path::Path::new("/srv");
+    let expected = cwd.join("some/folder");
+    let (code, out, _) = run(&["share", "add", "docs", "some/folder"], cwd);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("/srv/some/folder"), "{out}");
+    assert!(out.contains(&expected.display().to_string()), "{out}");
     let docs = node
         .config
         .locked()
@@ -130,10 +130,7 @@ fn cli_commands_run_in_the_session() {
         .iter()
         .find(|s| s.name == "docs")
         .cloned();
-    assert_eq!(
-        docs.unwrap().path,
-        std::path::PathBuf::from("/srv/some/folder")
-    );
+    assert_eq!(docs.unwrap().path, expected);
 
     // Errors: the command's, and a bad invocation's.
     let (code, _, err) = run(&["ls", "nobody-here"], dir.path());
