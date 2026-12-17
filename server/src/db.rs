@@ -137,7 +137,7 @@ struct DeviceRec {
     /// kept: see [`DeviceRec::is_user`].
     #[serde(default)]
     user: Option<bool>,
-    /// The managing device (its key) whose fleet it is in: it was enrolled
+    /// The manager (its key) whose fleet it is in: it was enrolled
     /// with a key that device created.
     #[serde(default)]
     manager: Option<String>,
@@ -176,7 +176,7 @@ struct KeyRec {
     /// The capabilities it gives.
     #[serde(default)]
     caps: Option<Caps>,
-    /// The managing device (its key) that created it, if one did.
+    /// The manager (its key) that created it, if one did.
     #[serde(default)]
     manager: Option<String>,
 }
@@ -187,7 +187,7 @@ pub struct KeyGives {
     pub role: Role,
     /// Unset for keys made before capabilities: the role alone, as before.
     pub caps: Option<Caps>,
-    /// The managing device whose fleet the device joins.
+    /// The manager whose fleet the device joins.
     pub manager: Option<String>,
 }
 
@@ -208,7 +208,7 @@ impl KeyGives {
         }
     }
 
-    /// A key created by managing device `manager`, for its fleet.
+    /// A key created by manager `manager`, for its fleet.
     pub fn fleet(caps: Caps, manager: &str) -> KeyGives {
         KeyGives {
             manager: Some(manager.to_string()),
@@ -1184,7 +1184,7 @@ impl Db {
         self.update_device(key, |d| d.last_seen_ms = now_ms())
     }
 
-    /// The keys of the devices in managing device `manager`'s fleet.
+    /// The keys of the devices in manager `manager`'s fleet.
     pub fn fleet(&self, manager: &str) -> Result<Vec<String>> {
         Ok(self
             .read_all::<DeviceRec>(DEVICES)?
@@ -1375,7 +1375,7 @@ impl Db {
     }
 
     /// Revokes `account`'s key `id`; with `manager`, only a key that
-    /// managing device created.
+    /// manager created.
     pub fn revoke_key(&self, account: u64, id: &str, manager: Option<&str>) -> Result<bool> {
         self.write(|w| {
             Ok(remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |k, r| {

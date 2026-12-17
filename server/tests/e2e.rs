@@ -890,7 +890,7 @@ async fn renewed_tokens_keep_access_and_rejected_ones_end_it() {
     assert!(app.db.session(&session).unwrap().is_none());
 }
 
-/// A managing device (Manage, protocol 1.4), here a NAS in a service
+/// A manager (Manage, protocol 1.4), here a NAS in a service
 /// account: it enrolls its fleet with its own keys and configures it,
 /// within the fleet only.
 #[tokio::test(flavor = "multi_thread")]

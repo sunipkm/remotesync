@@ -190,7 +190,7 @@ pub struct DeviceInfo {
     /// in with an enrollment key. Set by the server, not by the device.
     #[serde(default, skip_serializing_if = "is_false")]
     pub user: bool,
-    /// The managing device (its key) whose fleet this device is in: it
+    /// The manager (its key) whose fleet this device is in: it
     /// was enrolled with a key that device created (protocol 1.4; see
     /// [`crate::caps::Caps::manage`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -437,7 +437,7 @@ pub struct KeyInfo {
     /// The capabilities it gives (protocol 1.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<crate::caps::Caps>,
-    /// The managing device (its key) that created it, if one did
+    /// The manager (its key) that created it, if one did
     /// (protocol 1.4): the device it enrolls joins that device's fleet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<String>,
