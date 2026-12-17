@@ -82,6 +82,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::open_arrange_window,
             commands::service_state,
             commands::set_service,
+            commands::login_screen_state,
+            commands::set_login_screen,
             commands::update_service,
             commands::cli_tool_state,
             commands::set_cli_tool,

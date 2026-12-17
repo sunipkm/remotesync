@@ -26,6 +26,8 @@ pub mod away;
 pub mod integration;
 pub mod ipc;
 pub mod kvm;
+#[cfg(target_os = "linux")]
+pub mod loginscreen;
 pub mod naming;
 pub mod node;
 pub mod notify;

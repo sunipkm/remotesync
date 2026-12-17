@@ -1,0 +1,26 @@
+# Input at the login screen (remotesync login-screen on|off): lets the
+# owner's other devices type at the login screen, before anyone logs in,
+# through the owner's RemoteSync (an administrator's, running from boot as
+# remotesync@<owner>). Disabled until an administrator turns it on.
+[Unit]
+Description=RemoteSync input at the login screen
+Documentation=https://github.com/sunipkm/remotesync
+ConditionPathExists=/etc/remotesync/login-screen.toml
+
+[Service]
+ExecStart=/usr/bin/remotesync login-screen helper
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=remotesync
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ReadWritePaths=/etc/remotesync
+ProtectHome=yes
+PrivateTmp=yes
+DeviceAllow=/dev/uinput rw
+DeviceAllow=char-drm r
+
+[Install]
+WantedBy=multi-user.target

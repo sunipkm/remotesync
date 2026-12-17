@@ -356,6 +356,16 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface Screen { device: string; x: number; y: number; displays: Rect[] }
 
 /** RemoteSync as a system service (Linux, later Windows). */
+/** Linux: input at the login screen, through one administrator's RemoteSync. */
+export interface LoginScreenState {
+  /** Offered to this user: an administrator whose RemoteSync runs from boot. */
+  available: boolean;
+  on: boolean;
+  /** This user turned it on: only they turn it off. */
+  mine: boolean;
+  owner: string | null;
+}
+
 export interface ServiceState {
   available: boolean;
   enabled: boolean;

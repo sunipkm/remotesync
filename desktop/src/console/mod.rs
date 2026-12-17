@@ -4,6 +4,10 @@
 //! input types: a test below checks they match).
 
 mod agent;
+#[cfg(target_os = "linux")]
+mod login;
+#[cfg(target_os = "linux")]
+pub use login::run_login_helper;
 
 pub use agent::*;
 

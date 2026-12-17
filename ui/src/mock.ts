@@ -213,6 +213,8 @@ export const mock = {
       case "service_state": return { available: true, enabled: false, stale: false, label: "Keep running when logged out", hint: "Requires administrator privileges." } as T;
       case "update_service": return "RemoteSync's service is up to date" as T;
       case "set_service": return "Runs when logged out" as T;
+      case "login_screen_state": return { available: true, on: false, mine: false, owner: null } as T;
+      case "set_login_screen": return "Your other devices can now type at the login screen" as T;
       case "chat_messages":
         return devicesOf(args.peer as string).flatMap((d) => messages[d] ?? []).sort((a, b) => a.ts - b.ts) as T;
       case "list_dir": return listing(args.path as string) as T;

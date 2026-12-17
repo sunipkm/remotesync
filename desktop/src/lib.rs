@@ -34,4 +34,9 @@ impl Part for Desktop {
     fn run_agent(&self) -> anyhow::Result<()> {
         console::run_agent()
     }
+
+    #[cfg(target_os = "linux")]
+    fn run_login_helper(&self) -> anyhow::Result<()> {
+        console::run_login_helper()
+    }
 }

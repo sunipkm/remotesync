@@ -87,9 +87,10 @@ impl State {
         self.desktop
             .get_or_init(|| {
                 // A service's node (Windows, session 0): the console's
-                // desktop, through the console agent.
+                // desktop, through the console agent; at the Linux login
+                // screen, through its helper.
                 if let Some(agent) = crate::console::agent_desktop() {
-                    log::info!("keyboard and mouse: through the console agent");
+                    log::info!("keyboard and mouse: through a privileged helper");
                     return Ok(Arc::new(agent) as Arc<dyn Desktop>);
                 }
                 remotesync_input::open()

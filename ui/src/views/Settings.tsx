@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { CliToolState, ServiceState, Settings, Transport } from "../types";
+import type { CliToolState, LoginScreenState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
@@ -385,6 +385,8 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   const t = shell.snap.tunnel;
   const [service, setService] = useState<ServiceState | null>(null);
   useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
+  const [login, setLogin] = useState<LoginScreenState | null>(null);
+  useEffect(() => { api.loginScreenState().then(setLogin).catch(() => setLogin(null)); }, [service?.enabled]);
   return (
     <Page shell={shell} title="Remote Access">
       <div className="sect">Keyboard and mouse</div>
@@ -432,6 +434,18 @@ function RemoteAccess({ shell }: { shell: Shell }) {
             } catch (e) { shell.fail(e); }
           }} />
         </Row>
+        {login && (login.available || login.on) && (
+          <Row label="Type at the login screen" hint={login.on && !login.mine
+            ? `Turned on by ${login.owner}: only they can turn it off.`
+            : "Your other devices can type at the login screen, before anyone logs in."}>
+            <Switch on={login.on} disabled={login.on && !login.mine} label="Type at the login screen" set={async (v) => {
+              try {
+                shell.toast(await api.setLoginScreen(v));
+                setLogin(await api.loginScreenState());
+              } catch (e) { shell.fail(e); }
+            }} />
+          </Row>
+        )}
       </>}
     </Page>
   );

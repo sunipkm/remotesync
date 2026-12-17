@@ -41,6 +41,7 @@ maintainer-scripts = "../packaging/cli/debian/"
 assets = [
     ["target/release/remotesync-cli", "usr/bin/remotesync", "755"],
     ["../packaging/linux/remotesync@.service", "usr/lib/systemd/system/", "644"],
+    ["../packaging/linux/remotesync-login-screen.service", "usr/lib/systemd/system/", "644"],
     # Made by `remotesync gen-docs target/gen-cli` (scripts/build-cli.sh).
     ["../target/gen-cli/man/*.1", "usr/share/man/man1/", "644"],
     ["../target/gen-cli/completions/remotesync.bash", "usr/share/bash-completion/completions/remotesync", "644"],

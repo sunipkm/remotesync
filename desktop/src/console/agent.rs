@@ -373,24 +373,42 @@ impl Drop for AgentCapture {
 }
 
 /// The console's desktop when this node can't reach one itself: on Windows,
-/// a node in session 0 (run as a service) goes through the console agent.
-/// `None` elsewhere.
+/// a node in session 0 (run as a service) goes through the console agent;
+/// on Linux, the node of the login screen setting's owner goes through the
+/// login-screen helper while the login screen is on the display (or before
+/// its user's session came). `None` elsewhere. Decided once per process:
+/// the daemon starts again as sessions come and go (`core/src/desktop.rs`).
 pub fn agent_desktop() -> Option<AgentDesktop> {
-    #[cfg(windows)]
-    {
-        use std::sync::OnceLock;
-        static AGENT: OnceLock<Option<AgentDesktop>> = OnceLock::new();
-        AGENT
-            .get_or_init(|| {
+    use std::sync::OnceLock;
+    static AGENT: OnceLock<Option<AgentDesktop>> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
                 remotesync_core::winservice::in_session_zero()
                     .then(|| AgentDesktop::new(remotesync_core::winservice::connect_console))
-            })
-            .clone()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use remotesync_core::loginscreen;
+                let no_session = std::env::var_os("WAYLAND_DISPLAY").is_none()
+                    && std::env::var_os("DISPLAY").is_none();
+                (loginscreen::mine() && (loginscreen::greeter_active() || no_session)).then(|| {
+                    log::info!("keyboard and mouse: at the login screen, through its helper");
+                    AgentDesktop::new(|| {
+                        let s = std::os::unix::net::UnixStream::connect(loginscreen::SOCKET)?;
+                        let r: Box<dyn Read + Send> = Box::new(s.try_clone()?);
+                        let w: Box<dyn Write + Send> = Box::new(s);
+                        Ok((r, w))
+                    })
+                })
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                None
+            }
+        })
+        .clone()
 }
 
 /// The clipboard's text: the console's, through the agent, when there's one.

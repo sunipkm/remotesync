@@ -177,6 +177,47 @@ pub async fn set_service(
     Ok(done)
 }
 
+/// Linux: input at the login screen (see `remotesync_core::loginscreen`):
+/// whether it's offered to this user, on, and whose.
+#[tauri::command]
+pub async fn login_screen_state() -> Res<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        let s = tauri::async_runtime::spawn_blocking(remotesync_core::loginscreen::state)
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(s).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(serde_json::json!({ "available": false, "on": false, "mine": false, "owner": null }))
+    }
+}
+
+/// Linux: turns input at the login screen on or off (asks for an
+/// administrator; off only for whoever turned it on).
+#[tauri::command]
+pub async fn set_login_screen(on: bool) -> Res<String> {
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            if on {
+                remotesync_core::loginscreen::on()
+            } else {
+                remotesync_core::loginscreen::off()
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = on;
+        Err("that's for Linux".into())
+    }
+}
+
 /// macOS: whether the `remotesync` command is set up in Terminal.
 #[tauri::command]
 pub async fn cli_tool_state() -> Res<remotesync_core::cli_tool::State> {

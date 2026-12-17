@@ -6,7 +6,7 @@
 //! The pointer is absolute (like a virtual machine's tablet) over the one
 //! monitor, in its logical pixels: placed exactly, with no acceleration.
 //! With several monitors compositors map such a device differently, so
-//! it's used with one only (see [`super::WaylandDesktop`]).
+//! it's used with one only (see `WaylandDesktop`, and [`crate::login`]).
 //!
 //! Needs write access to `/dev/uinput`: the package's udev rule gives it
 //! to whoever is signed in at the computer (`uaccess`), and loads the
@@ -166,17 +166,17 @@ fn ioctl_ptr<T>(f: &File, req: u64, v: &T) -> Result<()> {
 }
 
 /// The virtual keyboard and pointer, over one monitor.
-pub(super) struct Uinput {
+pub(crate) struct Uinput {
     keyboard: Device,
     pointer: Device,
     /// The monitor the pointer spans (logical pixels).
-    pub(super) monitor: Bounds,
+    pub(crate) monitor: Bounds,
     /// Wheel not yet a whole notch (x, y).
     wheel: (i32, i32),
 }
 
 impl Uinput {
-    pub(super) fn new(monitor: Bounds) -> Result<Uinput> {
+    pub(crate) fn new(monitor: Bounds) -> Result<Uinput> {
         let keyboard = Device::new("RemoteSync keyboard", |f| {
             ioctl_int(f, UI_SET_EVBIT, EV_KEY)?;
             for k in KEYS {
@@ -224,7 +224,7 @@ impl Uinput {
     }
 
     /// The pointer to (x, y) in layout coordinates, on the monitor.
-    pub(super) fn place(&mut self, x: i32, y: i32) -> Result<()> {
+    pub(crate) fn place(&mut self, x: i32, y: i32) -> Result<()> {
         let m = self.monitor;
         self.pointer.send(&[
             (EV_ABS, ABS_X, (x - m.x).clamp(0, m.width - 1)),
@@ -232,18 +232,18 @@ impl Uinput {
         ])
     }
 
-    pub(super) fn button(&mut self, code: u32, down: bool) -> Result<()> {
+    pub(crate) fn button(&mut self, code: u32, down: bool) -> Result<()> {
         self.pointer.send(&[(EV_KEY, code as u16, i32::from(down))])
     }
 
-    pub(super) fn key(&mut self, code: u32, down: bool) -> Result<()> {
+    pub(crate) fn key(&mut self, code: u32, down: bool) -> Result<()> {
         self.keyboard
             .send(&[(EV_KEY, code as u16, i32::from(down))])
     }
 
     /// Scrolling in 120ths of a notch, positive away from the user (up)
     /// and to the right, as [`crate::Event::Wheel`] has it.
-    pub(super) fn wheel(&mut self, dx: i32, dy: i32) -> Result<()> {
+    pub(crate) fn wheel(&mut self, dx: i32, dy: i32) -> Result<()> {
         self.wheel.0 += dx;
         self.wheel.1 += dy;
         let (nx, ny) = (self.wheel.0 / NOTCH, self.wheel.1 / NOTCH);

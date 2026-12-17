@@ -41,7 +41,7 @@ use tokio::sync::mpsc;
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Exit, Side, around, confine, keymap};
 
 mod strips;
-mod uinput;
+use crate::uinput;
 
 /// One wheel notch.
 const NOTCH: i32 = 120;
@@ -545,7 +545,7 @@ impl Desktop for WaylandDesktop {
     }
 }
 
-fn button_code(b: Button) -> u32 {
+pub(crate) fn button_code(b: Button) -> u32 {
     match b {
         Button::Left => BTN_LEFT,
         Button::Right => BTN_RIGHT,
