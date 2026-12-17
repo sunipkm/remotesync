@@ -54,6 +54,10 @@ fn stamp_build(tag_prefix: &str) {
                     "status",
                     "--porcelain",
                     "--untracked-files=no",
+                    // The workspace (each crate is one folder below it):
+                    // in the monorepo, the rest is another project.
+                    "--",
+                    "..",
                 ])
                 .is_some_and(|s| !s.is_empty());
                 // In the monorepo, release tags carry the project's folder:
