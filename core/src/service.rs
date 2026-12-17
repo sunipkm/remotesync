@@ -149,6 +149,13 @@ impl Node {
     pub(crate) async fn serve_service(&self, mut stream: Stream, name: String) -> Result<()> {
         let peer_id = stream.peer_id.clone();
         let service = self.services.locked().get(&name).cloned();
+        // This device's manager (its fleet's), which may rename it.
+        let my_manager = self
+            .account
+            .locked()
+            .me
+            .as_ref()
+            .and_then(|m| m.manager.clone());
         let (relation, role, peer_name, refused) = {
             let cfg = self.config.locked();
             let relation = cfg.relation(&peer_id);
@@ -158,6 +165,8 @@ impl Node {
             let grant = cfg.grant(&peer_id);
             let tunnel = name == crate::tunnel::SERVICE;
             let rename = name == crate::naming::SERVICE;
+            let from_manager = my_manager.is_some()
+                && cfg.peer(&peer_id).and_then(|p| p.key.clone()) == my_manager;
             let refused = match (&service, relation) {
                 (None, _) => Some(format!("No service “{name}” present")),
                 (_, None) => Some("Not associated with this account or a collaborator".into()),
@@ -165,6 +174,8 @@ impl Node {
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Personal device access only".into())
                 }
+                // Its manager renames it, though a managed device.
+                (Some(_), Some(Relation::Device)) if rename && from_manager => None,
                 // A device without capabilities: a managed device uses
                 // tunnels and its own kind of services, not RemoteSync's
                 // (keyboard and mouse, desks, renaming).
