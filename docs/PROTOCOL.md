@@ -9,9 +9,11 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.3     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.4     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
+
+Services carried by the device-to-device protocol, and the stream socket between programs and the RemoteSync daemon, are versioned separately ([Services](#services)).
 
 ## Rules
 
@@ -81,6 +83,13 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 3. Raise `min_major` only when support for the previous major version ends.
 4. Start `wire-vN.txt` for the new major version.
 
+### Services
+
+- A service opened over a device-to-device connection (`Request::Service`) carries its major version in its name: `remotesync.stream/1`, `remotesync.tunnel/1`, `remotesync.input/1`, `remotesync.rename/1`.
+- A device that does not offer a service rejects it with "No service “<name>” present"; the opening device reports the reason.
+- A service changes within its version only in ways its older peers ignore; any other change requires a new name, and a device that supports both versions registers both.
+- The stream socket protocol, between programs and the RemoteSync daemon on one device, carries its version in its opening message ([STREAMS.md](STREAMS.md#stream-socket-protocol)).
+
 ## Changes
 
 ### Device-to-Device
@@ -96,6 +105,10 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 - `Request::Echo` echoes 8-byte pings, for latency measurement.
 - `Request::Fill { bytes }` sends data, for download speed measurement.
 - Both are limited to devices of the same account.
+
+**Services**
+
+- `remotesync.stream/1` carries streams of records and whole files from one device into files on another ([STREAMS.md](STREAMS.md#protocol)).
 
 ### Device-to-Server
 
@@ -169,3 +182,21 @@ JSON message names below are the values of the `t` field.
   Over plain TCP, which has no exported bytes, the server sends no proof and the device does not check one.
 - `ServerInfo::caps_handovers` carries every handover, oldest first; each vouches for the next handover's `prev`, and the last for `caps_key`.
   A device follows the chain from its pinned key, so it accepts a key replaced several times while it was offline.
+
+**1.4**
+
+*Capabilities* (see [CAPABILITIES.md](CAPABILITIES.md))
+
+- `Caps` adds `stream_in`, `services`, `topics`, `commands` and `manage`; an Accept entry's part (`Gets`) adds `stream_in`, `services`, `topics` and `commands`.
+- `services`, `topics` and `commands` are `none`, `any`, or `{"only": [...]}`, a list of at most 64 names of 1 to 64 bytes each, without spaces or control characters.
+  Topics and commands match by prefix (`gps/` covers `gps/fix`); services match by their whole name.
+
+*Managers and fleets*
+
+- A **manager** is a managed device with Manage; the devices signed in with enrollment keys it creates form its **fleet**.
+- `DeviceInfo::manager` and `KeyInfo::manager` hold the key of the manager whose fleet the device or key belongs to.
+- `create_key` from a manager creates a key for its fleet.
+  The key requires capabilities, which may give Accept entries only to devices of the fleet or to the manager, and SSH Out only to devices of the fleet or the manager; they may not give Manage, SSH In, or Accept *Any*.
+- `set_caps` is accepted from a manager for a device of its fleet, under the same rules, and for the manager itself, changing only its Accept entries for devices of its fleet.
+- `revoke_key` from a manager revokes only keys it created; `remove` from a manager removes only devices of its fleet.
+- When a manager is removed or taken over, its fleet's devices remain on their account, without a manager.

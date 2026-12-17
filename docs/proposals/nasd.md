@@ -1,8 +1,9 @@
 # Integration with NASd
 
-This document is a proposal, not yet implemented.
+This document is a proposal.
+RemoteSync's capabilities, managers and streams, on which it builds, are implemented ([CAPABILITIES.md](../CAPABILITIES.md), [STREAMS.md](../STREAMS.md)).
 It is intended for developers working on RemoteSync and NASd.
-It extends the capabilities of managed devices ([CAPABILITIES.md](../CAPABILITIES.md)) and builds on streams ([streams.md](streams.md)).
+It extends the capabilities of managed devices ([CAPABILITIES.md](../CAPABILITIES.md)) and builds on streams ([STREAMS.md](../STREAMS.md)).
 
 NASd is a storage server.
 It receives instrument data as streams, replicates between a primary and a standby system, and is administered through its web UI.
@@ -66,7 +67,7 @@ A compromised NASd system can then affect its fleet, but not the rest of its spo
 - `stream-in` is a capability of the NASd system, granted by its sponsor; the system may narrow it to individual fleet devices through its own Accept entries.
 - The stream repository is the archive's inbox, a scratch directory organized as the archived files are (`<device name>@<device ID>/<name>/…`), with the staging folder inside it.
   NASd's mover moves each file from the inbox into the open archive volume at the same relative path.
-- The division of decisions in [streams.md](streams.md#who-decides-what) applies: the instrument decides each stream's layout, and NASd decides acceptance and placement.
+- The division of decisions in [STREAMS.md](../STREAMS.md#who-decides-what) applies: the instrument decides each stream's layout, and NASd decides acceptance and placement.
 
 ## Links Between NASd Systems
 
@@ -87,28 +88,16 @@ They move entirely to RemoteSync:
 Cloning from a TrueNAS system is unaffected: TrueNAS pushes with its own replication engine over SSH, which does not use NASd's links.
 TrueNAS cloning and configuration import remain supported.
 
-## Capabilities Added
+## Capabilities
 
-This proposal and [streams.md](streams.md) add three capabilities to the table in [CAPABILITIES.md](../CAPABILITIES.md#capabilities).
-
-| Capability | Field       | Applies to       | Permits                                                                                         |
-| ---------- | ----------- | ---------------- | ----------------------------------------------------------------------------------------------- |
-| Stream In  | `stream_in` | Callers (Accept) | Opening streams to the device, within limits on size and rate                                   |
-| Services   | `services`  | Callers (Accept) | Streams to the listed application services on the device, such as NASd's link service          |
-| Manage     | `manage`    | The device       | Enrolling and configuring a fleet of devices ([Manage](#manage))                                |
-
-- Stream In and Services are granted per caller, through Accept entries, like Receive or Listening Ports.
-- Manage is a property of the device itself, like SSH Out, and is never granted to callers.
-- The *Basic* view of the capabilities page gains matching choices, and roles may gain presets, such as one for a NASd system.
-- Devices running a version without these capabilities ignore them; a device does not grant a capability it does not know.
+The capabilities this integration uses are defined in [CAPABILITIES.md](../CAPABILITIES.md#capabilities): Stream In, Services, Topics, Commands and Manage, with managers and their fleets ([Managers and Fleets](../CAPABILITIES.md#managers-and-fleets)).
 
 ## Implementation
 
-1. The new capability fields in the signed capabilities, and the Manage capability: server checks, key creation and capability changes from a manager, and the fleet in the sponsor's and administrators' views.
-2. Packaging: `remotesync-cli` in NASd's apt repository, the service user, and enrollment from NASd's UI.
-3. NASd's UI for RemoteSync, through the control socket.
-4. Streams ([streams.md](streams.md)), with the archive's inbox as the stream repository.
-5. Application streams, the throughput measurement, and NASd's links over RemoteSync.
+1. Packaging: `remotesync-cli` in NASd's apt repository, the service user, and enrollment from NASd's UI.
+2. NASd's UI for RemoteSync, through the control socket, including the state of incoming streams.
+3. The archive's inbox as the stream repository.
+4. Application streams, the throughput measurement, and NASd's links over RemoteSync.
 
 ## Appendix: Design Questions and Answers
 
