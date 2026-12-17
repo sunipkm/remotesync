@@ -106,7 +106,7 @@ This proposal and [streams.md](streams.md) add three capabilities to the table i
 1. The new capability fields in the signed capabilities, and the Manage capability: server checks, key creation and capability changes from a managing device, and the fleet in the sponsor's and administrators' views.
 2. Packaging: `remotesync-cli` in NASd's apt repository, the service user, and enrollment from NASd's UI.
 3. NASd's UI for RemoteSync, through the control socket.
-4. Streams ([streams.md](streams.md)), with NASd's mapping to archive inboxes.
+4. Streams ([streams.md](streams.md)), with the archive's inbox as the stream repository.
 5. Application streams, the throughput measurement, and NASd's links over RemoteSync.
 
 ## Appendix: Design Questions and Answers
