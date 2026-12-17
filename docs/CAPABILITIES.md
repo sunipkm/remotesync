@@ -10,21 +10,21 @@ A command-line device signed in with an enrollment key is a **managed device**.
 Its **capabilities** define the operations other devices may perform on it.
 
 - The **sponsor** is the account that created the enrollment key; it sets the capabilities.
-  A server administrator can override them, or take the device over.
+  A server administrator can override them, or take over the device, removing the original sponsor.
 - The **server** stores the capabilities and signs them with its capability signing key (CSK).
   Each device verifies the signature of every set of capabilities it uses.
 - **Accept** determines which callers receive which capabilities.
   **SSH In** separately determines which collaborators may connect over SSH.
 
-Devices signed in through GitHub (browser, device code or token) are **personal devices**, and have no capabilities.
-Devices signed in with an enrollment key created before capabilities existed also have none: their role and their local settings apply, as before.
+Devices signed in through GitHub (browser, device code or token) are **personal devices**, and capabilities do not apply to them.
+Devices signed in with an enrollment key created by the server operator (`rsadmin key create`), or created before capabilities existed, have no capabilities either: their role and their local settings apply.
 
 ## Capabilities
 
 | Capability      | Field     | Permits                                                                          |
 | --------------- | --------- | -------------------------------------------------------------------------------- |
-| Receive         | `receive` | Taking files in: pushes and accepted offers                                      |
-| Send            | `send`    | Sending files out: pushes and offers                                             |
+| Receive         | `receive` | Receiving files from other devices: pushes and accepted offers                   |
+| Send            | `send`    | Sending files to other devices: pushes and offers                                |
 | Browse          | `browse`  | Listing and reading the device's shared folders                                  |
 | Listening Ports | `tunnel`  | Connections from other devices to the listed ports on the device                 |
 | Incoming Ports  | `listen`  | Opening the listed ports on the device, forwarded back to the caller             |
@@ -34,7 +34,7 @@ Devices signed in with an enrollment key created before capabilities existed als
   It is not a capability and cannot be disabled; a caller that is not accepted receives nothing.
 - Managed devices do not support chat.
 - Only the sponsor can rename a managed device.
-- **Roles** are presets of capabilities, and are still reported to 1.1 apps: `both` is Receive, Send and Browse; `sender` is Send; `receiver` is Receive.
+- **Roles** are presets of capabilities: `both` is Receive, Send and Browse; `sender` is Send; `receiver` is Receive.
 
 ## Names
 
@@ -46,8 +46,8 @@ Devices signed in with an enrollment key created before capabilities existed als
 
 ## Who Sets Capabilities
 
-- **The sponsor**, from any of its personal devices.
-  A device signed in with an enrollment key is never a sponsor, whatever its capabilities.
+- **The sponsor**, from any of their personal devices.
+  A device signed in with an enrollment key is never a sponsor, regardless of its capabilities.
 - **Server administrators** (accounts tagged by the server operator) can change the capabilities of any managed device, overriding the sponsor.
   They can also take a device over: it moves to the administrator's account, the administrator becomes its sponsor, and only capabilities valid on that account are kept.
 - **The device itself** cannot widen its capabilities; its local settings can only narrow them.
