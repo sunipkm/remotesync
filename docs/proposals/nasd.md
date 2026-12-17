@@ -34,9 +34,10 @@ The NASd system is therefore a managed device, signed in with an enrollment key,
 
 - **Who grants it:** the sponsor, from a personal device, or a server administrator.
   For a service account, the server operator grants it with the enrollment key (`rsadmin key create <account> --manage`).
-- **Fleet:** the devices enrolled with keys that the managing device created.
+- **Manager:** a device with Manage.
+- **Fleet:** the devices enrolled with keys that the manager created.
   Fleet devices belong to the sponsor's account and are addressed like any other managed device.
-- **What a managing device can do, within its fleet:**
+- **What a manager can do, within its fleet:**
   - create and revoke enrollment keys;
   - set capabilities, including Accept entries that name itself or other devices of its fleet;
   - rename and remove devices;
@@ -49,7 +50,7 @@ The NASd system is therefore a managed device, signed in with an enrollment key,
 - **The sponsor remains in control.**
   The sponsor and server administrators see the fleet, can override any of its capabilities, and can take over any fleet device.
   Withdrawing Manage leaves the fleet in place, under the sponsor's control.
-- **Enforcement:** the server accepts key creation, capability changes, renames and removals from a managing device only within its fleet.
+- **Enforcement:** the server accepts key creation, capability changes, renames and removals from a manager only within its fleet.
   The server signs capabilities with its capability signing key (CSK) as before, so fleet devices check them without knowing which device manages them.
 
 A compromised NASd system can then affect its fleet, but not the rest of its sponsor's account.
@@ -103,7 +104,7 @@ This proposal and [streams.md](streams.md) add three capabilities to the table i
 
 ## Implementation
 
-1. The new capability fields in the signed capabilities, and the Manage capability: server checks, key creation and capability changes from a managing device, and the fleet in the sponsor's and administrators' views.
+1. The new capability fields in the signed capabilities, and the Manage capability: server checks, key creation and capability changes from a manager, and the fleet in the sponsor's and administrators' views.
 2. Packaging: `remotesync-cli` in NASd's apt repository, the service user, and enrollment from NASd's UI.
 3. NASd's UI for RemoteSync, through the control socket.
 4. Streams ([streams.md](streams.md)), with the archive's inbox as the stream repository.

@@ -887,7 +887,7 @@ impl App {
                         continue;
                     }
                     if let ClientMsg::RevokeKey { id } = &msg {
-                        // The sponsor any key; a managing device its own.
+                        // The sponsor any key; a manager its own.
                         let manager = match self.sponsor_device(account, key) {
                             Ok(()) => None,
                             Err(e) => match self.managing_device(account, key) {
@@ -1059,7 +1059,7 @@ impl App {
                 if admin || sponsor {
                     self.check_caps(owner, &id, &caps)?;
                 } else if owner == account && self.managing_device(account, key).is_ok() {
-                    // A managing device: its fleet's, and its own Accept
+                    // A manager: its fleet's, and its own Accept
                     // entries for its fleet.
                     if target == key {
                         self.check_own_fleet_entries(key, &d, Account::is_service(owner), &caps)?;
@@ -1106,7 +1106,7 @@ impl App {
             }
             ClientMsg::Remove { key: target } => {
                 // Itself, or (from a personal device) another of the
-                // account's, or (from a managing device) one of its fleet.
+                // account's, or (from a manager) one of its fleet.
                 let d = self.own_device(account, &target)?;
                 if target != key
                     && self.sponsor_device(account, key).is_err()
@@ -1177,7 +1177,7 @@ impl App {
             bail!("not a key request");
         };
         let hours = *hours;
-        // A personal device (the sponsor), or a managing device for its
+        // A personal device (the sponsor), or a manager for its
         // fleet (service accounts' too).
         let managing = match self.sponsor_device(account, me) {
             Ok(()) if Account::is_service(account) => {
@@ -1243,7 +1243,7 @@ impl App {
         Ok(())
     }
 
-    /// Device `key` is a managing device of `account`: a managed device,
+    /// Device `key` is a manager of `account`: a managed device,
     /// approved, whose capabilities include Manage.
     fn managing_device(&self, account: u64, key: &str) -> Result<DeviceInfo> {
         let d = self.own_device(account, key)?;
@@ -1253,12 +1253,12 @@ impl App {
             .and_then(|c| c.peek())
             .is_some_and(|b| b.caps.manage);
         if d.user || !manage || d.status != DeviceStatus::Approved {
-            bail!("Only a personal device or a managing device can do that");
+            bail!("Only a personal device or a manager can do that");
         }
         Ok(d)
     }
 
-    /// The device IDs of managing device `manager` and its fleet.
+    /// The device IDs of manager `manager` and its fleet.
     fn fleet_ids(&self, manager: &str) -> Result<HashSet<String>> {
         let mut ids = HashSet::new();
         for k in self
@@ -1275,9 +1275,9 @@ impl App {
         Ok(ids)
     }
 
-    /// Checks capabilities `caps` that managing device `manager` gives a
+    /// Checks capabilities `caps` that manager `manager` gives a
     /// device of its fleet (ID `target`; `None`: a new one, by a key):
-    /// entries name only the fleet and the managing device, never people;
+    /// entries name only the fleet and the manager, never people;
     /// SSH Out reaches only them; never Manage.
     fn check_fleet_caps(
         &self,
@@ -1317,7 +1317,7 @@ impl App {
         Ok(())
     }
 
-    /// Checks capabilities `caps` that managing device `me` (whose record
+    /// Checks capabilities `caps` that manager `me` (whose record
     /// is `d`) sets for itself: only its Accept entries for devices of its
     /// fleet change; the rest stays as its sponsor set it. On a service
     /// account, Accept Any gives no one (it has no personal devices), so it
