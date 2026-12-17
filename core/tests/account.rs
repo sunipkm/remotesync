@@ -393,6 +393,7 @@ async fn service_account_roles_services_and_transfer_events() {
                 name: name.into(),
                 hours: 1,
                 role,
+                manage: false,
             })
             .unwrap();
         out.split_whitespace().next().unwrap().to_string()

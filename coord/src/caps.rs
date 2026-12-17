@@ -43,6 +43,86 @@ impl Devices {
     }
 }
 
+/// Names, or prefixes of names: none, all, or these (protocol 1.4).
+/// Topics and commands are matched by prefix (`gps/` covers `gps/fix`),
+/// services by their whole name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Names {
+    #[default]
+    None,
+    Any,
+    Only(Vec<String>),
+}
+
+/// Longest name or prefix, and most of them in one list.
+pub const NAME_MAX: usize = 64;
+pub const NAMES_MAX: usize = 64;
+
+impl Names {
+    /// Whether `name` is one of these, whole.
+    pub fn includes(&self, name: &str) -> bool {
+        match self {
+            Names::None => false,
+            Names::Any => true,
+            Names::Only(ns) => ns.iter().any(|n| n == name),
+        }
+    }
+
+    /// Whether one of these is a prefix of `name`.
+    pub fn covers(&self, name: &str) -> bool {
+        match self {
+            Names::None => false,
+            Names::Any => true,
+            Names::Only(ns) => ns.iter().any(|n| name.starts_with(n.as_str())),
+        }
+    }
+
+    /// What both allow; `prefix`: matched by prefix (else whole names).
+    pub fn intersect(&self, other: &Names, prefix: bool) -> Names {
+        match (self, other) {
+            (Names::None, _) | (_, Names::None) => Names::None,
+            (Names::Any, n) | (n, Names::Any) => n.clone(),
+            (Names::Only(a), Names::Only(b)) => {
+                let mut out: Vec<String> = Vec::new();
+                let within = |n: &String, of: &Names| {
+                    if prefix { of.covers(n) } else { of.includes(n) }
+                };
+                for n in a.iter().filter(|n| within(n, other)) {
+                    out.push(n.clone());
+                }
+                for n in b.iter().filter(|n| within(n, self)) {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+                if out.is_empty() {
+                    Names::None
+                } else {
+                    Names::Only(out)
+                }
+            }
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if let Names::Only(ns) = self {
+            if ns.len() > NAMES_MAX {
+                bail!("too many names");
+            }
+            for n in ns {
+                if n.is_empty()
+                    || n.len() > NAME_MAX
+                    || n.chars().any(|c| c.is_control() || c.is_whitespace())
+                {
+                    bail!("name {n:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What the device can do at most; who gets which of it is [`Accept`],
 /// and SSH is apart ([`Caps::ssh_in`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +152,23 @@ pub struct Caps {
     /// (who always may), whatever `accept` says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_in: Vec<u64>,
+    /// Stream In: streams may be opened to it (protocol 1.4).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stream_in: bool,
+    /// Services: application services others may open streams to
+    /// (protocol 1.4).
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub services: Names,
+    /// Topics: bus topics others may subscribe to, by prefix (protocol 1.4).
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub topics: Names,
+    /// Commands: bus commands others may call, by prefix (protocol 1.4).
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub commands: Names,
+    /// Manage: it enrolls and configures a fleet of devices (protocol
+    /// 1.4). The device's own, never given to callers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manage: bool,
 }
 
 /// Who may reach the device, and with what.
@@ -118,6 +215,20 @@ pub struct Gets {
     pub tunnel: Vec<Ports>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listen: Vec<Ports>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stream_in: bool,
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub services: Names,
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub topics: Names,
+    #[serde(default, skip_serializing_if = "Names::is_none")]
+    pub commands: Names,
+}
+
+impl Names {
+    fn is_none(&self) -> bool {
+        *self == Names::None
+    }
 }
 
 /// A device reaching one with capabilities, as the server lists it (never
@@ -189,6 +300,10 @@ impl Caps {
                 browse: true,
                 tunnel: vec![(1, u16::MAX)],
                 listen: vec![(1, u16::MAX)],
+                stream_in: true,
+                services: Names::Any,
+                topics: Names::Any,
+                commands: Names::Any,
             })?,
             Accept::Selection(entries) => entries
                 .iter()
@@ -204,13 +319,22 @@ impl Caps {
                 .gets
                 .clone(),
         };
-        Some(Gets {
+        Some(self.within(&gets))
+    }
+
+    /// `gets`, cut to what the device has.
+    fn within(&self, gets: &Gets) -> Gets {
+        Gets {
             receive: gets.receive && self.receive,
             send: gets.send && self.send,
             browse: gets.browse && self.browse,
             tunnel: intersect(&gets.tunnel, &self.tunnel),
             listen: intersect(&gets.listen, &self.listen),
-        })
+            stream_in: gets.stream_in && self.stream_in,
+            services: gets.services.intersect(&self.services, false),
+            topics: gets.topics.intersect(&self.topics, true),
+            commands: gets.commands.intersect(&self.commands, true),
+        }
     }
 
     /// Whether `caller` may SSH in: the sponsor's devices always; the
@@ -242,13 +366,7 @@ impl Caps {
     /// of their devices (`theirs`, IDs) it may SSH into. Nothing of anyone
     /// else's, nor the rest of the device's.
     pub fn for_person(&self, person: u64, theirs: &[String]) -> Caps {
-        let gets = self.entry_for(person).map(|e| Gets {
-            receive: e.gets.receive && self.receive,
-            send: e.gets.send && self.send,
-            browse: e.gets.browse && self.browse,
-            tunnel: intersect(&e.gets.tunnel, &self.tunnel),
-            listen: intersect(&e.gets.listen, &self.listen),
-        });
+        let gets = self.entry_for(person).map(|e| self.within(&e.gets));
         let g = gets.clone().unwrap_or_default();
         Caps {
             receive: g.receive,
@@ -256,6 +374,11 @@ impl Caps {
             browse: g.browse,
             tunnel: g.tunnel.clone(),
             listen: g.listen.clone(),
+            stream_in: g.stream_in,
+            services: g.services.clone(),
+            topics: g.topics.clone(),
+            commands: g.commands.clone(),
+            manage: false,
             ssh_out: match &self.ssh_out {
                 Devices::None => Devices::None,
                 out => {
@@ -313,6 +436,13 @@ impl Caps {
             if a == 0 || a > b {
                 bail!("port range {a}-{b}");
             }
+        }
+        let gets = entries.iter().map(|e| &e.gets);
+        for n in [&self.services, &self.topics, &self.commands]
+            .into_iter()
+            .chain(gets.flat_map(|g| [&g.services, &g.topics, &g.commands]))
+        {
+            n.check()?;
         }
         Ok(())
     }
@@ -629,6 +759,67 @@ mod tests {
         assert!(caps.granted(SPONSOR, app(ALICE)).is_none());
         assert!(!caps.mentions(ALICE));
         assert_eq!(caps.granted(SPONSOR, app(SPONSOR)), Some(Gets::default()));
+    }
+
+    #[test]
+    fn names_match_and_intersect() {
+        let only = |ns: &[&str]| Names::Only(ns.iter().map(|n| n.to_string()).collect());
+        assert!(only(&["gps/"]).covers("gps/fix") && !only(&["gps/"]).includes("gps/fix"));
+        assert!(!Names::None.covers("x") && Names::Any.covers("x"));
+        // By prefix: the narrower of each pair.
+        assert_eq!(
+            only(&["gps/"]).intersect(&only(&["gps/fix", "temp/"]), true),
+            only(&["gps/fix"])
+        );
+        assert_eq!(
+            only(&["gps/fix"]).intersect(&only(&["gps/"]), true),
+            only(&["gps/fix"])
+        );
+        assert_eq!(Names::Any.intersect(&only(&["a"]), true), only(&["a"]));
+        assert_eq!(only(&["a"]).intersect(&only(&["b"]), false), Names::None);
+        // Whole names: no prefixes.
+        assert_eq!(
+            only(&["nasd"]).intersect(&only(&["nasd-link"]), false),
+            Names::None
+        );
+        assert!(only(&[""]).check().is_err() && only(&["a b"]).check().is_err());
+    }
+
+    #[test]
+    fn new_capabilities_are_granted_within_the_devices() {
+        let caps = Caps {
+            stream_in: true,
+            topics: Names::Only(vec!["gps/".into()]),
+            manage: true,
+            accept: Accept::Selection(vec![Entry {
+                who: Who::Device("inst".into()),
+                gets: Gets {
+                    stream_in: true,
+                    services: Names::Any,
+                    topics: Names::Any,
+                    commands: Names::Any,
+                    ..Gets::default()
+                },
+            }]),
+            ..Caps::default()
+        };
+        let g = caps.granted(SPONSOR, cli("inst", SPONSOR)).unwrap();
+        assert!(g.stream_in);
+        assert_eq!(g.topics, Names::Only(vec!["gps/".into()]));
+        // The device has no services or commands: none given.
+        assert_eq!(g.services, Names::None);
+        assert_eq!(g.commands, Names::None);
+        // Accept Any: the sponsor's app devices get all the device has.
+        let any = Caps {
+            accept: Accept::Any,
+            ..caps.clone()
+        };
+        let g = any.granted(SPONSOR, app(SPONSOR)).unwrap();
+        assert!(g.stream_in && g.topics == Names::Only(vec!["gps/".into()]));
+        // Manage is never shown to a collaborator.
+        assert!(!caps.for_person(ALICE, &[]).manage);
+        // Older devices: the new fields are left out when unset.
+        assert_eq!(serde_json::to_string(&Gets::default()).unwrap(), "{}");
     }
 
     #[test]

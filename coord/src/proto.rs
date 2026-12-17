@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 3),
+    current: Version::new(1, 4),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -190,6 +190,11 @@ pub struct DeviceInfo {
     /// in with an enrollment key. Set by the server, not by the device.
     #[serde(default, skip_serializing_if = "is_false")]
     pub user: bool,
+    /// The managing device (its key) whose fleet this device is in: it
+    /// was enrolled with a key that device created (protocol 1.4; see
+    /// [`crate::caps::Caps::manage`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +437,10 @@ pub struct KeyInfo {
     /// The capabilities it gives (protocol 1.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<crate::caps::Caps>,
+    /// The managing device (its key) that created it, if one did
+    /// (protocol 1.4): the device it enrolls joins that device's fleet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,6 +624,7 @@ mod tests {
             role: Role::Both,
             caps: None,
             user: false,
+            manager: None,
         }
     }
 
@@ -671,9 +681,9 @@ mod tests {
             }
         );
         let info: ServerInfo =
-            serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1,"relay_url":null}"#)
+            serde_json::from_str(r#"{"protocol":"1.4","protocol_min_major":1,"relay_url":null}"#)
                 .unwrap();
-        assert_eq!(info.protocol, Version::new(1, 3));
+        assert_eq!(info.protocol, Version::new(1, 4));
         assert_eq!(
             PROTOCOL.agree(Window {
                 current: info.protocol,

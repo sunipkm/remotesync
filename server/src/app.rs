@@ -66,6 +66,7 @@ pub fn issue_key(
     name: &str,
     hours: u32,
     role: Role,
+    manage: bool,
 ) -> Result<IssuedKey> {
     use remotesync_coord::keys;
     let a = db
@@ -84,7 +85,14 @@ pub fn issue_key(
         &name,
         &keys::hash(&secret),
         expires,
-        crate::db::KeyGives::role(role),
+        if manage {
+            crate::db::KeyGives::caps(remotesync_coord::caps::Caps {
+                manage: true,
+                ..remotesync_coord::caps::Caps::preset(role)
+            })
+        } else {
+            crate::db::KeyGives::role(role)
+        },
     )?;
     let key = format!("rsk_{id}_{secret}");
     let until = match hours {
@@ -138,7 +146,7 @@ pub fn revoke_key(db: &Db, account: u64, which: &str) -> Result<String> {
     let Some(k) = found else {
         bail!("No live enrollment key “{which}” on that account");
     };
-    db.revoke_key(account, &k.id)?;
+    db.revoke_key(account, &k.id, None)?;
     Ok(format!(
         "Revoked enrollment key {} ({})",
         remotesync_coord::keys::fingerprint(&k.id),
@@ -879,11 +887,18 @@ impl App {
                         continue;
                     }
                     if let ClientMsg::RevokeKey { id } = &msg {
-                        if let Err(e) = self.sponsor_device(account, key) {
-                            send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
-                            continue;
-                        }
-                        self.db.revoke_key(account, id)?;
+                        // The sponsor any key; a managing device its own.
+                        let manager = match self.sponsor_device(account, key) {
+                            Ok(()) => None,
+                            Err(e) => match self.managing_device(account, key) {
+                                Ok(_) => Some(key),
+                                Err(_) => {
+                                    send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
+                                    continue;
+                                }
+                            },
+                        };
+                        self.db.revoke_key(account, id, manager)?;
                         self.push_keys(account);
                         continue;
                     }
@@ -1040,11 +1055,22 @@ impl App {
                 let sponsor = owner == account
                     && !Account::is_service(owner)
                     && self.sponsor_device(account, key).is_ok();
-                if !admin && !sponsor {
+                let id = remotesync_coord::ids::device_id(&d)?;
+                if admin || sponsor {
+                    self.check_caps(owner, &id, &caps)?;
+                } else if owner == account && self.managing_device(account, key).is_ok() {
+                    // A managing device: its fleet's, and its own Accept
+                    // entries for its fleet.
+                    if target == key {
+                        self.check_own_fleet_entries(key, &d, Account::is_service(owner), &caps)?;
+                    } else if d.manager.as_deref() == Some(key) {
+                        self.check_fleet_caps(key, Some(&id), &caps)?;
+                    } else {
+                        bail!("Not a device of this device's fleet");
+                    }
+                } else {
                     bail!("Only the device's sponsor or an admin can change its capabilities");
                 }
-                let id = remotesync_coord::ids::device_id(&d)?;
-                self.check_caps(owner, &id, &caps)?;
                 match self.db.set_caps(&target, caps)? {
                     Some(owner) => {
                         log::info!("{} set the capabilities of {}", &key[..8], &target[..8]);
@@ -1079,11 +1105,16 @@ impl App {
                 }
             }
             ClientMsg::Remove { key: target } => {
-                // Itself, or (from a personal device) another of the account's.
-                if target != key {
+                // Itself, or (from a personal device) another of the
+                // account's, or (from a managing device) one of its fleet.
+                let d = self.own_device(account, &target)?;
+                if target != key
+                    && self.sponsor_device(account, key).is_err()
+                    && !(d.manager.as_deref() == Some(key)
+                        && self.managing_device(account, key).is_ok())
+                {
                     self.sponsor_device(account, key)?;
                 }
-                self.own_device(account, &target)?;
                 self.remove_device(account, &target, "This device was removed from the account")?;
             }
             ClientMsg::Invite { login } => {
@@ -1146,6 +1177,19 @@ impl App {
             bail!("not a key request");
         };
         let hours = *hours;
+        // A personal device (the sponsor), or a managing device for its
+        // fleet (service accounts' too).
+        let managing = match self.sponsor_device(account, me) {
+            Ok(()) if Account::is_service(account) => {
+                bail!("Server administrator assigns service account keys")
+            }
+            Ok(()) => false,
+            Err(_) if self.managing_device(account, me).is_ok() => true,
+            Err(_) if Account::is_service(account) => {
+                bail!("Server administrator assigns service account keys")
+            }
+            Err(e) => return Err(e),
+        };
         let gives = match caps {
             Some(c) => {
                 c.check()?;
@@ -1153,14 +1197,16 @@ impl App {
                 if c.is_empty() {
                     bail!("Capabilities required");
                 }
-                crate::db::KeyGives::caps(c.clone())
+                if managing {
+                    self.check_fleet_caps(me, None, c)?;
+                    crate::db::KeyGives::fleet(c.clone(), me)
+                } else {
+                    crate::db::KeyGives::caps(c.clone())
+                }
             }
+            None if managing => bail!("Capabilities required"),
             None => crate::db::KeyGives::role(*role),
         };
-        if Account::is_service(account) {
-            bail!("Server administrator assigns service account keys");
-        }
-        self.sponsor_device(account, me)?;
         if !keys::valid_id(id) || !keys::valid_hash(hash) {
             bail!("malformed enrollment key");
         }
@@ -1193,6 +1239,117 @@ impl App {
         let d = self.own_device(account, key)?;
         if !(d.user && d.caps.is_none() && d.status == DeviceStatus::Approved) {
             bail!("Only a personal device can do that");
+        }
+        Ok(())
+    }
+
+    /// Device `key` is a managing device of `account`: a managed device,
+    /// approved, whose capabilities include Manage.
+    fn managing_device(&self, account: u64, key: &str) -> Result<DeviceInfo> {
+        let d = self.own_device(account, key)?;
+        let manage = d
+            .caps
+            .as_ref()
+            .and_then(|c| c.peek())
+            .is_some_and(|b| b.caps.manage);
+        if d.user || !manage || d.status != DeviceStatus::Approved {
+            bail!("Only a personal device or a managing device can do that");
+        }
+        Ok(d)
+    }
+
+    /// The device IDs of managing device `manager` and its fleet.
+    fn fleet_ids(&self, manager: &str) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
+        for k in self
+            .db
+            .fleet(manager)?
+            .iter()
+            .map(String::as_str)
+            .chain([manager])
+        {
+            if let Some((_, d)) = self.db.device(k)? {
+                ids.insert(remotesync_coord::ids::device_id(&d)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Checks capabilities `caps` that managing device `manager` gives a
+    /// device of its fleet (ID `target`; `None`: a new one, by a key):
+    /// entries name only the fleet and the managing device, never people;
+    /// SSH Out reaches only them; never Manage.
+    fn check_fleet_caps(
+        &self,
+        manager: &str,
+        target: Option<&str>,
+        caps: &remotesync_coord::caps::Caps,
+    ) -> Result<()> {
+        use remotesync_coord::caps::{Accept, Devices, Who};
+        caps.check()?;
+        if caps.manage {
+            bail!("Only the sponsor or an admin can give Manage");
+        }
+        if !caps.ssh_in.is_empty() {
+            bail!("Only the sponsor can let collaborators connect over SSH");
+        }
+        let ids = self.fleet_ids(manager)?;
+        let entries = match &caps.accept {
+            Accept::Any => bail!("Accept: Select the fleet's devices"),
+            Accept::Selection(es) => es,
+        };
+        if entries.len() > 100 {
+            bail!("Too many entries");
+        }
+        for e in entries {
+            match &e.who {
+                Who::Device(id) if Some(id.as_str()) != target && ids.contains(id) => {}
+                Who::Device(_) => bail!("Not a device of this fleet"),
+                Who::Person(_) => bail!("Only the sponsor can give people access"),
+            }
+        }
+        match &caps.ssh_out {
+            Devices::None => {}
+            Devices::Any => bail!("SSH Out: Select the fleet's devices"),
+            Devices::Only(out) if out.iter().all(|id| ids.contains(id)) => {}
+            Devices::Only(_) => bail!("SSH Out: Not a device of this fleet"),
+        }
+        Ok(())
+    }
+
+    /// Checks capabilities `caps` that managing device `me` (whose record
+    /// is `d`) sets for itself: only its Accept entries for devices of its
+    /// fleet change; the rest stays as its sponsor set it. On a service
+    /// account, Accept Any gives no one (it has no personal devices), so it
+    /// may become a selection.
+    fn check_own_fleet_entries(
+        &self,
+        me: &str,
+        d: &DeviceInfo,
+        service: bool,
+        caps: &remotesync_coord::caps::Caps,
+    ) -> Result<()> {
+        use remotesync_coord::caps::{Accept, Caps, Who};
+        caps.check()?;
+        let Some(now) = d.caps.as_ref().and_then(|c| c.peek()).map(|b| b.caps) else {
+            bail!("No capabilities to change");
+        };
+        let mut ids = self.fleet_ids(me)?;
+        ids.remove(&remotesync_coord::ids::device_id(d)?);
+        let fleet = |e: &remotesync_coord::caps::Entry| matches!(&e.who, Who::Device(id) if ids.contains(id));
+        let rest = |c: &Caps| match &c.accept {
+            Accept::Any if service => Caps {
+                accept: Accept::Selection(Vec::new()),
+                ..c.clone()
+            },
+            Accept::Any => c.clone(),
+            Accept::Selection(es) => Caps {
+                accept: Accept::Selection(es.iter().filter(|e| !fleet(e)).cloned().collect()),
+                ..c.clone()
+            },
+        };
+        if rest(caps) != rest(&now) {
+            bail!("Only the sponsor or an admin can change this device's capabilities");
         }
         Ok(())
     }
@@ -1412,8 +1569,17 @@ impl App {
                 name,
                 hours,
                 role,
+                manage,
             } => {
-                let made = issue_key(&self.db, &self.cfg.public_url, account, &name, hours, role)?;
+                let made = issue_key(
+                    &self.db,
+                    &self.cfg.public_url,
+                    account,
+                    &name,
+                    hours,
+                    role,
+                    manage,
+                )?;
                 log::info!("admin: created enrollment key {} ({name})", made.id);
                 self.push_keys(account);
                 Ok(made.message)

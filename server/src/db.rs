@@ -137,6 +137,10 @@ struct DeviceRec {
     /// kept: see [`DeviceRec::is_user`].
     #[serde(default)]
     user: Option<bool>,
+    /// The managing device (its key) whose fleet it is in: it was enrolled
+    /// with a key that device created.
+    #[serde(default)]
+    manager: Option<String>,
 }
 
 impl DeviceRec {
@@ -172,6 +176,9 @@ struct KeyRec {
     /// The capabilities it gives.
     #[serde(default)]
     caps: Option<Caps>,
+    /// The managing device (its key) that created it, if one did.
+    #[serde(default)]
+    manager: Option<String>,
 }
 
 /// What an enrollment key gives the device it signs in.
@@ -180,17 +187,32 @@ pub struct KeyGives {
     pub role: Role,
     /// Unset for keys made before capabilities: the role alone, as before.
     pub caps: Option<Caps>,
+    /// The managing device whose fleet the device joins.
+    pub manager: Option<String>,
 }
 
 impl KeyGives {
     pub fn role(role: Role) -> KeyGives {
-        KeyGives { role, caps: None }
+        KeyGives {
+            role,
+            caps: None,
+            manager: None,
+        }
     }
 
     pub fn caps(caps: Caps) -> KeyGives {
         KeyGives {
             role: caps.role(),
             caps: Some(caps),
+            manager: None,
+        }
+    }
+
+    /// A key created by managing device `manager`, for its fleet.
+    pub fn fleet(caps: Caps, manager: &str) -> KeyGives {
+        KeyGives {
+            manager: Some(manager.to_string()),
+            ..KeyGives::caps(caps)
         }
     }
 }
@@ -280,6 +302,7 @@ fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> 
         role,
         caps,
         user: d.is_user(),
+        manager: d.manager.clone(),
     }
 }
 
@@ -913,11 +936,14 @@ impl Db {
                     Some(g) => {
                         let caps = g.caps.or_else(|| d.caps.clone());
                         let role = caps.as_ref().map_or(g.role, Caps::role);
-                        if (role, &caps, d.user) != (d.role, &d.caps, Some(false)) {
+                        if (role, &caps, d.user, &g.manager)
+                            != (d.role, &d.caps, Some(false), &d.manager)
+                        {
                             d.role = role;
                             d.caps_ms = now_ms();
                             d.caps = caps;
                             d.user = Some(false);
+                            d.manager = g.manager;
                             put(&mut t, key, &d)?;
                         }
                     }
@@ -951,6 +977,7 @@ impl Db {
                 cli: false,
                 caps_ms: now_ms(),
                 user: Some(gives.is_none()),
+                manager: gives.as_ref().and_then(|g| g.manager.clone()),
                 caps: gives.and_then(|g| g.caps),
             };
             put(&mut t, key, &d)?;
@@ -1022,7 +1049,10 @@ impl Db {
             c.ssh_in.retain(|a| collaborators.contains(a));
             d.account = to;
             d.caps_ms = now_ms();
+            // It leaves its fleet; a fleet it managed stays behind.
+            d.manager = None;
             put(&mut t, key, &d)?;
+            Db::release_fleet(&mut t, key)?;
             let mut s = w.open_table(SESSIONS)?;
             for (h, mut r) in all::<SessionRec>(&s)? {
                 if r.device == key {
@@ -1154,10 +1184,34 @@ impl Db {
         self.update_device(key, |d| d.last_seen_ms = now_ms())
     }
 
-    /// Removes a device and its sessions.
+    /// The keys of the devices in managing device `manager`'s fleet.
+    pub fn fleet(&self, manager: &str) -> Result<Vec<String>> {
+        Ok(self
+            .read_all::<DeviceRec>(DEVICES)?
+            .into_iter()
+            .filter(|(_, d)| d.manager.as_deref() == Some(manager))
+            .map(|(k, _)| k)
+            .collect())
+    }
+
+    /// The devices of `manager`'s fleet stay, under their sponsor alone.
+    fn release_fleet(t: &mut T<'_>, manager: &str) -> Result<()> {
+        for (k, mut d) in all::<DeviceRec>(t)? {
+            if d.manager.as_deref() == Some(manager) {
+                d.manager = None;
+                put(t, &k, &d)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes a device and its sessions; a fleet it managed stays.
     pub fn remove_device(&self, key: &str) -> Result<()> {
         self.write(|w| {
-            w.open_table(DEVICES)?.remove(key)?;
+            let mut t = w.open_table(DEVICES)?;
+            t.remove(key)?;
+            Db::release_fleet(&mut t, key)?;
+            drop(t);
             remove_where::<SessionRec>(&mut w.open_table(SESSIONS)?, |_, s| s.device == key)?;
             Ok(())
         })
@@ -1261,6 +1315,7 @@ impl Db {
                     created_ms: now,
                     role: gives.role,
                     caps: gives.caps,
+                    manager: gives.manager,
                 },
             )
         })
@@ -1287,6 +1342,7 @@ impl Db {
                     created_ms: k.created_ms,
                     role: k.role,
                     caps: k.caps,
+                    manager: k.manager,
                 })
                 .collect())
         })
@@ -1312,15 +1368,20 @@ impl Db {
                 KeyGives {
                     role: k.role,
                     caps: k.caps,
+                    manager: k.manager,
                 },
             )))
         })
     }
 
-    pub fn revoke_key(&self, account: u64, id: &str) -> Result<bool> {
+    /// Revokes `account`'s key `id`; with `manager`, only a key that
+    /// managing device created.
+    pub fn revoke_key(&self, account: u64, id: &str, manager: Option<&str>) -> Result<bool> {
         self.write(|w| {
             Ok(remove_where::<KeyRec>(&mut w.open_table(KEYS)?, |k, r| {
-                k == id && r.account == account
+                k == id
+                    && r.account == account
+                    && manager.is_none_or(|m| r.manager.as_deref() == Some(m))
             })? > 0)
         })
     }
