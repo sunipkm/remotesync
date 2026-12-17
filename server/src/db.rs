@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 /// The database, the key capabilities are signed with (kept in it), and
 /// the previous key's word for it, if it was changed.
-pub struct Db(Database, ed25519_dalek::SigningKey, Option<caps::Handover>);
+pub struct Db(Database, ed25519_dalek::SigningKey, Vec<caps::Handover>);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -57,6 +57,8 @@ const META: Def = TableDefinition::new("meta");
 const CAPS_SEED: &str = "caps_seed";
 /// The previous key's word for the current one (see `caps::Handover`).
 const CAPS_HANDOVER: &str = "caps_handover";
+/// Every handover, oldest first.
+const CAPS_HANDOVERS: &str = "caps_handovers";
 const ALL: [Def; 9] = [
     ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS, META,
 ];
@@ -402,11 +404,11 @@ impl Db {
         }
         w.commit()?;
         let seed = Db::caps_seed(&db)?;
-        let handover = get::<caps::Handover>(&db.begin_read()?.open_table(META)?, CAPS_HANDOVER)?;
+        let handovers = Db::handovers(&db.begin_read()?.open_table(META)?)?;
         Ok(Db(
             db,
             ed25519_dalek::SigningKey::from_bytes(&seed),
-            handover,
+            handovers,
         ))
     }
 
@@ -440,7 +442,30 @@ impl Db {
 
     /// The previous key's word for the current one, if it was changed.
     pub fn caps_handover(&self) -> Option<caps::Handover> {
+        self.2.last().cloned()
+    }
+
+    /// Every handover, oldest first (see [`caps::follow`]).
+    pub fn caps_handovers(&self) -> Vec<caps::Handover> {
         self.2.clone()
+    }
+
+    /// The handovers stored in `t`: the chain, or the single one a server
+    /// kept before it kept the chain.
+    fn handovers(t: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<Vec<caps::Handover>> {
+        Ok(match get::<Vec<caps::Handover>>(t, CAPS_HANDOVERS)? {
+            Some(chain) => chain,
+            None => get::<caps::Handover>(t, CAPS_HANDOVER)?.into_iter().collect(),
+        })
+    }
+
+    /// Proves to a device that this server holds the key it pinned: the
+    /// signature over [`proto::SERVER_PROOF_CONTEXT`] + `exported`, the
+    /// bytes exported from that device's TLS connection (hex).
+    pub fn prove(&self, exported: &[u8]) -> String {
+        use ed25519_dalek::Signer;
+        let m = [remotesync_coord::proto::SERVER_PROOF_CONTEXT, exported].concat();
+        remotesync_net::remote::hex(&self.1.sign(&m).to_bytes())
     }
 
     /// Makes a new key for capabilities, vouched for by the one stored
@@ -463,8 +488,11 @@ impl Db {
             let handover = caps::Handover::new(old.verifying_key().to_bytes(), &new, |m| {
                 old.sign(m).to_bytes()
             });
+            let mut chain = Db::handovers(&t)?;
+            chain.push(handover.clone());
             put(&mut t, CAPS_SEED, &remotesync_net::remote::hex(&seed))?;
             put(&mut t, CAPS_HANDOVER, &handover)?;
+            put(&mut t, CAPS_HANDOVERS, &chain)?;
             Ok(remotesync_net::remote::hex(&new))
         })
     }

@@ -89,6 +89,8 @@ ratatui = "0.30"
 [dev-dependencies]
 rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# A device that trusts the tests' own certificate (tests/identity.rs).
+tokio-websockets = { version = "0.13.3", default-features = false, features = ["client", "ring", "rustls-webpki-roots"] }
 
 [lints]
 workspace = true

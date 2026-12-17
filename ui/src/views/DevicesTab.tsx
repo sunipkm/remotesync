@@ -61,6 +61,12 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
       </div>
       <div className="list-scroll">
         {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Server unreachable. Local devices still work.</div>}
+        {a.status === "unverified" && (
+          <div className="error" title={a.detail ?? ""}>
+            The server could not prove it is the server this device signed in to, and is not trusted. Local devices still work.
+            Sign out and sign in again only if the server's database was replaced.
+          </div>
+        )}
         <div className="sect">This device</div>
         <div className="prow">
           <DevIcon p={{ online: true, name: snap.me.name }} />

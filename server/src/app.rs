@@ -257,6 +257,7 @@ impl App {
             github_org: provider.org().map(String::from),
             caps_key: Some(remotesync_net::remote::hex(&db.caps_key())),
             caps_handover: db.caps_handover(),
+            caps_handovers: db.caps_handovers(),
             version: crate::VERSION.into(),
             commit: crate::COMMIT.into(),
         };
@@ -355,9 +356,16 @@ impl App {
 
     // ─────────────────────────── the socket ───────────────────────────
 
-    pub async fn serve_socket(self: Arc<Self>, mut ws: WebSocket, ip: IpAddr) {
+    /// Serves one device's WebSocket; `exported`: the bytes exported from
+    /// its TLS connection, for the server's proof (`None` over plain TCP).
+    pub async fn serve_socket(
+        self: Arc<Self>,
+        mut ws: WebSocket,
+        ip: IpAddr,
+        exported: Option<[u8; remotesync_coord::proto::SERVER_PROOF_LEN]>,
+    ) {
         crate::stats::Counters::bump(&self.stats.counters.connections);
-        match self.clone().socket(&mut ws, ip).await {
+        match self.clone().socket(&mut ws, ip, exported).await {
             Ok(()) => {}
             Err(e) => {
                 log::debug!("{ip}: {e:#}");
@@ -373,13 +381,19 @@ impl App {
         let _ = ws.send(Message::Close(None)).await;
     }
 
-    async fn socket(self: Arc<Self>, ws: &mut WebSocket, ip: IpAddr) -> Result<()> {
+    async fn socket(
+        self: Arc<Self>,
+        ws: &mut WebSocket,
+        ip: IpAddr,
+        exported: Option<[u8; remotesync_coord::proto::SERVER_PROOF_LEN]>,
+    ) -> Result<()> {
         let nonce = random_hex(32)?;
         send(
             ws,
             &ServerMsg::Challenge {
                 nonce: nonce.clone(),
                 info: self.info.clone(),
+                server_proof: exported.map(|e| self.db.prove(&e)),
             },
         )
         .await?;

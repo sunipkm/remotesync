@@ -28,13 +28,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Handshakes in progress at once.
 const MAX_HANDSHAKES: usize = 256;
 
-/// Serves the API and the relay on `listener` (with TLS if `tls`) until
-/// the process ends.
+/// The bytes exported from a connection's TLS session for the server's
+/// proof (see `remotesync_coord::proto::SERVER_PROOF_CONTEXT`), in each
+/// request's extensions; `None` over plain TCP.
+#[derive(Clone, Copy)]
+pub struct Exported(pub Option<[u8; remotesync_coord::proto::SERVER_PROOF_LEN]>);
+
+/// Serves the API, and the relay if `relay`, on `listener` (with TLS if
+/// `tls`) until the process ends.
 pub fn serve(
     listener: TcpListener,
     tls: Option<rustls::ServerConfig>,
     router: axum::Router,
-    relay: RelayService,
+    relay: Option<RelayService>,
 ) {
     let acceptor = tls.map(|mut cfg| {
         // WebSockets (the devices' API connection and the relay) upgrade
@@ -58,15 +64,26 @@ pub fn serve(
             };
             let (acceptor, router, relay) = (acceptor.clone(), router.clone(), relay.clone());
             tokio::spawn(async move {
-                let stream = match acceptor {
+                let (stream, exported) = match acceptor {
                     Some(a) => match tokio::time::timeout(HANDSHAKE_TIMEOUT, a.accept(tcp)).await {
-                        Ok(Ok(s)) => MaybeTlsStream::Tls(s),
+                        Ok(Ok(s)) => {
+                            let exported = s
+                                .get_ref()
+                                .1
+                                .export_keying_material(
+                                    [0u8; remotesync_coord::proto::SERVER_PROOF_LEN],
+                                    remotesync_coord::proto::SERVER_PROOF_LABEL,
+                                    None,
+                                )
+                                .ok();
+                            (MaybeTlsStream::Tls(s), exported)
+                        }
                         _ => return,
                     },
-                    None => MaybeTlsStream::Plain(tcp),
+                    None => (MaybeTlsStream::Plain(tcp), None),
                 };
                 drop(slot);
-                if let Err(e) = connection(stream, peer, router, relay).await {
+                if let Err(e) = connection(stream, peer, Exported(exported), router, relay).await {
                     log::debug!("{peer}: {e}");
                 }
             });
@@ -77,15 +94,19 @@ pub fn serve(
 async fn connection(
     stream: MaybeTlsStream,
     peer: SocketAddr,
+    exported: Exported,
     router: axum::Router,
-    relay: RelayService,
+    relay: Option<RelayService>,
 ) -> Result<(), hyper::Error> {
-    let relay = RelayServiceWithNotify::new(relay, Arc::new(Notify::new()));
+    let relay = relay.map(|r| RelayServiceWithNotify::new(r, Arc::new(Notify::new())));
     let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
         let (relay, router) = (relay.clone(), router.clone());
         async move {
-            let resp = if req.uri().path().strip_prefix('/') == Some(RELAY_RELATIVE_PATH) {
-                match hyper::service::Service::call(&relay, req).await {
+            let to_relay = relay
+                .as_ref()
+                .filter(|_| req.uri().path().strip_prefix('/') == Some(RELAY_RELATIVE_PATH));
+            let resp = if let Some(relay) = to_relay {
+                match hyper::service::Service::call(relay, req).await {
                     Ok(r) => r.map(axum::body::Body::new),
                     Err(e) => {
                         log::debug!("relay request: {e}");
@@ -94,6 +115,7 @@ async fn connection(
                 }
             } else {
                 req.extensions_mut().insert(ConnectInfo(peer));
+                req.extensions_mut().insert(exported);
                 router.oneshot(req).await.unwrap_or_else(|e| match e {})
             };
             Ok::<_, std::convert::Infallible>(resp)

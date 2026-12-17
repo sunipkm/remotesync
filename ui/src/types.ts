@@ -48,7 +48,7 @@ export interface KeyboardMouse {
   };
 }
 
-export type AccountStatus = "signedOut" | "connecting" | "signIn" | "online" | "offline" | "denied";
+export type AccountStatus = "signedOut" | "connecting" | "signIn" | "online" | "offline" | "unverified" | "denied";
 
 export interface AccountState {
   status: AccountStatus;

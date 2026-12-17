@@ -6162,6 +6162,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-websockets",
 ]
 
@@ -6329,6 +6330,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-websockets",
  "toml",
  "tower",
  "tracing-subscriber",
