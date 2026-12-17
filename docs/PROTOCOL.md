@@ -149,9 +149,9 @@ JSON message names below are the values of the `t` field.
 
 - `DeviceInfo::caps` carries a managed device's capabilities, signed by the server with the key in `ServerInfo::caps_key`, over the exact JSON text of their body.
   The signed body names the device's account, which is its sponsor.
-- `role` is derived from the capabilities, for 1.1 apps.
+- `role` is derived from the capabilities.
 - `create_key.caps` sets the capabilities granted by an enrollment key.
-  A key without capabilities, and every device signed in before 1.2, has none: its role and the device's settings apply, as in 1.1.
+  A key without capabilities (from `rsadmin key create`) grants none: the device's role and settings apply.
 - `set_caps { key, caps }` sets a managed device's capabilities.
   It is accepted from a personal device of the device's account (its sponsor), or from a server administrator.
 - `caps.accept` determines which callers receive which capabilities: `any` (the sponsor's app devices), or a `selection` of entries for people and for the sponsor's command-line devices.
