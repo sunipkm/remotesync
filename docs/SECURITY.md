@@ -2,7 +2,8 @@
 
 ## Architecture
 
-RemoteSync is a peer-to-peer messaging system with a central directory, not a virtual network.
+RemoteSync is a peer-to-peer messaging system with a central directory.
+It is intentionally not a virtual network.
 Devices are not assigned network addresses that accept arbitrary traffic.
 A device responds only to requests for which it has a handler (file transfer, chat, folder listing), and each handler authorizes the caller and the operation.
 A defect in one handler therefore exposes only that handler's function.
