@@ -17,7 +17,7 @@ Its **capabilities** define the operations other devices may perform on it.
   **SSH In** separately determines which collaborators may connect over SSH.
 
 Devices signed in through GitHub (browser, device code or token) are **personal devices**, and capabilities do not apply to them.
-Devices signed in with an enrollment key created by the server operator (`rsadmin key create`), or created before capabilities existed, have no capabilities either: their role and their local settings apply.
+Devices signed in with an enrollment key created by the server operator (`rsadmin key create`) have no capabilities either: their role and their local settings apply.
 
 ## Capabilities
 
