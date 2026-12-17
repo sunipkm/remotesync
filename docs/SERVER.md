@@ -258,13 +258,14 @@ A service account holds up to `devices_per_service` devices (default 1000); a pe
 ### Capability Signing Key (CSK)
 
 The server signs the capabilities of managed devices with an Ed25519 key stored in the database.
-Devices pin this key at first sign-in.
+Devices pin this key at first sign-in, and the server proves on every connection that it holds it.
+The CSK therefore also identifies the server: a device refuses a server that cannot prove it holds the pinned key, even one with a valid certificate for the same domain.
 `rsadmin rotate-caps-key` replaces the CSK.
 The previous key signs the new CSK, so devices accept it, and the server uses it from its next restart.
 
 > [!NOTE]
 > If the database is lost, the new key is signed by no previous key.
-> Managed devices then reject capabilities signed with it until they sign in again.
+> Every device then refuses the server until its user signs out and signs in again.
 
 ### Updates
 
@@ -288,7 +289,8 @@ They are stored as hourly totals for 90 days, and contain no accounts, device ke
 
 The database is one [redb](https://www.redb.org) file, `/var/lib/remotesync/server.db`, with mode 0600.
 The configuration and certificates are recreated by `setup` and certbot.
-If the database is lost, every device must sign in again and collaborators must be added again; devices that already know each other continue to connect on the local network.
+If the database is lost, every device must sign out and sign in again, and collaborators must be added again; devices that already know each other continue to connect on the local network.
+The database contains the CSK, which identifies the server to devices; backups must be protected accordingly.
 
 `rsadmin backup` copies the database, while the server runs, to `/var/lib/remotesync/backups/server-<UTC time>.redb`.
 `--keep N` deletes all but the newest N copies.

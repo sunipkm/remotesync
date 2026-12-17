@@ -61,7 +61,9 @@ Mitigations:
 - Restricting sign-in to a GitHub organization, and enabling two-factor authentication on GitHub, limit who can sign in.
 - Removing a device revokes its session and relay access immediately.
   Organization membership is rechecked every few hours.
-- Managed devices accept only capabilities signed by the server key pinned at first sign-in.
+- Devices pin the server's capability signing key at first sign-in, and the server proves on every connection that it holds that key.
+  A device refuses a server that cannot, so control of the server's domain, or a valid certificate for it, is not sufficient to impersonate the server.
+- Managed devices accept only capabilities signed by the pinned key.
   A replacement key must be signed by the previous key.
 
 The relay admits only signed-in devices, and authorizes devices individually rather than pairs.

@@ -158,7 +158,7 @@ It observes accounts, device public keys, presence and addresses, and relays cip
 2. **Approval.**
    A device that signs in with a GitHub device code or a token waits (`DeviceStatus::Pending`) until a personal device of the account approves it, unless it is the account's first device.
    A device code can be phished, and any token able to read the user's profile would suffice.
-   - Until approved, the device is listed only to itself and to the devices that can approve it (marked pending; apps older than protocol 1.2 do not show it), cannot use the relay or be introduced, and can only rename itself.
+   - Until approved, the device is listed only to itself and to the devices that can approve it (marked pending), cannot use the relay or be introduced, and can only rename itself.
    - Only personal devices (signed in through GitHub, without capabilities) can approve devices, create enrollment keys and change capabilities.
      A managed device, such as a storage system or an instrument, cannot admit other devices.
    - Browser sign-ins and enrollment keys are approved immediately.
@@ -166,6 +166,7 @@ It observes accounts, device public keys, presence and addresses, and relays cip
    Their devices receive contact access (chat, and file offers accepted individually).
    The list can never reduce a device of the account to contact access, nor raise a collaborator's device to full access.
 4. **Managed devices** accept only capabilities signed by the server's capability signing key (CSK), pinned at first sign-in ([CAPABILITIES.md](CAPABILITIES.md)).
+   The server proves on every connection that it holds the CSK, and every device refuses a server that cannot ([PROTOCOL.md](PROTOCOL.md#device-to-server), 1.3).
 5. **Pinning.**
    Every connection, including on the local network, must present exactly the certificate the list gives for that device ID; any other certificate is rejected with a warning.
 6. **Removal.**

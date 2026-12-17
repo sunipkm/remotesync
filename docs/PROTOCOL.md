@@ -9,7 +9,7 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.2     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.3     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
@@ -158,3 +158,14 @@ JSON message names below are the values of the `t` field.
 - `managed { accounts }` is sent to the personal devices of server administrators: every managed device on the server, with its complete capabilities.
 - `take_over { key }` moves a managed device, with its sessions, to the administrator's account; the device reconnects there.
   Only capabilities valid on that account are kept.
+
+**1.3**
+
+*Server identity*
+
+- `challenge.server_proof` proves that the server holds its capability signing key (CSK): an Ed25519 signature by `ServerInfo::caps_key` over `SERVER_PROOF_CONTEXT` followed by 32 bytes exported from the TLS connection with the label `EXPORTER-remotesync-server-identity` ([RFC 8446, section 7.5](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)).
+  The exported bytes are unique to the connection, so a proof cannot be relayed to another connection.
+- A device that has pinned a CSK verifies the proof before it sends `hello`, and refuses a server whose proof is missing or does not verify.
+  Over plain TCP, which has no exported bytes, the server sends no proof and the device does not check one.
+- `ServerInfo::caps_handovers` carries every handover, oldest first; each vouches for the next handover's `prev`, and the last for `caps_key`.
+  A device follows the chain from its pinned key, so it accepts a key replaced several times while it was offline.
