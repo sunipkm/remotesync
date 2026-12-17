@@ -1,0 +1,343 @@
+//! The receiving end of streams: checks who may open one, writes each file
+//! in the staging folder, checks it, and renames it into the repository
+//! (`<repository>/<device name>@<short ID>/<stream>/<folder>/<path>`).
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::io::AsyncReadExt;
+
+use super::wire::{self, Content, Down, Offer, Up};
+use super::{Every, SERVICE, check_name, relative_path};
+use crate::Locked;
+use crate::config::{Grant, Relation};
+use crate::node::Node;
+use crate::service::{Flow, ServiceConn, Who};
+
+/// Streams being received now (device ID, name): one connection each.
+static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+impl Node {
+    pub(super) fn start_stream_receiver(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.register_service(SERVICE, Flow::Any, Who::Own, move |conn| {
+            let me = me.clone();
+            async move {
+                if let Some(node) = me.upgrade()
+                    && let Err(e) = node.receive_stream(conn).await
+                {
+                    log::info!("stream: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// Why `peer` may not open a stream here, if it may not: a device with
+    /// capabilities needs Stream In for it; a personal device takes streams
+    /// from its account's devices.
+    fn stream_refusal(&self, peer: &str) -> Option<String> {
+        let cfg = self.config.locked();
+        if cfg.streams.repository.is_none() {
+            return Some("No stream repository on this device".into());
+        }
+        match cfg.grant(peer) {
+            Grant::Gets(g) if g.stream_in => None,
+            Grant::Gets(_) | Grant::Refused => Some("Not allowed: Stream In".into()),
+            Grant::Usual if cfg.relation(peer) == Some(Relation::Device) => None,
+            Grant::Usual => Some("Personal device access only".into()),
+        }
+    }
+
+    async fn receive_stream(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
+        let mut s = conn.stream;
+        let Up::Open {
+            name,
+            content: Content::Files,
+            every,
+        } = wire::read(&mut s).await?
+        else {
+            bail!("expected a stream's opening");
+        };
+        let refused = check_name(&name)
+            .err()
+            .map(|e| e.to_string())
+            .or_else(|| self.stream_refusal(&conn.peer_id));
+        if let Some(why) = refused {
+            wire::write(&mut s, &Down::Refused { why }).await?;
+            s.finish().await;
+            return Ok(());
+        }
+        let key = (conn.peer_id.clone(), name.clone());
+        if OPEN.locked().contains(&key) {
+            let why = "Already open: try again".to_string();
+            wire::write(&mut s, &Down::Refused { why }).await?;
+            s.finish().await;
+            return Ok(());
+        }
+        OPEN.locked().push(key.clone());
+        let result = self
+            .receive_files(&mut s, &conn.peer_id, &conn.peer_name, &name, every)
+            .await;
+        OPEN.locked().retain(|k| *k != key);
+        s.finish().await;
+        result
+    }
+
+    async fn receive_files(
+        &self,
+        s: &mut remotesync_net::transport::Stream,
+        peer: &str,
+        peer_name: &str,
+        name: &str,
+        every: Every,
+    ) -> Result<()> {
+        let (repo, staging) = {
+            let cfg = self.config.locked();
+            let st = &cfg.streams;
+            (
+                st.repository.clone().context("no repository")?,
+                st.staging_dir().context("no repository")?,
+            )
+        };
+        let dir = repo
+            .join(format!(
+                "{}@{}",
+                crate::account::clean_name(peer_name).replace(['/', '\\'], "_"),
+                remotesync_net::identity::short_id(peer)
+            ))
+            .join(name);
+        std::fs::create_dir_all(&staging)?;
+        let mut delivered = Delivered::open(&self.home, peer, name)?;
+        wire::write(s, &Down::Opened).await?;
+        log::info!("stream {name} from {peer_name}: open");
+        loop {
+            let offer = match wire::read::<_, Up>(s).await {
+                Ok(Up::Offer(o)) => o,
+                Ok(Up::Done) => return Ok(()),
+                Ok(Up::Open { .. }) => bail!("opened twice"),
+                // The sender went away; it offers again later.
+                Err(_) => return Ok(()),
+            };
+            // A failure mid-file ends the session (the sender's bytes
+            // can't be told apart from its next message); it offers again.
+            let reply = self
+                .receive_file(s, &offer, &staging, &dir, every, &mut delivered)
+                .await
+                .with_context(|| format!("stream {name} from {peer_name}: {}", offer.path))?;
+            if let Some(reply) = reply {
+                if let Down::Fail { why, .. } = &reply {
+                    log::warn!("stream {name} from {peer_name}: {}: {why}", offer.path);
+                }
+                wire::write(s, &reply).await?;
+            }
+        }
+    }
+
+    /// Takes one offered file; the reply still to send (after its data, or
+    /// instead of it), if any.
+    async fn receive_file(
+        &self,
+        s: &mut remotesync_net::transport::Stream,
+        offer: &Offer,
+        staging: &Path,
+        dir: &Path,
+        every: Every,
+        delivered: &mut Delivered,
+    ) -> Result<Option<Down>> {
+        let rel = match relative_path(&offer.path) {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(Some(Down::Fail {
+                    why: e.to_string(),
+                    retry: false,
+                }));
+            }
+        };
+        if offer.hash.len() != 64 || !offer.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Some(Down::Fail {
+                why: "malformed hash".into(),
+                retry: false,
+            }));
+        }
+        if delivered.has(offer) {
+            return Ok(Some(Down::Have));
+        }
+        // Partial files are named by their content: one offered again
+        // continues where it stopped.
+        let part = staging.join(format!(".{}.part", offer.hash.to_ascii_lowercase()));
+        let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let have = if have > offer.size {
+            std::fs::remove_file(&part)?;
+            0
+        } else {
+            have
+        };
+        wire::write(s, &Down::From { offset: have }).await?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)
+            .await?;
+        let want = offer.size - have;
+        let got = tokio::io::copy(&mut (&mut *s).take(want), &mut file).await?;
+        file.sync_all().await?;
+        drop(file);
+        if got != want {
+            bail!("connection lost after {got} of {want} bytes");
+        }
+        let (part2, hash) = (part.clone(), offer.hash.to_ascii_lowercase());
+        let ok =
+            tokio::task::spawn_blocking(move || hash_file(&part2).map(|h| h == hash)).await??;
+        if !ok {
+            std::fs::remove_file(&part)?;
+            return Ok(Some(Down::Fail {
+                why: "its content doesn't match its hash".into(),
+                retry: true,
+            }));
+        }
+        // Grouped by the sender's time when its clock is known, else by
+        // arrival.
+        let time = if offer.clock.known() {
+            offer.time_ms
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
+        let dest = dir.join(every.folder(time)).join(&rel);
+        let mtime = offer.mtime_ms;
+        let placed = tokio::task::spawn_blocking(move || place(&part, &dest, mtime)).await??;
+        delivered.add(offer)?;
+        log::info!("stream: {} in {}", offer.path, placed.display());
+        Ok(Some(Down::Ack))
+    }
+}
+
+/// BLAKE3 of a file, hex.
+pub(super) fn hash_file(path: &Path) -> Result<String> {
+    let mut h = blake3::Hasher::new();
+    h.update_reader(std::fs::File::open(path)?)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+
+/// Moves the checked file `part` to `dest` (another name beside it if
+/// `dest` is taken), atomically: a rename, or across file systems a copy
+/// under a hidden name, written to disk, then renamed. Where it went.
+fn place(part: &Path, dest: &Path, mtime_ms: i64) -> Result<PathBuf> {
+    let parent = dest.parent().context("no folder")?;
+    std::fs::create_dir_all(parent)?;
+    let dest = free_name(dest);
+    if let Ok(f) = std::fs::File::options().write(true).open(part) {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms.max(0) as u64);
+        let _ = f.set_modified(t);
+    }
+    if std::fs::rename(part, &dest).is_err() {
+        let file = dest.file_name().context("no name")?.to_string_lossy();
+        let tmp = parent.join(format!(".{file}.tmp"));
+        std::fs::copy(part, &tmp)?;
+        let f = std::fs::File::options().write(true).open(&tmp)?;
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms.max(0) as u64);
+        let _ = f.set_modified(t);
+        f.sync_all()?;
+        std::fs::rename(&tmp, &dest)?;
+        std::fs::remove_file(part)?;
+    }
+    Ok(dest)
+}
+
+/// `dest`, or `name~1.ext`, `name~2.ext`, … if taken.
+fn free_name(dest: &Path) -> PathBuf {
+    if !dest.exists() {
+        return dest.to_path_buf();
+    }
+    let stem = dest
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = dest
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|i| dest.with_file_name(format!("{stem}~{i}{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dest.to_path_buf())
+}
+
+/// The files a stream has delivered (hash, size, path), kept on disk so a
+/// file sent again after a lost acknowledgement is stored once.
+pub(super) struct Delivered {
+    path: PathBuf,
+    seen: HashSet<(String, u64, String)>,
+}
+
+impl Delivered {
+    pub(super) fn open(home: &Path, peer: &str, name: &str) -> Result<Delivered> {
+        let dir = home.join("streams").join("in").join(peer);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{name}.delivered"));
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let seen = text
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.splitn(3, ' ');
+                Some((p.next()?.into(), p.next()?.parse().ok()?, p.next()?.into()))
+            })
+            .collect();
+        Ok(Delivered { path, seen })
+    }
+
+    fn has(&self, o: &Offer) -> bool {
+        self.seen
+            .contains(&(o.hash.to_ascii_lowercase(), o.size, o.path.clone()))
+    }
+
+    fn add(&mut self, o: &Offer) -> Result<()> {
+        let entry = (o.hash.to_ascii_lowercase(), o.size, o.path.clone());
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| anyhow!("{}: {e}", self.path.display()))?;
+        writeln!(f, "{} {} {}", entry.0, entry.1, entry.2)?;
+        f.sync_all()?;
+        self.seen.insert(entry);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taken_names_get_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("img.fits");
+        assert_eq!(free_name(&a), a);
+        std::fs::write(&a, b"1").unwrap();
+        assert_eq!(free_name(&a), dir.path().join("img~1.fits"));
+    }
+
+    #[test]
+    fn placing_keeps_the_time_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".x.part");
+        std::fs::write(&part, b"data").unwrap();
+        let dest = dir.path().join("a").join("b.bin");
+        let at = place(&part, &dest, 1_700_000_000_000).unwrap();
+        assert_eq!(at, dest);
+        assert!(!part.exists());
+        let m = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        assert_eq!(
+            m.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(),
+            1_700_000_000_000
+        );
+        std::fs::write(&part, b"other").unwrap();
+        assert_eq!(
+            place(&part, &dest, 0).unwrap(),
+            dir.path().join("a").join("b~1.bin")
+        );
+    }
+}

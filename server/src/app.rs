@@ -85,9 +85,12 @@ pub fn issue_key(
         &name,
         &keys::hash(&secret),
         expires,
+        // The manager preset: Manage, and Stream In (it chooses whom from
+        // in its Accept entries for its fleet).
         if manage {
             crate::db::KeyGives::caps(remotesync_coord::caps::Caps {
                 manage: true,
+                stream_in: true,
                 ..remotesync_coord::caps::Caps::preset(role)
             })
         } else {

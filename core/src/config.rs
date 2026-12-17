@@ -150,6 +150,10 @@ pub struct Config {
     /// Tunnels to this device: ssh, port forwards (see `tunnel.rs`).
     #[serde(default)]
     pub tunnel: crate::tunnel::TunnelSettings,
+    /// Streams: the repository for incoming ones, and the watched folders
+    /// sent as streams (see `stream`).
+    #[serde(default)]
+    pub streams: crate::stream::StreamSettings,
 }
 
 /// Where this device's account lives.
@@ -219,6 +223,7 @@ impl Default for Config {
             account: None,
             keyboard_mouse: Default::default(),
             tunnel: Default::default(),
+            streams: Default::default(),
         }
     }
 }
