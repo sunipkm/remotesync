@@ -140,6 +140,8 @@ struct Inner {
     next_file: u64,
     /// The segment last read, for the next batch.
     cache: Option<(PathBuf, Vec<Rec>)>,
+    /// The last record sent in the current session.
+    sent: u64,
 }
 
 /// One stream's outbox.
@@ -202,6 +204,33 @@ impl Outbox {
     /// The stream's backlog folder of files.
     pub fn files_dir(&self) -> PathBuf {
         self.dir.join("files")
+    }
+
+    /// The folder of records written to disk.
+    pub fn records_dir(&self) -> PathBuf {
+        self.dir.join("records")
+    }
+
+    /// Records up to `seq` are sent (in this session; not yet acknowledged).
+    pub fn set_sent(&self, seq: u64) {
+        self.inner.locked().sent = seq;
+    }
+
+    /// Deletes the oldest records on disk not yet sent, to make room: their
+    /// numbers, reported as dropped.
+    pub fn drop_oldest_unsent(&self) -> Result<Option<(u64, u64)>> {
+        let mut i = self.inner.locked();
+        let after = i.sent.max(i.acked);
+        let Some(at) = i.segments.iter().position(|s| s.first > after) else {
+            return Ok(None);
+        };
+        let s = i.segments.remove(at);
+        std::fs::remove_file(&s.path)?;
+        if i.cache.as_ref().is_some_and(|(p, _)| *p == s.path) {
+            i.cache = None;
+        }
+        drop_range(&mut i, s.first, s.last);
+        Ok(Some((s.first, s.last)))
     }
 
     fn durable(&self) -> bool {
@@ -623,6 +652,32 @@ fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use remotesync_stream::proto::{Boundary, Format, Memory};
+
+    #[test]
+    fn making_room_drops_records_not_yet_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut def = Open::records("nas", "gps", Format::Jsonl, Boundary::Hour);
+        def.memory = Memory {
+            items: Some(10),
+            bytes: None,
+        };
+        let ob = Outbox::open(dir.path().join("gps"), def, "nas".into()).unwrap();
+        for i in 0..40 {
+            ob.push_record(i, Clock::Network, vec![i as u8]).unwrap();
+        }
+        // Records 1-6 are sent: their segment stays; the next is dropped.
+        ob.set_sent(6);
+        let (from, to) = ob.drop_oldest_unsent().unwrap().unwrap();
+        assert!(from > 6 && to >= from, "{from}-{to}");
+        assert_eq!(ob.take_dropped(), vec![(from, to)]);
+        let left: Vec<u64> = ob
+            .records_after(0, 100, usize::MAX)
+            .unwrap()
+            .iter()
+            .map(|r| r.seq)
+            .collect();
+        assert!(left.contains(&1) && !left.contains(&from));
+    }
 
     fn outbox(dir: &Path, durable: bool, items: u64) -> Arc<Outbox> {
         let mut def = Open::records("nas", "gps", Format::Jsonl, Boundary::Hour);

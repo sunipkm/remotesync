@@ -39,6 +39,10 @@ pub struct Status {
     pub oldest_ms: i64,
     pub delivered: u64,
     pub last_delivery_ms: i64,
+    /// Records dropped (memory or disk full), and files deleted to make
+    /// room.
+    pub dropped: u64,
+    pub lost: u64,
     pub last_error: Option<String>,
 }
 
@@ -65,14 +69,80 @@ pub fn status(node: &Node) -> Vec<Status> {
         .unwrap_or_default()
 }
 
+/// A file deleted to make room (see `room`).
+pub(super) fn note_lost(home: &Path, name: &str, size: u64) {
+    update(home, name, |s| {
+        s.lost += 1;
+        s.backlog_files = s.backlog_files.saturating_sub(1);
+        s.backlog_bytes = s.backlog_bytes.saturating_sub(size);
+    });
+}
+
+/// The files being sent now, which making room leaves alone.
+static SENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub(super) fn is_sending(p: &Path) -> bool {
+    SENDING.locked().iter().any(|x| x == p)
+}
+
+/// Marks a file as being sent, while it lives.
+struct Sending(PathBuf);
+
+impl Sending {
+    fn new(p: &Path) -> Sending {
+        SENDING.locked().push(p.to_path_buf());
+        Sending(p.to_path_buf())
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let mut all = SENDING.locked();
+        if let Some(at) = all.iter().position(|x| *x == self.0) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+/// Keeps a session within a rate (bytes per second), if it has one.
+struct Pace {
+    rate: Option<u64>,
+    start: std::time::Instant,
+    sent: u64,
+}
+
+impl Pace {
+    fn new(rate_kib: Option<u64>) -> Pace {
+        Pace {
+            rate: rate_kib.filter(|&k| k > 0).map(|k| k << 10),
+            start: std::time::Instant::now(),
+            sent: 0,
+        }
+    }
+
+    /// After `n` bytes: waits until they fit the rate.
+    async fn after(&mut self, n: u64) {
+        let Some(rate) = self.rate else { return };
+        self.sent += n;
+        let due = Duration::from_secs_f64(self.sent as f64 / rate as f64);
+        let elapsed = self.start.elapsed();
+        if due > elapsed {
+            tokio::time::sleep(due - elapsed).await;
+        } else if elapsed > due + Duration::from_secs(1) {
+            // Idle a while: no credit saved for a burst.
+            (self.start, self.sent) = (std::time::Instant::now(), 0);
+        }
+    }
+}
+
 /// A complete file waiting: in a folder, or in an outbox's memory.
 #[derive(Debug, Clone)]
-struct Waiting {
-    abs: PathBuf,
+pub(super) struct Waiting {
+    pub abs: PathBuf,
     /// `/`-separated, relative to the folder.
-    rel: String,
-    size: u64,
-    mtime_ms: i64,
+    pub rel: String,
+    pub size: u64,
+    pub mtime_ms: i64,
     /// In memory (a program handed it over), not at `abs`.
     mem: Option<FileItem>,
 }
@@ -92,6 +162,25 @@ impl Waiting {
 /// Program streams' outboxes, by node home and stream name.
 static OUTBOXES: Mutex<BTreeMap<PathBuf, BTreeMap<String, Arc<Outbox>>>> =
     Mutex::new(BTreeMap::new());
+
+/// The program streams' outboxes of the node at `home`.
+pub(super) fn outboxes(home: &Path) -> Vec<Arc<Outbox>> {
+    OUTBOXES
+        .locked()
+        .get(home)
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// A stream's rate limit (KiB/s), if it has one.
+fn rate_of(node: &Node, name: &str) -> Option<u64> {
+    node.config
+        .locked()
+        .streams
+        .options
+        .get(name)
+        .and_then(|o| o.rate_kib)
+}
 
 /// A batch of records ends at whichever comes first: this many records,
 /// this many bytes of them (a larger record goes alone), or this long
@@ -128,11 +217,7 @@ impl Node {
                     }
                     keep
                 });
-                let outboxes: Vec<Arc<Outbox>> = OUTBOXES
-                    .locked()
-                    .get(&node.home)
-                    .map(|m| m.values().cloned().collect())
-                    .unwrap_or_default();
+                let outboxes = outboxes(&node.home);
                 for ob in outboxes {
                     let key = format!("\0{}", ob.def.name);
                     if running.get(&key).is_some_and(|(_, t)| !t.is_finished()) {
@@ -148,6 +233,10 @@ impl Node {
                     }
                     let task = node.rt.spawn(node.clone().run_watch(w.clone()));
                     running.insert(w.name.clone(), (w, task.abort_handle()));
+                }
+                {
+                    let node = node.clone();
+                    let _ = tokio::task::spawn_blocking(move || node.make_room()).await;
                 }
                 drop(node);
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -177,7 +266,7 @@ impl Node {
                 s.backlog_bytes = files.iter().map(|f| f.size).sum();
                 s.oldest_ms = files.first().map_or(0, |f| f.mtime_ms);
             });
-            if files.is_empty() {
+            if files.is_empty() && !super::room::has_unreported(&self.home, &w.name) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -228,8 +317,18 @@ impl Node {
             s.connected = true;
             s.last_error = None;
         });
+        // Files deleted to make room, which the receiver hasn't heard of.
+        let (lists, total) = super::room::unreported(&self.home, &w.name, 200);
+        if !lists.is_empty() {
+            for files in lists {
+                wire::write(&mut s, &Up::Lost { files }).await?;
+            }
+            super::room::reported(&self.home, &w.name, total)?;
+        }
+        let mut pace = Pace::new(rate_of(self, &w.name));
         let clock = Clock::here(w.gps_clock);
         for f in files.into_iter().take(BATCH) {
+            let _sending = f.mem.is_none().then(|| Sending::new(&f.abs));
             // Changed since the scan: next time.
             if f.mem.is_none() {
                 let Ok(m) = std::fs::metadata(&f.abs) else {
@@ -269,7 +368,7 @@ impl Node {
                     let Some(item) = &f.mem else { bail!("no data") };
                     let mut at = offset;
                     while at < f.size {
-                        let (data, n) = (item.data.clone(), (f.size - at).min(1 << 20) as usize);
+                        let (data, n) = (item.data.clone(), (f.size - at).min(256 << 10) as usize);
                         let chunk =
                             tokio::task::spawn_blocking(move || data.read_at(at, n)).await??;
                         if chunk.is_empty() {
@@ -277,6 +376,7 @@ impl Node {
                         }
                         s.write_all(&chunk).await?;
                         at += chunk.len() as u64;
+                        pace.after(chunk.len() as u64).await;
                     }
                     s.flush().await?;
                     wire::read::<_, Down>(&mut s).await?
@@ -284,7 +384,18 @@ impl Node {
                 Down::From { offset } if offset <= f.size => {
                     let mut file = tokio::fs::File::open(&f.abs).await?;
                     file.seek(std::io::SeekFrom::Start(offset)).await?;
-                    let sent = tokio::io::copy(&mut file.take(f.size - offset), &mut s).await?;
+                    let mut file = file.take(f.size - offset);
+                    let mut buf = vec![0; 256 << 10];
+                    let mut sent = 0;
+                    loop {
+                        let n = file.read(&mut buf).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        s.write_all(&buf[..n]).await?;
+                        sent += n as u64;
+                        pace.after(n as u64).await;
+                    }
                     if sent != f.size - offset {
                         bail!("{} shrank while being sent", f.rel);
                     }
@@ -345,7 +456,7 @@ impl Node {
 }
 
 /// A program stream's files as a watched folder: its backlog folder.
-fn program_watch(ob: &Outbox) -> Watch {
+pub(super) fn program_watch(ob: &Outbox) -> Watch {
     Watch {
         device: ob.device.clone(),
         name: ob.def.name.clone(),
@@ -444,6 +555,7 @@ impl Node {
             update(&self.home, &name, |s| {
                 s.backlog_files = held.memory_items + held.disk_records;
                 s.backlog_bytes = held.memory_bytes + held.disk_bytes;
+                s.dropped = held.dropped;
             });
             let result = if ob.is_records() {
                 if ob
@@ -462,7 +574,7 @@ impl Node {
                     .unwrap_or_default();
                 files.retain(|f| !skipped.contains(&(f.abs.clone(), f.size, f.mtime_ms)));
                 files.extend(ob.files().into_iter().map(Waiting::in_memory));
-                if files.is_empty() {
+                if files.is_empty() && !super::room::has_unreported(&self.home, &name) {
                     let _ =
                         tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
                     continue;
@@ -538,6 +650,8 @@ impl Node {
             })
         };
         let mut sent = last;
+        ob.set_sent(sent);
+        let mut pace = Pace::new(rate_of(self, &name));
         // Records in flight: (last number of a batch, its bytes).
         let mut flight: std::collections::VecDeque<(u64, u64)> = Default::default();
         let mut flight_bytes = 0u64;
@@ -596,6 +710,8 @@ impl Node {
             wr.write_all(&z).await?;
             wr.flush().await?;
             sent = run.last().map_or(sent, |r| r.seq);
+            ob.set_sent(sent);
+            pace.after(z.len() as u64).await;
             let bytes = size(&run) as u64;
             flight.push_back((sent, bytes));
             flight_bytes += bytes;
@@ -609,6 +725,8 @@ impl Node {
         })
         .await;
         reader.abort();
+        // Unacknowledged records are no longer in flight.
+        ob.set_sent(0);
         if let Ok((rd, _)) = reader.await {
             rd.unsplit(wr).finish().await;
         }
@@ -626,7 +744,7 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
 /// The folder's complete files, oldest first: not hidden (a leading dot,
 /// as rsync's temporary files), unchanged for `settle_seconds`, outside
 /// the folder of sent files.
-fn scan(w: &Watch) -> Vec<Waiting> {
+pub(super) fn scan(w: &Watch) -> Vec<Waiting> {
     let now = chrono::Utc::now().timestamp_millis();
     let settled = now - (w.settle_seconds as i64) * 1000;
     let mut out = Vec::new();
@@ -669,6 +787,21 @@ fn scan(w: &Watch) -> Vec<Waiting> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_rate_limit_paces_what_is_sent() {
+        let start = std::time::Instant::now();
+        let mut pace = Pace::new(Some(1000));
+        for _ in 0..4 {
+            pace.after(128 << 10).await;
+        }
+        // 512 KiB at 1000 KiB/s: about half a second.
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(500), "{took:?}");
+        assert!(took < Duration::from_millis(900), "{took:?}");
+        let mut none = Pace::new(None);
+        none.after(1 << 30).await;
+    }
 
     #[test]
     fn scanning_takes_complete_visible_files_oldest_first() {

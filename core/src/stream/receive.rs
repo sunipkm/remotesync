@@ -22,6 +22,98 @@ use std::io::Read;
 /// Streams being received now (device ID, name): one connection each.
 static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+/// Each incoming stream's last error, by node home, device ID and name.
+#[allow(clippy::type_complexity)]
+static ERRORS: Mutex<std::collections::BTreeMap<(PathBuf, String, String), String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// An incoming stream's state, for `remotesync stream status`.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct InStatus {
+    /// The sending device's ID.
+    pub device: String,
+    pub name: String,
+    pub records: bool,
+    pub connected: bool,
+    /// Files delivered, or the last record's number.
+    pub received: u64,
+    /// When the last arrived (Unix ms).
+    pub last_ms: i64,
+    /// Records the sender dropped, and files it deleted to make room.
+    pub dropped: u64,
+    pub lost: u64,
+    pub last_error: Option<String>,
+}
+
+/// The state of this node's incoming streams, from what they left on disk.
+pub fn in_status(node: &Node) -> Vec<InStatus> {
+    let root = node.home.join("streams").join("in");
+    let open = OPEN.locked().clone();
+    let errors = ERRORS.locked().clone();
+    let mut out = Vec::new();
+    for peer in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let device = peer.file_name().to_string_lossy().into_owned();
+        for e in std::fs::read_dir(peer.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let (name, records) = match (file.strip_suffix(".delivered"), file.strip_suffix(".seq"))
+            {
+                (Some(n), _) => (n.to_string(), false),
+                (_, Some(n)) => (n.to_string(), true),
+                _ => continue,
+            };
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let received = if records {
+                text.trim().parse().unwrap_or(0)
+            } else {
+                text.lines().count() as u64
+            };
+            let side = |ext: &str| {
+                std::fs::read_to_string(peer.path().join(format!("{name}.{ext}")))
+                    .unwrap_or_default()
+            };
+            let dropped = side("dropped")
+                .lines()
+                .filter_map(|l| {
+                    let mut p = l.split(' ').skip(1);
+                    let (a, b): (u64, u64) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+                    Some(b.saturating_sub(a) + 1)
+                })
+                .sum();
+            let key = (node.home.clone(), device.clone(), name.clone());
+            out.push(InStatus {
+                connected: open.contains(&(device.clone(), name.clone())),
+                received,
+                last_ms: e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as i64),
+                dropped,
+                lost: side("lost").lines().count() as u64,
+                last_error: errors.get(&key).cloned(),
+                device: device.clone(),
+                name,
+                records,
+            });
+        }
+    }
+    out.sort_by(|a, b| (&a.name, &a.device).cmp(&(&b.name, &b.device)));
+    out
+}
+
+fn note_result(home: &Path, peer: &str, name: &str, r: &Result<()>) {
+    let key = (home.to_path_buf(), peer.to_string(), name.to_string());
+    match r {
+        Ok(()) => ERRORS.locked().remove(&key),
+        Err(e) => ERRORS.locked().insert(key, format!("{e:#}")),
+    };
+}
+
 impl Node {
     pub(super) fn start_stream_receiver(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
@@ -98,10 +190,12 @@ impl Node {
                     .receive_records(s, &conn.peer_id, &conn.peer_name, &name, spec)
                     .await;
                 OPEN.locked().retain(|k| *k != key);
+                note_result(&self.home, &conn.peer_id, &name, &r);
                 return r;
             }
         };
         OPEN.locked().retain(|k| *k != key);
+        note_result(&self.home, &conn.peer_id, &name, &result);
         s.finish().await;
         result
     }
@@ -131,6 +225,22 @@ impl Node {
             let offer = match wire::read::<_, Up>(s).await {
                 Ok(Up::Offer(o)) => o,
                 Ok(Up::Done) => return Ok(()),
+                Ok(Up::Lost { files }) => {
+                    let dir = self.home.join("streams").join("in").join(peer);
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join(format!("{name}.lost")))?;
+                    for l in &files {
+                        log::warn!(
+                            "stream {name} from {peer_name}: the sender deleted {} ({} bytes) to make room",
+                            l.path,
+                            l.size
+                        );
+                        writeln!(f, "{}", serde_json::to_string(l)?)?;
+                    }
+                    continue;
+                }
                 Ok(other @ (Up::Open { .. } | Up::Batch { .. } | Up::Dropped { .. })) => {
                     bail!("unexpected {other:?}")
                 }
@@ -383,7 +493,10 @@ impl Node {
                     }
                 }
                 m = rx.recv() => match m {
+                    // Records this side already has were not lost.
+                    Some(Ok(Up::Dropped { to, .. })) if last.is_some_and(|l| to <= l) => {}
                     Some(Ok(Up::Dropped { from, to })) => {
+                        let from = last.map_or(from, |l| from.max(l + 1));
                         log::warn!("stream {name} from {peer_name}: the sender lost records {from}-{to}");
                         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(state.join(format!("{name}.dropped")))?;
                         writeln!(f, "{} {from} {to}", chrono::Utc::now().to_rfc3339())?;
