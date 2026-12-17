@@ -157,6 +157,26 @@ pub(crate) enum StreamCmd {
     },
     /// Stop sending the stream `name` (its files stay).
     Unwatch { name: String },
+    /// Send each line of standard input as a record of the stream `name`
+    /// to `device` (through the running RemoteSync).
+    Send {
+        device: String,
+        name: String,
+        /// How the device writes them: jsonl (each line one JSON value),
+        /// raw (the lines as they are), or binary (each line a frame).
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        /// Where the device ends a file: hour, day, records:N, bytes:N or
+        /// each.
+        #[arg(long, default_value = "hour")]
+        every: String,
+        /// Pack finished days into YYYYMMDD.tar.gz.
+        #[arg(long)]
+        pack: bool,
+        /// This device's clock was set from GPS.
+        #[arg(long)]
+        gps_clock: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1089,8 +1109,21 @@ fn run_primary(
         );
     });
     rt.block_on(async {
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
-    });
+        anyhow::Ok(())
+    })?;
+    // Streams' items in memory are kept on disk until they're sent.
+    node.persist_streams();
     discovery::shutdown(&node);
     Ok(())
 }
@@ -1391,7 +1424,14 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Logout
             | Cmd::Account { .. }
             | Cmd::Share { .. }
-            | Cmd::Stream { cmd: Some(_) }
+            | Cmd::Stream {
+                cmd: Some(
+                    StreamCmd::Repository { .. }
+                        | StreamCmd::Staging { .. }
+                        | StreamCmd::Watch { .. }
+                        | StreamCmd::Unwatch { .. }
+                ),
+            }
             | Cmd::Msg { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
@@ -1433,7 +1473,16 @@ fn in_session(cmd: &Cmd) -> bool {
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
             | Cmd::Share { .. }
-            | Cmd::Stream { .. }
+            | Cmd::Stream {
+                cmd: None
+                    | Some(
+                        StreamCmd::Status
+                            | StreamCmd::Repository { .. }
+                            | StreamCmd::Staging { .. }
+                            | StreamCmd::Watch { .. }
+                            | StreamCmd::Unwatch { .. }
+                    ),
+            }
             | Cmd::Tunnel { cmd: Some(_), .. }
     )
 }

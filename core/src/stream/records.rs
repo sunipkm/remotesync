@@ -50,9 +50,7 @@ fn extension(format: Format) -> &'static str {
 pub fn write_frame(w: &mut impl Write, data: &[u8]) -> Result<()> {
     let len = u32::try_from(data.len()).context("a record over 4 GiB")?;
     let pad = 4 - (len % 4);
-    let frame = len
-        .checked_add(4 + pad)
-        .context("a record over 4 GiB")?;
+    let frame = len.checked_add(4 + pad).context("a record over 4 GiB")?;
     w.write_all(b"FRME")?;
     w.write_all(&frame.to_le_bytes())?;
     w.write_all(&len.to_le_bytes())?;
@@ -124,11 +122,17 @@ impl Writer {
         match self.boundary {
             Boundary::Hour => {
                 let start = ms - ms.rem_euclid(3_600_000);
-                (Some(t.format("%Y%m%d%H").to_string()), Some(start + 3_600_000))
+                (
+                    Some(t.format("%Y%m%d%H").to_string()),
+                    Some(start + 3_600_000),
+                )
             }
             Boundary::Day => {
                 let start = ms - ms.rem_euclid(86_400_000);
-                (Some(t.format("%Y%m%d").to_string()), Some(start + 86_400_000))
+                (
+                    Some(t.format("%Y%m%d").to_string()),
+                    Some(start + 86_400_000),
+                )
             }
             _ => (None, None),
         }
@@ -160,7 +164,9 @@ impl Writer {
                 // One JSON value per line: refused otherwise, as it would
                 // break the file for every reader.
                 let line = data.strip_suffix(b"\n").unwrap_or(data);
-                if line.contains(&b'\n') || serde_json::from_slice::<serde_json::Value>(line).is_err() {
+                if line.contains(&b'\n')
+                    || serde_json::from_slice::<serde_json::Value>(line).is_err()
+                {
                     bail!("a JSONL record that isn't one line of JSON");
                 }
                 o.out.write_all(line)?;
@@ -182,7 +188,13 @@ impl Writer {
         Ok(())
     }
 
-    fn open_file(&mut self, ms: i64, period: Option<String>, day: String, ends_ms: Option<i64>) -> Result<()> {
+    fn open_file(
+        &mut self,
+        ms: i64,
+        period: Option<String>,
+        day: String,
+        ends_ms: Option<i64>,
+    ) -> Result<()> {
         let t = utc(ms);
         let ext = extension(self.format);
         let name = match self.boundary {
@@ -280,7 +292,10 @@ impl Writer {
             }
             let tmp = self.staging.join(format!(".{day}.tar.gz"));
             {
-                let gz = flate2::write::GzEncoder::new(File::create(&tmp)?, flate2::Compression::default());
+                let gz = flate2::write::GzEncoder::new(
+                    File::create(&tmp)?,
+                    flate2::Compression::default(),
+                );
                 let mut tar = tar::Builder::new(gz);
                 tar.append_dir_all(&day, e.path())?;
                 let gz = tar.into_inner()?;
@@ -329,7 +344,12 @@ mod tests {
     fn files(dir: &Path) -> Vec<String> {
         let mut out: Vec<String> = walk(dir)
             .into_iter()
-            .map(|p| p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"))
+            .map(|p| {
+                p.strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
             .collect();
         out.sort();
         out

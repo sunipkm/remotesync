@@ -20,9 +20,11 @@ pub mod proto;
 #[cfg(unix)]
 pub mod unix;
 
+#[cfg(unix)]
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
+#[cfg(unix)]
 use proto::{Open, Reply, Request};
 
 /// The daemon's stream socket: `$REMOTESYNC_STREAM_SOCKET`, or
@@ -43,6 +45,7 @@ pub fn socket_path() -> PathBuf {
     home.join(proto::SOCKET_FILE)
 }
 
+#[cfg(unix)]
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
@@ -129,7 +132,12 @@ impl Stream {
     /// Hands over an open file (for example a `memfd` the program wrote
     /// an image into) without copying it; the daemon reads it from its
     /// start.
-    pub fn file_fd(&mut self, path: &str, time_ms: Option<i64>, file: std::fs::File) -> io::Result<()> {
+    pub fn file_fd(
+        &mut self,
+        path: &str,
+        time_ms: Option<i64>,
+        file: std::fs::File,
+    ) -> io::Result<()> {
         let len = file.metadata()?.len();
         let req = Request::File {
             path: path.into(),

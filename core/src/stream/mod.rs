@@ -10,6 +10,8 @@
 //! offers its files again, and the receiver answers "have it" for those it
 //! already holds, or the byte to continue from.
 
+#[cfg(unix)]
+mod local;
 pub mod outbox;
 pub mod receive;
 pub mod records;
@@ -85,40 +87,16 @@ fn settle_default() -> u64 {
     5
 }
 
-/// Which folders the receiver groups a stream's files in, by their time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Every {
-    /// No grouping: the sender's paths as they are.
-    #[default]
-    None,
-    /// `YYYYMMDD/`.
-    Day,
-    /// `YYYYMMDD/YYYYMMDDHH0000/`.
-    Hour,
-}
+pub use remotesync_client::proto::Every;
 
-impl std::str::FromStr for Every {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Every> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "none" => Every::None,
-            "day" => Every::Day,
-            "hour" => Every::Hour,
-            _ => bail!("{s:?}: day, hour or none"),
-        })
-    }
-}
-
-impl Every {
-    /// The folder for a file of time `ms` (Unix milliseconds, UTC).
-    pub fn folder(self, ms: i64) -> PathBuf {
-        let t: DateTime<Utc> = DateTime::from_timestamp_millis(ms).unwrap_or_default();
-        match self {
-            Every::None => PathBuf::new(),
-            Every::Day => PathBuf::from(t.format("%Y%m%d").to_string()),
-            Every::Hour => PathBuf::from(t.format("%Y%m%d").to_string())
-                .join(t.format("%Y%m%d%H0000").to_string()),
+/// The folder for a file of time `ms` (Unix milliseconds, UTC).
+pub fn folder(every: Every, ms: i64) -> PathBuf {
+    let t: DateTime<Utc> = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    match every {
+        Every::None => PathBuf::new(),
+        Every::Day => PathBuf::from(t.format("%Y%m%d").to_string()),
+        Every::Hour => {
+            PathBuf::from(t.format("%Y%m%d").to_string()).join(t.format("%Y%m%d%H0000").to_string())
         }
     }
 }
@@ -206,10 +184,14 @@ pub fn relative_path(path: &str) -> Result<PathBuf> {
 }
 
 impl Node {
-    /// Receives streams (with a repository) and sends the watched folders.
+    /// Receives streams (with a repository), sends the watched folders,
+    /// and takes programs' records and files on the stream socket.
     pub fn start_streams(self: &Arc<Self>) {
         self.start_stream_receiver();
+        self.load_outboxes();
         self.start_stream_senders();
+        #[cfg(unix)]
+        self.start_stream_socket();
     }
 }
 
@@ -276,6 +258,14 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             drop(cfg);
             node.save_config()?;
         }
+        StreamCmd::Send {
+            device,
+            name,
+            format,
+            every,
+            pack,
+            gps_clock,
+        } => return send_stdin(&device, &name, &format, &every, pack, gps_clock),
         StreamCmd::Unwatch { name } => {
             let mut cfg = node.config.locked();
             let before = cfg.streams.watches.len();
@@ -318,6 +308,57 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
     Ok(())
 }
 
+/// `remotesync stream send`: standard input's lines as records.
+#[cfg(unix)]
+fn send_stdin(
+    device: &str,
+    name: &str,
+    format: &str,
+    every: &str,
+    pack: bool,
+    gps_clock: bool,
+) -> Result<()> {
+    use remotesync_client::proto::{Boundary, Content, Format, Open};
+    use std::io::BufRead;
+    let format = match format {
+        "jsonl" => Format::Jsonl,
+        "raw" => Format::Raw,
+        "binary" => Format::Binary,
+        other => bail!("--format {other:?}: jsonl, raw or binary"),
+    };
+    let boundary = match every.split_once(':') {
+        None if every == "hour" => Boundary::Hour,
+        None if every == "day" => Boundary::Day,
+        None if every == "each" => Boundary::Each,
+        Some(("records", n)) => Boundary::Records(n.parse()?),
+        Some(("bytes", n)) => Boundary::Bytes(n.parse()?),
+        _ => bail!("--every {every:?}: hour, day, records:N, bytes:N or each"),
+    };
+    let mut open = Open::records(device, name, format, boundary);
+    open.gps_clock = gps_clock;
+    if let Content::Records { pack: p, .. } = &mut open.content {
+        *p = pack;
+    }
+    let mut s = remotesync_client::Stream::open(&open)
+        .map_err(|e| anyhow::anyhow!("{e} (is RemoteSync running?)"))?;
+    for line in std::io::stdin().lock().split(b'\n') {
+        let mut line = line?;
+        if format == Format::Raw {
+            line.push(b'\n');
+        } else if line.is_empty() {
+            continue;
+        }
+        s.record(&line)?;
+    }
+    s.flush()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn send_stdin(_: &str, _: &str, _: &str, _: &str, _: bool, _: bool) -> Result<()> {
+    bail!("stream send needs the stream socket, which this system doesn't have yet")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,10 +391,10 @@ mod tests {
     fn folders_name_a_full_date_and_time() {
         // 2026-12-17 13:45:10 UTC.
         let ms = 1_797_515_110_000;
-        assert_eq!(Every::None.folder(ms), PathBuf::new());
-        assert_eq!(Every::Day.folder(ms), PathBuf::from("20261217"));
+        assert_eq!(folder(Every::None, ms), PathBuf::new());
+        assert_eq!(folder(Every::Day, ms), PathBuf::from("20261217"));
         assert_eq!(
-            Every::Hour.folder(ms),
+            folder(Every::Hour, ms),
             Path::new("20261217").join("20261217130000")
         );
     }
