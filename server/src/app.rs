@@ -860,8 +860,8 @@ impl App {
             .then(Certs::default);
         loop {
             tokio::select! {
-                m = tokio::time::timeout(IDLE, recv(ws)) => {
-                    let Some(msg) = m.map_err(|_| anyhow!("idle"))?? else { return Ok(()) };
+                m = recv_within(ws, IDLE) => {
+                    let Some(msg) = m? else { return Ok(()) };
                     if window.0.elapsed() > Duration::from_secs(60) {
                         window = (Instant::now(), 0);
                     }
@@ -2033,6 +2033,34 @@ async fn recv(ws: &mut WebSocket) -> Result<Option<ClientMsg>> {
     }
 }
 
+/// The next message, every frame (pings included) arriving within `idle`
+/// of the one before: a device that only pings is alive, and one silent
+/// for `idle` is not ("idle").
+async fn recv_within<S>(ws: &mut S, idle: Duration) -> Result<Option<ClientMsg>>
+where
+    S: futures_util::Stream<Item = std::result::Result<Message, axum::Error>> + Unpin,
+{
+    use futures_util::StreamExt;
+    loop {
+        let Some(msg) = tokio::time::timeout(idle, ws.next())
+            .await
+            .map_err(|_| anyhow!("idle"))?
+        else {
+            return Ok(None);
+        };
+        match msg? {
+            Message::Text(t) => {
+                if t.len() > MAX_FRAME {
+                    bail!("message too large");
+                }
+                return Ok(Some(serde_json::from_str(&t)?));
+            }
+            Message::Close(_) => return Ok(None),
+            _ => continue,
+        }
+    }
+}
+
 /// What `remotesync-server backup` prints.
 pub fn backup_message(b: &crate::db::Backup) -> String {
     let mut m = format!("Saved {} ({} records)", b.path.display(), b.records);
@@ -2048,5 +2076,41 @@ fn known_only(caps: &remotesync_coord::caps::Caps) -> Result<()> {
     match caps.unknown().first() {
         Some(f) => bail!("This server does not know the capability “{f}”: update the server"),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    /// A device that only pings for longer than the idle time stays; one
+    /// silent for it is dropped.
+    #[tokio::test]
+    async fn pings_keep_a_device_connected() {
+        let (tx, rx) =
+            tokio::sync::mpsc::unbounded_channel::<std::result::Result<Message, axum::Error>>();
+        let mut ws = Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|m| (m, rx))
+        }));
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = tx.send(Ok(Message::Ping(Vec::new().into())));
+            }
+            let _ = tx.send(Ok(Message::Text(r#"{"t":"sync_contacts"}"#.into())));
+            // then silent, still open
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(tx);
+        });
+        let started = Instant::now();
+        let first = recv_within(&mut ws, Duration::from_millis(150))
+            .await
+            .unwrap();
+        assert!(first.is_some(), "the message after the pings");
+        assert!(started.elapsed() >= Duration::from_millis(400));
+        let e = recv_within(&mut ws, Duration::from_millis(150))
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "idle");
     }
 }
