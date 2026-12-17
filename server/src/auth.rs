@@ -159,7 +159,7 @@ impl TokenReply {
     }
 }
 
-const UA: &str = concat!("remotesync-server/", env!("CARGO_PKG_VERSION"));
+const UA: &str = concat!("remotesync-server/", env!("REMOTESYNC_VERSION"));
 
 impl GitHub {
     pub fn new(cfg: &crate::config::GitHub, callback: String) -> Result<GitHub> {
