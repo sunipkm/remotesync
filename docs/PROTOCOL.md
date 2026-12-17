@@ -96,7 +96,6 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 - `Request::Echo` echoes 8-byte pings, for latency measurement.
 - `Request::Fill { bytes }` sends data, for download speed measurement.
 - Both are limited to devices of the same account.
-  A 1.0 device answers `Unsupported`.
 
 ### Device-to-Server
 
@@ -109,7 +108,6 @@ JSON message names below are the values of the `t` field.
 **1.1**
 
 - `ServerInfo`, in `challenge` and `welcome`, carries the server's release `version` and the `commit` it was built from, displayed under *Settings → About*.
-  Both are empty from 1.0 servers, and 1.0 apps ignore them.
 
 **1.2**
 
@@ -117,33 +115,28 @@ JSON message names below are the values of the `t` field.
 
 - `hello.login_with` requests sign-in with a GitHub device code or a GitHub token.
   For a device code, the server answers `login_code { url, code }`, which the user enters on GitHub, and then `logged_in`.
-- Apps without `login_with` receive the browser link.
-  A 1.1 server ignores `login_with`, so a newer app receives a link instead of a code.
+- Without `login_with`, the server sends the browser link.
 - A device signed in with a device code or a token is `pending` until a personal device of the account sends `approve { key }`, except for the account's first device.
-  Only 1.2 apps are shown pending devices.
 
 *NAT traversal*
 
 - `ServerInfo::punch_ports` and `punch { key | from, offer }` establish punched paths (scrambled UDP; see [DESIGN.md](DESIGN.md#paths-in-order)).
-  A device that does not answer (an older app) is reached through iroh.
+  A device that does not answer is reached through iroh.
 
 *Presence*
 
 - `sleeping { asleep }`, and `hello.asleep` for reconnections during a dark wake, mark a device as asleep (`DeviceInfo::asleep`, with `online` false).
-  Older apps show the device as offline.
 - `away { away }`, and `hello.away`, report that the device's user has been inactive for the account's away time (`DeviceInfo::away`).
-  Apps that send neither count as in use while online.
+  A device that sends neither counts as in use while online.
 - `away_time { minutes }`, in both directions, carries the account's away time.
   The device sets it; the server stores it with the account and sends it after `welcome` and whenever it changes.
 - `busy { until, reason }`, in both directions, carries Do Not Disturb: the end time (Unix milliseconds, at most 24 hours ahead; absent to end it) and an optional reason of at most 60 characters.
   The server stores it with the account, sends it to the account's devices after `welcome` and whenever it changes, and shows it to collaborators as `busy_until` and `busy_reason` on `Account`.
-- A server that sends neither `away_time` nor `busy` does not store them, and apps then do not offer these settings.
 
 *Message size*
 
 - The server sends each `DeviceInfo::cert` to a 1.2 device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages; the device restores it.
 - Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
-  Every such field was already optional in 1.1.
 
 *Capabilities of command-line devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
 
