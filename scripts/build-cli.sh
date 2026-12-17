@@ -91,7 +91,8 @@ $keep_old || rm -f dist/remotesync-cli_*_"$debarch".deb dist/remotesync-cli_*_"$
 # 0.1.2-dev.4+gabc1234), as `remotesync --version` reports it.
 version=${REMOTESYNC_VERSION:-$(target/gen-cli-bin/remotesync --version | awk '{print $2}')}
 # Already built (and stripped) above.
-pkg=$(cargo deb -p remotesync-cli --no-build --no-strip --deb-version "$version" "${deb_target[@]}" --output dist/ | tail -1)
+# As a Debian version: ~ before a pre-release or dev part, so it sorts first.
+pkg=$(cargo deb -p remotesync-cli --no-build --no-strip --deb-version "${version/-/\~}" "${deb_target[@]}" --output dist/ | tail -1)
 (cd dist && sha256sum "$(basename "$pkg")" > "$(basename "$pkg").sha256" && cat "$(basename "$pkg").sha256")
 echo
 echo "Done: $pkg"

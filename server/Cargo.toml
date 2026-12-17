@@ -2,7 +2,8 @@
 name = "remotesync-server"
 # Its own version: server releases (server-v* tags) are separate from the
 # apps' (v* tags); see docs/DEVELOPMENT.md, "Releases and updates".
-version = "0.1.2"
+# 0.0.0: the version comes from the server-v* tags (scripts/version.py).
+version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

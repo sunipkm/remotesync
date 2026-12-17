@@ -262,19 +262,10 @@ jobs:
           # checkout leaves the tag as a plain ref; fetch the signed tag object.
           git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           scripts/verify-tag.sh "$GITHUB_REF_NAME"
+      # The version is the tag's (the checked-in files say 0.0.0): HEAD must be
+      # exactly at it.
       - name: Check the version
-        run: |
-          want=${GITHUB_REF_NAME#v}
-          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          tauri=$(jq -r .version src-tauri/tauri.conf.json)
-          echo "tag $want, Cargo.toml $cargo, tauri.conf.json $tauri"
-          [ "$cargo" = "$want" ] && [ "$tauri" = "$want" ] ||
-            { echo "::error::the tag must match the version in Cargo.toml and tauri.conf.json"; exit 1; }
-          # The crates' dependencies on each other ([workspace.dependencies]).
-          for v in $(sed -n 's/^remotesync-[a-z]* = {.*version = "\([^"]*\)".*/\1/p' Cargo.toml); do
-            [ "$v" = "$want" ] ||
-              { echo "::error::[workspace.dependencies] has version $v, not $want"; exit 1; }
-          done
+        run: python3 scripts/version.py v --release
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -330,13 +321,10 @@ jobs:
         run: |
           git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           scripts/verify-tag.sh "$GITHUB_REF_NAME"
+      # The version is the tag's (server/Cargo.toml says 0.0.0): HEAD must be
+      # exactly at it.
       - name: Check the version
-        run: |
-          want=${GITHUB_REF_NAME#server-v}
-          have=$(sed -n 's/^version = "\(.*\)"$/\1/p' server/Cargo.toml | head -1)
-          echo "tag $want, server/Cargo.toml $have"
-          [ "$have" = "$want" ] ||
-            { echo "::error::the tag must match the version in server/Cargo.toml"; exit 1; }
+        run: python3 scripts/version.py server-v --release
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -389,6 +377,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+      # The crates carry the tag's version (the checked-in files say 0.0.0).
+      - name: Stamp the version
+        run: python3 scripts/version.py v --release
       - name: Publish to crates.io
         timeout-minutes: 120
         env:

@@ -13,7 +13,8 @@ the time crates.io names and tries again.
     python3 scripts/publish-crates.py --dry-run  # list what would be published
 
 Only from a release tag: HEAD must be exactly at a ``vX.Y.Z`` or ``vX.Y.Z-preN``
-tag, with no uncommitted changes, and every crate's version must be the tag's.
+tag, with no uncommitted changes beyond the version scripts/version.py stamps, and
+every crate's version must be the tag's.
 Anything else (a dev build, a stray tag, a branch) publishes nothing, even if
 CI runs this by mistake. ``--dry-run`` skips the check. After annoray's
 tools/publish_crates.py.
@@ -137,8 +138,12 @@ def release_version() -> str:
             "not publishing: HEAD isn't at exactly one vX.Y.Z or vX.Y.Z-preN tag "
             f"(tags here: {', '.join(tags) or 'none'})"
         )
-    if git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no"):
-        sys.exit("not publishing: uncommitted changes")
+    # The files scripts/version.py stamps the version into change; nothing else.
+    stamped = {"Cargo.toml", "Cargo.lock", "src-tauri/tauri.conf.json"}
+    status = git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") or ""
+    changed = {line[3:] for line in status.splitlines()} - stamped
+    if changed:
+        sys.exit(f"not publishing: uncommitted changes ({', '.join(sorted(changed))})")
     return releases[0]
 
 

@@ -30,8 +30,10 @@ one() {
     { echo "error: expected one $1 in $dir, found: ${found:-none}" >&2; exit 1; }
   printf '%s\n' "$found"
 }
-x64=$(one "remotesync-server_${version}-1_amd64.deb")
-arm=$(one "remotesync-server_${version}-1_arm64.deb")
+# The packages' version is the tag's, as Debian writes it (see build-server.sh).
+deb_version=${version/-/\~}
+x64=$(one "remotesync-server_${deb_version}_amd64.deb")
+arm=$(one "remotesync-server_${deb_version}_arm64.deb")
 
 tauri() { npx --no-install tauri "$@"; }
 for f in "$x64" "$arm"; do

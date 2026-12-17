@@ -11,7 +11,8 @@
 // uncommitted changes (at a tag: X.Y.Z+g<commit>.dirty). A dev build sorts
 // after the release it follows and before the next one, so the updaters
 // neither offer the old release to it nor miss the next. With no tag (or no
-// git), the crate's own version is used, with +g<commit> when git is there.
+// git), 0.0.1-dev.M+g<commit>, M counting every commit; without git, the
+// crate's version (0.0.0: the checked-in files leave versions to the tags).
 //
 // Sets, for the crate's code:
 //   REMOTESYNC_VERSION  the version above (semver)
@@ -59,8 +60,12 @@ fn stamp_build(tag_prefix: &str) {
                 let version = git(&["describe", "--tags", "--long", "--match", &pattern, "HEAD"])
                     .and_then(|d| from_describe(&d, tag_prefix, &sha, dirty))
                     .unwrap_or_else(|| {
+                        // No tag yet: before the first release, counting
+                        // every commit (as scripts/build-version.sh does).
                         let dirty = if dirty { ".dirty" } else { "" };
-                        format!("{crate_version}+g{sha}{dirty}")
+                        let count = git(&["rev-list", "--count", "HEAD"])
+                            .unwrap_or_else(|| "0".into());
+                        format!("0.0.1-dev.{count}+g{sha}{dirty}")
                     });
                 let commit = if dirty { format!("{sha}-dirty") } else { sha };
                 (version, commit)
