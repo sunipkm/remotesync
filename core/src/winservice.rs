@@ -64,7 +64,9 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-use windows_sys::Win32::System::Pipes::{CreatePipe, DisconnectNamedPipe, ImpersonateNamedPipeClient};
+use windows_sys::Win32::System::Pipes::{
+    CreatePipe, DisconnectNamedPipe, ImpersonateNamedPipeClient,
+};
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
 };
@@ -156,9 +158,7 @@ pub fn current_user() -> Option<String> {
 
 /// Whether the service holds this user's key (they're enrolled).
 pub fn enrolled() -> bool {
-    let home = crate::config::home_dir();
-    home.join(remotesync_net::identity::HELD_FILE).exists()
-        && !home.join(remotesync_net::identity::KEY_FILE).exists()
+    remotesync_net::identity::Identity::held(&crate::config::home_dir())
 }
 
 /// Whether this process runs in session 0 (a service's, with no desktop).
@@ -913,9 +913,8 @@ fn s4u_logon(user: &str) -> Result<Owned> {
         .with_context(|| format!("not DOMAIN\\name: {user}"))?;
     let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
     let local = domain.eq_ignore_ascii_case(&computer);
-    let err = |what: &str, status: i32| {
-        anyhow!("{what} ({})", unsafe { LsaNtStatusToWinError(status) })
-    };
+    let err =
+        |what: &str, status: i32| anyhow!("{what} ({})", unsafe { LsaNtStatusToWinError(status) });
     unsafe {
         let process_name = b"RemoteSync";
         let mut lsa: HANDLE = std::ptr::null_mut();
@@ -1029,7 +1028,9 @@ fn load_profile(token: &Owned, user: &str) -> Result<HANDLE> {
     info.dwFlags = 1; // PI_NOUI
     info.lpUserName = name.as_mut_ptr();
     if unsafe { LoadUserProfileW(token.0, &mut info) } == 0 {
-        bail!("can't load {user}'s profile ({})", unsafe { GetLastError() });
+        bail!("can't load {user}'s profile ({})", unsafe {
+            GetLastError()
+        });
     }
     Ok(info.hProfile)
 }
@@ -1083,7 +1084,10 @@ fn enroll_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str, home: &Path
             (c, k) => bail!(
                 "no device identity in {}: {}",
                 home.display(),
-                c.err().or(k.err()).map(|e| e.to_string()).unwrap_or_default()
+                c.err()
+                    .or(k.err())
+                    .map(|e| e.to_string())
+                    .unwrap_or_default()
             ),
         }
     };

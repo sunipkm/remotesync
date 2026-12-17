@@ -96,10 +96,7 @@ pub fn serve(
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
             }
-            Call::StartNode { .. }
-            | Call::HoldNode { .. }
-            | Call::Enroll { .. }
-            | Call::Leave => {
+            Call::StartNode { .. } | Call::HoldNode { .. } | Call::Enroll { .. } | Call::Leave => {
                 Msg::Failed("that's for the service".into())
             }
         };

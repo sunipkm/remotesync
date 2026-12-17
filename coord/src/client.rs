@@ -109,11 +109,8 @@ async fn connect_stream(
         .await
         .with_context(|| format!("looking up {host}"))?
     {
-        match tokio::time::timeout(
-            Duration::from_secs(8),
-            tokio::net::TcpStream::connect(addr),
-        )
-        .await
+        match tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(addr))
+            .await
         {
             Ok(Ok(s)) => {
                 tcp = Some(s);
@@ -441,7 +438,9 @@ mod tests {
             ..serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1}"#).unwrap()
         };
         let exported = [1u8; SERVER_PROOF_LEN];
-        let proof = hex(&key.sign(&[SERVER_PROOF_CONTEXT, &exported].concat()).to_bytes());
+        let proof = hex(&key
+            .sign(&[SERVER_PROOF_CONTEXT, &exported].concat())
+            .to_bytes());
         assert_eq!(
             check_server(&public, &info, Some(&proof), &exported).unwrap(),
             public

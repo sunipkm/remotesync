@@ -452,10 +452,14 @@ impl Db {
 
     /// The handovers stored in `t`: the chain, or the single one a server
     /// kept before it kept the chain.
-    fn handovers(t: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<Vec<caps::Handover>> {
+    fn handovers(
+        t: &impl ReadableTable<&'static str, &'static [u8]>,
+    ) -> Result<Vec<caps::Handover>> {
         Ok(match get::<Vec<caps::Handover>>(t, CAPS_HANDOVERS)? {
             Some(chain) => chain,
-            None => get::<caps::Handover>(t, CAPS_HANDOVER)?.into_iter().collect(),
+            None => get::<caps::Handover>(t, CAPS_HANDOVER)?
+                .into_iter()
+                .collect(),
         })
     }
 

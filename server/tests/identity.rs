@@ -15,7 +15,10 @@ use remotesync_server::{App, auth, config, db::Db};
 /// A server on `port` with TLS from `cert`, its database `db`.
 async fn server(port: u16, cert: &rcgen::CertifiedKey<rcgen::KeyPair>, db: Db) -> impl Sized {
     let dir = tempfile::tempdir().unwrap();
-    let (c, k) = (dir.path().join("fullchain.pem"), dir.path().join("privkey.pem"));
+    let (c, k) = (
+        dir.path().join("fullchain.pem"),
+        dir.path().join("privkey.pem"),
+    );
     std::fs::write(&c, cert.cert.pem()).unwrap();
     std::fs::write(&k, cert.signing_key.serialize_pem()).unwrap();
     let public = format!("https://localhost:{port}");
