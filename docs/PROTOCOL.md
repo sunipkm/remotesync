@@ -135,7 +135,7 @@ JSON message names below are the values of the `t` field.
 
 *Message size*
 
-- The server sends each `DeviceInfo::cert` to a 1.2 device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages; the device restores it.
+- The server sends each `DeviceInfo::cert` to each device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages; the device restores it.
 - Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
 
 *Capabilities of command-line devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
