@@ -416,6 +416,9 @@ pub struct PeerDto {
     pub caps_editable: bool,
     /// Listed, but not signed by this server's key: shown, never edited.
     pub caps_unverified: bool,
+    /// The name of the manager whose fleet it is in (a device with Manage
+    /// that enrolled it), if any.
+    pub manager: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -612,8 +615,31 @@ pub fn snapshot(node: &Node) -> Snapshot {
     // The sponsor: a personal device of the account (as the server
     // checks). Admins' edits to other accounts' devices wait for a view
     // with their whole capabilities (collaborators see only their part).
-    let sponsor =
-        cfg.my_caps().is_none() && node.account.locked().me.as_ref().is_some_and(|m| m.user);
+    let (sponsor, me_key, account_devices) = {
+        let st = node.account.locked();
+        let me = st.me.as_ref();
+        (
+            cfg.my_caps().is_none() && me.is_some_and(|m| m.user),
+            me.map(|m| m.key.clone()),
+            st.devices.clone(),
+        )
+    };
+    // A manager (Manage) edits its fleet's capabilities.
+    let manager = cfg.my_caps().is_some_and(|c| c.manage);
+    let manager_of = |key: Option<&String>| {
+        let key = key?;
+        account_devices
+            .iter()
+            .find(|d| &d.key == key)?
+            .manager
+            .clone()
+    };
+    let name_of_key = |key: &str| {
+        account_devices
+            .iter()
+            .find(|d| d.key == key)
+            .map(|d| d.name.clone())
+    };
 
     let peers = cfg
         .peers
@@ -643,11 +669,15 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 key: p.key.clone(),
                 role: p.role.as_str(),
                 caps: cfg.caps_of(&p.id).filter(|_| !cfg.caps_unverified(&p.id)),
-                caps_editable: sponsor
+                caps_editable: (sponsor
+                    || (manager
+                        && manager_of(p.key.as_ref()).is_some()
+                        && manager_of(p.key.as_ref()) == me_key))
                     && p.relation == crate::config::Relation::Device
                     && !p.user
                     && !cfg.caps_unverified(&p.id),
                 caps_unverified: cfg.caps_unverified(&p.id),
+                manager: manager_of(p.key.as_ref()).and_then(|m| name_of_key(&m)),
             }
         })
         .collect();

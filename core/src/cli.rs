@@ -87,7 +87,14 @@ pub(crate) enum AccountCmd {
     Unblock {
         login: String,
     },
-    /// Enrollment keys, for signing in terminal-only devices.
+    /// Show a device's capabilities as JSON, or set them from JSON (`-`:
+    /// standard input). As its sponsor, an admin, or its manager.
+    Caps {
+        device: String,
+        json: Option<String>,
+    },
+    /// Enrollment keys, for signing in terminal-only devices. On a manager,
+    /// keys for its fleet.
     Key {
         #[command(subcommand)]
         cmd: KeyCmd,

@@ -132,8 +132,14 @@ export type Devices = "none" | "any" | { only: string[] };
 /** Who an Accept entry is: a person (their app devices), or one of the
  *  sponsor's command-line devices. */
 export type Who = { person: number } | { device: string };
+/** Names, or prefixes of names: none, all, or these (topics and commands
+ *  match by prefix, services by whole name). */
+export type Names = "none" | "any" | { only: string[] };
 /** What an entry gets; nothing set: a hello and the tests only. */
-export interface Gets { receive?: boolean; send?: boolean; browse?: boolean; tunnel?: Ports[]; listen?: Ports[] }
+export interface Gets {
+  receive?: boolean; send?: boolean; browse?: boolean; tunnel?: Ports[]; listen?: Ports[];
+  stream_in?: boolean; services?: Names; topics?: Names; commands?: Names;
+}
 export interface Entry { who: Who; gets: Gets }
 /** The sponsor's app devices with everything, or these entries only. */
 export type Accept = "any" | { selection: Entry[] };
@@ -149,6 +155,16 @@ export interface Caps {
   accept?: Accept;
   /** Collaborators (accounts) who may SSH in, besides the sponsor. */
   ssh_in?: number[];
+  /** Streams may be opened to it. */
+  stream_in?: boolean;
+  /** Application services others may open streams to. */
+  services?: Names;
+  /** Bus topics others may subscribe to, by prefix. */
+  topics?: Names;
+  /** Bus commands others may call, by prefix. */
+  commands?: Names;
+  /** It enrolls and configures a fleet of devices: a manager. */
+  manage?: boolean;
 }
 export interface NewKey { key: string; fingerprint: string; name: string }
 
@@ -201,6 +217,8 @@ export interface Peer {
   capsEditable?: boolean;
   /** Listed, but not signed by this server's key: never edited. */
   capsUnverified?: boolean;
+  /** The name of the manager whose fleet it is in, if any. */
+  manager?: string | null;
 }
 
 /** A folder on this computer, for the built-in picker. */

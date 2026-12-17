@@ -195,6 +195,11 @@ function DevicePageFor({ shell, p, actions, setActions }: { shell: Shell; p: imp
             <CaretRightIcon size={15} color="var(--faint)" />
           </div>
         )}
+        {p.caps?.manage && (
+          <div className="set"><div className="lbl">Fleet</div>
+            <div className="val">{shell.snap.peers.filter((x) => x.manager === p.name).length || "None"}</div></div>
+        )}
+        {p.manager && <div className="set"><div className="lbl">Manager</div><div className="val">{p.manager}</div></div>}
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {!p.contact && !p.cli && <KeyboardMouseSection shell={shell} p={p} />}
       </div>

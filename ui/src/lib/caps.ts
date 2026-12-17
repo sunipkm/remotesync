@@ -1,7 +1,7 @@
 // Capabilities of command-line devices (docs/CAPABILITIES.md): reading and
 // writing port lists, and a short summary.
 
-import type { Caps, Gets, Ports } from "../types";
+import type { Caps, Gets, Names, Ports } from "../types";
 
 export const ANY_PORT: Ports = [1, 65535];
 
@@ -28,17 +28,49 @@ export function parsePorts(text: string): Ports[] | string {
   return out;
 }
 
+const some = (n: Names | undefined) => (n ?? "none") !== "none";
+
 export function isEmpty(c: Caps): boolean {
   return !c.receive && !c.send && !c.browse
     && (c.ssh_out ?? "none") === "none"
-    && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length;
+    && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length
+    && !c.stream_in && !some(c.services) && !some(c.topics) && !some(c.commands) && !c.manage;
 }
 
 /** How many are given: "4", or "None". */
 export function count(c: Caps): string {
-  const n = [c.receive, c.send, c.browse, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length]
+  const n = [c.receive, c.send, c.browse, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length,
+    c.stream_in, some(c.services), some(c.topics), some(c.commands), c.manage]
     .filter(Boolean).length;
   return n ? `${n}` : "None";
+}
+
+/** "gps/, temp/", "any", or "" (none). */
+export function namesText(n: Names | undefined): string {
+  if (!n || n === "none") return "";
+  if (n === "any") return "any";
+  return n.only.join(", ");
+}
+
+/** The names `text` lists, or why it doesn't read. */
+export function parseNames(text: string): { names: Names } | { error: string } {
+  const t = text.trim();
+  if (t === "" || t.toLowerCase() === "none") return { names: "none" };
+  if (t.toLowerCase() === "any") return { names: "any" };
+  const only = t.split(/[\s,]+/).filter(Boolean);
+  const bad = only.find((x) => x.length > 64);
+  return bad ? { error: `Too long: ${bad}` } : { names: { only } };
+}
+
+/** What both allow (mirrors the Rust `Names::intersect`). */
+export function intersectNames(a: Names | undefined, b: Names | undefined, prefix: boolean): Names {
+  if (!a || !b || a === "none" || b === "none") return "none";
+  if (a === "any") return b;
+  if (b === "any") return a;
+  const within = (x: string, of: string[]) => of.some((y) => (prefix ? x.startsWith(y) : x === y));
+  const out = [...a.only.filter((x) => within(x, b.only))];
+  for (const y of b.only) if (within(y, a.only) && !out.includes(y)) out.push(y);
+  return out.length ? { only: out } : "none";
 }
 
 /** The ports in both lists. */
@@ -57,7 +89,9 @@ function intersect(a: Ports[] = [], b: Ports[] = []): Ports[] {
 export function granted(caps: Caps, sponsor: string | null, account: string | null): Gets | null {
   const accept = caps.accept ?? "any";
   let g: Gets | null;
-  if (accept === "any") g = sponsor !== null && sponsor === account ? { receive: true, send: true, browse: true, tunnel: [ANY_PORT], listen: [ANY_PORT] } : null;
+  if (accept === "any") g = sponsor !== null && sponsor === account
+    ? { receive: true, send: true, browse: true, tunnel: [ANY_PORT], listen: [ANY_PORT], stream_in: true, services: "any", topics: "any", commands: "any" }
+    : null;
   else g = accept.selection.find((e) => "person" in e.who && String(e.who.person) === account)?.gets ?? null;
   if (!g) return null;
   return {
@@ -66,6 +100,10 @@ export function granted(caps: Caps, sponsor: string | null, account: string | nu
     browse: !!g.browse && !!caps.browse,
     tunnel: intersect(g.tunnel, caps.tunnel),
     listen: intersect(g.listen, caps.listen),
+    stream_in: !!g.stream_in && !!caps.stream_in,
+    services: intersectNames(g.services, caps.services, false),
+    topics: intersectNames(g.topics, caps.topics, true),
+    commands: intersectNames(g.commands, caps.commands, true),
   };
 }
 
@@ -85,6 +123,10 @@ export function normalize(caps: Caps): Caps {
           ...(e.gets.browse && caps.browse ? { browse: true } : {}),
           ...(e.gets.tunnel?.length && caps.tunnel?.length ? { tunnel: e.gets.tunnel } : {}),
           ...(e.gets.listen?.length && caps.listen?.length ? { listen: e.gets.listen } : {}),
+          ...(e.gets.stream_in && caps.stream_in ? { stream_in: true } : {}),
+          ...(some(e.gets.services) && some(caps.services) ? { services: e.gets.services } : {}),
+          ...(some(e.gets.topics) && some(caps.topics) ? { topics: e.gets.topics } : {}),
+          ...(some(e.gets.commands) && some(caps.commands) ? { commands: e.gets.commands } : {}),
         },
       })),
     },
