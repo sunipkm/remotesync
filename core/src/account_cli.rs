@@ -77,6 +77,10 @@ fn require_online(node: &Node) -> Result<()> {
         Status::Denied(r) => bail!("{r} Sign in again with `remotesync login`."),
         Status::Connecting => bail!("Couldn't reach the account server"),
         Status::Offline(e) => bail!("Couldn't reach the account server: {e}"),
+        Status::Unverified(e) => bail!(
+            "Refused the account server: {e}. Sign out and sign in again only if the server's \
+             database was replaced."
+        ),
     }
 }
 

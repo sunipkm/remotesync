@@ -369,6 +369,32 @@ impl Handover {
     }
 }
 
+/// The key a device should hold after following `chain` (oldest first)
+/// from `pinned` to the server's `current` key: `current` when it is
+/// `pinned`, or when every handover from `pinned` onwards verifies, each
+/// vouching for the next one's `prev` and the last for `current`.
+/// `None` when nothing vouches for `current`.
+pub fn follow(pinned: &[u8; 32], current: &[u8; 32], chain: &[Handover]) -> Option<[u8; 32]> {
+    if pinned == current {
+        return Some(*current);
+    }
+    let start = chain
+        .iter()
+        .position(|h| h.prev == remotesync_net::remote::hex(pinned))?;
+    let mut held = *pinned;
+    for (i, h) in chain.iter().enumerate().skip(start) {
+        let next: [u8; 32] = match chain.get(i + 1) {
+            Some(n) => crate::ids::parse_hex(&n.prev).ok()?.try_into().ok()?,
+            None => *current,
+        };
+        if !h.vouches(&held, &next) {
+            return None;
+        }
+        held = next;
+    }
+    (held == *current).then_some(held)
+}
+
 /// A device's capabilities as the server signed them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signed {
@@ -471,6 +497,32 @@ mod tests {
         // Signed by the new key itself: no.
         let forged = Handover::new(o, &n, |m| new.sign(m).to_bytes());
         assert!(!forged.vouches(&o, &n));
+    }
+
+    #[test]
+    fn a_chain_of_new_keys_is_followed_from_any_kept_key() {
+        use ed25519_dalek::Signer;
+        let k: Vec<_> = (1..=3u8)
+            .map(|i| ed25519_dalek::SigningKey::from_bytes(&[i; 32]))
+            .collect();
+        let p: Vec<[u8; 32]> = k.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let chain = vec![
+            Handover::new(p[0], &p[1], |m| k[0].sign(m).to_bytes()),
+            Handover::new(p[1], &p[2], |m| k[1].sign(m).to_bytes()),
+        ];
+        // Kept the current key, or an older one: followed to the current.
+        assert_eq!(follow(&p[2], &p[2], &chain), Some(p[2]));
+        assert_eq!(follow(&p[1], &p[2], &chain), Some(p[2]));
+        assert_eq!(follow(&p[0], &p[2], &chain), Some(p[2]));
+        // A key the chain doesn't start from, or a current key it doesn't
+        // reach: nothing vouches.
+        assert_eq!(follow(&[9; 32], &p[2], &chain), None);
+        assert_eq!(follow(&p[0], &[9; 32], &chain), None);
+        // A broken link: refused.
+        let mut broken = chain.clone();
+        broken[1] = Handover::new(p[1], &p[2], |m| k[2].sign(m).to_bytes());
+        assert_eq!(follow(&p[0], &p[2], &broken), None);
+        assert_eq!(follow(&p[0], &p[2], &[]), None);
     }
 
     #[test]

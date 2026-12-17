@@ -102,11 +102,7 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
     let listener =
         config::bind_tcp(app.cfg.listen).with_context(|| format!("binding {}", app.cfg.listen))?;
     let api_addr = listener.local_addr()?;
-    if let Some(relay) = embedded {
-        web::serve(listener, api_tls, router, relay);
-    } else {
-        serve_api(listener, api_tls, router);
-    }
+    web::serve(listener, api_tls, router, embedded);
     stats::spawn_sampler(app.clone());
     update::spawn_checks(app.clone());
     if app.provider.org().is_some() {
@@ -131,41 +127,10 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
     })
 }
 
-/// The API alone (the relay has a listener of its own).
-fn serve_api(
-    listener: tokio::net::TcpListener,
-    tls: Option<rustls::ServerConfig>,
-    router: axum::Router,
-) {
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
-    match tls {
-        Some(cfg) => {
-            use axum::serve::ListenerExt;
-            let Ok(tls) = tls::Listener::new(listener, cfg) else {
-                log::error!("API listener lost its address");
-                return;
-            };
-            // (Wrapped so axum passes the client address through.)
-            let tls = tls.tap_io(|_| ());
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(tls, service).await {
-                    log::error!("API server stopped: {e}");
-                }
-            });
-        }
-        None => {
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(listener, service).await {
-                    log::error!("API server stopped: {e}");
-                }
-            });
-        }
-    }
-}
-
 async fn ws(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    exported: Option<axum::Extension<web::Exported>>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let ip = App::client_ip(peer);
@@ -174,7 +139,7 @@ async fn ws(
     }
     upgrade
         .max_message_size(remotesync_coord::proto::MAX_FRAME)
-        .on_upgrade(move |socket| app.serve_socket(socket, ip))
+        .on_upgrade(move |socket| app.serve_socket(socket, ip, exported.and_then(|e| e.0.0)))
 }
 
 async fn login(

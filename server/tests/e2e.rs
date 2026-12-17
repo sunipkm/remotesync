@@ -109,6 +109,8 @@ fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -
             session: None,
             enroll_key,
             login_with: None,
+            server_key: None,
+            tls: None,
         },
         id.clone(),
     );

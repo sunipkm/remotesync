@@ -42,6 +42,10 @@ pub enum Status {
     Online,
     /// Lost the server; retrying.
     Offline(String),
+    /// The server couldn't prove it is the one this device signed in to
+    /// (see `Client::check_server`); retrying, in case the network in
+    /// between is to blame.
+    Unverified(String),
     /// Refused (not allowed, removed from the account): sign in again.
     Denied(String),
 }
@@ -217,6 +221,12 @@ impl Node {
                 session: read_session(&self.home),
                 enroll_key: st.enroll_key.take(),
                 login_with: st.login_with.take(),
+                server_key: acct
+                    .caps_key
+                    .as_deref()
+                    .and_then(|h| remotesync_coord::ids::parse_hex(h).ok())
+                    .and_then(|b| b.try_into().ok()),
+                tls: None,
             },
             Arc::new(self.identity.clone()),
         );
@@ -498,8 +508,17 @@ impl Node {
                 return Ok(());
             }
             Event::Disconnected { error } => {
-                log::info!("account server: {error}");
-                self.account.locked().status = Status::Offline(error);
+                let unverified = error.contains(remotesync_coord::client::UNVERIFIED);
+                if unverified {
+                    log::warn!("account server: {error}");
+                } else {
+                    log::info!("account server: {error}");
+                }
+                self.account.locked().status = if unverified {
+                    Status::Unverified(error)
+                } else {
+                    Status::Offline(error)
+                };
                 return Ok(());
             }
             Event::Stopped => {
@@ -523,12 +542,9 @@ impl Node {
                 self.push_ui_event(UiEvent::OpenUrl(url));
             }
             ServerMsg::LoggedIn { session } => {
+                // The server's key stays pinned across sign-ins: only
+                // signing out forgets it (see `Client::check_server`).
                 write_session(&self.home, Some(&session));
-                // Signed in afresh (the person, or a new key): the server's
-                // key for capabilities is taken as it is now.
-                if let Some(a) = self.config.locked().account.as_mut() {
-                    a.caps_key = None;
-                }
             }
             ServerMsg::Welcome { account, me, info } => {
                 {
@@ -1045,9 +1061,13 @@ fn next_caps_key(kept: Option<&str>, info: &remotesync_coord::proto::ServerInfo)
     match (kept, info.caps_key.as_deref()) {
         (None, new) => new.map(String::from),
         (Some(kept), Some(new)) if kept != new => {
-            let vouched = info.caps_handover.as_ref().is_some_and(
-                |h| matches!((parse(kept), parse(new)), (Some(k), Some(n)) if h.vouches(&k, &n)),
-            );
+            let chain: Vec<_> = if info.caps_handovers.is_empty() {
+                info.caps_handover.iter().cloned().collect()
+            } else {
+                info.caps_handovers.clone()
+            };
+            let vouched = matches!((parse(kept), parse(new)),
+                (Some(k), Some(n)) if remotesync_coord::caps::follow(&k, &n, &chain).is_some());
             if vouched {
                 log::info!("the server's key for capabilities changed, vouched for by the old one");
                 Some(new.to_string())

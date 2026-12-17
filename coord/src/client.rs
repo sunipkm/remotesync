@@ -18,7 +18,8 @@ use tokio_websockets::{ClientBuilder, Limits, Message};
 
 use crate::ids::parse_hex;
 use crate::proto::{
-    Certs, ClientMsg, HELLO_CONTEXT, MAX_FRAME, Mismatch, PROTOCOL, ServerMsg, Window,
+    Certs, ClientMsg, HELLO_CONTEXT, MAX_FRAME, Mismatch, PROTOCOL, SERVER_PROOF_CONTEXT,
+    SERVER_PROOF_LABEL, SERVER_PROOF_LEN, ServerInfo, ServerMsg, Window,
 };
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,63 @@ pub struct Config {
     /// How to sign in otherwise (a code, a GitHub token); the browser link
     /// when none. Dropped once signed in.
     pub login_with: Option<crate::proto::LoginWith>,
+    /// The server's capability signing key as this device pinned it at
+    /// sign-in. Over TLS, a server that can't prove it holds that key (or
+    /// one the key vouched for) is refused before anything it says is
+    /// believed (see [`check_server`]).
+    pub server_key: Option<[u8; 32]>,
+    /// TLS for the connection; the public certificate authorities when
+    /// `None` (tests trust their own).
+    pub tls: Option<std::sync::Arc<tokio_websockets::Connector>>,
+}
+
+/// Why a connection was refused: the server isn't the one this device
+/// signed in to (see [`check_server`]).
+pub const UNVERIFIED: &str = "the server could not prove it is the server this device signed in to";
+
+/// The key this device should hold after `info`'s proof for a connection
+/// that exported `exported`: `pinned`, or a key it vouched for through
+/// `info`'s handovers. An error when the server doesn't hold such a key.
+pub fn check_server(
+    pinned: &[u8; 32],
+    info: &ServerInfo,
+    proof: Option<&str>,
+    exported: &[u8],
+) -> Result<[u8; 32]> {
+    let current: [u8; 32] = info
+        .caps_key
+        .as_deref()
+        .and_then(|h| parse_hex(h).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| anyhow!("{UNVERIFIED}: it sent no key"))?;
+    let chain: Vec<crate::caps::Handover> = if info.caps_handovers.is_empty() {
+        info.caps_handover.iter().cloned().collect()
+    } else {
+        info.caps_handovers.clone()
+    };
+    let key = crate::caps::follow(pinned, &current, &chain)
+        .ok_or_else(|| anyhow!("{UNVERIFIED}: its key is not the one this device holds"))?;
+    let sig: [u8; 64] = proof
+        .and_then(|h| parse_hex(h).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| anyhow!("{UNVERIFIED}: it sent no proof"))?;
+    if !remotesync_net::identity::verify(&key, &[SERVER_PROOF_CONTEXT, exported].concat(), &sig) {
+        bail!("{UNVERIFIED}: its proof does not verify");
+    }
+    Ok(key)
+}
+
+/// The bytes the server's proof covers, from the TLS connection under
+/// `ws`; `None` over plain TCP.
+fn exported(ws: &Ws) -> Option<[u8; SERVER_PROOF_LEN]> {
+    match ws.get_ref() {
+        tokio_websockets::MaybeTlsStream::Rustls(tls) => tls
+            .get_ref()
+            .1
+            .export_keying_material([0u8; SERVER_PROOF_LEN], SERVER_PROOF_LABEL, None)
+            .ok(),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,14 +218,14 @@ async fn session(
 ) -> End {
     let res: Result<End> = async {
         let url = ws_url(&cfg.server)?;
-        let (mut ws, _) = tokio::time::timeout(
-            Duration::from_secs(20),
-            ClientBuilder::new()
-                .uri(&url)
-                .context("bad server URL")?
-                .limits(Limits::default().max_payload_len(Some(MAX_FRAME)))
-                .connect(),
-        )
+        let mut builder = ClientBuilder::new()
+            .uri(&url)
+            .context("bad server URL")?
+            .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
+        if let Some(tls) = &cfg.tls {
+            builder = builder.connector(tls);
+        }
+        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(20), builder.connect())
         .await
         .map_err(|_| anyhow!("connecting to the server timed out"))?
         .map_err(|e| {
@@ -182,7 +240,11 @@ async fn session(
 
         // The server speaks first: a nonce to sign.
         let nonce = match recv(&mut ws).await? {
-            Some(ServerMsg::Challenge { nonce, info }) => {
+            Some(ServerMsg::Challenge {
+                nonce,
+                info,
+                server_proof,
+            }) => {
                 let server = Window {
                     current: info.protocol,
                     min_major: info.protocol_min_major,
@@ -197,6 +259,16 @@ async fn session(
                     Err(Mismatch::TheyAreNewer) => {
                         bail!("the server needs a newer version of RemoteSync; update this app")
                     }
+                }
+                // The server proves it is the one this device pinned,
+                // before anything it says is believed. (Plain TCP has
+                // nothing to bind a proof to: local tests.)
+                if let (Some(pinned), Some(exported)) = (cfg.server_key, exported(&ws)) {
+                    let key = check_server(&pinned, &info, server_proof.as_deref(), &exported)?;
+                    if key != pinned {
+                        log::info!("followed the server's new key for capabilities");
+                    }
+                    cfg.server_key = Some(key);
                 }
                 parse_hex(&nonce)?
             }
@@ -302,5 +374,34 @@ async fn recv(ws: &mut Ws) -> Result<Option<ServerMsg>> {
                 serde_json::from_str(text).context("bad message from server")?,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Test code: unwrap says what failed.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use ed25519_dalek::Signer;
+
+    #[test]
+    fn a_proof_holds_for_its_own_connection_only() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let public = key.verifying_key().to_bytes();
+        let info = ServerInfo {
+            caps_key: Some(hex(&public)),
+            ..serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1}"#).unwrap()
+        };
+        let exported = [1u8; SERVER_PROOF_LEN];
+        let proof = hex(&key.sign(&[SERVER_PROOF_CONTEXT, &exported].concat()).to_bytes());
+        assert_eq!(
+            check_server(&public, &info, Some(&proof), &exported).unwrap(),
+            public
+        );
+        // Replayed on another connection, missing, or for another key.
+        assert!(check_server(&public, &info, Some(&proof), &[2; SERVER_PROOF_LEN]).is_err());
+        assert!(check_server(&public, &info, None, &exported).is_err());
+        assert!(check_server(&[9; 32], &info, Some(&proof), &exported).is_err());
     }
 }

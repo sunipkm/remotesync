@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 2),
+    current: Version::new(1, 3),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -28,6 +28,17 @@ pub const MAX_FRAME: usize = 256 << 10;
 /// What a device signs to prove it holds its key: this prefix, then the
 /// server's nonce.
 pub const HELLO_CONTEXT: &[u8] = b"remotesync-coord-hello-v1\0";
+
+/// What the server signs with its capability signing key to prove it is
+/// the server a device pinned (protocol 1.3): this prefix, then
+/// [`SERVER_PROOF_LEN`] bytes exported from the TLS connection with
+/// [`SERVER_PROOF_LABEL`] (RFC 8446, section 7.5), so a proof holds for
+/// one connection only.
+pub const SERVER_PROOF_CONTEXT: &[u8] = b"remotesync-coord-server-v1\0";
+/// The TLS exporter label for [`SERVER_PROOF_CONTEXT`].
+pub const SERVER_PROOF_LABEL: &[u8] = b"EXPORTER-remotesync-server-identity";
+/// How many bytes are exported for the proof.
+pub const SERVER_PROOF_LEN: usize = 32;
 
 /// An account: a GitHub account (by its numeric ID; logins can be
 /// renamed), or a service account the server's administrator made.
@@ -228,6 +239,11 @@ pub struct ServerInfo {
     /// administrator changed it (protocol 1.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps_handover: Option<crate::caps::Handover>,
+    /// Every handover, oldest first, so a device that missed several
+    /// changes follows them all (protocol 1.3; see
+    /// [`crate::caps::follow`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caps_handovers: Vec<crate::caps::Handover>,
     /// The server's release version (since 1.1; empty from older servers).
     #[serde(default)]
     pub version: String,
@@ -426,6 +442,11 @@ pub enum ServerMsg {
     Challenge {
         nonce: String,
         info: ServerInfo,
+        /// Hex Ed25519 signature by `info.caps_key` over
+        /// [`SERVER_PROOF_CONTEXT`] + the connection's exported bytes
+        /// (protocol 1.3; only over TLS).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_proof: Option<String>,
     },
     /// No valid session: the user should open `url` to sign in with GitHub.
     LoginRequired {
@@ -650,9 +671,9 @@ mod tests {
             }
         );
         let info: ServerInfo =
-            serde_json::from_str(r#"{"protocol":"1.2","protocol_min_major":1,"relay_url":null}"#)
+            serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1,"relay_url":null}"#)
                 .unwrap();
-        assert_eq!(info.protocol, Version::new(1, 2));
+        assert_eq!(info.protocol, Version::new(1, 3));
         assert_eq!(
             PROTOCOL.agree(Window {
                 current: info.protocol,

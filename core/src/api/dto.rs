@@ -67,7 +67,7 @@ pub struct KeyboardMouseDto {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDto {
-    /// "signedOut" | "connecting" | "signIn" | "online" | "offline" | "denied"
+    /// "signedOut" | "connecting" | "signIn" | "online" | "offline" | "unverified" | "denied"
     pub status: &'static str,
     /// The sign-in URL, or why it's offline / denied.
     pub detail: Option<String>,
@@ -228,6 +228,7 @@ pub fn account(node: &Node) -> AccountDto {
         Status::SignIn(u) => ("signIn", Some(u.clone())),
         Status::Online => ("online", None),
         Status::Offline(e) => ("offline", Some(e.clone())),
+        Status::Unverified(e) => ("unverified", Some(e.clone())),
         Status::Denied(r) => ("denied", Some(r.clone())),
     };
     let me = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
