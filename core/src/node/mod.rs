@@ -284,9 +284,16 @@ pub struct Node {
     pub(crate) punched: crate::punched::State,
 }
 
+/// The identity RemoteSync's Windows service handed this process (see
+/// `daemon --identity-stdin`), used in place of the one in the home.
+pub static PROVIDED_IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
+
 impl Node {
     pub fn new(home: PathBuf, rt: tokio::runtime::Handle) -> Result<Arc<Node>> {
-        let identity = Identity::load_or_create(&home)?;
+        let identity = match PROVIDED_IDENTITY.get() {
+            Some(i) => i.clone(),
+            None => Identity::load_or_create(&home)?,
+        };
         let config = Config::load(&home)?;
         let alpns = crate::protocol::alpns();
         let transports = Transports::new(
