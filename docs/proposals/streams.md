@@ -13,6 +13,14 @@ One device may open several streams, for example one for its camera and one for 
 The receiver is intended to be NASd, whose archive takes finished files from an inbox and writes them to sequential storage.
 For that reason, a file reaches the repository only when it is complete.
 
+## Who Decides What
+
+- The sender decides the inside of a stream: its name, its content, the record format, the boundaries, and the file names.
+  Only the sender knows its data's cadence and meaning, and its files keep the same layout whichever device receives them.
+- The receiver decides the outside: which streams it accepts, from which senders, within which limits, and where each stream's files go.
+  The receiver never reads or reorganizes a stream's contents; it may refuse a stream, but it does not change the stream's boundaries.
+- Neither side chooses which time groups the data; a fixed rule does ([Time](#time)).
+
 ## Opening a Stream
 
 The sender opens a stream with:
@@ -60,7 +68,10 @@ The approach follows comic-dashboard's `TimeSource`.
   When a file closes, the receiver moves it into the repository.
 - The move is atomic: a file appears in the repository either complete or not at all.
   When the staging folder is on another file system, the receiver copies the file under a temporary name in the repository, writes it to disk, and then renames it.
-- Each stream's files go under `<repository>/<device name>@<device ID>/<name>/`.
+- Each stream's files go under `<repository>/<device name>@<device ID>/<name>/`, unless the receiver maps the stream elsewhere.
+- The receiver may map a sender's streams, or one stream, to another folder inside the repository.
+  NASd, for example, may map a device's streams to its archive dataset's inbox.
+  The stream's own layout continues below that folder unchanged.
 
 ### Records
 
@@ -118,7 +129,8 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 
 - On a receiver:
   - `remotesync stream repository <folder>` sets the repository, and incoming streams are listed;
-  - `remotesync stream staging <folder>` sets the staging folder.
+  - `remotesync stream staging <folder>` sets the staging folder;
+  - `remotesync stream map <device> [<name>] <folder>` maps a sender's streams, or one stream, to a folder inside the repository.
 - On a sender:
   - `remotesync stream send <device> <name> --format <format> --every <boundary>` sends records read from its standard input;
   - `remotesync stream watch <device> <name> <folder> --every <day|hour>` sends the folder's whole files, with `--sent <folder>` to keep them after delivery instead of deleting them;
@@ -126,7 +138,7 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 
 ## Implementation
 
-1. The `stream/1` service and the `stream-in` capability.
+1. The `stream/1` service, the `stream-in` capability, and the receiver's mapping of streams to folders.
 2. The clock source, and grouping by the sender's time or the time of arrival.
 3. The staging folder and the atomic move into the repository.
 4. Records: the writer for the `datastor` layout, and the sender's on-disk queue and acknowledgements.
@@ -206,3 +218,8 @@ No - instruments can produce whole files, as well as messages. e.g. an instrumen
 
 21. **Boundaries for whole files (from 20).** Whole files arrive individually, each keeping its path; no grouping?
 Boundaries should apply to files too. Files are individual, but depending on their stamp (whether NTP/local GPS timestamp is available or not - this is something that remotesync has to learn how to do from comic-dashboard, rely on time on the file or time of arrival in nasd), we can group files - e.g. for camera images probably do a daily rollover to a new directory.
+
+### Round 7
+
+22. **Who decides on data organization, NASd or the instrument?** Proposed: the instrument decides the inside of a stream (names, format, boundaries, file names); NASd decides the outside (which streams it accepts, and from whom, within which limits, and where each stream's files go), never reading or reorganizing the contents.
+Okay, let's agree on the split.
