@@ -19,7 +19,7 @@ use super::{Clock, SERVICE, Watch};
 use crate::Locked;
 use crate::node::Node;
 use crate::service::Flow;
-use remotesync_client::proto::Open;
+use remotesync_stream::proto::Open;
 
 /// Most files offered in one session; the rest wait for the next.
 const BATCH: usize = 1000;

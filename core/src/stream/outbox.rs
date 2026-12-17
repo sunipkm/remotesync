@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use remotesync_client::proto::{Content, Open};
+use remotesync_stream::proto::{Content, Open};
 
 use super::Clock;
 use crate::Locked;
@@ -276,7 +276,7 @@ impl Outbox {
         if self.durable() {
             // Spill to half the budget, so segments aren't tiny.
             let target = Open {
-                memory: remotesync_client::proto::Memory {
+                memory: remotesync_stream::proto::Memory {
                     items: self.def.memory.items.map(|n| n / 2),
                     bytes: self.def.memory.bytes.map(|n| n / 2),
                 },
@@ -617,7 +617,7 @@ fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remotesync_client::proto::{Boundary, Format, Memory};
+    use remotesync_stream::proto::{Boundary, Format, Memory};
 
     fn outbox(dir: &Path, durable: bool, items: u64) -> Arc<Outbox> {
         let mut def = Open::records("nas", "gps", Format::Jsonl, Boundary::Hour);
@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn files_spill_into_the_backlog_folder_with_their_time() {
         let dir = tempfile::tempdir().unwrap();
-        let mut def = Open::files("nas", "camera", remotesync_client::proto::Every::Day);
+        let mut def = Open::files("nas", "camera", remotesync_stream::proto::Every::Day);
         def.memory = Memory {
             items: Some(1),
             bytes: None,

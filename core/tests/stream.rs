@@ -315,12 +315,12 @@ fn programs_hand_records_and_files_to_the_daemon() {
 
 /// Records and files from a program, through the camera's stream socket.
 async fn programs() {
-    use remotesync_client::Stream;
-    use remotesync_client::proto::{Boundary, Every, Format, Memory, Open};
+    use remotesync_stream::Stream;
+    use remotesync_stream::proto::{Boundary, Every, Format, Memory, Open};
     let lab = lab().await;
     let sock = lab.dirs[1]
         .path()
-        .join(remotesync_client::proto::SOCKET_FILE);
+        .join(remotesync_stream::proto::SOCKET_FILE);
     until("the camera's stream socket", || sock.exists()).await;
     // 2026-12-15 13:00 UTC: periods long over, so files end at once.
     const T0: i64 = 1_797_339_600_000;

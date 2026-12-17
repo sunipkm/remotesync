@@ -15,7 +15,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub use remotesync_client::proto::Content;
+pub use remotesync_stream::proto::Content;
 
 use super::Clock;
 

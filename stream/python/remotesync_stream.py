@@ -1,5 +1,5 @@
 """Hands records and files to the local RemoteSync daemon, which streams
-them to another device. The Python counterpart of the `remotesync-client`
+them to another device. The Python counterpart of the `remotesync-stream`
 crate, using only the standard library (Python 3.9 or later).
 
     from remotesync_stream import Stream

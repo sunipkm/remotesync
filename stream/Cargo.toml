@@ -1,5 +1,5 @@
 [package]
-name = "remotesync-client"
+name = "remotesync-stream"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ categories = ["network-programming"]
 description = "Hands records and files to the local RemoteSync daemon, which streams them to another device"
 
 [lib]
-name = "remotesync_client"
+name = "remotesync_stream"
 
 [dependencies]
 dirs = "7.0.0"
