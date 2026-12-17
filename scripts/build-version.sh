@@ -12,7 +12,8 @@ prefix=${1:?tag prefix: v or server-v}
 cd "$(dirname "$0")/.."
 sha=$(git rev-parse --short=7 HEAD)
 dirty=""
-[ -n "$(git --no-optional-locks status --porcelain --untracked-files=no)" ] && dirty=".dirty"
+# Only RemoteSync's own files (in the monorepo, the rest is another project).
+[ -n "$(git --no-optional-locks status --porcelain --untracked-files=no -- .)" ] && dirty=".dirty"
 commit=$sha; [ -n "$dirty" ] && commit="$sha-dirty"
 
 version=""
