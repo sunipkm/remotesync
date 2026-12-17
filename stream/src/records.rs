@@ -29,14 +29,14 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use crate::proto::{Boundary, Format};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use remotesync_stream::proto::{Boundary, Format};
 
 /// How long after its period a file waits for late records.
 pub const GRACE_MS: i64 = 60_000;
 /// Largest record.
-pub const RECORD_MAX: usize = remotesync_stream::proto::RECORD_MAX as usize;
+pub const RECORD_MAX: usize = crate::proto::RECORD_MAX as usize;
 
 const PAD: [u8; 4] = [0xff; 4];
 
@@ -209,7 +209,7 @@ impl Writer {
             _ => t.format("%Y%m%d%H%M%S.%f").to_string(),
         };
         let rel = Path::new(&day).join(format!("{name}.{ext}"));
-        let path = super::receive::free_name(&self.staging.join(&rel));
+        let path = free_name(&self.staging.join(&rel));
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
@@ -269,7 +269,7 @@ impl Writer {
         o.out.get_ref().sync_all()?;
         drop(o.out);
         if !self.pack {
-            super::receive::place(&o.path, &self.dir.join(&o.rel), None)?;
+            place(&o.path, &self.dir.join(&o.rel), None)?;
             // Its day's folder in staging, once empty.
             if let Some(p) = o.path.parent() {
                 let _ = std::fs::remove_dir(p);
@@ -321,7 +321,7 @@ impl Writer {
                 let gz = tar.into_inner()?;
                 gz.finish()?.sync_all()?;
             }
-            super::receive::place(&tmp, &self.dir.join(format!("{day}.tar.gz")), None)?;
+            place(&tmp, &self.dir.join(format!("{day}.tar.gz")), None)?;
             std::fs::remove_dir_all(e.path())?;
             self.closed += 1;
         }
@@ -337,6 +337,52 @@ impl Drop for Writer {
             log::warn!("stream: closing a file: {e:#}");
         }
     }
+}
+
+/// Moves the checked file `part` to `dest` (another name beside it if
+/// `dest` is taken), atomically: a rename, or across file systems a copy
+/// under a hidden name, written to disk, then renamed. Where it went.
+pub fn place(part: &Path, dest: &Path, mtime_ms: Option<i64>) -> Result<PathBuf> {
+    let parent = dest.parent().context("no folder")?;
+    std::fs::create_dir_all(parent)?;
+    let dest = free_name(dest);
+    let time = mtime_ms
+        .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64));
+    if let (Some(t), Ok(f)) = (time, std::fs::File::options().write(true).open(part)) {
+        let _ = f.set_modified(t);
+    }
+    if std::fs::rename(part, &dest).is_err() {
+        let file = dest.file_name().context("no name")?.to_string_lossy();
+        let tmp = parent.join(format!(".{file}.tmp"));
+        std::fs::copy(part, &tmp)?;
+        let f = std::fs::File::options().write(true).open(&tmp)?;
+        if let Some(t) = time {
+            let _ = f.set_modified(t);
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp, &dest)?;
+        std::fs::remove_file(part)?;
+    }
+    Ok(dest)
+}
+
+/// `dest`, or `name~1.ext`, `name~2.ext`, … if taken.
+pub fn free_name(dest: &Path) -> PathBuf {
+    if !dest.exists() {
+        return dest.to_path_buf();
+    }
+    let stem = dest
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = dest
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|i| dest.with_file_name(format!("{stem}~{i}{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dest.to_path_buf())
 }
 
 #[cfg(test)]
@@ -458,7 +504,10 @@ mod tests {
         assert!(files(&d.path().join("out")).is_empty());
         // Closed: moved to the same relative path; staging left empty.
         w.close().unwrap();
-        assert_eq!(files(&d.path().join("out")), ["20261217/20261217130000.json"]);
+        assert_eq!(
+            files(&d.path().join("out")),
+            ["20261217/20261217130000.json"]
+        );
         assert!(files(&d.path().join("staging")).is_empty());
         assert!(!d.path().join("staging/20261217").exists());
     }

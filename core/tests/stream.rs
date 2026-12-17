@@ -493,3 +493,161 @@ async fn programs() {
     until("the handed-over file", || x.exists()).await;
     assert_eq!(std::fs::read(&x).unwrap(), b"pixels");
 }
+
+#[test]
+fn streams_are_handed_over_to_a_consumer() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(handover());
+}
+
+/// What the test's consumer saw.
+#[derive(Default)]
+struct Seen {
+    files: Vec<(String, Vec<u8>)>,
+    records: Vec<(u64, i64, Vec<u8>)>,
+}
+
+/// A consumer as NASd would be: takes every stream, writes each file where
+/// it says (under `root`), and confirms records as they come.
+fn consume(sock: std::path::PathBuf, root: std::path::PathBuf, seen: Arc<std::sync::Mutex<Seen>>) {
+    use remotesync_stream::proto::{Incoming, Taken};
+    let mut c = remotesync_stream::Consumer::open_at(&sock).unwrap();
+    let answers = c.answers();
+    let mut offered: std::collections::HashMap<u64, String> = Default::default();
+    while let Ok(Some(d)) = c.receive() {
+        match d.msg {
+            Incoming::Opened { sid, .. } => {
+                answers.send(&Taken::Accept { sid, last: None }).unwrap()
+            }
+            Incoming::Offer { sid, rel, .. } => {
+                let tmp = root.join(".incoming").join(&rel);
+                std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+                let f = std::fs::File::create(&tmp).unwrap();
+                answers.write_to(sid, 0, &f).unwrap();
+                offered.insert(sid, rel);
+            }
+            Incoming::Written { sid } => {
+                let rel = offered.remove(&sid).unwrap();
+                let data = std::fs::read(root.join(".incoming").join(&rel)).unwrap();
+                seen.lock().unwrap().files.push((rel, data));
+                answers.send(&Taken::Placed { sid }).unwrap();
+            }
+            Incoming::Records { sid, first, .. } => {
+                let n = d.records.len() as u64;
+                let mut s = seen.lock().unwrap();
+                for (i, (t, data)) in d.records.into_iter().enumerate() {
+                    s.records.push((first + i as u64, t, data));
+                }
+                answers
+                    .send(&Taken::Through {
+                        sid,
+                        through: first + n - 1,
+                    })
+                    .unwrap();
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn handover() {
+    use remotesync_core::stream::{Every, Watch};
+    use remotesync_stream::Stream;
+    use remotesync_stream::proto::{Boundary, Format, Open};
+    let lab = lab().await;
+    let nas_sock = lab.dirs[0]
+        .path()
+        .join(remotesync_stream::proto::SOCKET_FILE);
+    until("the NAS's stream socket", || nas_sock.exists()).await;
+    lab.nas.config.locked().streams.handover = true;
+
+    // Without a consumer: refused for now, the file stays on the camera.
+    let out = lab.dirs[1].path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("a.fits"), b"pixels").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(out.join("a.fits"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_797_515_110_000))
+        .unwrap();
+    lab.camera.config.locked().streams.watches.push(Watch {
+        device: lab.nid.clone(),
+        name: "camera".into(),
+        folder: out.clone(),
+        every: Every::Day,
+        sent: None,
+        gps_clock: true,
+        settle_seconds: 0,
+    });
+    until("refused while no program takes streams", || {
+        remotesync_core::stream::send::status(&lab.camera)
+            .iter()
+            .any(|s| {
+                s.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("No program takes incoming streams"))
+            })
+    })
+    .await;
+    assert!(out.join("a.fits").exists());
+
+    // A consumer connects: the file reaches it, then leaves the camera.
+    let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
+    let root = lab.dirs[0].path().join("consumer");
+    {
+        let (sock, root, seen) = (nas_sock.clone(), root.clone(), seen.clone());
+        std::thread::spawn(move || consume(sock, root, seen));
+    }
+    let short = remotesync_net::identity::short_id(&lab.cid);
+    until("the file was handed over and left the camera", || {
+        !out.join("a.fits").exists() && !seen.lock().unwrap().files.is_empty()
+    })
+    .await;
+    assert_eq!(
+        seen.lock().unwrap().files,
+        [(
+            format!("camera@{short}/camera/20261217/a.fits"),
+            b"pixels".to_vec()
+        )]
+    );
+
+    // Records from a program on the camera, confirmed by the consumer.
+    let sock = lab.dirs[1]
+        .path()
+        .join(remotesync_stream::proto::SOCKET_FILE);
+    let nid = lab.nid.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut open = Open::records(&nid, "gps", Format::Jsonl, Boundary::Hour);
+        open.gps_clock = true;
+        let mut gps = Stream::open_at(&sock, &open).unwrap();
+        for i in 0..300i64 {
+            gps.record_at(1_797_512_400_000 + i, format!("{{\"i\":{i}}}").as_bytes())
+                .unwrap();
+        }
+        gps.flush().unwrap();
+    })
+    .await
+    .unwrap();
+    until("300 records handed over", || {
+        seen.lock().unwrap().records.len() >= 300
+    })
+    .await;
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(s.records.len(), 300);
+        for (i, (n, t, data)) in s.records.iter().enumerate() {
+            assert_eq!((*n, *t), (i as u64 + 1, 1_797_512_400_000 + i as i64));
+            assert_eq!(data, format!("{{\"i\":{i}}}").as_bytes());
+        }
+    }
+    until("the camera's records were acknowledged", || {
+        remotesync_core::stream::send::status(&lab.camera)
+            .iter()
+            .any(|s| s.name == "gps" && s.delivered >= 300)
+    })
+    .await;
+}

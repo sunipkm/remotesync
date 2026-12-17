@@ -43,7 +43,7 @@ A camera's images, for example, start a new folder each day.
 The receiver alone decides whether to accept a stream; any device may attempt to open one.
 The receiver accepts a stream when all of the following hold:
 
-- The receiver has a repository (`remotesync stream repository <folder>`).
+- The receiver has a repository (`remotesync stream repository <folder>`), or hands streams over to a program ([Handing Streams Over](#handing-streams-over)).
 - If the receiver is a managed device, its Accept entry for the sender grants **Stream In** ([CAPABILITIES.md](CAPABILITIES.md#capabilities)).
 - If the receiver is a personal device, the sender is a device of the same account.
   Collaborators' devices are refused.
@@ -104,6 +104,28 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
   The boundary adds a folder in front of that path: `YYYYMMDD/` for each UTC day, or `YYYYMMDD/YYYYMMDDHH0000/` for each UTC hour.
   Every folder name is a complete UTC date, or date and time.
 - A file is complete once all of it has arrived and its BLAKE3 hash matches the hash the sender stated.
+
+## Handing Streams Over
+
+A receiver may hand its incoming streams over to a program on the same device, the consumer, instead of writing them into the repository.
+The consumer places the data itself; NASd, for example, writes whole files directly into its archive's volumes.
+
+- `remotesync stream handover on` turns this on.
+  The consumer then connects to the stream socket with `consume` ([Stream Socket Protocol](#stream-socket-protocol)); one consumer is connected at a time.
+  While none is connected, incoming streams are refused with a reason, and senders try again later.
+- The consumer decides whether to take each stream.
+  RemoteSync's own checks ([Acceptance](#acceptance)) apply first.
+- **Whole files:** RemoteSync forwards each offer, with the file's path relative to the consumer's root (`<device name>@<short ID>/<stream>/<time folder>/<path>`).
+  The consumer answers that it has the file, that it refuses it, or with an open file, passed as a file descriptor, and the byte from which to write.
+  RemoteSync writes the data from the network directly into that file, checks its BLAKE3 hash, writes it to disk, and reports it written.
+  RemoteSync acknowledges the file to the sender only after the consumer reports it placed.
+- **Records:** RemoteSync hands each batch to the consumer as it arrives, with the records' numbers and times (the sender's when its clock is known, else the time of arrival).
+  The consumer reports the number of the last record on disk, and RemoteSync acknowledges up to it to the sender.
+  When the stream opens, the consumer states the last record it has, and the sender resumes after it.
+- Records the sender dropped, and files it deleted to make room, are reported to the consumer.
+- RemoteSync writes nothing into the consumer's storage on its own, so its user requires no access to that storage beyond the files the consumer passes it.
+- The consumer may use the `datastor` writer of the `remotesync-stream` library (feature `writer`) to write records in the layout the stream states.
+- Handing streams over requires Linux or macOS.
 
 ## Delivery
 
@@ -217,6 +239,7 @@ NASd shows the status of incoming streams in its UI, which reads it from RemoteS
 
 The `remotesync-stream` crate is the library for programs.
 It depends only on `serde`, `serde_json` and `dirs` (and `libc` on Unix).
+Its `writer` feature, the writer of files of records for programs that receive streams, adds `anyhow`, `chrono`, `flate2`, `log` and `tar`.
 
 ```rust
 use remotesync_stream::{Stream, proto::{Boundary, Format, Open}};
@@ -229,6 +252,7 @@ gps.flush()?;
 - `Stream::open` connects to the daemon's stream socket, `stream.sock` in RemoteSync's home folder (`REMOTESYNC_STREAM_SOCKET` sets another path), and opens the stream.
 - `record` and `record_at` hand over a record; `file` and `file_fd` hand over a whole file; `flush` returns once the daemon holds everything handed over.
 - `memory` returns the memory budget the daemon granted.
+- `Consumer` takes over incoming streams ([Handing Streams Over](#handing-streams-over)): `receive` returns each message from the daemon, and `Answers` sends the answers, from any thread; `write_to` passes the file to write an offered file into.
 
 `stream/python/remotesync_stream.py` provides the same in Python 3.9 or later, using only the standard library.
 
@@ -253,6 +277,9 @@ The library and the daemon communicate over the stream socket, a Unix-domain soc
   The daemon refuses a different version, and the refusal states which peer to update.
   An addition that older programs can ignore (a new field with a default) keeps the version; any other change increases it.
 - A file sent without a file descriptor is at most 64 MiB.
+- A consumer sends `consume` instead of `open`, and receives `consuming`.
+  The daemon then sends it `Incoming` messages for each stream (`opened`, `offer`, `written`, `discard`, `records`, `dropped`, `lost`, `closed`), each naming the stream by a number, `sid`.
+  The consumer answers with `Taken` messages (`accept`, `refuse`, `have`, `write_to` with a file descriptor, `fail`, `placed`, `through`).
 
 The types are in `stream/src/proto.rs`.
 
@@ -281,6 +308,7 @@ Streams use the device-to-device service `remotesync.stream/1` ([PROTOCOL.md](PR
 | `remotesync stream send <device> <name>`                                                  | Sends each line of standard input as a record                               |
 | `remotesync stream room <name> <MiB> [--priority N]`, `--off`                             | Makes room for the stream below that much free space ([Making Room](#making-room)) |
 | `remotesync stream rate <name> <KiB/s>`, `--off`                                          | Limits the stream's bandwidth                                               |
+| `remotesync stream handover on`, `off`                                                    | Hands incoming streams over to a program, or writes them into the repository |
 | `remotesync stream memory <MiB>`                                                          | Limits the memory each program stream may hold                              |
 
 - `watch` takes `--every day|hour|none` (the folders the receiver groups files in), `--sent <folder>` (keeps sent files there instead of deleting them), `--settle <seconds>`, and `--gps-clock`.

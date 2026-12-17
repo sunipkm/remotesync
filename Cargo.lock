@@ -6345,10 +6345,15 @@ dependencies = [
 name = "remotesync-stream"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "chrono",
  "dirs",
+ "flate2",
  "libc",
+ "log",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
 ]
 

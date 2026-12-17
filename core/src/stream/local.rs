@@ -52,7 +52,22 @@ impl Node {
     }
 }
 
-fn answer(sock: &UnixStream, reply: &Reply) -> Result<()> {
+/// Why a program speaking version `protocol` is refused, if it is.
+fn version_refusal(protocol: u32) -> Option<String> {
+    (protocol != proto::PROTOCOL).then(|| {
+        format!(
+            "this program speaks version {protocol} of the stream protocol, and RemoteSync version {}: update {}",
+            proto::PROTOCOL,
+            if protocol < proto::PROTOCOL {
+                "the program's remotesync-stream library"
+            } else {
+                "RemoteSync"
+            }
+        )
+    })
+}
+
+pub(super) fn answer(sock: &UnixStream, reply: &Reply) -> Result<()> {
     (&*sock).write_all(&proto::frame(reply)?)?;
     Ok(())
 }
@@ -60,20 +75,18 @@ fn answer(sock: &UnixStream, reply: &Reply) -> Result<()> {
 /// One program's connection.
 fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
     let mut r = FdReader::new(conn);
-    let Some(Request::Open(open)) = r.message::<Request>()? else {
-        bail!("a stream's opening first");
-    };
-    if open.protocol != proto::PROTOCOL {
-        let why = format!(
-            "this program speaks version {} of the stream protocol, and RemoteSync version {}: update {}",
-            open.protocol,
-            proto::PROTOCOL,
-            if open.protocol < proto::PROTOCOL {
-                "the program's remotesync-stream library"
-            } else {
-                "RemoteSync"
+    let open = match r.message::<Request>()? {
+        Some(Request::Open(open)) => open,
+        Some(Request::Consume { protocol }) => {
+            if let Some(why) = version_refusal(protocol) {
+                answer(r.socket(), &Reply::Refused { why })?;
+                return Ok(());
             }
-        );
+            return super::handover::serve_consumer(node, r);
+        }
+        _ => bail!("a stream's opening first"),
+    };
+    if let Some(why) = version_refusal(open.protocol) {
         answer(r.socket(), &Reply::Refused { why })?;
         return Ok(());
     }
@@ -154,7 +167,7 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
                 ob.push_file(path, time_ms.unwrap_or_else(now), clock_now(), len, data)?;
             }
             Request::Flush => answer(r.socket(), &Reply::Flushed)?,
-            Request::Open(_) => bail!("one stream per connection"),
+            Request::Open(_) | Request::Consume { .. } => bail!("one stream per connection"),
         }
     }
     Ok(())

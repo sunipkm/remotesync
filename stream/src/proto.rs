@@ -9,6 +9,13 @@
 //! daemon holds them all (`Flushed`). The daemon answers `Error` and
 //! closes the connection when something is wrong.
 //!
+//! A program that takes over incoming streams (a consumer, such as NASd)
+//! sends `Consume` instead, and receives `Consuming`. The daemon then sends
+//! it [`Incoming`] messages for every stream it receives, and the consumer
+//! answers with [`Taken`] messages; both name the stream by `sid`. The
+//! daemon acknowledges data to the sender only after the consumer's answer
+//! says the data is in place.
+//!
 //! `Open` carries the program's [`PROTOCOL`], and the daemon refuses a
 //! version other than its own. Additions that older programs can ignore
 //! (a new field with a default) keep the version; anything else raises it.
@@ -58,6 +65,11 @@ pub enum Request {
         fd: bool,
     },
     Flush,
+    /// This program takes over incoming streams (see [`Incoming`]).
+    Consume {
+        #[serde(default)]
+        protocol: u32,
+    },
 }
 
 /// What a program opens.
@@ -231,6 +243,130 @@ pub enum Reply {
     Error {
         why: String,
     },
+    /// The program is the consumer of incoming streams now.
+    Consuming {
+        protocol: u32,
+    },
+}
+
+/// A file the sender deleted, undelivered, to make room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LostFile {
+    /// Relative to the sender's folder, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    /// Its time (Unix ms).
+    pub time_ms: i64,
+    /// BLAKE3, hex.
+    pub hash: String,
+}
+
+/// From the daemon to the consumer of incoming streams.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Incoming {
+    /// A stream opened. `dir` is its folder, relative to the consumer's
+    /// root (`<device name>@<short ID>/<stream>`). The consumer answers
+    /// `Accept` or `Refuse`.
+    Opened {
+        sid: u64,
+        /// The sending device's ID and name.
+        peer: String,
+        peer_name: String,
+        name: String,
+        dir: String,
+        content: Content,
+    },
+    /// A whole file offered: `rel`, its path relative to the consumer's
+    /// root (its stream's folder, the time folder and its path), its size,
+    /// modification time and BLAKE3 hash. The consumer answers `Have`,
+    /// `WriteTo` or `Fail`.
+    Offer {
+        sid: u64,
+        rel: String,
+        size: u64,
+        mtime_ms: i64,
+        hash: String,
+    },
+    /// The file of the last `WriteTo` is complete, matches its hash and is
+    /// on disk. The consumer answers `Placed` or `Fail`.
+    Written { sid: u64 },
+    /// The data written for the last `WriteTo` is not the offered file:
+    /// the consumer discards it.
+    Discard { sid: u64 },
+    /// `count` records numbered from `first`, in `bytes` bytes that follow
+    /// (see [`encode_records`]). Their times are the sender's when its clock
+    /// is known, else their arrival.
+    Records {
+        sid: u64,
+        first: u64,
+        count: u32,
+        bytes: u32,
+    },
+    /// The sender lost records `from..=to`.
+    Dropped { sid: u64, from: u64, to: u64 },
+    /// The sender deleted these files, undelivered, to make room.
+    Lost { sid: u64, files: Vec<LostFile> },
+    /// The stream ended; `error` says why, if it failed.
+    Closed {
+        sid: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+/// From the consumer to the daemon, about stream `sid`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Taken {
+    /// The consumer takes the stream; for records, `last` is the last
+    /// record number it has (none: none yet).
+    Accept {
+        sid: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<u64>,
+    },
+    /// The consumer refuses the stream; `retry`: a refusal that may pass.
+    Refuse { sid: u64, why: String, retry: bool },
+    /// For an offer: the consumer has the file already.
+    Have { sid: u64 },
+    /// For an offer: write the file from byte `offset` into the file
+    /// descriptor that travels with this message.
+    WriteTo { sid: u64, offset: u64 },
+    /// For an offer, or after `Written`: not taken; `retry`: a failure that
+    /// may pass (the sender tries again later).
+    Fail { sid: u64, why: String, retry: bool },
+    /// After `Written`: the file is in place.
+    Placed { sid: u64 },
+    /// Records up to `through` are on disk.
+    Through { sid: u64, through: u64 },
+}
+
+/// Records as they follow `Incoming::Records`: each its time (Unix ms,
+/// i64), its length (u32), little-endian, then its data.
+pub fn encode_records<'a>(records: impl IntoIterator<Item = (i64, &'a [u8])>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (time_ms, data) in records {
+        out.extend_from_slice(&time_ms.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// The records of [`encode_records`]: (time, data).
+pub fn decode_records(mut b: &[u8]) -> std::io::Result<Vec<(i64, Vec<u8>)>> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed records");
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let head = b.get(..12).ok_or_else(bad)?;
+        let time = i64::from_le_bytes(head[..8].try_into().map_err(|_| bad())?);
+        let len = u32::from_le_bytes(head[8..12].try_into().map_err(|_| bad())?) as usize;
+        let data = b.get(12..12 + len).ok_or_else(bad)?;
+        out.push((time, data.to_vec()));
+        b = &b[12 + len..];
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -253,5 +389,15 @@ mod tests {
         // A program that does not say its version is not one this daemon knows.
         assert_eq!(o.protocol, 0);
         assert_eq!(o.content, Content::Files { every: Every::None });
+    }
+
+    #[test]
+    fn records_for_a_consumer_read_back() {
+        let b = encode_records([(1, &b"a"[..]), (-2, &b""[..]), (3, &b"xyz"[..])]);
+        assert_eq!(
+            decode_records(&b).unwrap(),
+            [(1, b"a".to_vec()), (-2, vec![]), (3, b"xyz".to_vec())]
+        );
+        assert!(decode_records(&b[..b.len() - 1]).is_err());
     }
 }

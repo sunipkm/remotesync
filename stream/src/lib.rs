@@ -17,6 +17,8 @@
 //! ```
 
 pub mod proto;
+#[cfg(feature = "writer")]
+pub mod records;
 #[cfg(unix)]
 pub mod unix;
 
@@ -78,7 +80,7 @@ impl Stream {
                 Ok(s)
             }
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Flushed => Err(other("unexpected reply")),
+            Reply::Flushed | Reply::Consuming { .. } => Err(other("unexpected reply")),
         }
     }
 
@@ -174,7 +176,112 @@ impl Stream {
         match self.reply()? {
             Reply::Flushed => Ok(()),
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Opened { .. } => Err(other("unexpected reply")),
+            Reply::Opened { .. } | Reply::Consuming { .. } => Err(other("unexpected reply")),
         }
+    }
+}
+
+/// The consumer of incoming streams: a program (such as NASd) that takes
+/// over the streams this device receives, and places their data itself.
+/// The daemon acknowledges data to the sender only after the consumer's
+/// answer says it is in place (see [`proto::Incoming`]).
+#[cfg(unix)]
+pub struct Consumer {
+    reader: unix::FdReader,
+    answers: Answers,
+}
+
+/// Sends a consumer's answers; cloned to answer from other threads.
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct Answers {
+    sock: std::sync::Arc<std::sync::Mutex<std::os::unix::net::UnixStream>>,
+}
+
+/// A message from the daemon, with the records that follow
+/// `Incoming::Records` (time, data).
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct Delivery {
+    pub msg: proto::Incoming,
+    pub records: Vec<(i64, Vec<u8>)>,
+}
+
+#[cfg(unix)]
+impl Consumer {
+    /// Takes over incoming streams through the daemon at [`socket_path`].
+    pub fn open() -> io::Result<Consumer> {
+        Consumer::open_at(&socket_path())
+    }
+
+    /// Takes over incoming streams through the daemon listening at `socket`.
+    pub fn open_at(socket: &std::path::Path) -> io::Result<Consumer> {
+        let sock = std::os::unix::net::UnixStream::connect(socket)?;
+        let answers = Answers {
+            sock: std::sync::Arc::new(std::sync::Mutex::new(sock.try_clone()?)),
+        };
+        let mut reader = unix::FdReader::new(sock);
+        answers.send_frame(&proto::frame(&Request::Consume {
+            protocol: proto::PROTOCOL,
+        })?)?;
+        match reader.message::<Reply>()? {
+            Some(Reply::Consuming { .. }) => Ok(Consumer { reader, answers }),
+            Some(Reply::Refused { why } | Reply::Error { why }) => Err(other(why)),
+            Some(_) => Err(other("unexpected reply")),
+            None => Err(other("the daemon closed the connection")),
+        }
+    }
+
+    /// Where answers go (to send them from another thread).
+    pub fn answers(&self) -> Answers {
+        self.answers.clone()
+    }
+
+    /// The next message from the daemon; none once it closes the
+    /// connection.
+    pub fn receive(&mut self) -> io::Result<Option<Delivery>> {
+        let Some(msg) = self.reader.message::<proto::Incoming>()? else {
+            return Ok(None);
+        };
+        let records = match &msg {
+            proto::Incoming::Records { bytes, count, .. } => {
+                let mut b = vec![0; *bytes as usize];
+                self.reader.read_exact(&mut b)?;
+                let records = proto::decode_records(&b)?;
+                if records.len() != *count as usize {
+                    return Err(other("a batch's count is wrong"));
+                }
+                records
+            }
+            _ => Vec::new(),
+        };
+        Ok(Some(Delivery { msg, records }))
+    }
+}
+
+#[cfg(unix)]
+impl Answers {
+    fn send_frame(&self, bytes: &[u8]) -> io::Result<()> {
+        let sock = self
+            .sock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (&*sock).write_all(bytes)
+    }
+
+    /// Sends an answer.
+    pub fn send(&self, msg: &proto::Taken) -> io::Result<()> {
+        self.send_frame(&proto::frame(msg)?)
+    }
+
+    /// Answers an offer: the daemon writes the file from byte `offset`
+    /// into `file`, opened for writing by the consumer.
+    pub fn write_to(&self, sid: u64, offset: u64, file: &std::fs::File) -> io::Result<()> {
+        let head = proto::frame(&proto::Taken::WriteTo { sid, offset })?;
+        let sock = self
+            .sock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unix::send_with_fd(&sock, &head, file)
     }
 }

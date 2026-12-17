@@ -135,6 +135,13 @@ pub(crate) enum StreamCmd {
     },
     /// Write open files here first (default: `.staging` in the repository).
     Staging { folder: Option<PathBuf> },
+    /// Hand incoming streams over to the program connected as their
+    /// consumer, such as NASd (`on`), or write them into the repository
+    /// (`off`, the default).
+    Handover {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// Make room for new data: when free space where the stream `name`
     /// keeps its backlog falls below `mib`, delete its oldest undelivered
     /// files or records (`--off`: never, the default).
@@ -1451,6 +1458,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
                 cmd: Some(
                     StreamCmd::Repository { .. }
                         | StreamCmd::Staging { .. }
+                        | StreamCmd::Handover { .. }
                         | StreamCmd::Memory { .. }
                         | StreamCmd::Room { .. }
                         | StreamCmd::Rate { .. }
@@ -1505,6 +1513,7 @@ fn in_session(cmd: &Cmd) -> bool {
                         StreamCmd::Status
                             | StreamCmd::Repository { .. }
                             | StreamCmd::Staging { .. }
+                            | StreamCmd::Handover { .. }
                             | StreamCmd::Memory { .. }
                             | StreamCmd::Room { .. }
                             | StreamCmd::Rate { .. }
