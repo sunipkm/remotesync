@@ -620,6 +620,14 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; RemoteSync: run by an installer over this installation (see .onInit),
+  ; this is an update even without /UPDATE: the start at login and the
+  ; app's data stay, as Tauri's updater's runs keep them.
+  ReadEnvStr $0 REMOTESYNC_REINSTALL
+  ${If} $0 == "1"
+    StrCpy $UpdateMode 1
+  ${EndIf}
+
   ; Delete app data without user interaction (e.g. in silent or passive mode),
   ; also pre-checks the `Delete app data` check box in interactive mode
   ${GetOptions} $CMDLINE "/DELETEAPPDATA" $DeleteAppDataCheckboxState

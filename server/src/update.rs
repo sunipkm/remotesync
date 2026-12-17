@@ -71,7 +71,7 @@ fn newer(latest: &str, current: &str) -> bool {
 
 fn http() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("remotesync-server/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("remotesync-server/", env!("REMOTESYNC_VERSION")))
         .timeout(Duration::from_secs(120))
         .build()?)
 }

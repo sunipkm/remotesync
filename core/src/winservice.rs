@@ -338,7 +338,7 @@ fn supervise() -> Result<()> {
         ServiceState::Running,
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
     ))?;
-    log::info!("service: running ({})", env!("CARGO_PKG_VERSION"));
+    log::info!("service: running ({})", crate::cli::build());
     std::thread::Builder::new()
         .name("keep-nodes".into())
         .spawn(keep_nodes)?;

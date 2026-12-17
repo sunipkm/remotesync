@@ -130,7 +130,7 @@ impl Site {
         self.http
             .get_or_init(|| {
                 reqwest::Client::builder()
-                    .user_agent(concat!("remotesync-server/", env!("CARGO_PKG_VERSION")))
+                    .user_agent(concat!("remotesync-server/", env!("REMOTESYNC_VERSION")))
                     .timeout(Duration::from_secs(10))
                     .build()
                     .inspect_err(|e| log::warn!("no HTTP client for release lookups: {e}"))
