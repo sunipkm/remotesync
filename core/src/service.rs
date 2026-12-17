@@ -165,6 +165,9 @@ impl Node {
             let grant = cfg.grant(&peer_id);
             let tunnel = name == crate::tunnel::SERVICE;
             let rename = name == crate::naming::SERVICE;
+            // Streams decide for themselves (Stream In, or the account's
+            // devices), managed callers included.
+            let stream = name == crate::stream::SERVICE;
             let from_manager = my_manager.is_some()
                 && cfg.peer(&peer_id).and_then(|p| p.key.clone()) == my_manager;
             let refused = match (&service, relation) {
@@ -174,6 +177,7 @@ impl Node {
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Personal device access only".into())
                 }
+                (Some(_), Some(Relation::Device)) if stream => None,
                 // Its manager renames it, though a managed device.
                 (Some(_), Some(Relation::Device)) if rename && from_manager => None,
                 // A device without capabilities: a managed device uses

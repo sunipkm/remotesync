@@ -124,6 +124,42 @@ pub(crate) enum KeyCmd {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum StreamCmd {
+    /// Outgoing and incoming streams, and their state.
+    Status,
+    /// Keep incoming streams in this folder (`--off`: refuse them).
+    Repository {
+        folder: Option<PathBuf>,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Write open files here first (default: `.staging` in the repository).
+    Staging { folder: Option<PathBuf> },
+    /// Send the complete files appearing in `folder` to `device` as the
+    /// stream `name`; each is deleted (or moved to `--sent`) once the
+    /// device has it.
+    Watch {
+        device: String,
+        name: String,
+        folder: PathBuf,
+        /// Folders the device groups files in: day, hour or none.
+        #[arg(long, default_value = "none")]
+        every: crate::stream::Every,
+        /// Move sent files here instead of deleting them.
+        #[arg(long)]
+        sent: Option<PathBuf>,
+        /// This device's clock was set from GPS.
+        #[arg(long)]
+        gps_clock: bool,
+        /// A file is complete once unchanged this many seconds.
+        #[arg(long, default_value_t = 5)]
+        settle: u64,
+    },
+    /// Stop sending the stream `name` (its files stay).
+    Unwatch { name: String },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Open the app window (the default).
     Gui,
@@ -363,6 +399,12 @@ enum Cmd {
     Share {
         #[command(subcommand)]
         cmd: ShareCmd,
+    },
+    /// Streams: send a folder's files to a device as they appear, or keep
+    /// the streams other devices send here (status by default).
+    Stream {
+        #[command(subcommand)]
+        cmd: Option<StreamCmd>,
     },
     /// Install or remove "Send with RemoteSync" in the file manager's context menu.
     Integrate {
@@ -1013,6 +1055,7 @@ fn run_primary(
     node.watch_away();
     std::thread::spawn(crate::integration::ensure_switched_on);
     node.start_renames();
+    node.start_streams();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
         node.log(format!("mDNS discovery unavailable: {e:#}"));
@@ -1348,6 +1391,7 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Logout
             | Cmd::Account { .. }
             | Cmd::Share { .. }
+            | Cmd::Stream { cmd: Some(_) }
             | Cmd::Msg { .. }
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
@@ -1389,6 +1433,7 @@ fn in_session(cmd: &Cmd) -> bool {
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
             | Cmd::Share { .. }
+            | Cmd::Stream { .. }
             | Cmd::Tunnel { cmd: Some(_), .. }
     )
 }
@@ -1844,6 +1889,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             node.save_config()?;
         }
+        Cmd::Stream { cmd } => crate::stream::cli(node, cmd.unwrap_or(StreamCmd::Status))?,
         Cmd::Gui
         | Cmd::Send { .. }
         | Cmd::Daemon { .. }

@@ -115,7 +115,7 @@ enum KeyCmd {
         #[arg(long, default_value = "both")]
         role: Role,
         /// The device enrolls and configures a fleet of devices (Manage),
-        /// such as a NASd system and its instruments.
+        /// such as a NASd system and its instruments; with Stream In.
         #[arg(long)]
         manage: bool,
     },

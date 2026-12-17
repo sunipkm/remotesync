@@ -1028,6 +1028,7 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
                 ..Gets::default()
             },
         }]),
+        stream_in: true,
         ..Caps::preset(Role::Receiver)
     };
     nas.client.send(ClientMsg::SetCaps {
