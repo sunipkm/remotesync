@@ -97,7 +97,7 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 
 - Records are sent as they are produced, and the receiver collects them into files.
 - Every record has a sequence number, a time, and the source of the sender's clock.
-- **Log:** the sender appends every record to a log on disk before sending it, and deletes records from the log only when the receiver acknowledges them.
+- **Outbox:** the sender keeps every record in the stream's outbox ([Outbox](#outbox)) until the receiver acknowledges it.
   Records not acknowledged form the stream's backlog.
 - **Batching:** the sender combines records into batches, sent when a batch reaches a configured number of records or a configured delay (50 ms by default) has passed since its first record.
   A sensor producing 180 records per second therefore sends a few batches per second, not 180 packets.
@@ -119,6 +119,27 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 - The receiver keeps a list of the files each stream has delivered, so that a file sent again after a lost acknowledgement receives "have it" and is stored once.
 - Files are offered in the order of their times, then their paths.
 
+## Outbox
+
+Each stream on the sender has an outbox, which holds records and files from their hand-off by the producing program until the receiver acknowledges them.
+The outbox keeps data in memory, and writes it to disk only when necessary, which avoids writing every item to the instrument's storage (often an SD card) and reading it back.
+
+- **Hand-off without copying (Linux):** a program writes a file into a memory-backed file (`memfd`) and passes its file descriptor to the RemoteSync daemon over the local socket (`SCM_RIGHTS`).
+  The data is not copied between the processes.
+  The daemon sends it from memory, and releases it when the receiver acknowledges it.
+  Python supports the same through `os.memfd_create` and `socket.send_fds`.
+  On other platforms, the data is sent over the local socket, with one copy.
+- **Memory budget:** each stream has a memory budget, configured as a number of items or a size (for example, two images, or 300 MB).
+  Items within the budget stay in memory until acknowledged.
+- **Spilling:** when the budget is exceeded, typically while the connection is lost, the oldest unacknowledged items are written to the stream's backlog folder on disk, keeping memory available for new data.
+- **Shutdown:** before the device shuts down, or the daemon stops, the daemon writes every unacknowledged item in memory to the backlog folder.
+- An item is therefore written to disk only when memory spills or at shutdown; there is no setting that writes every item to disk.
+  A power failure or a crash of the daemon loses the items in memory that were not yet acknowledged: with a working connection, a few seconds of data; during a connection loss, at most the memory budget.
+- **Order:** items are delivered oldest first; after a connection loss, the backlog folder is delivered before the items in memory.
+- **Backpressure:** the producing program is never blocked.
+  When memory is full, items spill to disk; when the disk is full, the stream makes room if that setting is on ([Backlog and Retries](#backlog-and-retries)), and otherwise refuses new items, with the reason.
+- After a restart, the daemon delivers the backlog folder, with the state of each file in progress.
+
 ## Backlog and Retries
 
 A sender may be disconnected for hours or days, and the receiver may refuse files for a time (for example, when its repository is full).
@@ -126,11 +147,11 @@ Data produced meanwhile forms a backlog, which the sender delivers when possible
 
 ### Whole Files
 
-- The watched folder is the backlog: a file stays there until the receiver acknowledges it.
-  The sender does not copy files into a separate queue.
+- The backlog consists of the stream's outbox and, for a stream fed from a watched folder, the files in that folder.
+  A file stays in either until the receiver acknowledges it.
 - By default, the sender never deletes an unacknowledged file, whatever the backlog's size.
   When the backlog exceeds a configured size or age, the sender reports it in its status and log, and as an alert once alerts exist.
-- **Making room** is an opt-in setting of each stream: when free space on the watched folder's file system falls below a configured amount, the sender deletes that stream's oldest unacknowledged files until it is restored.
+- **Making room** is an opt-in setting of each stream: when free space on the file system holding the backlog falls below a configured amount, the sender deletes that stream's oldest unacknowledged files until it is restored.
   - Both policies have costs: without it, a full disk stops the instrument from producing data; with it, the oldest undelivered data is lost.
   - The file being delivered is never deleted.
   - When several streams make room on one file system, each stream has a priority; streams of lower priority are reduced first (for example, camera images before GPS data).
@@ -142,7 +163,7 @@ Data produced meanwhile forms a backlog, which the sender delivers when possible
 
 ### Records
 
-- The log holds unacknowledged records up to a configured size; beyond it, the oldest are dropped ([Delivery](#delivery)).
+- The outbox holds unacknowledged records up to a configured size, in memory and on disk together; beyond it, the oldest are dropped.
 - Dropped records are counted, the count is reported with the stream's status, and the ranges of dropped sequence numbers are sent to the receiver when connected, so the receiver knows which records are missing.
 
 ### Retries
@@ -158,9 +179,9 @@ Both the sender and the receiver report, for each stream: whether it is connecte
 
 ## Senders
 
-- A program sends records to a stream through the command line or the library.
-  Through the library it may supply each record's time, and report that it set the clock from GPS.
-- For whole files, the sender watches a folder.
+- A program sends records and files to a stream through the command line or the library; files are handed off through the outbox, from memory.
+  Through the library it may supply each item's time, and report that it set the clock from GPS.
+- For programs that write files to disk themselves, the sender watches a folder instead.
   It offers each file once the file is complete, and deletes the file, or moves it to a folder of sent files, only after the receiver acknowledges it.
 - A file in the watched folder is complete when it has not changed for a set time, or when it is renamed to its final name, as rsync does.
 
@@ -186,8 +207,9 @@ Both the sender and the receiver report, for each stream: whether it is connecte
 1. The `stream/1` service, the `stream-in` capability, and the receiver's mapping of streams to folders.
 2. The clock source, and grouping by the sender's time or the time of arrival.
 3. The staging folder and the atomic move into the repository.
-4. Records: the writer for the `datastor` layout, and the sender's on-disk queue and acknowledgements.
-5. Whole files: offers, resumption, the list of delivered files, the boundary folders, and the folder watcher.
+4. The outbox: hand-off from memory, the memory budget, spilling and shutdown.
+5. Records: batching, acknowledgement by number, and the writer for the `datastor` layout.
+6. Whole files: offers, resumption, the list of delivered files, the boundary folders, and the folder watcher.
 
 ## Appendix: Design Questions and Answers
 
@@ -273,3 +295,11 @@ Okay, let's agree on the split.
 
 23. **Where records are aggregated into files.** On the sender, sending closed files (one delivery path, but delayed until each file closes), or on the receiver?
 How about - records are sent immediately but a small log of records are kept on-device. Receiver acknoledges the records received on some cadence, not on every record (e.g. 180 Hz sensor does not overload the network with small packets). Some record throttling needs to happen on the side of the sender. Once the receiver acknowledges that a set number/set time (I prefer number) of records have been successfully received, you delete those records. Otherwise, that starts becoming the backlog.
+
+### Round 9
+
+24. **How files reach RemoteSync (from 23).** Does a program write each file to disk and ask RemoteSync to send it, so that it is read from disk again?
+I would rather have the file in memory and only when a buffer (e.g. for images, 1 or 2 images - this is probably memory pre-allocated, however many fits in memory stays, once memory fills things start spilling into files)
+
+25. **Default (from 24).** Memory first by default, with a durable setting per stream that writes every item to disk, or the reverse?
+Memory-first by default, durable only when memory spills, or it's time to turn off and the files are not sent.
