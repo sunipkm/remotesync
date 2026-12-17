@@ -5,10 +5,11 @@
 //!   packages, or `install.sh --cli`) runs `remotesync daemon` as the user
 //!   (`User=%i`). Enrolling enables `remotesync@<user>`; it asks for an
 //!   administrator through polkit (`pkexec`).
-//! - **Windows**: each user's node runs from startup as a scheduled task,
-//!   and the `RemoteSync` service gives it the keyboard and mouse through
-//!   the console agent (see `winservice.rs`). Enrolling asks for an
-//!   administrator (UAC) once.
+//! - **Windows**: in a system-wide installation (the installer's choice,
+//!   as an administrator), the `RemoteSync` service starts each enrolled
+//!   user's node from boot, holds its key, and gives it the keyboard and
+//!   mouse through the console agent (see `winservice.rs`). Enrolling is
+//!   the user's own request to the service; no administrator.
 //! - **macOS**: "Keep running in the background": a launchd agent in the
 //!   app bundle (`Contents/Library/LaunchAgents`, from
 //!   `packaging/macos`), registered with `SMAppService`, runs `remotesync
@@ -37,7 +38,7 @@ pub struct ServiceState {
 const LABEL: &str = "Keep running when logged out";
 #[cfg(target_os = "macos")]
 const LABEL: &str = "Keep running in the background";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const HINT: &str = "Requires administrator privileges.";
 #[cfg(target_os = "macos")]
 const HINT: &str = "From login.";
@@ -116,25 +117,25 @@ pub fn set(on: bool) -> Result<String> {
 
 #[cfg(windows)]
 pub fn state() -> ServiceState {
-    let enabled =
-        crate::winservice::current_user().is_some_and(|u| crate::winservice::enrolled(&u));
+    use crate::winservice;
+    let system_wide = winservice::system_wide();
     ServiceState {
         available: true,
-        enabled,
-        stale: enabled && crate::winservice::stale(),
+        enabled: winservice::enrolled(),
+        stale: false,
         label: LABEL,
-        hint: HINT,
+        hint: if system_wide {
+            "Keeps this device's key out of other programs' reach."
+        } else {
+            "Requires RemoteSync installed for everyone on this computer."
+        },
     }
 }
 
-/// Brings the service up to this version (asks for an administrator).
+/// The service runs the installed program: updating RemoteSync updates it.
 #[cfg(windows)]
 pub fn update() -> Result<String> {
-    let Some(user) = crate::winservice::current_user() else {
-        bail!("can't tell which user this is");
-    };
-    crate::winservice::elevated(&format!("enroll --user \"{user}\""))?;
-    Ok("RemoteSync's service is up to date".into())
+    bail!("nothing to update here")
 }
 
 #[cfg(not(windows))]
@@ -142,13 +143,23 @@ pub fn update() -> Result<String> {
     bail!("nothing to update here")
 }
 
+/// Asks the service (a system-wide installation's) to keep this user's
+/// RemoteSync running, or to stop: no administrator, as the service acts
+/// only for the user asking.
 #[cfg(windows)]
 pub fn set(on: bool) -> Result<String> {
-    let Some(user) = crate::winservice::current_user() else {
-        bail!("can't tell which user this is");
-    };
-    let verb = if on { "enroll" } else { "unenroll" };
-    crate::winservice::elevated(&format!("{verb} --user \"{user}\""))?;
+    use crate::winservice;
+    if !winservice::system_wide() || !winservice::installed() {
+        bail!(
+            "Requires RemoteSync installed for everyone on this computer: run the installer \
+             again as an administrator and choose that option"
+        );
+    }
+    if on {
+        winservice::enroll()?;
+    } else {
+        winservice::leave()?;
+    }
     Ok(if on { ON } else { OFF }.into())
 }
 

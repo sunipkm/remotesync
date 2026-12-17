@@ -73,6 +73,15 @@ pub enum Call {
     KeepAwake(bool),
     /// Input from elsewhere arrived.
     UserActive,
+    /// To the service, from the user's app: keep this user's RemoteSync
+    /// running when logged out. The service takes the device's key from
+    /// `home` (the user's RemoteSync home, read as the user) into its own
+    /// keeping, and starts their node.
+    Enroll {
+        home: String,
+    },
+    /// To the service: stop, and give the key back to the user's home.
+    Leave,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
