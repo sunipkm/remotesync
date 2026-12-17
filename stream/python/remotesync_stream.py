@@ -22,6 +22,9 @@ import struct
 import sys
 
 MAX_FRAME = 64 << 10
+PROTOCOL = 1  # the local protocol's version (remotesync_stream::proto::PROTOCOL)
+RECORD_MAX = 64 << 20
+INLINE_MAX = 64 << 20
 
 
 def socket_path():
@@ -54,6 +57,8 @@ class Stream:
         if reply.get("t") != "opened":
             self._sock.close()
             raise StreamError(reply.get("why", "refused"))
+        # The memory budget the daemon granted: {"bytes": N} and/or {"items": N}.
+        self.memory = reply.get("memory", {})
 
     @classmethod
     def records(cls, device, name, format="jsonl", every="hour", pack=False,
@@ -77,7 +82,7 @@ class Stream:
 
     @staticmethod
     def _open(device, name, content, memory_bytes, durable, gps_clock):
-        return {"device": device, "name": name, "content": content,
+        return {"protocol": PROTOCOL, "device": device, "name": name, "content": content,
                 "memory": {"bytes": memory_bytes}, "durable": durable, "gps_clock": gps_clock}
 
     def _send(self, msg, data=b"", fd=None):
@@ -106,6 +111,8 @@ class Stream:
     def record(self, data, time_ms=None):
         """Hands over a record (bytes); timed by the daemon unless
         `time_ms` (Unix milliseconds, UTC) is given."""
+        if len(data) > RECORD_MAX:
+            raise StreamError(f"a record of {len(data)} bytes")
         msg = {"t": "record", "len": len(data)}
         if time_ms is not None:
             msg["time_ms"] = int(time_ms)
@@ -119,13 +126,17 @@ class Stream:
         if hasattr(os, "memfd_create"):
             fd = os.memfd_create(path.replace("/", "_"))
             try:
-                os.write(fd, data)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
                 os.lseek(fd, 0, os.SEEK_SET)
                 msg["fd"] = True
                 self._send(msg, fd=fd)
             finally:
                 os.close(fd)
         else:
+            if len(data) > INLINE_MAX:
+                raise StreamError(f"{path}: too large to hand over without memfd")
             self._send(msg, data)
 
     def flush(self):

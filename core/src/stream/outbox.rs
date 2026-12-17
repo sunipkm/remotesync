@@ -397,11 +397,22 @@ impl Outbox {
         Ok(())
     }
 
-    /// Up to `max` records after number `after`, oldest first: from disk,
-    /// then memory.
-    pub fn records_after(&self, after: u64, max: usize) -> Result<Vec<Rec>> {
+    /// Records after number `after`, oldest first (from disk, then
+    /// memory): up to `max` of them and `max_bytes` of their data, but at
+    /// least one if there is one.
+    pub fn records_after(&self, after: u64, max: usize, max_bytes: usize) -> Result<Vec<Rec>> {
         let mut i = self.inner.locked();
         let mut out = Vec::new();
+        let mut bytes = 0;
+        // Takes `r` if it fits; false once the batch is full.
+        let mut take = |r: &Rec, out: &mut Vec<Rec>| {
+            if out.len() >= max || (!out.is_empty() && bytes + r.data.len() > max_bytes) {
+                return false;
+            }
+            bytes += r.data.len();
+            out.push(r.clone());
+            true
+        };
         let segs: Vec<Segment> = i
             .segments
             .iter()
@@ -409,9 +420,6 @@ impl Outbox {
             .cloned()
             .collect();
         for s in segs {
-            if out.len() >= max {
-                return Ok(out);
-            }
             let recs = match &i.cache {
                 Some((p, r)) if *p == s.path => r.clone(),
                 _ => {
@@ -420,20 +428,17 @@ impl Outbox {
                     r
                 }
             };
-            out.extend(
-                recs.into_iter()
-                    .filter(|r| r.seq > after)
-                    .take(max - out.len()),
-            );
+            for r in recs.iter().filter(|r| r.seq > after) {
+                if !take(r, &mut out) {
+                    return Ok(out);
+                }
+            }
         }
-        let room = max - out.len();
-        out.extend(
-            i.records
-                .iter()
-                .filter(|r| r.seq > after)
-                .take(room)
-                .cloned(),
-        );
+        for r in i.records.iter().filter(|r| r.seq > after) {
+            if !take(r, &mut out) {
+                break;
+            }
+        }
         Ok(out)
     }
 
@@ -643,14 +648,14 @@ mod tests {
         push(&ob, 10);
         let h = ob.held();
         assert!(h.disk_records > 0 && h.memory_items <= 4, "{h:?}");
-        let got = ob.records_after(0, 100).unwrap();
+        let got = ob.records_after(0, 100, usize::MAX).unwrap();
         assert_eq!(
             got.iter().map(|r| r.seq).collect::<Vec<_>>(),
             (1..=10).collect::<Vec<_>>()
         );
         // Acknowledged: gone, from disk too.
         ob.ack(7).unwrap();
-        assert_eq!(ob.records_after(0, 100).unwrap().len(), 3);
+        assert_eq!(ob.records_after(0, 100, usize::MAX).unwrap().len(), 3);
         ob.ack(10).unwrap();
         assert_eq!(ob.held().disk_records, 0);
     }
@@ -661,7 +666,7 @@ mod tests {
         let ob = outbox(dir.path(), false, 3);
         push(&ob, 6);
         assert_eq!(
-            ob.records_after(0, 100)
+            ob.records_after(0, 100, usize::MAX)
                 .unwrap()
                 .iter()
                 .map(|r| r.seq)
@@ -680,15 +685,20 @@ mod tests {
         ob.persist().unwrap();
         drop(ob);
         let ob = outbox(dir.path(), true, 100);
-        assert_eq!(ob.records_after(0, 10).unwrap().len(), 3);
+        assert_eq!(ob.records_after(0, 10, usize::MAX).unwrap().len(), 3);
         push(&ob, 1);
-        let last = ob.records_after(0, 10).unwrap().last().unwrap().seq;
+        let last = ob
+            .records_after(0, 10, usize::MAX)
+            .unwrap()
+            .last()
+            .unwrap()
+            .seq;
         assert!(last > 3, "{last}");
         // A receiver ahead of the numbers (records sent from memory, then a
         // crash): new ones are numbered after it.
         ob.ack(5_000_000).unwrap();
         push(&ob, 1);
-        assert!(ob.records_after(0, 10).unwrap()[0].seq > 5_000_000);
+        assert!(ob.records_after(0, 10, usize::MAX).unwrap()[0].seq > 5_000_000);
     }
 
     #[test]

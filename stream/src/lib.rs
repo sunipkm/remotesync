@@ -25,7 +25,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 #[cfg(unix)]
-use proto::{Open, Reply, Request};
+use proto::{Memory, Open, Reply, Request};
 
 /// The daemon's stream socket: `$REMOTESYNC_STREAM_SOCKET`, or
 /// `stream.sock` in RemoteSync's home (`$REMOTESYNC_HOME`, or the OS
@@ -54,6 +54,7 @@ fn other(e: impl std::fmt::Display) -> io::Error {
 #[cfg(unix)]
 pub struct Stream {
     sock: std::os::unix::net::UnixStream,
+    memory: Memory,
 }
 
 #[cfg(unix)]
@@ -66,13 +67,24 @@ impl Stream {
     /// Opens a stream through the daemon listening at `socket`.
     pub fn open_at(socket: &std::path::Path, open: &Open) -> io::Result<Stream> {
         let sock = std::os::unix::net::UnixStream::connect(socket)?;
-        let mut s = Stream { sock };
+        let mut s = Stream {
+            sock,
+            memory: open.memory,
+        };
         s.send(&Request::Open(open.clone()), &[])?;
         match s.reply()? {
-            Reply::Opened => Ok(s),
+            Reply::Opened { memory, .. } => {
+                s.memory = memory;
+                Ok(s)
+            }
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
             Reply::Flushed => Err(other("unexpected reply")),
         }
+    }
+
+    /// The stream's memory budget, as the daemon granted it.
+    pub fn memory(&self) -> Memory {
+        self.memory
     }
 
     fn send(&mut self, req: &Request, data: &[u8]) -> io::Result<()> {
@@ -104,7 +116,10 @@ impl Stream {
     }
 
     fn record_inner(&mut self, time_ms: Option<i64>, data: &[u8]) -> io::Result<()> {
-        let len = u32::try_from(data.len()).map_err(|_| other("record over 4 GiB"))?;
+        let len = u32::try_from(data.len())
+            .ok()
+            .filter(|&n| n <= proto::RECORD_MAX)
+            .ok_or_else(|| other(format!("a record of {} bytes", data.len())))?;
         self.send(&Request::Record { time_ms, len }, data)
     }
 
@@ -119,6 +134,9 @@ impl Stream {
         }
         #[cfg(not(target_os = "linux"))]
         {
+            if data.len() as u64 > proto::INLINE_MAX {
+                return Err(other(format!("{path}: hand it over with file_fd")));
+            }
             let req = Request::File {
                 path: path.into(),
                 time_ms,
@@ -156,7 +174,7 @@ impl Stream {
         match self.reply()? {
             Reply::Flushed => Ok(()),
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Opened => Err(other("unexpected reply")),
+            Reply::Opened { .. } => Err(other("unexpected reply")),
         }
     }
 }

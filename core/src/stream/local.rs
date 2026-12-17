@@ -63,6 +63,20 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
     let Some(Request::Open(open)) = r.message::<Request>()? else {
         bail!("a stream's opening first");
     };
+    if open.protocol != proto::PROTOCOL {
+        let why = format!(
+            "this program speaks version {} of the stream protocol, and RemoteSync version {}: update {}",
+            open.protocol,
+            proto::PROTOCOL,
+            if open.protocol < proto::PROTOCOL {
+                "the program's remotesync-stream library"
+            } else {
+                "RemoteSync"
+            }
+        );
+        answer(r.socket(), &Reply::Refused { why })?;
+        return Ok(());
+    }
     let outbox: Result<Arc<Outbox>> = (|| {
         let node = node.upgrade().ok_or_else(|| anyhow!("stopping"))?;
         let device = node
@@ -84,7 +98,13 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
             return Ok(());
         }
     };
-    answer(r.socket(), &Reply::Opened)?;
+    answer(
+        r.socket(),
+        &Reply::Opened {
+            protocol: proto::PROTOCOL,
+            memory: ob.def.memory,
+        },
+    )?;
     let records = ob.is_records();
     // The clock, looked at now and then (not for every record).
     let mut clock = (Clock::here(open.gps_clock), std::time::Instant::now());
@@ -101,7 +121,7 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
                 if !records {
                     bail!("a record on a stream of files");
                 }
-                if len as usize > super::records::RECORD_MAX {
+                if len > proto::RECORD_MAX {
                     bail!("a record of {len} bytes");
                 }
                 let mut data = vec![0; len as usize];
@@ -124,6 +144,9 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
                         .ok_or_else(|| anyhow!("{path}: no file descriptor"))?;
                     FileData::Fd(Arc::new(std::fs::File::from(fd)))
                 } else {
+                    if len > proto::INLINE_MAX {
+                        bail!("{path}: {len} bytes; hand it over as a file descriptor");
+                    }
                     let mut data = vec![0; len as usize];
                     r.read_exact(&mut data)?;
                     FileData::Bytes(Arc::new(data))

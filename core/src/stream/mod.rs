@@ -47,9 +47,21 @@ pub struct StreamSettings {
     /// Folders whose files are sent as streams.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watches: Vec<Watch>,
+    /// The most memory one program stream may keep (MiB; none: the
+    /// default, [`MEMORY_MAX_MIB`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max_mib: Option<u64>,
 }
 
+/// The most memory one program stream may keep by default (MiB).
+pub const MEMORY_MAX_MIB: u64 = 512;
+
 impl StreamSettings {
+    /// The most memory one program stream may keep, in bytes.
+    pub fn memory_max(&self) -> u64 {
+        self.memory_max_mib.unwrap_or(MEMORY_MAX_MIB) << 20
+    }
+
     /// The staging folder in use, if there is a repository.
     pub fn staging_dir(&self) -> Option<PathBuf> {
         let repo = self.repository.as_ref()?;
@@ -220,6 +232,13 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             node.config.locked().streams.staging = folder;
             node.save_config()?;
         }
+        StreamCmd::Memory { mib } => {
+            if mib == Some(0) {
+                bail!("at least 1 MiB");
+            }
+            node.config.locked().streams.memory_max_mib = mib;
+            node.save_config()?;
+        }
         StreamCmd::Watch {
             device,
             name,
@@ -286,6 +305,10 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
         ),
         None => outln!("Incoming streams: refused (no repository)"),
     }
+    outln!(
+        "Program streams: up to {} MiB of memory each",
+        cfg.streams.memory_max() >> 20
+    );
     let states = send::status(node);
     for w in &cfg.streams.watches {
         let to = cfg

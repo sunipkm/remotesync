@@ -30,7 +30,7 @@ use remotesync_stream::proto::{Boundary, Format};
 /// How long after its period a file waits for late records.
 pub const GRACE_MS: i64 = 60_000;
 /// Largest record.
-pub const RECORD_MAX: usize = 64 << 20;
+pub const RECORD_MAX: usize = remotesync_stream::proto::RECORD_MAX as usize;
 
 const PAD: [u8; 4] = [0xff; 4];
 

@@ -8,13 +8,24 @@
 //! number of `Record` and `File`, and `Flush` when it wants to know the
 //! daemon holds them all (`Flushed`). The daemon answers `Error` and
 //! closes the connection when something is wrong.
+//!
+//! `Open` carries the program's [`PROTOCOL`], and the daemon refuses a
+//! version other than its own. Additions that older programs can ignore
+//! (a new field with a default) keep the version; anything else raises it.
 
 use serde::{Deserialize, Serialize};
 
 /// The socket's file name in RemoteSync's home.
 pub const SOCKET_FILE: &str = "stream.sock";
+/// The version of this protocol.
+pub const PROTOCOL: u32 = 1;
 /// Largest message.
 pub const MAX_FRAME: usize = 64 << 10;
+/// Largest record.
+pub const RECORD_MAX: u32 = 64 << 20;
+/// Largest file whose bytes follow its message; a larger one travels as a
+/// file descriptor.
+pub const INLINE_MAX: u64 = 64 << 20;
 
 /// A message as sent: its length, then its JSON.
 pub fn frame<T: Serialize>(msg: &T) -> std::io::Result<Vec<u8>> {
@@ -52,12 +63,16 @@ pub enum Request {
 /// What a program opens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Open {
+    /// The program's [`PROTOCOL`] (none: 0, which no daemon accepts).
+    #[serde(default)]
+    pub protocol: u32,
     /// The receiving device: its name or ID.
     pub device: String,
     /// The stream's name (letters, digits, `.`, `_`, `-`).
     pub name: String,
     pub content: Content,
-    /// What stays in memory before items are written to disk.
+    /// What stays in memory before items are written to disk. The daemon
+    /// may grant less (its limit per stream); `Opened` says what it granted.
     #[serde(default)]
     pub memory: Memory,
     /// Items beyond the memory budget, and those in memory when the daemon
@@ -77,6 +92,7 @@ impl Open {
     /// A stream of records.
     pub fn records(device: &str, name: &str, format: Format, boundary: Boundary) -> Open {
         Open {
+            protocol: PROTOCOL,
             device: device.into(),
             name: name.into(),
             content: Content::Records {
@@ -94,6 +110,7 @@ impl Open {
     /// A stream of whole files, grouped in folders `every` day or hour.
     pub fn files(device: &str, name: &str, every: Every) -> Open {
         Open {
+            protocol: PROTOCOL,
             device: device.into(),
             name: name.into(),
             content: Content::Files { every },
@@ -200,10 +217,20 @@ impl std::str::FromStr for Every {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Reply {
-    Opened,
-    Refused { why: String },
+    /// The daemon's [`PROTOCOL`], and the stream's memory budget: what the
+    /// program asked for, within the daemon's limit (or, if the stream was
+    /// already open, its budget).
+    Opened {
+        protocol: u32,
+        memory: Memory,
+    },
+    Refused {
+        why: String,
+    },
     Flushed,
-    Error { why: String },
+    Error {
+        why: String,
+    },
 }
 
 #[cfg(test)]
@@ -223,6 +250,8 @@ mod tests {
             serde_json::from_str(r#"{"device":"nas","name":"cam","content":{"kind":"files"}}"#)
                 .unwrap();
         assert!(o.durable && o.memory.bytes == Some(64 << 20));
+        // A program that does not say its version is not one this daemon knows.
+        assert_eq!(o.protocol, 0);
         assert_eq!(o.content, Content::Files { every: Every::None });
     }
 }
