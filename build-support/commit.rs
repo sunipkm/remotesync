@@ -56,8 +56,13 @@ fn stamp_build(tag_prefix: &str) {
                     "--untracked-files=no",
                 ])
                 .is_some_and(|s| !s.is_empty());
+                // In the monorepo, release tags carry the project's folder:
+                // `remotesync/v0.2.0`.
                 let pattern = format!("{tag_prefix}[0-9]*");
-                let version = git(&["describe", "--tags", "--long", "--match", &pattern, "HEAD"])
+                let in_mono = format!("{MONOREPO_TAG}{tag_prefix}[0-9]*");
+                let version = git(&[
+                    "describe", "--tags", "--long", "--match", &pattern, "--match", &in_mono, "HEAD",
+                ])
                     .and_then(|d| from_describe(&d, tag_prefix, &sha, dirty))
                     .unwrap_or_else(|| {
                         // No tag yet: before the first release, counting
@@ -89,12 +94,16 @@ fn stamp_build(tag_prefix: &str) {
     }
 }
 
+/// The prefix of RemoteSync's release tags in the monorepo.
+const MONOREPO_TAG: &str = "remotesync/";
+
 /// The version from `git describe --long` output, e.g.
 /// `v0.1.1-3-g4a29770`; None if the tag isn't `<prefix>X.Y.Z[-preN]`.
 fn from_describe(described: &str, prefix: &str, sha: &str, dirty: bool) -> Option<String> {
     let mut parts = described.rsplitn(3, '-');
     let (_g, count, tag) = (parts.next()?, parts.next()?, parts.next()?);
     let count: u64 = count.parse().ok()?;
+    let tag = tag.strip_prefix(MONOREPO_TAG).unwrap_or(tag);
     let tag = tag.strip_prefix(prefix)?;
     let (release, pre) = match tag.split_once("-pre") {
         Some((r, n)) => (r, Some(n.parse::<u64>().ok()?)),

@@ -16,9 +16,10 @@ dirty=""
 commit=$sha; [ -n "$dirty" ] && commit="$sha-dirty"
 
 version=""
-if described=$(git describe --tags --long --match "${prefix}[0-9]*" HEAD 2>/dev/null); then
+# In the monorepo, release tags carry the project's folder: remotesync/v0.2.0.
+if described=$(git describe --tags --long --match "${prefix}[0-9]*" --match "remotesync/${prefix}[0-9]*" HEAD 2>/dev/null); then
   count=${described%-g*}; count=${count##*-}
-  tag=${described%-*-g*}; tag=${tag#"$prefix"}
+  tag=${described%-*-g*}; tag=${tag#remotesync/}; tag=${tag#"$prefix"}
   if [[ $tag =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-pre([0-9]+))?$ ]]; then
     maj=${BASH_REMATCH[1]} min=${BASH_REMATCH[2]} pat=${BASH_REMATCH[3]} pre=${BASH_REMATCH[5]}
     if [ "$count" = 0 ]; then
