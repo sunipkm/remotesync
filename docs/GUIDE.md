@@ -28,7 +28,7 @@ Collaborators have no access to your files.
 
 | Action                         | App                                     | Command line                                    |
 | ------------------------------ | --------------------------------------- | ----------------------------------------------- |
-| Answer a collaboration request | Interact with the request notification                   | `remotesync account answer <login> [--decline]` |
+| Answer a collaboration request | Interact with the request notification  | `remotesync account answer <login> [--decline]` |
 | End a collaboration            | *Remove*, in the collaborator's details | `remotesync account drop <login>`               |
 | Block an account               | *Block*, in the collaborator's details  | `remotesync account block <login>`              |
 | Remove a device                | *⋯ → Remove from My Devices*            | `remotesync account remove <device>`            |
@@ -44,11 +44,11 @@ Server administrators are marked *admin*, are listed under *Settings → Account
 
 Each device displays its connection type:
 
-| Type         | Meaning                                                                    |
-| ------------ | -------------------------------------------------------------------------- |
+| Type         | Meaning                                                                       |
+| ------------ | ----------------------------------------------------------------------------- |
 | **Local**    | A private address: on the same local network, or a VPN shared by both devices |
-| **Internet** | A direct connection across the internet                                    |
-| **Relay**    | Through the coordination server's relay, at reduced throughput             |
+| **Internet** | A direct connection across the internet                                       |
+| **Relay**    | Through the coordination server's relay, at reduced throughput                |
 
 Devices on the same local network continue to connect while the server is unavailable.
 A relayed connection is upgraded to a direct connection when one becomes available.
@@ -56,7 +56,7 @@ A relayed connection is upgraded to a direct connection when one becomes availab
 | Tool                                                                   | Function                                               |
 | ---------------------------------------------------------------------- | ------------------------------------------------------ |
 | **Test** (device page)                                                 | Determines the current connection type                 |
-| **Speed** (device page, your devices), `remotesync speedtest <device>` | Measures latency and bidirectional network throughput    |
+| **Speed** (device page, your devices), `remotesync speedtest <device>` | Measures latency and bidirectional network throughput  |
 | `remotesync probe <device>`                                            | Reports connection time, path and throughput over time |
 
 Connection establishment is described in [DESIGN.md](DESIGN.md#paths-in-order).
@@ -162,13 +162,13 @@ Each person has one conversation: **My devices** for all your computers, and one
 Messages may include attachments of any type; images, video and audio are displayed inline.
 Enter sends a message; Shift+Enter inserts a line break.
 
-| Status    | Meaning                                                                                         |
-| --------- | ----------------------------------------------------------------------------------------------- |
-| Sending   | In transit                                                                                      |
-| Sent      | Recipient devices are offline; the message is delivered when one connects and this device is online.                       |
-| Delivered | Received by at least one recipient device                                                       |
-| Read      | Opened by the recipient (read receipts can be disabled under *Settings → Chat → Read Receipts*) |
-| Failed    | Refused by the recipient; can be retried                                                        |
+| Status    | Meaning                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| Sending   | In transit                                                                                          |
+| Sent      | Recipient devices are offline; the message is delivered when one connects and this device is online |
+| Delivered | Received by at least one recipient device                                                           |
+| Read      | Opened by the recipient (read receipts can be disabled under *Settings → Chat → Read Receipts*)     |
+| Failed    | Refused by the recipient; can be retried                                                            |
 
 - Conversations with collaborators are replicated to all your devices, with attachments up to 2 MB.
   Larger attachments are retrieved from another of your devices when opened.
@@ -213,23 +213,24 @@ remotesync forward laptop:udp/53 to 5353        # UDP
 remotesync forward --lan laptop:80 to 8080      # exposed on the local network
 ```
 
+Forwarding through RemoteSync carries the traffic without a second layer of encryption inside SSH, supports UDP, and reaches devices behind NAT that SSH cannot reach directly.
 UDP is carried reliably and in order.
 This suits DNS and most protocols, but adds latency under packet loss.
 
 ### RemoteSync Shell (RSS)
 
-The RemoteSync Shell, `rss`, is a shorthand for the `remotesync` program, installed by the packages.
-`rss` 
+The RemoteSync Shell, `rss`, provides short commands for SSH, file copy, browsing and tunnels between RemoteSync devices, over RemoteSync connections.
+It is the `remotesync` program installed under a second name, and is equivalent to `remotesync rss`.
 It requires no SSH configuration.
 
 ```sh
 rss list                                  # list devices
 rss laptop                                # SSH with your keys and options
-rss me@laptop -L 8080:localhost:80 uptime
+rss me@laptop -N -L 8080:localhost:80     # SSH forwarding: port 8080 here to laptop's port 80
 rss cp ./photos laptop:Home/Pictures      # copy; --mirror removes extra files
-rss cp laptop:Home/report.pdf .
-rss tunnel here:8080 to laptop:80
-rss ls laptop:Home
+rss cp laptop:Home/report.pdf .           # RemoteSync transfer, not SSH; capabilities apply
+rss tunnel here:8080 to laptop:80         # RemoteSync tunnel, not SSH
+rss ls laptop:Home                        # RemoteSync Browse, not SSH
 rss copy-id laptop                        # install your public key
 rss lab-nas@bob                           # a collaborator's device
 rss auth login | logout | status
@@ -248,7 +249,7 @@ One computer's keyboard and mouse can control your other computers, including th
 Under *Settings → Keyboard and Mouse*, arrange the screens to match their physical layout; moving the pointer past a screen edge transfers control to the adjacent screen.
 
 - The most recently used computer has control.
-  **Ctrl + Shift + Alt + Super** returns control to the computer the keyboard is attached to.
+  <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>Super</kbd> (<kbd>⊞ Win</kbd> or <kbd>⌘</kbd>) returns control to the computer the keyboard is attached to.
 - Input sharing works only between devices of the same account on the same local network.
   A computer accepts control only with *Settings → Remote Access → Allow control from my devices* enabled.
 - Each location has a separate arrangement (a desk), shared by its devices.
@@ -263,7 +264,7 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 | Windows       | Input reaches elevated programs only with *Keep running when logged out* (see [Background Operation](#background-operation))                                                                                |
 | Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later); sharing must be confirmed each time RemoteSync starts; a controlled Wayland computer cannot reclaim control with its local mouse |
 | Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer                                                                                        |
-| Login screens | On Linux, the login screen shown before a user logs in does not accept input from other computers                                                                                                          |
+| Login screens | On Linux, the login screen shown before a user logs in does not accept input from other computers                                                                                                           |
 
 Trackpad gestures are not transmitted.
 Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.
