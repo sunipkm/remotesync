@@ -23,6 +23,9 @@ pub const CONTEXT: &[u8] = b"remotesync-caps-v1\0";
 /// A range of ports, both ends included.
 pub type Ports = (u16, u16);
 
+/// Fields this version does not know, by name (see [`Caps::extra`]).
+pub type Extra = std::collections::BTreeMap<String, serde_json::Value>;
+
 /// Which devices: none, any, or these (device IDs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +172,10 @@ pub struct Caps {
     /// 1.4). The device's own, never given to callers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub manage: bool,
+    /// Fields of a later version, kept as they are, so that saving these
+    /// capabilities on a device that does not know them keeps them.
+    #[serde(flatten, default, skip_serializing_if = "Extra::is_empty")]
+    pub extra: Extra,
 }
 
 /// Who may reach the device, and with what.
@@ -190,6 +197,20 @@ pub struct Entry {
     /// hello, the reachability check-in and the tests only.
     #[serde(default)]
     pub gets: Gets,
+    /// Fields of a later version, kept as they are, so that saving these
+    /// capabilities on a device that does not know them keeps them.
+    #[serde(flatten, default, skip_serializing_if = "Extra::is_empty")]
+    pub extra: Extra,
+}
+
+impl Entry {
+    pub fn new(who: Who, gets: Gets) -> Entry {
+        Entry {
+            who,
+            gets,
+            extra: Extra::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +244,10 @@ pub struct Gets {
     pub topics: Names,
     #[serde(default, skip_serializing_if = "Names::is_none")]
     pub commands: Names,
+    /// Fields of a later version, kept as they are, so that saving these
+    /// capabilities on a device that does not know them keeps them.
+    #[serde(flatten, default, skip_serializing_if = "Extra::is_empty")]
+    pub extra: Extra,
 }
 
 impl Names {
@@ -304,6 +329,7 @@ impl Caps {
                 services: Names::Any,
                 topics: Names::Any,
                 commands: Names::Any,
+                extra: Extra::new(),
             })?,
             Accept::Selection(entries) => entries
                 .iter()
@@ -334,6 +360,7 @@ impl Caps {
             services: gets.services.intersect(&self.services, false),
             topics: gets.topics.intersect(&self.topics, true),
             commands: gets.commands.intersect(&self.commands, true),
+            extra: Extra::new(),
         }
     }
 
@@ -379,6 +406,7 @@ impl Caps {
             topics: g.topics.clone(),
             commands: g.commands.clone(),
             manage: false,
+            extra: Extra::new(),
             ssh_out: match &self.ssh_out {
                 Devices::None => Devices::None,
                 out => {
@@ -398,6 +426,7 @@ impl Caps {
                 gets.map(|gets| Entry {
                     who: Who::Person(person),
                     gets,
+                    extra: Extra::new(),
                 })
                 .into_iter()
                 .collect(),
@@ -418,6 +447,19 @@ impl Caps {
             accept: Accept::Any,
             ..self.clone()
         } == Caps::default()
+    }
+
+    /// The fields this version does not know (see [`Caps::extra`]), with
+    /// where they are: `manage2`, `accept[0].gets.x`.
+    pub fn unknown(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.extra.keys().cloned().collect();
+        if let Accept::Selection(es) = &self.accept {
+            for (i, e) in es.iter().enumerate() {
+                out.extend(e.extra.keys().map(|k| format!("accept[{i}].{k}")));
+                out.extend(e.gets.extra.keys().map(|k| format!("accept[{i}].gets.{k}")));
+            }
+        }
+        out
     }
 
     /// Ranges in order, each port once; an empty or backwards range is a
@@ -704,8 +746,38 @@ mod tests {
     }
 
     #[test]
+    fn fields_of_a_later_version_are_kept() {
+        let text = r#"{"receive":true,"radio":{"band":"L1"},"accept":{"selection":[{"who":{"person":2},"gets":{"receive":true,"radio":true},"note":"x"}]}}"#;
+        let caps: Caps = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            caps.unknown(),
+            ["radio", "accept[0].note", "accept[0].gets.radio"]
+        );
+        // Saved again, as by an app that doesn't know them: all kept.
+        let again: serde_json::Value = serde_json::to_value(&caps).unwrap();
+        assert_eq!(
+            again,
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+        // Not something a caller is given.
+        let caller = Caller {
+            id: "x",
+            account: 2,
+            user: true,
+        };
+        assert!(caps.granted(1, caller).unwrap().extra.is_empty());
+        assert!(
+            !Caps {
+                extra: caps.extra.clone(),
+                ..Caps::default()
+            }
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn a_selection_gives_each_entry_its_part() {
-        let entry = |who, gets| Entry { who, gets };
+        let entry = Entry::new;
         let mut caps = Caps {
             receive: true,
             send: true,
@@ -800,6 +872,7 @@ mod tests {
                     commands: Names::Any,
                     ..Gets::default()
                 },
+                extra: Extra::new(),
             }]),
             ..Caps::default()
         };

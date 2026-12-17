@@ -45,6 +45,9 @@ The postcard format encodes fields by position, without names, so:
 
 - New messages are permitted: an older peer reads an unknown `t` value as `Unknown` and ignores it.
 - New fields must be optional (`#[serde(default)]`), so that an older peer ignores them.
+- Capabilities (`Caps`, and an Accept entry and its part) keep the fields a device does not know, and send them back unchanged, so that a device editing capabilities does not remove a newer version's fields.
+  The server refuses capabilities with fields it does not know, since it would sign permissions it cannot check; the server is therefore updated before the apps that use a new capability.
+  A new kind of Accept entry, or any other new enum variant in capabilities, cannot be kept this way and requires a new major version.
 - Renaming or removing a field or message, changing its meaning, or changing whether a field is required or optional, requires a new major version.
 
 ### Negotiation

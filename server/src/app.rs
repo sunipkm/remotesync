@@ -1196,6 +1196,7 @@ impl App {
         let gives = match caps {
             Some(c) => {
                 c.check()?;
+                known_only(c)?;
                 // A key isn't handed out without capabilities.
                 if c.is_empty() {
                     bail!("Capabilities required");
@@ -1290,6 +1291,7 @@ impl App {
     ) -> Result<()> {
         use remotesync_coord::caps::{Accept, Devices, Who};
         caps.check()?;
+        known_only(caps)?;
         if caps.manage {
             bail!("Only the sponsor or an admin can give Manage");
         }
@@ -1334,6 +1336,7 @@ impl App {
     ) -> Result<()> {
         use remotesync_coord::caps::{Accept, Caps, Who};
         caps.check()?;
+        known_only(caps)?;
         let Some(now) = d.caps.as_ref().and_then(|c| c.peek()).map(|b| b.caps) else {
             bail!("No capabilities to change");
         };
@@ -1368,6 +1371,7 @@ impl App {
     ) -> Result<()> {
         use remotesync_coord::caps::{Accept, Who};
         caps.check()?;
+        known_only(caps)?;
         let collaborators: HashSet<u64> = self
             .db
             .contacts(owner)?
@@ -2036,4 +2040,13 @@ pub fn backup_message(b: &crate::db::Backup) -> String {
         m += &format!("; deleted {} older backup(s)", b.pruned);
     }
     m
+}
+
+/// Refuses capabilities with fields this server does not know (sent by a
+/// newer app): it would sign permissions it cannot check.
+fn known_only(caps: &remotesync_coord::caps::Caps) -> Result<()> {
+    match caps.unknown().first() {
+        Some(f) => bail!("This server does not know the capability “{f}”: update the server"),
+        None => Ok(()),
+    }
 }

@@ -100,6 +100,8 @@ The devices signed in with enrollment keys that a manager creates form its **fle
 - Devices receive the CSK's public key (`ServerInfo::caps_key`) and pin it at first sign-in.
   The server also proves on every connection that it holds the CSK, and devices refuse a server that cannot ([PROTOCOL.md](PROTOCOL.md#device-to-server), 1.3).
 - The server sends capabilities whenever they change, and with every device list.
+- Devices keep capability fields of a later version that they do not know, so that editing capabilities on an older app does not remove them.
+  The server refuses fields it does not know ([PROTOCOL.md](PROTOCOL.md#permitted-changes-in-a-minor-version)).
 - Each device stores the signed capabilities of the devices it deals with in `state.redb`.
   A modified copy fails verification and is ignored.
 - **Operation without the server.**

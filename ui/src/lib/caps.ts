@@ -109,6 +109,14 @@ export function granted(caps: Caps, sponsor: string | null, account: string | nu
 
 /** `caps` as saved: an entry's parts the device itself lacks are dropped
  *  (they'd come back unasked if it got them later). */
+/** The fields of an entry's part that this version knows; any other is a
+ * later version's, kept as it is. */
+const KNOWN_GETS = ["receive", "send", "browse", "tunnel", "listen", "stream_in", "services", "topics", "commands"];
+
+function later(gets: Gets): Partial<Gets> {
+  return Object.fromEntries(Object.entries(gets).filter(([k]) => !KNOWN_GETS.includes(k)));
+}
+
 export function normalize(caps: Caps): Caps {
   const accept = caps.accept ?? "any";
   if (accept === "any") return caps;
@@ -118,6 +126,7 @@ export function normalize(caps: Caps): Caps {
       selection: accept.selection.map((e) => ({
         ...e,
         gets: {
+          ...later(e.gets),
           ...(e.gets.receive && caps.receive ? { receive: true } : {}),
           ...(e.gets.send && caps.send ? { send: true } : {}),
           ...(e.gets.browse && caps.browse ? { browse: true } : {}),

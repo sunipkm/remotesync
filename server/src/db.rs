@@ -1918,12 +1918,14 @@ mod tests {
     fn collaborators_see_only_what_is_theirs() {
         use remotesync_coord::caps::{Accept, Entry, Gets, Who};
         let db = Db::memory().unwrap();
-        let entry = |who| Entry {
-            who,
-            gets: Gets {
-                receive: true,
-                ..Gets::default()
-            },
+        let entry = |who| {
+            Entry::new(
+                who,
+                Gets {
+                    receive: true,
+                    ..Gets::default()
+                },
+            )
         };
         let caps = Caps {
             receive: true,
