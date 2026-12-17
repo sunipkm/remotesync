@@ -38,7 +38,7 @@ pub struct ServiceState {
 const LABEL: &str = "Keep running when logged out";
 #[cfg(target_os = "macos")]
 const LABEL: &str = "Keep running in the background";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const HINT: &str = "Requires administrator privileges.";
 #[cfg(target_os = "macos")]
 const HINT: &str = "From login.";
