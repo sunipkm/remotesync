@@ -207,7 +207,7 @@ impl Node {
         };
         let dest = dir.join(every.folder(time)).join(&rel);
         let mtime = offer.mtime_ms;
-        let placed = tokio::task::spawn_blocking(move || place(&part, &dest, mtime)).await??;
+        let placed = tokio::task::spawn_blocking(move || place(&part, &dest, Some(mtime))).await??;
         delivered.add(offer)?;
         log::info!("stream: {} in {}", offer.path, placed.display());
         Ok(Some(Down::Ack))
@@ -224,12 +224,13 @@ pub(super) fn hash_file(path: &Path) -> Result<String> {
 /// Moves the checked file `part` to `dest` (another name beside it if
 /// `dest` is taken), atomically: a rename, or across file systems a copy
 /// under a hidden name, written to disk, then renamed. Where it went.
-fn place(part: &Path, dest: &Path, mtime_ms: i64) -> Result<PathBuf> {
+pub(super) fn place(part: &Path, dest: &Path, mtime_ms: Option<i64>) -> Result<PathBuf> {
     let parent = dest.parent().context("no folder")?;
     std::fs::create_dir_all(parent)?;
     let dest = free_name(dest);
-    if let Ok(f) = std::fs::File::options().write(true).open(part) {
-        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms.max(0) as u64);
+    let time = mtime_ms
+        .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64));
+    if let (Some(t), Ok(f)) = (time, std::fs::File::options().write(true).open(part)) {
         let _ = f.set_modified(t);
     }
     if std::fs::rename(part, &dest).is_err() {
@@ -237,8 +238,9 @@ fn place(part: &Path, dest: &Path, mtime_ms: i64) -> Result<PathBuf> {
         let tmp = parent.join(format!(".{file}.tmp"));
         std::fs::copy(part, &tmp)?;
         let f = std::fs::File::options().write(true).open(&tmp)?;
-        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms.max(0) as u64);
-        let _ = f.set_modified(t);
+        if let Some(t) = time {
+            let _ = f.set_modified(t);
+        }
         f.sync_all()?;
         std::fs::rename(&tmp, &dest)?;
         std::fs::remove_file(part)?;
@@ -247,7 +249,7 @@ fn place(part: &Path, dest: &Path, mtime_ms: i64) -> Result<PathBuf> {
 }
 
 /// `dest`, or `name~1.ext`, `name~2.ext`, … if taken.
-fn free_name(dest: &Path) -> PathBuf {
+pub(super) fn free_name(dest: &Path) -> PathBuf {
     if !dest.exists() {
         return dest.to_path_buf();
     }
@@ -326,7 +328,7 @@ mod tests {
         let part = dir.path().join(".x.part");
         std::fs::write(&part, b"data").unwrap();
         let dest = dir.path().join("a").join("b.bin");
-        let at = place(&part, &dest, 1_700_000_000_000).unwrap();
+        let at = place(&part, &dest, Some(1_700_000_000_000)).unwrap();
         assert_eq!(at, dest);
         assert!(!part.exists());
         let m = std::fs::metadata(&dest).unwrap().modified().unwrap();
@@ -336,7 +338,7 @@ mod tests {
         );
         std::fs::write(&part, b"other").unwrap();
         assert_eq!(
-            place(&part, &dest, 0).unwrap(),
+            place(&part, &dest, None).unwrap(),
             dir.path().join("a").join("b~1.bin")
         );
     }
