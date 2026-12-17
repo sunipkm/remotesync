@@ -18,18 +18,39 @@ For that reason, a file reaches the repository only when it is complete.
 The sender opens a stream with:
 
 - a name (its service); a device cannot open two streams with the same name;
-- its content: records or whole files.
+- its content: records or whole files;
+- a boundary, which groups the stream's data by time ([Time](#time)).
 
 A stream of records also states:
 
 - a format: binary (`FRME` frames), JSONL, or raw;
-- a file boundary: every UTC hour or day, every N records, every N bytes, or one file per record;
+- its boundary: every UTC hour or day, every N records, every N bytes, or one file per record;
 - whether finished days are packed into a tar.gz archive.
+
+A stream of whole files states its boundary as a folder for every UTC day, a folder for every UTC hour, or none.
+A camera's images, for example, start a new folder each day.
 
 ## Acceptance
 
 - The receiver alone decides whether to accept a stream, through a new capability, `stream-in`, optionally limited to some senders, with limits on size and rate.
 - Any device may attempt to open a stream.
+
+## Time
+
+Boundaries depend on each record's or file's time, and a sender's clock is not always correct.
+An instrument may start without a network, and set its clock from GPS later, or never.
+The approach follows comic-dashboard's `TimeSource`.
+
+- The sender states, with every record and every file, its time and the source of its clock:
+  - `network`: the clock is synchronized by NTP (on Linux, `timedatectl show -p NTPSynchronized` reports `yes`);
+  - `gps`: the clock was set from a GPS fix; the program that set it reports this to RemoteSync, since the system cannot tell;
+  - `unknown`: neither.
+- A record's time is when the program sent it, or a time the program supplies.
+  A file's time is its modification time, or a time the program supplies.
+- The receiver groups by the sender's time when the source is `network` or `gps`, and by the time of arrival when it is `unknown`.
+- The receiver's own clock must be synchronized; the receiver warns when it is not.
+- Data held by the sender during a connection loss keeps its stated time and source, so with a known clock it is grouped by when it was produced, not by when it arrived.
+  With an `unknown` clock, such data is grouped by its arrival.
 
 ## Storage
 
@@ -40,19 +61,29 @@ A stream of records also states:
 - The move is atomic: a file appears in the repository either complete or not at all.
   When the staging folder is on another file system, the receiver copies the file under a temporary name in the repository, writes it to disk, and then renames it.
 - Each stream's files go under `<repository>/<device name>@<device ID>/<name>/`.
+
+### Records
+
 - A stream of records uses the `datastor` layout (`YYYYMMDD/YYYYMMDDHHMM.ext`, header frame first), so existing tools read the files.
-  A file closes at the stream's boundary.
-  When finished days are packed, a day's files stay in the staging folder until the day ends, and its archive is moved instead.
+- A file closes when a record from a later period arrives, or a set time after its period has ended by the receiver's clock.
+- A record for a period whose file has already closed, for example one held by the sender during a connection loss, starts a new file for that period, named by the record's time.
+  A moved file is never reopened.
+- When finished days are packed, a day's files stay in the staging folder until the day ends, and its archive is moved instead.
+
+### Whole Files
+
 - A whole file keeps its path relative to the sender's folder and its modification time.
-  It closes once all of it has arrived and its BLAKE3 hash matches the one the sender stated.
-- RemoteSync's responsibility ends when the file is in the repository.
-  Further handling, such as NASd's mover taking files from its inbox, belongs to the receiver.
+  The boundary adds a folder in front of that path: `YYYYMMDD/` for each UTC day, or `YYYYMMDD/HH/` for each UTC hour.
+- A file closes once all of it has arrived and its BLAKE3 hash matches the one the sender stated.
+
+RemoteSync's responsibility ends when a file is in the repository.
+Further handling, such as NASd's mover taking files from its inbox, belongs to the receiver.
 
 ## Delivery
 
 ### Records
 
-- Every record has a sequence number.
+- Every record has a sequence number, a time, and the source of the sender's clock.
 - The receiver acknowledges records as it receives them; one acknowledgement can cover a range.
 - The sender stores unacknowledged records on disk, up to a limit; beyond the limit, the oldest are dropped.
 - After a connection loss, the sender resumes from the first unacknowledged record.
@@ -60,25 +91,27 @@ A stream of records also states:
 
 ### Whole Files
 
-- The sender offers each file with its relative path, size, modification time and BLAKE3 hash.
+- The sender offers each file with its relative path, size, time, clock source and BLAKE3 hash.
 - The receiver answers with one of:
   - "have it": the file was already delivered, identical;
   - "continue from byte N": an earlier attempt stopped partway;
   - "start".
 - The receiver acknowledges a file only after it is in the repository.
 - The receiver keeps a list of the files each stream has delivered, so that a file sent again after a lost acknowledgement receives "have it" and is stored once.
-- Files are offered in the order of their modification times, then their paths.
+- Files are offered in the order of their times, then their paths.
 
 ## Senders
 
 - A program sends records to a stream through the command line or the library.
+  Through the library it may supply each record's time, and report that it set the clock from GPS.
 - For whole files, the sender watches a folder.
   It offers each file once the file is complete, and deletes the file, or moves it to a folder of sent files, only after the receiver acknowledges it.
 - A file in the watched folder is complete when it has not changed for a set time, or when it is renamed to its final name, as rsync does.
 
 ## Protocol
 
-- A new device-to-device service, `stream/1`: opening (name, content, and for records the format and boundaries), records with sequence numbers, file offers and data, and acknowledgements.
+- A new device-to-device service, `stream/1`: opening (name, content, boundary, and for records the format), records with sequence numbers, file offers and data, and acknowledgements.
+  Every record and file offer carries its time and clock source.
 - The `stream-in` capability is added to the signed capabilities.
 
 ## Commands
@@ -88,14 +121,16 @@ A stream of records also states:
   - `remotesync stream staging <folder>` sets the staging folder.
 - On a sender:
   - `remotesync stream send <device> <name> --format <format> --every <boundary>` sends records read from its standard input;
-  - `remotesync stream watch <device> <name> <folder>` sends the folder's whole files, with `--sent <folder>` to keep them after delivery instead of deleting them.
+  - `remotesync stream watch <device> <name> <folder> --every <day|hour>` sends the folder's whole files, with `--sent <folder>` to keep them after delivery instead of deleting them;
+  - `--clock gps` on either command reports that the clock was set from GPS.
 
 ## Implementation
 
 1. The `stream/1` service and the `stream-in` capability.
-2. The staging folder and the atomic move into the repository.
-3. Records: the writer for the `datastor` layout, and the sender's on-disk queue and acknowledgements.
-4. Whole files: offers, resumption, the list of delivered files, and the folder watcher.
+2. The clock source, and grouping by the sender's time or the time of arrival.
+3. The staging folder and the atomic move into the repository.
+4. Records: the writer for the `datastor` layout, and the sender's on-disk queue and acknowledgements.
+5. Whole files: offers, resumption, the list of delivered files, the boundary folders, and the folder watcher.
 
 ## Appendix: Design Questions and Answers
 
@@ -166,3 +201,8 @@ Selection only.
 
 20. **Whole files and records (from the NASd ingest plan).** Instruments produce whole files, which a different protocol would deliver; streams carry records only?
 No - instruments can produce whole files, as well as messages. e.g. an instrument can have a camera to take pictures, which are transmitted as whole files. It can also have a GPS, that reports once a second, temperature sensors, that report with some cadence. Those records would have to be aggregated to a temporary file somewhere and then moved to the sequential storage.
+
+### Round 6
+
+21. **Boundaries for whole files (from 20).** Whole files arrive individually, each keeping its path; no grouping?
+Boundaries should apply to files too. Files are individual, but depending on their stamp (whether NTP/local GPS timestamp is available or not - this is something that remotesync has to learn how to do from comic-dashboard, rely on time on the file or time of arrival in nasd), we can group files - e.g. for camera images probably do a daily rollover to a new directory.
