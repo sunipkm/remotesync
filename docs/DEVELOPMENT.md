@@ -1,6 +1,9 @@
 # Development
 
-## Repository layout
+This document is intended for developers building, testing, signing and releasing RemoteSync.
+The protocols are described in [PROTOCOL.md](PROTOCOL.md), and the architecture in [DESIGN.md](DESIGN.md).
+
+## Repository Layout
 
 RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and a React and TypeScript frontend.
 
@@ -16,7 +19,7 @@ RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and a
 | `src-tauri/` | Desktop application                                                                                |
 | `ui/`        | Frontend (React, Vite); `ui/src/mock.ts` substitutes for the backend in a browser                  |
 
-## Building and testing
+## Building and Testing
 
 Building requires Rust and Node.js 20 or later.
 On Linux, `scripts/build-linux.sh --deps` installs WebKitGTK and the other required system packages.
@@ -30,7 +33,7 @@ node scripts/ui-screenshots.mjs      # screenshots of every screen, using the mo
 
 The test suite includes end-to-end tests that run a server, relay and several devices in one process, covering sign-in, collaboration, file transfer and chat replication (`core/tests/account.rs`, `server/tests/e2e.rs`).
 
-## Code conventions
+## Code Conventions
 
 The code conventions are in [CONTRIBUTING.md](../CONTRIBUTING.md#code-conventions).
 
@@ -41,7 +44,7 @@ Minor versions are additive; major versions are breaking, and peers negotiate th
 Tests pin the wire format.
 See [PROTOCOL.md](PROTOCOL.md).
 
-## Embedding the engine
+## Embedding the Engine
 
 Applications can embed `remotesync-core` instead of running `remotesync-cli`, to obtain sign-in, the account's device list, all connection paths and resumable transfers:
 
@@ -58,11 +61,12 @@ let s = node.open_service(&nas_id, "nasd.ingest/1", Flow::Send).await?;
   The service name includes a version independent of RemoteSync's.
 - `Flow` specifies the direction of data and is checked against both devices' permissions.
 - `Who` specifies whether collaborators' devices may use the service.
-- `set_prompt_hook` answers incoming offers programmatically.
+- The `set_prompt_hook` method answers incoming offers programmatically.
 
-## Release builds
+## Release Builds
 
 Each script runs the tests (unless `--skip-tests` is given) and writes its outputs, with `.sha256` checksums, to `dist/`.
+Earlier outputs in `dist/` are removed unless `--keep-old` is given.
 
 | Script                                                        | Output                                                                    |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -78,7 +82,7 @@ They require `cargo-deb`.
 CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the Actions tab.
 It runs fmt, clippy and the build scripts on each platform.
 
-## macOS code signing
+## macOS Code Signing
 
 Without a certificate, the app is ad-hoc signed.
 On first launch, macOS then blocks it (allowed under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different application, so Accessibility and Input Monitoring permissions must be granted again after every update.
@@ -109,7 +113,7 @@ openssl pkcs12 -export -inkey key.pem -in cert.pem -name "RemoteSync Code Signin
 The private key must be kept confidential: any binary signed with it under the app's identifier inherits RemoteSync's permissions.
 The build fails unless the app in the DMG is fully sealed, signed by the configured identity and, when an Apple ID is configured, notarized and stapled.
 
-## Releases and updates
+## Releases and Updates
 
 The applications and the server are versioned and released independently:
 
@@ -124,7 +128,7 @@ Any application is compatible with any server of the same protocol major version
 Such versions sort after the preceding release and before the next (`build-support/commit.rs`).
 
 **Updates.**
-The app checks this repository's releases at startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
+The app checks this repository's releases one minute after startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
 Every update file is signed with the project's updater key and bound to its version; unsigned files are rejected.
 Pre-releases and server releases are never marked as GitHub's latest release, so they are not offered to applications.
 
@@ -136,7 +140,7 @@ They:
 3. sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`);
 4. for application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
 
-### Repository setup
+### Repository Setup
 
 In the repository settings:
 
@@ -147,10 +151,10 @@ In the repository settings:
   - the secret `CARGO_REGISTRY_TOKEN`, a crates.io token with the `publish-new` and `publish-update` scopes, restricted to `remotesync-*`.
 - Add a tag ruleset (*Rules → Rulesets*) for `v*` and `server-v*` that restricts creation, update and deletion to the maintainer.
 
-Store an offline copy of the updater key.
+Storing an offline copy of the updater key is recommended.
 If the key is lost, installed applications cannot be updated; if it is compromised, a release signed with a new key must be installed manually.
 
-### Release procedure
+### Release Procedure
 
 Update the version (applications: `[workspace.package]` and the `remotesync-*` entries of `[workspace.dependencies]` in `Cargo.toml`, and `src-tauri/tauri.conf.json`; server: `server/Cargo.toml`), commit, and push a signed tag:
 
