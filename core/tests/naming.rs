@@ -172,3 +172,112 @@ async fn run() {
     assert!(e.to_string().contains("can't be empty"), "{e:#}");
     assert_eq!(box_.config.locked().name, "box-offline-name");
 }
+
+#[test]
+fn a_manager_renames_its_fleet() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(fleet());
+}
+
+/// A manager (Manage) renames a device of its fleet; another managed
+/// device refuses it.
+async fn fleet() {
+    use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Who};
+    use remotesync_coord::proto::Role;
+    use remotesync_server::admin::Request;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (running, url) = server().await;
+    running
+        .app
+        .admin(Request::CreateService { name: "lab".into() })
+        .unwrap();
+    let svc = running.app.db.account_by_login("lab").unwrap().unwrap();
+    let key_for = |name: &str, manage| {
+        let out = running
+            .app
+            .admin(Request::CreateKey {
+                account: svc.id,
+                name: name.into(),
+                hours: 1,
+                role: Role::Both,
+                manage,
+            })
+            .unwrap();
+        out.split_whitespace().next().unwrap().to_string()
+    };
+    let signed_in = |node: &Arc<Node>| {
+        let st = node.account.locked();
+        st.status == Status::Online && st.remote().is_some()
+    };
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (nas, other, camera) = (
+        device("lab-nas", &dirs[0]),
+        device("other-box", &dirs[1]),
+        device("camera", &dirs[2]),
+    );
+    nas.sign_in_with(&url, Some(key_for("lab-nas-key", true)))
+        .unwrap();
+    other
+        .sign_in_with(&url, Some(key_for("other-key", false)))
+        .unwrap();
+    until("the manager signed in", || signed_in(&nas)).await;
+
+    // The manager's key for its fleet: entries name only the manager.
+    let caps = Caps {
+        accept: Accept::Selection(vec![Entry {
+            who: Who::Device(nas.id().to_string()),
+            gets: Gets::default(),
+        }]),
+        ..Caps::preset(Role::Sender)
+    };
+    nas.create_enroll_key("camera-key", 1, Role::Sender, Some(caps))
+        .unwrap();
+    let mut key = None;
+    until("the fleet key", || {
+        key = nas.account.locked().new_key.take().map(|k| k.key);
+        key.is_some()
+    })
+    .await;
+    camera.sign_in_with(&url, key).unwrap();
+    until("the others signed in", || {
+        signed_in(&camera) && signed_in(&other)
+    })
+    .await;
+    for n in [&nas, &other, &camera] {
+        n.start_renames();
+    }
+    let (cid, oid) = (camera.id().to_string(), other.id().to_string());
+    until("the manager lists both", || {
+        let cfg = nas.config.locked();
+        cfg.relation(&cid) == Some(Relation::Device) && cfg.relation(&oid) == Some(Relation::Device)
+    })
+    .await;
+    until("the camera knows its manager", || {
+        camera
+            .account
+            .locked()
+            .me
+            .as_ref()
+            .is_some_and(|m| m.manager.is_some())
+    })
+    .await;
+    let key_of = |id: &str| {
+        nas.config
+            .locked()
+            .peer(id)
+            .and_then(|p| p.key.clone())
+            .unwrap()
+    };
+
+    nas.rename_device(&key_of(&cid), "camera-1").await.unwrap();
+    assert_eq!(camera.config.locked().name, "camera-1");
+    let e = nas
+        .rename_device(&key_of(&oid), "renamed")
+        .await
+        .unwrap_err();
+    assert_eq!(other.config.locked().name, "other-box", "{e:#}");
+}
