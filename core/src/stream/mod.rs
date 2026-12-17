@@ -11,6 +11,7 @@
 //! already holds, or the byte to continue from.
 
 pub mod receive;
+pub mod records;
 pub mod send;
 pub mod wire;
 
