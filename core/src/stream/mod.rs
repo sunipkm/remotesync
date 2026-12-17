@@ -11,10 +11,12 @@
 //! already holds, or the byte to continue from.
 
 #[cfg(unix)]
+mod handover;
+#[cfg(unix)]
 mod local;
 pub mod outbox;
 pub mod receive;
-pub mod records;
+pub use remotesync_stream::records;
 pub mod room;
 pub mod send;
 pub mod wire;
@@ -52,6 +54,10 @@ pub struct StreamSettings {
     /// default, [`MEMORY_MAX_MIB`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max_mib: Option<u64>,
+    /// Incoming streams are handed over to the program connected as their
+    /// consumer (such as NASd), instead of written into the repository.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handover: bool,
     /// Making room and rate limits, by stream name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub options: std::collections::BTreeMap<String, room::StreamOptions>,
@@ -274,6 +280,10 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             drop(cfg);
             node.save_config()?;
         }
+        StreamCmd::Handover { state } => {
+            node.config.locked().streams.handover = state == "on";
+            node.save_config()?;
+        }
         StreamCmd::Memory { mib } => {
             if mib == Some(0) {
                 bail!("at least 1 MiB");
@@ -339,13 +349,28 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
         }
     }
     let cfg = node.config.locked().clone();
-    match &cfg.streams.repository {
-        Some(r) => outln!(
-            "Incoming streams: {} (staging {})",
-            r.display(),
-            cfg.streams.staging_dir().unwrap_or_default().display()
-        ),
-        None => outln!("Incoming streams: refused (no repository)"),
+    if cfg.streams.handover {
+        #[cfg(unix)]
+        let connected = handover::link(&node.home).is_some();
+        #[cfg(not(unix))]
+        let connected = false;
+        outln!(
+            "Incoming streams: handed over to the program taking them ({})",
+            if connected {
+                "connected"
+            } else {
+                "none connected: streams wait"
+            }
+        );
+    } else {
+        match &cfg.streams.repository {
+            Some(r) => outln!(
+                "Incoming streams: {} (staging {})",
+                r.display(),
+                cfg.streams.staging_dir().unwrap_or_default().display()
+            ),
+            None => outln!("Incoming streams: refused (no repository)"),
+        }
     }
     outln!(
         "Program streams: up to {} MiB of memory each",

@@ -134,7 +134,7 @@ impl Node {
     /// from its account's devices.
     fn stream_refusal(&self, peer: &str) -> Option<String> {
         let cfg = self.config.locked();
-        if cfg.streams.repository.is_none() {
+        if cfg.streams.repository.is_none() && !cfg.streams.handover {
             return Some("No stream repository on this device".into());
         }
         match cfg.grant(peer) {
@@ -167,6 +167,14 @@ impl Node {
             return Ok(());
         }
         OPEN.locked().push(key.clone());
+        if self.config.locked().streams.handover {
+            let r = self
+                .receive_handover(s, &conn.peer_id, &conn.peer_name, &name, content)
+                .await;
+            OPEN.locked().retain(|k| *k != key);
+            note_result(&self.home, &conn.peer_id, &name, &r);
+            return r;
+        }
         let result = match content {
             Content::Files { every } => {
                 self.receive_files(&mut s, &conn.peer_id, &conn.peer_name, &name, every)
@@ -341,14 +349,166 @@ impl Node {
     }
 }
 
+/// What a sender's half of a stream of records sends, read in a task of its
+/// own: its messages, its batches of records (numbered), and the task (it
+/// returns the half once done).
+pub(super) type Batches = (
+    tokio::sync::mpsc::Receiver<Result<Up, String>>,
+    tokio::sync::mpsc::Receiver<Vec<super::outbox::Rec>>,
+    tokio::task::JoinHandle<tokio::io::ReadHalf<remotesync_net::transport::Stream>>,
+);
+
+/// Reads a stream of records' messages and batches (see [`Batches`]).
+pub(super) fn read_batches(
+    mut rd: tokio::io::ReadHalf<remotesync_net::transport::Stream>,
+) -> Batches {
+    use tokio::io::AsyncReadExt;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Up, String>>(64);
+    let (btx, brx) = tokio::sync::mpsc::channel::<Vec<super::outbox::Rec>>(64);
+    let reader = tokio::spawn(async move {
+        loop {
+            let m = match wire::read::<_, Up>(&mut rd).await {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tx.send(Err(format!("{e:#}"))).await;
+                    return rd;
+                }
+            };
+            if let Up::Batch {
+                first,
+                count,
+                bytes,
+            } = &m
+            {
+                if *bytes as usize > BATCH_MAX {
+                    let _ = tx.send(Err(format!("a batch of {bytes} bytes"))).await;
+                    return rd;
+                }
+                let mut z = vec![0; *bytes as usize];
+                if let Err(e) = rd.read_exact(&mut z).await {
+                    let _ = tx.send(Err(format!("{e:#}"))).await;
+                    return rd;
+                }
+                let recs = inflate(&z).and_then(|b| super::outbox::decode_records(&b, false));
+                match recs {
+                    Ok(mut recs) if recs.len() == *count as usize => {
+                        for (i, r) in recs.iter_mut().enumerate() {
+                            r.seq = first + i as u64;
+                        }
+                        if btx.send(recs).await.is_err() {
+                            return rd;
+                        }
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(Err("a batch's count is wrong".into())).await;
+                        return rd;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("{e:#}"))).await;
+                        return rd;
+                    }
+                }
+                continue;
+            }
+            let end = matches!(m, Up::Done);
+            if tx.send(Ok(m)).await.is_err() || end {
+                return rd;
+            }
+        }
+    });
+    (rx, brx, reader)
+}
+
 /// A stream's folder in the repository: `<device name>@<short ID>/<name>`.
 fn stream_dir(repo: &Path, peer: &str, peer_name: &str, name: &str) -> PathBuf {
-    repo.join(format!(
-        "{}@{}",
+    repo.join(stream_rel(peer, peer_name, name))
+}
+
+/// A stream's folder, relative to the repository (or a consumer's root):
+/// `<device name>@<short ID>/<name>`.
+fn stream_rel(peer: &str, peer_name: &str, name: &str) -> String {
+    format!(
+        "{}@{}/{name}",
         crate::account::clean_name(peer_name).replace(['/', '\\'], "_"),
         remotesync_net::identity::short_id(peer)
-    ))
-    .join(name)
+    )
+}
+
+impl Node {
+    /// A stream handed over to the consumer (see `handover`), which decides
+    /// whether it is taken.
+    #[cfg(unix)]
+    async fn receive_handover(
+        &self,
+        mut s: remotesync_net::transport::Stream,
+        peer: &str,
+        peer_name: &str,
+        name: &str,
+        content: Content,
+    ) -> Result<()> {
+        use super::handover::Session;
+        let Some(link) = super::handover::link(&self.home) else {
+            let why = "No program takes incoming streams now: try again".to_string();
+            wire::write(&mut s, &Down::Refused { why }).await?;
+            s.finish().await;
+            return Ok(());
+        };
+        // The consumer writes records with the stream's header.
+        let content = match content {
+            Content::Records {
+                format,
+                boundary,
+                pack,
+                header,
+            } => Content::Records {
+                format,
+                boundary,
+                pack,
+                header: Some(
+                    header.unwrap_or_else(|| format!("RemoteSync stream {name} from {peer_name}")),
+                ),
+            },
+            files => files,
+        };
+        let dir = stream_rel(peer, peer_name, name);
+        let (mut session, accepted) =
+            Session::open(link, peer, peer_name, name, dir.clone(), content.clone()).await?;
+        let last = match accepted {
+            Ok(last) => last,
+            Err(why) => {
+                session.close(None);
+                wire::write(&mut s, &Down::Refused { why }).await?;
+                s.finish().await;
+                return Ok(());
+            }
+        };
+        log::info!("stream {name} from {peer_name}: handed over");
+        let result = match content {
+            Content::Files { every } => {
+                let r = self.handover_files(&mut s, &mut session, &dir, every).await;
+                s.finish().await;
+                r
+            }
+            Content::Records { .. } => self.handover_records(s, &mut session, last).await,
+        };
+        session.close(result.as_ref().err().map(|e| format!("{e:#}")));
+        result
+    }
+
+    #[cfg(not(unix))]
+    async fn receive_handover(
+        &self,
+        mut s: remotesync_net::transport::Stream,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Content,
+    ) -> Result<()> {
+        let why = "Handing streams over requires Linux or macOS".to_string();
+        wire::write(&mut s, &Down::Refused { why }).await?;
+        s.finish().await;
+        Ok(())
+    }
 }
 
 /// How a stream of records is written.
@@ -380,7 +540,6 @@ impl Node {
         name: &str,
         spec: RecordSpec,
     ) -> Result<()> {
-        use tokio::io::AsyncReadExt;
         let (repo, staging) = {
             let cfg = self.config.locked();
             let st = &cfg.streams;
@@ -407,63 +566,11 @@ impl Node {
             spec.pack,
             spec.header,
         )?;
-        let (mut rd, mut wr) = tokio::io::split(stream);
+        let (rd, mut wr) = tokio::io::split(stream);
         wire::write(&mut wr, &Down::Opened { last }).await?;
         log::info!("stream {name} from {peer_name}: open (records)");
         // The reader: messages and their records, to the writer here.
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Up, String>>(64);
-        let (btx, mut brx) = tokio::sync::mpsc::channel::<Vec<super::outbox::Rec>>(64);
-        let reader = tokio::spawn(async move {
-            loop {
-                let m = match wire::read::<_, Up>(&mut rd).await {
-                    Ok(m) => m,
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("{e:#}"))).await;
-                        return rd;
-                    }
-                };
-                if let Up::Batch {
-                    first,
-                    count,
-                    bytes,
-                } = &m
-                {
-                    if *bytes as usize > BATCH_MAX {
-                        let _ = tx.send(Err(format!("a batch of {bytes} bytes"))).await;
-                        return rd;
-                    }
-                    let mut z = vec![0; *bytes as usize];
-                    if let Err(e) = rd.read_exact(&mut z).await {
-                        let _ = tx.send(Err(format!("{e:#}"))).await;
-                        return rd;
-                    }
-                    let recs = inflate(&z).and_then(|b| super::outbox::decode_records(&b, false));
-                    match recs {
-                        Ok(mut recs) if recs.len() == *count as usize => {
-                            for (i, r) in recs.iter_mut().enumerate() {
-                                r.seq = first + i as u64;
-                            }
-                            if btx.send(recs).await.is_err() {
-                                return rd;
-                            }
-                        }
-                        Ok(_) => {
-                            let _ = tx.send(Err("a batch's count is wrong".into())).await;
-                            return rd;
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(format!("{e:#}"))).await;
-                            return rd;
-                        }
-                    }
-                    continue;
-                }
-                let end = matches!(m, Up::Done);
-                if tx.send(Ok(m)).await.is_err() || end {
-                    return rd;
-                }
-            }
-        });
+        let (mut rx, mut brx, reader) = read_batches(rd);
         let (mut pending, mut pending_bytes) = (0u64, 0u64);
         let mut since = std::time::Instant::now();
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -584,51 +691,7 @@ pub(super) fn hash_file(path: &Path) -> Result<String> {
     Ok(h.finalize().to_hex().to_string())
 }
 
-/// Moves the checked file `part` to `dest` (another name beside it if
-/// `dest` is taken), atomically: a rename, or across file systems a copy
-/// under a hidden name, written to disk, then renamed. Where it went.
-pub(super) fn place(part: &Path, dest: &Path, mtime_ms: Option<i64>) -> Result<PathBuf> {
-    let parent = dest.parent().context("no folder")?;
-    std::fs::create_dir_all(parent)?;
-    let dest = free_name(dest);
-    let time = mtime_ms
-        .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64));
-    if let (Some(t), Ok(f)) = (time, std::fs::File::options().write(true).open(part)) {
-        let _ = f.set_modified(t);
-    }
-    if std::fs::rename(part, &dest).is_err() {
-        let file = dest.file_name().context("no name")?.to_string_lossy();
-        let tmp = parent.join(format!(".{file}.tmp"));
-        std::fs::copy(part, &tmp)?;
-        let f = std::fs::File::options().write(true).open(&tmp)?;
-        if let Some(t) = time {
-            let _ = f.set_modified(t);
-        }
-        f.sync_all()?;
-        std::fs::rename(&tmp, &dest)?;
-        std::fs::remove_file(part)?;
-    }
-    Ok(dest)
-}
-
-/// `dest`, or `name~1.ext`, `name~2.ext`, … if taken.
-pub(super) fn free_name(dest: &Path) -> PathBuf {
-    if !dest.exists() {
-        return dest.to_path_buf();
-    }
-    let stem = dest
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = dest
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    (1..)
-        .map(|i| dest.with_file_name(format!("{stem}~{i}{ext}")))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| dest.to_path_buf())
-}
+pub(super) use remotesync_stream::records::{free_name, place};
 
 /// The files a stream has delivered (hash, size, path), kept on disk so a
 /// file sent again after a lost acknowledgement is stored once.

@@ -67,17 +67,7 @@ pub struct Offer {
     pub hash: String,
 }
 
-/// A file deleted, undelivered, to make room on the sender.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LostFile {
-    /// Relative to the sender's folder, `/`-separated.
-    pub path: String,
-    pub size: u64,
-    /// Its time (Unix ms).
-    pub time_ms: i64,
-    /// BLAKE3, hex.
-    pub hash: String,
-}
+pub use remotesync_stream::proto::LostFile;
 
 /// From the receiver.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
