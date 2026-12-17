@@ -133,8 +133,11 @@ The outbox keeps data in memory, and writes it to disk only when necessary, whic
   Items within the budget stay in memory until acknowledged.
 - **Spilling:** when the budget is exceeded, typically while the connection is lost, the oldest unacknowledged items are written to the stream's backlog folder on disk, keeping memory available for new data.
 - **Shutdown:** before the device shuts down, or the daemon stops, the daemon writes every unacknowledged item in memory to the backlog folder.
-- An item is therefore written to disk only when memory spills or at shutdown; there is no setting that writes every item to disk.
+- An item is therefore written to disk only when memory spills or at shutdown.
   A power failure or a crash of the daemon loses the items in memory that were not yet acknowledged: with a working connection, a few seconds of data; during a connection loss, at most the memory budget.
+- **Durability** (spilling and writing at shutdown) is on by default; a stream may turn it off.
+  A stream without durability never writes to disk: when its memory budget is exceeded, the oldest unacknowledged items are dropped, and items in memory at shutdown are lost.
+  Dropped items are counted and reported to the receiver, as for records dropped from the outbox.
 - **Order:** items are delivered oldest first; after a connection loss, the backlog folder is delivered before the items in memory.
 - **Backpressure:** the producing program is never blocked.
   When memory is full, items spill to disk; when the disk is full, the stream makes room if that setting is on ([Backlog and Retries](#backlog-and-retries)), and otherwise refuses new items, with the reason.
@@ -303,3 +306,4 @@ I would rather have the file in memory and only when a buffer (e.g. for images, 
 
 25. **Default (from 24).** Memory first by default, with a durable setting per stream that writes every item to disk, or the reverse?
 Memory-first by default, durable only when memory spills, or it's time to turn off and the files are not sent.
+Durability should be opt-out, not opt-in
