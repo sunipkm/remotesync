@@ -74,6 +74,9 @@ The approach follows comic-dashboard's `TimeSource`.
   The staging folder is `.staging` inside the repository unless set otherwise (`remotesync stream staging <folder>`).
 - Files are written in the staging folder while they are open.
   When a file is complete, the receiver moves it into the repository.
+- The staging folder is organized as the repository.
+  A file of records that will be `<stream folder>/X` is written at the same relative path in the staging folder while it is open, so a program reading the data finds the records still arriving by the same path.
+  Each batch of records is written to the open file as it arrives; it is synchronized to disk before it is acknowledged.
 - The move is atomic: a file appears in the repository either complete or not at all.
   When the staging folder is on another file system, the receiver copies the file under a temporary name in the repository, writes it to disk, and then renames it.
 - An existing file is never overwritten: a file whose name is taken receives a suffix (`image~1.fits`).
