@@ -28,7 +28,7 @@ Collaborators have no access to your files.
 
 | Action                         | App                                     | Command line                                    |
 | ------------------------------ | --------------------------------------- | ----------------------------------------------- |
-| Answer a collaboration request | The request's actions                   | `remotesync account answer <login> [--decline]` |
+| Answer a collaboration request | Interact with the request notification                   | `remotesync account answer <login> [--decline]` |
 | End a collaboration            | *Remove*, in the collaborator's details | `remotesync account drop <login>`               |
 | Block an account               | *Block*, in the collaborator's details  | `remotesync account block <login>`              |
 | Remove a device                | *⋯ → Remove from My Devices*            | `remotesync account remove <device>`            |
@@ -46,7 +46,7 @@ Each device displays its connection type:
 
 | Type         | Meaning                                                                    |
 | ------------ | -------------------------------------------------------------------------- |
-| **Local**    | A private address: the same local network, or a VPN shared by both devices |
+| **Local**    | A private address: on the same local network, or a VPN shared by both devices |
 | **Internet** | A direct connection across the internet                                    |
 | **Relay**    | Through the coordination server's relay, at reduced throughput             |
 
@@ -56,7 +56,7 @@ A relayed connection is upgraded to a direct connection when one becomes availab
 | Tool                                                                   | Function                                               |
 | ---------------------------------------------------------------------- | ------------------------------------------------------ |
 | **Test** (device page)                                                 | Determines the current connection type                 |
-| **Speed** (device page, your devices), `remotesync speedtest <device>` | Measures latency and upload and download throughput    |
+| **Speed** (device page, your devices), `remotesync speedtest <device>` | Measures latency and bidirectional network throughput    |
 | `remotesync probe <device>`                                            | Reports connection time, path and throughput over time |
 
 Connection establishment is described in [DESIGN.md](DESIGN.md#paths-in-order).
@@ -114,7 +114,7 @@ They are set when the key is created and may later be changed by the account tha
 - Capabilities are signed by the server and verified by every device.
   When the server is unreachable, the last signed capabilities remain valid for 7 days.
 - **Import** copies the capabilities of another device.
-- Server administrators manage all managed devices under *Settings → Managed Devices*, and can transfer a device to their account with *Take Over*.
+- Server administrators manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and can transfer a device to their account with *Take Over*.
 - Managed devices do not support chat.
 
 The complete definition is in [CAPABILITIES.md](CAPABILITIES.md).
@@ -158,14 +158,14 @@ A file sent to a person is offered on all of that person's devices and delivered
 
 ## Chat
 
-Each person has one conversation: **My devices** for your computers, and one per collaborator.
+Each person has one conversation: **My devices** for all your computers, and one per collaborator.
 Messages may include attachments of any type; images, video and audio are displayed inline.
 Enter sends a message; Shift+Enter inserts a line break.
 
 | Status    | Meaning                                                                                         |
 | --------- | ----------------------------------------------------------------------------------------------- |
 | Sending   | In transit                                                                                      |
-| Sent      | Recipient devices are offline; the message is delivered when one connects                       |
+| Sent      | Recipient devices are offline; the message is delivered when one connects and this device is online.                       |
 | Delivered | Received by at least one recipient device                                                       |
 | Read      | Opened by the recipient (read receipts can be disabled under *Settings → Chat → Read Receipts*) |
 | Failed    | Refused by the recipient; can be retried                                                        |
@@ -216,9 +216,10 @@ remotesync forward --lan laptop:80 to 8080      # exposed on the local network
 UDP is carried reliably and in order.
 This suits DNS and most protocols, but adds latency under packet loss.
 
-### RemoteSync Shell
+### RemoteSync Shell (RSS)
 
-The RemoteSync Shell, `rss`, is a second name for the `remotesync` program, installed by the packages.
+The RemoteSync Shell, `rss`, is a shorthand for the `remotesync` program, installed by the packages.
+`rss` 
 It requires no SSH configuration.
 
 ```sh
