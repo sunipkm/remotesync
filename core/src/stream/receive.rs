@@ -390,10 +390,9 @@ impl Node {
             )
         };
         let dir = stream_dir(&repo, peer, peer_name, name);
-        let staging = staging.join(format!(
-            ".{}-{name}",
-            remotesync_net::identity::short_id(peer)
-        ));
+        // Staging mirrors the repository: open files at the relative path
+        // they will have.
+        let staging = stream_dir(&staging, peer, peer_name, name);
         let state = self.home.join("streams").join("in").join(peer);
         std::fs::create_dir_all(&state)?;
         let seq_file = state.join(format!("{name}.seq"));
@@ -486,6 +485,10 @@ impl Node {
                         }
                         pending += 1;
                         pending_bytes += r.data.len() as u64;
+                    }
+                    // For readers of the data still arriving.
+                    if let Err(e) = writer.flush() {
+                        log::warn!("stream {name} from {peer_name}: {e:#}");
                     }
                     if pending >= ACK_RECORDS || pending_bytes >= ACK_BYTES {
                         self.ack_records(&mut writer, &mut wr, &seq_file, last).await?;

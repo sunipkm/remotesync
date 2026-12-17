@@ -18,6 +18,12 @@
 //! for that period (`~1` beside the first); a moved file is never opened
 //! again. With packing, a day's files wait in staging until the day ends,
 //! and move as `YYYYMMDD.tar.gz`.
+//!
+//! The stream's staging folder mirrors its folder in the repository: the
+//! file that will be `<stream>/X` is written at `<staging>/X` while open,
+//! so a reader finds the data still arriving by the same relative path.
+//! Each batch of records reaches the open file as it arrives (`flush`);
+//! it is synced to disk before it is acknowledged (`sync`).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -80,7 +86,7 @@ struct Open {
 pub struct Writer {
     /// The stream's folder in the repository.
     dir: PathBuf,
-    /// Its staging folder (one per stream).
+    /// Its staging folder (one per stream), organized as `dir`.
     staging: PathBuf,
     format: Format,
     boundary: Boundary,
@@ -203,7 +209,10 @@ impl Writer {
             _ => t.format("%Y%m%d%H%M%S.%f").to_string(),
         };
         let rel = Path::new(&day).join(format!("{name}.{ext}"));
-        let path = super::receive::free_name(&self.staging.join(format!(".{name}.{ext}.open")));
+        let path = super::receive::free_name(&self.staging.join(&rel));
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
         let mut out = BufWriter::new(
             File::options()
                 .create_new(true)
@@ -232,6 +241,15 @@ impl Writer {
         Ok(())
     }
 
+    /// Hands the records so far to the open file, for readers of the data
+    /// still arriving (not yet synced to disk).
+    pub fn flush(&mut self) -> Result<()> {
+        if let Some(o) = self.open.as_mut() {
+            o.out.flush()?;
+        }
+        Ok(())
+    }
+
     /// Writes everything so far to disk (before acknowledging it).
     pub fn sync(&mut self) -> Result<()> {
         if let Some(o) = self.open.as_mut() {
@@ -241,8 +259,8 @@ impl Writer {
         Ok(())
     }
 
-    /// Ends the open file: into the stream's folder, or (packing) into
-    /// its day's folder in staging.
+    /// Ends the open file: into the stream's folder, or (packing) it
+    /// stays in its day's folder in staging until the day is packed.
     pub fn close(&mut self) -> Result<()> {
         let Some(mut o) = self.open.take() else {
             return Ok(());
@@ -250,13 +268,12 @@ impl Writer {
         o.out.flush()?;
         o.out.get_ref().sync_all()?;
         drop(o.out);
-        if self.pack {
-            let day = self.staging.join("pack").join(&o.day);
-            std::fs::create_dir_all(&day)?;
-            let name = o.rel.file_name().context("no name")?;
-            std::fs::rename(&o.path, super::receive::free_name(&day.join(name)))?;
-        } else {
+        if !self.pack {
             super::receive::place(&o.path, &self.dir.join(&o.rel), None)?;
+            // Its day's folder in staging, once empty.
+            if let Some(p) = o.path.parent() {
+                let _ = std::fs::remove_dir(p);
+            }
         }
         self.closed += 1;
         Ok(())
@@ -280,13 +297,16 @@ impl Writer {
     /// Packs every finished day before `today` into `YYYYMMDD.tar.gz` in
     /// the stream's folder.
     fn pack_before(&mut self, today: &str) -> Result<()> {
-        let pack = self.staging.join("pack");
-        let Ok(rd) = std::fs::read_dir(&pack) else {
+        let Ok(rd) = std::fs::read_dir(&self.staging) else {
             return Ok(());
         };
         let open_day = self.open.as_ref().map(|o| o.day.clone());
         for e in rd.flatten() {
             let day = e.file_name().to_string_lossy().into_owned();
+            // Day folders only (`YYYYMMDD`).
+            if day.len() != 8 || !day.bytes().all(|b| b.is_ascii_digit()) || !e.path().is_dir() {
+                continue;
+            }
             if day.as_str() >= today || Some(&day) == open_day.as_ref() {
                 continue;
             }
@@ -424,6 +444,23 @@ mod tests {
                 "20261217/20261217130000.000000000~1.bin"
             ]
         );
+    }
+
+    #[test]
+    fn the_open_file_is_at_its_final_relative_path_in_staging() {
+        let (d, mut w) = writer(Format::Jsonl, Boundary::Hour, false);
+        w.write(T, br#"{"i":1}"#).unwrap();
+        // Not yet flushed: the header alone may be buffered.
+        w.flush().unwrap();
+        let open = d.path().join("staging/20261217/20261217130000.json");
+        let text = std::fs::read_to_string(&open).unwrap();
+        assert!(text.ends_with("{\"i\":1}\n"), "{text}");
+        assert!(files(&d.path().join("out")).is_empty());
+        // Closed: moved to the same relative path; staging left empty.
+        w.close().unwrap();
+        assert_eq!(files(&d.path().join("out")), ["20261217/20261217130000.json"]);
+        assert!(files(&d.path().join("staging")).is_empty());
+        assert!(!d.path().join("staging/20261217").exists());
     }
 
     #[test]
