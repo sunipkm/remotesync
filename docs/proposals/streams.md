@@ -95,11 +95,18 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 
 ### Records
 
+- Records are sent as they are produced, and the receiver collects them into files.
 - Every record has a sequence number, a time, and the source of the sender's clock.
-- The receiver acknowledges records as it receives them; one acknowledgement can cover a range.
-- The sender stores unacknowledged records on disk, up to a limit; beyond the limit, the oldest are dropped.
+- **Log:** the sender appends every record to a log on disk before sending it, and deletes records from the log only when the receiver acknowledges them.
+  Records not acknowledged form the stream's backlog.
+- **Batching:** the sender combines records into batches, sent when a batch reaches a configured number of records or a configured delay (50 ms by default) has passed since its first record.
+  A sensor producing 180 records per second therefore sends a few batches per second, not 180 packets.
+  Batches are compressed.
+- **Acknowledgement:** the receiver acknowledges records by number: once every configured number of records (for example 1,000), one acknowledgement covering all records received so far.
+  - The receiver acknowledges a record only after writing it to disk, so an acknowledged record survives a crash of the receiver.
+  - When fewer records than that number arrive within a configured time (one minute by default), the receiver acknowledges those received, so that a slow stream (for example, one temperature reading every ten minutes) does not keep its records on the sender indefinitely.
 - After a connection loss, the sender resumes from the first unacknowledged record.
-- Order is preserved, and the receiver discards duplicates.
+- Order is preserved, and the receiver discards duplicates by sequence number.
 
 ### Whole Files
 
@@ -135,8 +142,8 @@ Data produced meanwhile forms a backlog, which the sender delivers when possible
 
 ### Records
 
-- Unacknowledged records are stored on disk up to a configured size; beyond it, the oldest are dropped ([Delivery](#delivery)).
-- Dropped records are counted, and the count is reported with the stream's status.
+- The log holds unacknowledged records up to a configured size; beyond it, the oldest are dropped ([Delivery](#delivery)).
+- Dropped records are counted, the count is reported with the stream's status, and the ranges of dropped sequence numbers are sent to the receiver when connected, so the receiver knows which records are missing.
 
 ### Retries
 
@@ -261,3 +268,8 @@ Boundaries should apply to files too. Files are individual, but depending on the
 
 22. **Who decides on data organization, NASd or the instrument?** Proposed: the instrument decides the inside of a stream (names, format, boundaries, file names); NASd decides the outside (which streams it accepts, and from whom, within which limits, and where each stream's files go), never reading or reorganizing the contents.
 Okay, let's agree on the split.
+
+### Round 8
+
+23. **Where records are aggregated into files.** On the sender, sending closed files (one delivery path, but delayed until each file closes), or on the receiver?
+How about - records are sent immediately but a small log of records are kept on-device. Receiver acknoledges the records received on some cadence, not on every record (e.g. 180 Hz sensor does not overload the network with small packets). Some record throttling needs to happen on the side of the sender. Once the receiver acknowledges that a set number/set time (I prefer number) of records have been successfully received, you delete those records. Otherwise, that starts becoming the backlog.
