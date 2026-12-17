@@ -10,6 +10,7 @@
 //! offers its files again, and the receiver answers "have it" for those it
 //! already holds, or the byte to continue from.
 
+pub mod outbox;
 pub mod receive;
 pub mod records;
 pub mod send;
