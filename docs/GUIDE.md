@@ -220,7 +220,7 @@ This suits DNS and most protocols, but adds latency under packet loss.
 ### RemoteSync Shell (RSS)
 
 The RemoteSync Shell, `rss`, provides short commands for SSH, file copy, browsing and tunnels between RemoteSync devices, over RemoteSync connections.
-It is the `remotesync` program installed under a second name, and is equivalent to `remotesync rss`.
+It is equivalent to `remotesync rss`.
 It requires no SSH configuration.
 
 ```sh
