@@ -288,6 +288,12 @@ pub struct Node {
 /// `daemon --identity-stdin`), used in place of the one in the home.
 pub static PROVIDED_IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
 
+/// This process is the app as the window of RemoteSync running elsewhere
+/// (a daemon or the Windows service's node): its own node never connects
+/// to the account server, as that is the running RemoteSync's (and its
+/// identity may be a stand-in, see `cli.rs`).
+pub static WINDOW_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Node {
     pub fn new(home: PathBuf, rt: tokio::runtime::Handle) -> Result<Arc<Node>> {
         let identity = match PROVIDED_IDENTITY.get() {

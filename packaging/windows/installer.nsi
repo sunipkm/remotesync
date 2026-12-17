@@ -875,6 +875,12 @@ Function PageLeaveInstallMode
       Abort
     ${EndIf}
   ${Else}
+    ; Installed for everyone already: not a second copy beside it.
+    ReadRegStr $0 HKLM "${UNINSTKEY}" "DisplayName"
+    ${If} $0 != ""
+      MessageBox MB_ICONEXCLAMATION "${PRODUCTNAME} is installed for everyone on this computer. Choose $\"Anyone who uses this computer$\" to update it, or uninstall it first."
+      Abort
+    ${EndIf}
     Call MultiUser.InstallMode.CurrentUser
   ${EndIf}
 FunctionEnd

@@ -1154,6 +1154,7 @@ fn run_remote_gui(home: PathBuf, paths: Vec<PathBuf>, gui: GuiRunner) -> Result<
     let rt = runtime()?;
     // The window's own node never connects as this device: where the
     // Windows service holds the device's key, it gets a stand-in.
+    crate::node::WINDOW_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
     if remotesync_net::identity::Identity::held(&home) {
         let _ =
             crate::node::PROVIDED_IDENTITY.set(remotesync_net::identity::Identity::ephemeral()?);

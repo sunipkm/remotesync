@@ -12,6 +12,26 @@
 !macro NSIS_HOOK_PREINSTALL
   IfFileExists "$INSTDIR\remotesync.exe" 0 +2
     ExecWait '"$INSTDIR\remotesync.exe" service stop'
+  ; Installing for everyone: a copy installed for this user alone is
+  ; removed first. Two copies share the user's RemoteSync home, and an
+  ; earlier build there neither knows a key the service holds nor this
+  ; service, so it would make the device a new one.
+  ${If} $MultiUser.InstallMode == "AllUsers"
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+    ${If} $0 != ""
+      StrCpy $1 $0 1
+      ${If} $1 == '"'
+        StrCpy $0 $0 -1 1
+      ${EndIf}
+      ${If} $0 != $INSTDIR
+      ${AndIf} ${FileExists} "$0\uninstall.exe"
+        DetailPrint "Removing the copy of ${PRODUCTNAME} installed for this user alone"
+        ExecWait '"$0\uninstall.exe" /S _?=$0'
+        Delete "$0\uninstall.exe"
+        RMDir "$0"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 ; The service installed (or updated to this program) and started again.
