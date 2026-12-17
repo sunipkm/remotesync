@@ -2,7 +2,7 @@
 
 This document is intended for developers and administrators working with command-line devices.
 It defines the capabilities of managed devices, who sets them, how the server signs them, and how devices enforce them.
-Streams, a related feature that is not yet implemented, are described in [proposals/streams.md](proposals/streams.md).
+Streams, which the Stream In capability permits, are described in [STREAMS.md](STREAMS.md).
 
 ## Overview
 
@@ -29,11 +29,20 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 | Listening Ports | `tunnel`  | Connections from other devices to the listed ports on the device                 |
 | Incoming Ports  | `listen`  | Opening the listed ports on the device, forwarded back to the caller             |
 | SSH Out         | `ssh_out` | SSH from the device to other devices: *None*, *Any*, or a *Selection* of devices |
+| Stream In       | `stream_in` | Streams from other devices into the device's stream repository ([STREAMS.md](STREAMS.md#acceptance)) |
+| Services        | `services` | Opening the listed application services on the device                          |
+| Topics          | `topics`   | Subscribing to the listed topics of the device's message bus                    |
+| Commands        | `commands` | Calling the listed commands of the device's message bus                         |
+| Manage          | `manage`   | Enrolling and configuring a fleet of devices ([Managers and Fleets](#managers-and-fleets)) |
 
 - **Hello** is the minimum an accepted caller receives: the greeting, the reachability check and the connection and speed tests.
   It is not a capability and cannot be disabled; a caller that is not accepted receives nothing.
+- Services, Topics and Commands are each *None*, *Any*, or a list of names.
+  Topics and commands match by prefix (`gps/` covers `gps/fix`); services match by their whole name.
+  RemoteSync does not yet provide application services or a message bus that check these capabilities.
+- Manage is the device's capability alone: an Accept entry never gives it to a caller.
 - Managed devices do not support chat.
-- Only the sponsor can rename a managed device.
+- Only the sponsor, or the device's manager, can rename a managed device.
 - **Roles** are presets of capabilities: `both` is Receive, Send and Browse; `sender` is Send; `receiver` is Receive.
 
 ## Names
@@ -50,7 +59,9 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
   A device signed in with an enrollment key is never a sponsor, regardless of its capabilities.
 - **Server administrators** (accounts tagged by the server operator) can change the capabilities of any managed device, overriding the sponsor.
   They can also take a device over: it moves to the administrator's account, the administrator becomes its sponsor, and only capabilities valid on that account are kept.
+- **The device's manager**, for a device of its fleet ([Managers and Fleets](#managers-and-fleets)).
 - **The device itself** cannot widen its capabilities; its local settings can only narrow them.
+  A manager may change its Accept entries for devices of its fleet.
 
 **Creating an enrollment key** requires a name, an expiry, and capabilities:
 
@@ -61,6 +72,26 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
    Nothing is saved until *Save* or *Create Key*.
 3. The server rejects a key with empty capabilities.
    `remotesync account key create --role` creates a key with the role's preset.
+
+## Managers and Fleets
+
+A **manager** is a managed device with Manage, such as a NASd system that receives the data of its instruments.
+The devices signed in with enrollment keys that a manager creates form its **fleet**.
+
+- The sponsor or a server administrator gives Manage.
+  `rsadmin key create --manage` creates an enrollment key with the manager preset: Manage and Stream In.
+- On a manager, `remotesync account key create` creates enrollment keys for its fleet.
+  Such a key gives the role's capabilities, and an Accept entry that gives the manager everything they include.
+  The fleet's devices belong to the manager's account.
+- A manager may set the capabilities of its fleet's devices (`remotesync account caps <device> [json|-]`), within these limits:
+  - Accept entries name only devices of the fleet or the manager; Accept *Any* and entries for people are not permitted;
+  - SSH Out names only devices of the fleet or the manager;
+  - Manage and SSH In are not permitted.
+- A manager may also change its own Accept entries for devices of its fleet, for example to accept their streams.
+  The rest of its capabilities remain as its sponsor set them.
+- A manager may rename, and remove, devices of its fleet, and revoke the enrollment keys it created.
+- When a manager is removed, or taken over by a server administrator, its fleet's devices remain on their account without a manager.
+- A device's page shows its manager, and a manager's page lists its fleet.
 
 ## Signing and Storage
 
@@ -123,6 +154,7 @@ SSH is independent of Accept: Accept neither grants nor blocks SSH.
 ## Protocol
 
 Capabilities are part of version 1.2 of the device-to-server protocol: `DeviceInfo::caps`, `ServerInfo::caps_key` and `caps_handover` (with `caps_handovers` and the server's proof in 1.3), `create_key.caps`, `set_caps`, `managed` and `take_over`.
+Version 1.4 adds Stream In, Services, Topics, Commands and Manage, and managers' fleets (`DeviceInfo::manager`, `KeyInfo::manager`).
 See [PROTOCOL.md](PROTOCOL.md#device-to-server).
 
 ## User Interface

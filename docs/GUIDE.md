@@ -1,13 +1,14 @@
 # RemoteSync User Guide
 
 This document is intended for users of the RemoteSync app and command line.
-It describes accounts, connections, file transfer, chat, remote access, input sharing and background operation.
+It describes accounts, connections, file transfer, streams, chat, remote access, input sharing and background operation.
 Server deployment is described in [SERVER.md](SERVER.md).
 
 - [Accounts, Devices and Collaborators](#accounts-devices-and-collaborators)
 - [Connections](#connections)
 - [Command-Line Devices](#command-line-devices)
 - [File Transfer and Synchronization](#file-transfer-and-synchronization)
+- [Streams](#streams)
 - [Chat](#chat)
 - [SSH and Tunnels](#ssh-and-tunnels)
 - [Input Sharing](#input-sharing)
@@ -97,7 +98,7 @@ To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` 
 
 A command-line device signed in with an enrollment key is a managed device.
 Its capabilities define the operations other devices may perform on it.
-They are set when the key is created and may later be changed by the account that created the key (the sponsor) or by a server administrator.
+They are set when the key is created and may later be changed by the account that created the key (the sponsor), by a server administrator, or by the device's manager.
 
 | Capability      | Permits                                                         |
 | --------------- | --------------------------------------------------------------- |
@@ -107,6 +108,8 @@ They are set when the key is created and may later be changed by the account tha
 | Listening Ports | Connections to the listed ports on the device                   |
 | Incoming Ports  | Opening the listed ports on the device, forwarded to the caller |
 | SSH Out         | SSH from the device to the listed devices                       |
+| Stream In       | Streams from other devices into the device's repository         |
+| Manage          | Enrolling and configuring a fleet of devices                    |
 
 **Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
 **SSH In** lists the collaborators permitted to connect over SSH; the sponsor is always permitted.
@@ -116,8 +119,10 @@ They are set when the key is created and may later be changed by the account tha
 - **Import** copies the capabilities of another device.
 - Server administrators manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and can transfer a device to their account with *Take Over*.
 - Managed devices do not support chat.
+- A **manager**, a managed device with Manage such as a NASd system, creates enrollment keys for its instruments, which form its **fleet**.
+  It sets their capabilities, renames and removes them, within limits that keep the fleet to itself.
 
-The complete definition is in [CAPABILITIES.md](CAPABILITIES.md).
+The complete definition, including the Services, Topics and Commands capabilities, is in [CAPABILITIES.md](CAPABILITIES.md).
 
 ### Service Accounts
 
@@ -155,6 +160,21 @@ The home folder is shared by default.
 **Collaborators** cannot access your files.
 Files they send are offers, which you accept and direct to a folder of your choice.
 A file sent to a person is offered on all of that person's devices and delivered to the first device that accepts it.
+
+## Streams
+
+A stream carries data from one device into files on another device: records, such as a GPS fix every second, which the receiver collects into files, or whole files, such as a camera's images.
+The sender decides the stream's layout; the receiver decides whether to accept it and stores it in its repository.
+
+1. On the receiver, set the repository: `remotesync stream repository <folder>`.
+   A managed receiver also requires Stream In, given to the sender in its Accept entry.
+2. On the sender, send a folder's complete files with `remotesync stream watch <device> <name> <folder> --every day`, or records read from standard input with `remotesync stream send <device> <name>`.
+   Programs use the `remotesync-stream` library (Rust or Python).
+3. Check both ends with `remotesync stream status`.
+
+The sender keeps undelivered data, in memory and on disk, until the receiver acknowledges it, and delivers it after a connection loss.
+`remotesync stream room` lets a stream delete its oldest undelivered data when disk space runs low, and `remotesync stream rate` limits a stream's bandwidth.
+The complete definition is in [STREAMS.md](STREAMS.md).
 
 ## Chat
 

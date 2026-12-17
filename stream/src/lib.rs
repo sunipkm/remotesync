@@ -1,5 +1,5 @@
 //! Hands records and files to the local RemoteSync daemon, which streams
-//! them to another device (see RemoteSync's docs/proposals/streams.md).
+//! them to another device (see RemoteSync's docs/STREAMS.md).
 //!
 //! A program opens a stream to a device, then hands it records (sensor
 //! readings, which the receiving device collects into files) or whole

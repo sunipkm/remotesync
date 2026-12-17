@@ -17,6 +17,7 @@ See [Data stored and collected](docs/SERVER.md#data-stored-and-collected) for a 
 | **SSH and tunnels**  | `ssh laptop.rs.internal`, `rss laptop`, and TCP/UDP port forwarding                      |
 | **Input sharing**    | One keyboard and mouse across computers on the same local network                        |
 | **Headless devices** | `remotesync-cli` for servers, storage and instruments, with per-device capabilities      |
+| **Streams**          | Records and files from instruments into a storage system, delivered after outages        |
 
 RemoteSync requires a central coordination and relay server, accessible from all your devices (preferably on the internet).
 GitHub authentication is used for user identification.
@@ -100,6 +101,7 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the complete model.
 | [docs/DESIGN.md](docs/DESIGN.md)               | Connectivity design                                                                       |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md)           | Protocol versioning                                                                       |
 | [docs/CAPABILITIES.md](docs/CAPABILITIES.md)   | Capabilities of managed command-line devices                                              |
+| [docs/STREAMS.md](docs/STREAMS.md)             | Streams of records and files, and the `remotesync-stream` library                         |
 | [docs/INPUT-SHARING.md](docs/INPUT-SHARING.md) | Input sharing: the `input` and `desktop` crates                                           |
 | [docs/SERVICE.md](docs/SERVICE.md)             | The background service: per-user nodes, the Windows service and console agent, front ends |
 | [docs/proposals/](docs/proposals/)             | Designs not yet implemented                                                               |

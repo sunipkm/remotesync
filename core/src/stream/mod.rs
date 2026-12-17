@@ -1,4 +1,4 @@
-//! Streams (docs/proposals/streams.md): data from one device into files on
+//! Streams (docs/STREAMS.md): data from one device into files on
 //! another, which keeps them in its repository. This part carries whole
 //! files from a watched folder; each file is deleted on the sender (or
 //! moved to a folder of sent files) only after the receiver has it in its

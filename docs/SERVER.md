@@ -183,7 +183,7 @@ alias rsadmin='sudo -u remotesync remotesync-server'
 | `rsadmin bans`                                                      | List banned accounts                                                                     |
 | `rsadmin tag-admin <login> [--remove]`                              | Mark an account as a server administrator                                                |
 | `rsadmin service <name>`                                            | Create a service account                                                                 |
-| `rsadmin key create <account> --name <name> [--hours N] [--role R]` | Create an enrollment key                                                                 |
+| `rsadmin key create <account> --name <name> [--hours N] [--role R] [--manage]` | Create an enrollment key                                                    |
 | `rsadmin key list <account>`                                        | List enrollment keys                                                                     |
 | `rsadmin key revoke <account> <fingerprint or name>`                | Revoke an enrollment key                                                                 |
 | `rsadmin rotate-caps-key`                                           | Replace the capability signing key                                                       |
@@ -231,12 +231,13 @@ Service accounts cannot be tagged.
 ### Service Accounts and Keys
 
 Machines that belong to no single person, such as instruments or storage systems, can sign in to a service account.
-A service account has no GitHub login; its devices sign in only with enrollment keys created by the server administrator, and cannot create keys themselves.
+A service account has no GitHub login; its devices sign in only with enrollment keys created by the server administrator.
+Its devices cannot create keys themselves, except a manager, which creates keys for its fleet ([CAPABILITIES.md](CAPABILITIES.md#managers-and-fleets)).
 Its devices belong to the same account, and reach each other through the server from any site.
 
 ```sh
 rsadmin service nasd
-rsadmin key create nasd --name lab-nas01 --role receiver --hours 0
+rsadmin key create nasd --name lab-nas01 --role receiver --manage --hours 0
 rsadmin key create nasd --name spectrometer-1 --role sender
 ```
 
@@ -248,6 +249,7 @@ On the device, run `remotesync login https://sync.example.org --key rsk_…`, th
 | `--name`  | Name of the key, unique among the account's keys (at least 6 characters)                                                       |
 | `--hours` | Validity of the unused key, in hours (default 24; `0`: until used or revoked)                                                  |
 | `--role`  | Capability preset: `sender` (send only), `receiver` (receive only) or `both` (default); see [CAPABILITIES.md](CAPABILITIES.md) |
+| `--manage` | The device manages a fleet: adds Manage and Stream In to the preset, as for a NASd system that enrolls its instruments          |
 
 `<account>` is a GitHub login, a service account's name, or an account ID (as listed by `accounts`).
 If a GitHub login equals a service account's name, use the ID.
