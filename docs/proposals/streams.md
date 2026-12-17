@@ -112,6 +112,38 @@ Further handling, such as NASd's mover taking files from its inbox, belongs to t
 - The receiver keeps a list of the files each stream has delivered, so that a file sent again after a lost acknowledgement receives "have it" and is stored once.
 - Files are offered in the order of their times, then their paths.
 
+## Backlog and Retries
+
+A sender may be disconnected for hours or days, and the receiver may refuse files for a time (for example, when its repository is full).
+Data produced meanwhile forms a backlog, which the sender delivers when possible.
+
+### Whole Files
+
+- The watched folder is the backlog: a file stays there until the receiver acknowledges it.
+  The sender does not copy files into a separate queue.
+- The sender never deletes an unacknowledged file, whatever the backlog's size.
+  When the backlog exceeds a configured size or age, the sender reports it in its status and log, and as an alert once alerts exist.
+- The sender keeps, on disk, the state of each file in progress: offered, the number of bytes acknowledged, and acknowledged but not yet deleted.
+  After a restart, it continues from that state.
+- Files are delivered oldest first, in the order of their times, then their paths.
+- A file that changes after it is offered is offered again from the start.
+
+### Records
+
+- Unacknowledged records are stored on disk up to a configured size; beyond it, the oldest are dropped ([Delivery](#delivery)).
+- Dropped records are counted, and the count is reported with the stream's status.
+
+### Retries
+
+- After a connection loss, the sender reconnects with an increasing delay, up to a configured maximum (one minute by default), and resumes: records from the first unacknowledged record, and a file in progress from the last acknowledged byte.
+- When the receiver refuses a file or a record with a reason that may pass (repository full, rate limit), the sender retries it after the same delay, without skipping it.
+- When the receiver refuses a stream permanently (the stream is not accepted), the sender stops that stream and reports the reason; the backlog is kept.
+- An optional rate limit restricts the bandwidth a stream uses while it delivers its backlog.
+
+### Status
+
+Both the sender and the receiver report, for each stream: whether it is connected, the size of the backlog (files and bytes, or records), the age of the oldest unacknowledged item, the last delivery, the number of dropped records, and the last error.
+
 ## Senders
 
 - A program sends records to a stream through the command line or the library.
