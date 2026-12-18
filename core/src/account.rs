@@ -97,6 +97,8 @@ pub struct State {
     /// Devices waiting for approval that this one has announced already.
     pub waiting_told: HashSet<String>,
     pub status: Status,
+    /// Counts the sign-ins to the account server (each connection).
+    pub signed_in: u64,
     pub server: Option<String>,
     pub account: Option<Account>,
     pub info: Option<ServerInfo>,
@@ -568,14 +570,23 @@ impl Node {
                 {
                     let mut st = self.account.locked();
                     st.status = Status::Online;
+                    st.signed_in += 1;
                     st.account = Some(account.clone());
                     st.me = Some(me);
                     st.info = Some(info.clone());
                 }
                 self.log(format!("Signed in as @{}", account.login));
+                self.punch_signed_in();
                 self.ensure_remote(&info).await?;
             }
             ServerMsg::Devices { devices } => {
+                for d in &devices {
+                    let at = match (&d.addr, d.online) {
+                        (Some(a), true) => serde_json::to_string(a).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    self.punch_seen(&d.key, at);
+                }
                 self.account_devices(devices);
                 self.tunnel_rules_changed();
             }
@@ -674,6 +685,14 @@ impl Node {
             Arc::new(move |k| allow.locked().contains(k)),
         )
         .await?;
+        // A connection that falls back to the relay: a punched path, if one
+        // forms, takes over.
+        let me = Arc::downgrade(self);
+        remote.on_relayed(Arc::new(move |id, close| {
+            if let Some(node) = me.upgrade() {
+                node.relayed(id, close);
+            }
+        }));
         self.account.locked().remote = Some(remote.clone());
 
         if self.account.locked().passive {

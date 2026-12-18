@@ -151,12 +151,18 @@ impl EndpointHooks for Gate {
 }
 
 /// An iroh endpoint carrying RemoteSync's protocol.
+/// Told when a connection that had a direct path falls back to the relay:
+/// the peer's device ID, and a function that closes that connection (so
+/// that its owner connects again, by a better path if one forms).
+pub type RelayedFn = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Remote {
     ep: iroh::Endpoint,
     lookup: iroh::address_lookup::memory::MemoryLookup,
     cert: Arc<Vec<u8>>,
     alpns: Arc<Vec<Vec<u8>>>,
+    relayed: Arc<std::sync::Mutex<Option<RelayedFn>>>,
 }
 
 impl Remote {
@@ -208,7 +214,24 @@ impl Remote {
             lookup,
             cert: Arc::new(identity.cert.as_ref().to_vec()),
             alpns: Arc::new(cfg.alpns),
+            relayed: Arc::default(),
         })
+    }
+
+    /// What to do when a connection falls back from a direct path to the
+    /// relay (see [`RelayedFn`]).
+    pub fn on_relayed(&self, f: RelayedFn) {
+        *self
+            .relayed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(f);
+    }
+
+    fn relayed_hook(&self) -> Option<RelayedFn> {
+        self.relayed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// This device's current address (key, home relay, direct candidates),
@@ -266,7 +289,7 @@ impl Remote {
         .map_err(|_| anyhow!("connection timed out"))??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let peer_id = exchange_certs(&mut send, &mut recv, &self.cert, &conn).await?;
-        Ok(stream(conn, send, recv, peer_id))
+        Ok(stream(conn, send, recv, peer_id, self.relayed_hook()))
     }
 
     /// Accepts the next incoming connection and its operation stream.
@@ -274,6 +297,7 @@ impl Remote {
     pub async fn accept(&self) -> Option<Result<Stream>> {
         let incoming = self.ep.accept().await?;
         let cert = self.cert.clone();
+        let relayed = self.relayed_hook();
         Some(
             async move {
                 let conn = tokio::time::timeout(Duration::from_secs(20), incoming)
@@ -283,7 +307,7 @@ impl Remote {
                 let (mut send, mut recv) =
                     tokio::time::timeout(Duration::from_secs(30), conn.accept_bi()).await??;
                 let peer_id = exchange_certs(&mut send, &mut recv, &cert, &conn).await?;
-                Ok(stream(conn, send, recv, peer_id))
+                Ok(stream(conn, send, recv, peer_id, relayed))
             }
             .await,
         )
@@ -298,9 +322,15 @@ impl Remote {
     }
 }
 
-fn stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String) -> Stream {
+fn stream(
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    peer_id: String,
+    relayed: Option<RelayedFn>,
+) -> Stream {
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
-    watch_path(&conn, identity::short_id(&peer_id));
+    watch_path(&conn, peer_id.clone(), relayed);
     Stream {
         alpn: conn.alpn().to_vec(),
         inner: Inner::Iroh { send, recv, conn },
@@ -321,8 +351,10 @@ pub(crate) fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
 }
 
 /// Logs the connection's path when it changes (relay → direct is hole
-/// punching succeeding), with the time since connecting.
-fn watch_path(conn: &Connection, peer: String) {
+/// punching succeeding), with the time since connecting; and tells
+/// `relayed` when a direct path falls back to the relay.
+fn watch_path(conn: &Connection, peer_id: String, relayed: Option<RelayedFn>) {
+    let peer = identity::short_id(&peer_id);
     let weak = conn.weak_handle();
     let path = |c: &Connection| {
         if is_relayed(c) {
@@ -347,6 +379,19 @@ fn watch_path(conn: &Connection, peer: String) {
                     "connection to {peer}: {last} → {now} after {:.1} s",
                     start.elapsed().as_secs_f64()
                 );
+                if now == "relay"
+                    && let Some(f) = &relayed
+                {
+                    let weak = c.weak_handle();
+                    f(
+                        peer_id.clone(),
+                        Box::new(move || {
+                            if let Some(c) = weak.upgrade() {
+                                c.close(0u32.into(), b"a better path");
+                            }
+                        }),
+                    );
+                }
                 last = now;
             }
         }
