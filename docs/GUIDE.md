@@ -302,6 +302,11 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
 - The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.
   Of the available desks, the one chosen last is in use.
   A desk with a device missing is used only when no desk is available: with the middle one of three computers missing, a profile of the other two takes over.
+- *Disconnect*, beside the desk in use and in the tray's *Desks* menu, disconnects the computer from all desks.
+  The computer then uses no desk while only the devices it disconnected from are reachable, including after a restart.
+  When a device of another desk connects, that desk is used.
+  *Use* connects to a desk again, also when it is chosen on another of the desk's devices.
+  The other devices continue to use the desk, and a pointer moved from them to the disconnected computer returns.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
 - Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).

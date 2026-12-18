@@ -46,6 +46,9 @@ pub trait Sharing: Send + Sync + 'static {
     fn rename_desk(&self, id: &str, name: &str) -> Result<()>;
     /// Chooses the desk `id`, on all its devices.
     fn use_desk(&self, id: &str) -> Result<()>;
+    /// Disconnects this computer from all desks, until a device of another
+    /// desk connects or a desk is chosen.
+    fn disconnect_desks(&self) -> Result<()>;
     /// Deletes the desk `id`, on all its devices.
     fn delete_desk(&self, id: &str) -> Result<()>;
     fn set_keep_screens_on(&self, on: bool) -> Result<()>;
@@ -173,6 +176,16 @@ impl Node {
 
     pub fn use_desk(&self, id: &str) -> Result<()> {
         self.with_sharing(|s| s.use_desk(id))
+    }
+
+    pub fn disconnect_desks(&self) -> Result<()> {
+        self.with_sharing(|s| s.disconnect_desks())
+    }
+
+    /// Disconnected from all desks, with none in use since.
+    pub fn desks_disconnected(&self) -> bool {
+        self.sharing().is_some_and(|s| s.active_desk().is_none())
+            && self.config.locked().keyboard_mouse.disconnected.is_some()
     }
 
     pub fn delete_desk(&self, id: &str) -> Result<()> {

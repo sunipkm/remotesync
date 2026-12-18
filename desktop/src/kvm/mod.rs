@@ -119,6 +119,9 @@ impl Sharing for Kvm {
     fn use_desk(&self, id: &str) -> Result<()> {
         Kvm::use_desk(self, id)
     }
+    fn disconnect_desks(&self) -> Result<()> {
+        Kvm::disconnect_desks(self)
+    }
     fn delete_desk(&self, id: &str) -> Result<()> {
         Kvm::delete_desk(self, id)
     }

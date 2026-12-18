@@ -413,6 +413,37 @@ async fn run() {
     })
     .await;
 
+    // The receiver disconnects: no desk in use there, though the sharer is
+    // still linked; the sharer keeps its desk.
+    receiver.disconnect_desks().unwrap();
+    assert!(receiver.desks_disconnected());
+    tokio::time::sleep(Duration::from_secs(6)).await; // a round of links
+    assert!(receiver.desks().iter().all(|d| !d.active && d.available));
+    assert!(sharer.desks().iter().any(|d| d.id == first && d.active));
+    // The sharer's pointer, pushed over there, comes back.
+    let edge = open_x11(SHARER).unwrap();
+    let b = edge.bounds().unwrap();
+    for at in [
+        (b.x, b.y + b.height / 2),
+        (b.right(), b.y + b.height / 2),
+        (b.x + b.width / 2, b.y),
+        (b.x + b.width / 2, b.bottom()),
+    ] {
+        edge.warp(b.x + b.width / 2, b.y + b.height / 2).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        edge.warp(at.0, at.1).unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(sharer.keyboard_mouse_status().controlling, None);
+        assert_eq!(receiver.keyboard_mouse_status().controlled_by, None);
+    }
+    edge.warp(b.x + b.width / 2, b.y + b.height / 2).unwrap();
+    // Chosen again on the other device: used here again.
+    sharer.use_desk(&first).unwrap();
+    until("the receiver is back at the desk", || {
+        !receiver.desks_disconnected() && receiver.desks().iter().any(|d| d.id == first && d.active)
+    })
+    .await;
+
     // Taken out and put back while linked (it says its displays once per
     // link): it keeps the displays it said, not the placeholder.
     let displays_of = |n: &Arc<Node>, id: &str| {

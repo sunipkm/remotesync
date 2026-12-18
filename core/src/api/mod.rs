@@ -558,6 +558,12 @@ fn use_desk(node: &Arc<Node>, id: String) -> Res<()> {
     node.use_desk(&id).map_err(plain)
 }
 
+/// Disconnects this computer from all desks, until a device of another desk
+/// connects or a desk is chosen.
+fn disconnect_desks(node: &Arc<Node>) -> Res<()> {
+    node.disconnect_desks().map_err(plain)
+}
+
 /// Deletes the desk `id`, on all its devices.
 fn delete_desk(node: &Arc<Node>, id: String) -> Res<()> {
     node.delete_desk(&id).map_err(plain)
@@ -703,6 +709,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "new_desk" => new_desk(name: String);
         "rename_desk" => rename_desk(id: String, name: String);
         "use_desk" => use_desk(id: String);
+        "disconnect_desks" => disconnect_desks();
         "delete_desk" => delete_desk(id: String);
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
         "set_keep_screens_on" => set_keep_screens_on(on: bool);

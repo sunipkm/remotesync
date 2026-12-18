@@ -293,23 +293,36 @@ fn tray_desks(state: &serde_json::Value) -> Vec<TrayDesk> {
         .collect()
 }
 
-/// The desks the tray menu offers now (None: rebuild at the next state).
-static TRAY_DESKS: Mutex<Option<Vec<TrayDesk>>> = Mutex::new(None);
+/// Whether a desk is in use, available (listed in the tray) or not: the
+/// tray offers to disconnect from it.
+fn desk_in_use(state: &serde_json::Value) -> bool {
+    state
+        .pointer("/keyboardMouse/desks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|d| d.get("active").and_then(serde_json::Value::as_bool) == Some(true))
+}
+
+/// What the tray menu offers now: the desks, and whether one is in use
+/// (None: rebuild at the next state).
+static TRAY_DESKS: Mutex<Option<(Vec<TrayDesk>, bool)>> = Mutex::new(None);
 
 /// Rebuilds the tray menu when the desks it offers change.
 fn update_tray(app: &AppHandle, state: &serde_json::Value) {
-    let desks = tray_desks(state);
+    let now = (tray_desks(state), desk_in_use(state));
     {
         let mut last = TRAY_DESKS.locked();
-        if last.as_ref() == Some(&desks) {
+        if last.as_ref() == Some(&now) {
             return;
         }
-        *last = Some(desks.clone());
+        *last = Some(now.clone());
     }
+    let (desks, in_use) = now;
     let Some(tray) = app.tray_by_id("main") else {
         return;
     };
-    match tray_menu(app, &desks) {
+    match tray_menu(app, &desks, in_use) {
         Ok(menu) => {
             if let Err(e) = tray.set_menu(Some(menu)) {
                 log::warn!("tray menu: {e}");
@@ -319,8 +332,8 @@ fn update_tray(app: &AppHandle, state: &serde_json::Value) {
     }
 }
 
-/// The tray menu, with a Desks submenu when any desk is available.
-fn tray_menu(app: &AppHandle, desks: &[TrayDesk]) -> tauri::Result<Menu<Wry>> {
+/// The tray menu, with a Desks submenu when any desk is available or in use.
+fn tray_menu(app: &AppHandle, desks: &[TrayDesk], in_use: bool) -> tauri::Result<Menu<Wry>> {
     let show = MenuItem::with_id(app, "show", "Show RemoteSync", true, None::<&str>)?;
     let send = MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -338,7 +351,16 @@ fn tray_menu(app: &AppHandle, desks: &[TrayDesk]) -> tauri::Result<Menu<Wry>> {
             )
         })
         .collect::<tauri::Result<Vec<_>>>()?;
-    let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    let mut refs: Vec<&dyn IsMenuItem<Wry>> =
+        items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    let line = PredefinedMenuItem::separator(app)?;
+    let disconnect = MenuItem::with_id(app, "disconnect-desks", "Disconnect", true, None::<&str>)?;
+    if in_use {
+        if !refs.is_empty() {
+            refs.push(&line);
+        }
+        refs.push(&disconnect);
+    }
     let submenu = if refs.is_empty() {
         None
     } else {
@@ -353,25 +375,22 @@ fn tray_menu(app: &AppHandle, desks: &[TrayDesk]) -> tauri::Result<Menu<Wry>> {
     Menu::with_items(app, &all)
 }
 
-/// Chooses the desk `id`, from the tray, through the engine (the app's own
-/// or the daemon's).
-fn use_desk_from_tray(app: &AppHandle, id: String) {
+/// Calls `method` (about desks), from the tray, through the engine (the
+/// app's own or the daemon's).
+fn desk_call_from_tray(app: &AppHandle, method: &'static str, args: serde_json::Value) {
     // The menu is rebuilt at the next state, with the right one checked
     // (a check item checks itself when clicked).
     *TRAY_DESKS.locked() = None;
     let engine = app.state::<AppState>().engine.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = engine
-            .call("use_desk", serde_json::json!({ "id": id }))
-            .await
-        {
-            log::warn!("choosing a desk from the tray: {e}");
+        if let Err(e) = engine.call(method, args).await {
+            log::warn!("{method} from the tray: {e}");
         }
     });
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let menu = tray_menu(app, &[])?;
+    let menu = tray_menu(app, &[], false)?;
     let mut tray = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("RemoteSync")
@@ -385,9 +404,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("pick-and-send", ());
             }
             "quit" => app.exit(0),
+            "disconnect-desks" => {
+                desk_call_from_tray(app, "disconnect_desks", serde_json::json!({}));
+            }
             id => {
                 if let Some(desk) = id.strip_prefix("desk:") {
-                    use_desk_from_tray(app, desk.to_string());
+                    desk_call_from_tray(app, "use_desk", serde_json::json!({ "id": desk }));
                 }
             }
         })
@@ -826,6 +848,11 @@ mod tray_tests {
                 },
             ]
         );
+        // One in use: disconnecting is offered, listed or not.
+        assert!(desk_in_use(&state));
+        let mut none = state.clone();
+        none["keyboardMouse"]["desks"][0]["active"] = false.into();
+        assert!(!desk_in_use(&none));
         // Sharing unavailable here: none.
         let mut off = state.clone();
         off["keyboardMouse"]["status"]["unavailable"] = "Wayland".into();

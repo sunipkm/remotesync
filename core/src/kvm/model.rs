@@ -118,11 +118,26 @@ pub struct KeyboardMouse {
     /// (see `kvm/awake.rs`; on unless this is set).
     #[serde(default)]
     pub let_screens_sleep: bool,
+    /// Disconnected from all desks here: until a device that isn't one of
+    /// these connects, or a desk is chosen (see [`layout`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnected: Option<Disconnected>,
     /// Before desks: the one arrangement's version (moved into its desk).
     #[serde(default, skip_serializing)]
     pub layout_version: u64,
     #[serde(default, skip_serializing)]
     pub layout_by: String,
+}
+
+/// What this computer disconnected from: the devices that don't bring a
+/// desk back by being reachable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Disconnected {
+    /// When (Unix milliseconds): a desk chosen later, on any of its
+    /// devices, is used again.
+    pub at: u64,
+    /// The devices of the desk that was in use, and those reachable then.
+    pub devices: Vec<String>,
 }
 
 /// One arrangement: the devices used together in one place, around this

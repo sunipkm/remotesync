@@ -132,6 +132,7 @@ function snapshot(): Snapshot {
           return { id: d.id, name: d.name, active: d.active, available: d.available, devices: screens.map((s) => s.device), screens };
         })
         : [],
+      desksDisconnected: km.disconnected,
       status: {
         unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
         // A wide display and a portrait one to its right.
@@ -202,11 +203,11 @@ let tunnelAllow = false;
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
 const km: {
-  allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean;
+  disconnected: boolean; allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean;
   screens: { device: string; x: number; y: number; displays: MockRect[] }[];
   desks: { id: string; name: string; active: boolean; available: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] }[];
 } = {
-  allowControl: false, naturalMouse: false, naturalTrackpad: true, keepScreensOn: true,
+  disconnected: false, allowControl: false, naturalMouse: false, naturalTrackpad: true, keepScreensOn: true,
   desks: [
     { id: "desk-1", name: "", active: true, available: true, screens: [] },
     { id: "desk-2", name: "Office", active: false, available: false, screens: [{ device: BRAVO, x: 2560, y: -200, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] },
@@ -377,8 +378,17 @@ export const mock = {
       }
       case "use_desk": {
         const from = km.desks.find((d) => d.active), to = km.desks.find((d) => d.id === args.id);
-        if (from && to && from !== to) { from.screens = km.screens; km.screens = to.screens; }
+        if (from && from !== to) from.screens = km.screens;
+        if (to && from !== to) km.screens = to.screens;
+        km.disconnected = false;
         km.desks.forEach((d) => { d.active = d.id === args.id; });
+        push();
+        return undefined as T;
+      }
+      case "disconnect_desks": {
+        km.desks.forEach((d) => { if (d.active) { d.screens = km.screens; d.active = false; } });
+        km.screens = [];
+        km.disconnected = true;
         push();
         return undefined as T;
       }

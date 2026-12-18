@@ -364,12 +364,18 @@ function Desks({ shell }: { shell: Shell }) {
   return (
     <>
       <div className="sect">Desks</div>
+      {shell.snap.keyboardMouse.desksDisconnected && (
+        <div className="hint">Disconnected until a device of another desk connects.</div>
+      )}
       {desks.map((d) => (
         <div key={d.id} className="set">
           <div className="lbl truncate">{label(d)}</div>
           <div className="desk-actions">
             {d.active
-              ? <span className="desk-tag">In Use</span>
+              ? <>
+                  <span className="desk-tag">In Use</span>
+                  <button className="btn small" onClick={() => api.disconnectDesks().catch(shell.fail)}>Disconnect</button>
+                </>
               : <button className="btn small" disabled={!d.available} title={d.available ? undefined : "Not all of its devices are reachable"}
                   onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
             <Menu label={`More for ${label(d)}`} button={<DotsThreeIcon size={18} />} items={[
@@ -380,8 +386,6 @@ function Desks({ shell }: { shell: Shell }) {
           </div>
         </div>
       ))}
-
-
       {dialog?.kind === "rename" && (
         <TextDialog title="Rename Desk" label="Name" initial={dialog.desk.name} okLabel="Rename"
           validate={(t) => taken(t, dialog.desk.id)}
