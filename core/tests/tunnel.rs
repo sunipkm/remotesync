@@ -397,7 +397,7 @@ fn headless_devices_let_authorized_devices_in() {
                 sign_in(n, &url, "1:ann").await;
             }
             let nid = nas.id().to_string();
-            until("they know each other, and which are terminal-only", || {
+            until("they know each other, and which are headless", || {
                 let st = nas.account.locked();
                 st.devices.len() == 3 && st.devices.iter().filter(|d| d.cli).count() == 2
             })
@@ -484,7 +484,7 @@ fn headless_devices_let_authorized_devices_in() {
         });
 }
 
-/// A command-line device's capabilities (docs/CAPABILITIES.md), set by its
+/// A managed device's capabilities (docs/CAPABILITIES.md), set by its
 /// sponsor: Accept decides who reaches it and with what; SSH is apart.
 #[test]
 fn capabilities_decide_what_reaches_a_command_line_device() {
@@ -544,7 +544,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             let has = |caps: &Caps| nas.config.locked().my_caps().as_ref() == Some(caps);
             let refused = |r: anyhow::Result<()>| r.expect_err("refused").to_string();
 
-            // Accept Any: the sponsor's app devices, within one port.
+            // Accept Any: the sponsor's user devices, within one port.
             let caps = set(Caps {
                 tunnel: vec![(echo, echo)],
                 ..Caps::default()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds RemoteSync for macOS (Apple silicon) into dist/: the app as a DMG,
-# the app as a .app.tar.gz (the update file), and the terminal-only client
+# the app as a .app.tar.gz (the update file), and the headless client
 # (remotesync-cli), with checksums.
 #
 #   scripts/build-macos.sh               # tests, then the DMG and the CLI

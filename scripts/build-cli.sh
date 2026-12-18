@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the terminal-only client (remotesync-cli) as a Debian/Ubuntu
+# Builds the headless client (remotesync-cli) as a Debian/Ubuntu
 # package into dist/, with its checksum: the command line as `remotesync`
 # with `rss`, the per-user service, man pages and completions. For Debian 12
 # and 13, Ubuntu 22.04 and later. By default for this machine's architecture.

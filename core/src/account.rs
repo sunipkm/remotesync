@@ -474,7 +474,7 @@ impl Node {
         self.send_server(ClientMsg::TakeOver { key: key.into() })
     }
 
-    /// Sets a command-line device's capabilities (as its sponsor; see
+    /// Sets a managed device's capabilities (as its sponsor; see
     /// docs/CAPABILITIES.md). `key`: the device's key on the account.
     pub fn set_device_caps(&self, key: &str, caps: remotesync_coord::caps::Caps) -> Result<()> {
         caps.check()?;
@@ -1030,7 +1030,7 @@ impl Node {
         self.listed_device(id).is_some_and(|d| d.away)
     }
 
-    /// Whether device `id` is terminal-only (`remotesync-cli`).
+    /// Whether device `id` is headless (`remotesync-cli`).
     pub fn device_cli(&self, id: &str) -> bool {
         self.listed_device(id).is_some_and(|d| d.cli)
     }

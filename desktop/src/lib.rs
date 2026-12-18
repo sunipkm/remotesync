@@ -1,4 +1,4 @@
-//! RemoteSync's desktop features, for the app (the terminal-only client
+//! RemoteSync's desktop features, for the app (the headless client
 //! doesn't have them): keyboard and mouse sharing across a desk
 //! ([`kvm`]), keeping screens on while the desk is used, idle time for
 //! Away, and Windows' console agent ([`console`]). Built on

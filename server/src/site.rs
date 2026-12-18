@@ -44,7 +44,7 @@ pub enum Kind {
     Windows,
     Deb,
     Rpm,
-    /// The terminal-only client for Linux on this CPU (`x86_64`,
+    /// The headless client for Linux on this CPU (`x86_64`,
     /// `aarch64`), for `install.sh --cli`; or (`sum`) its SHA-256 file.
     CliLinux {
         arch: &'static str,

@@ -200,7 +200,7 @@ impl Node {
         // What the other device may do here is decided by this device's own
         // record of it (from the account server), never by anything the
         // other side claims.
-        // A command-line device with capabilities (docs/CAPABILITIES.md):
+        // A managed device with capabilities (docs/CAPABILITIES.md):
         // Accept decides who may reach it, and with what. Whoever it takes
         // in is served as one of its own devices, within their part (no
         // one is at it to answer an offer).
@@ -279,7 +279,7 @@ impl Node {
             stream.finish().await;
             return Ok(());
         }
-        const OWNER_ONLY: &str = "Personal device access only";
+        const OWNER_ONLY: &str = "Only the owner's devices have access";
         const UNKNOWN: &str = "Not associated with this account or a collaborator";
 
         // A transfer into or out of a device with capabilities ends when
@@ -560,7 +560,7 @@ impl Node {
         include_ignored: bool,
     ) -> Result<Option<Stream>> {
         if !paired {
-            reject(&mut stream, "Only personal devices can perform this action").await?;
+            reject(&mut stream, "Only the owner's devices can do this").await?;
             return Ok(Some(stream));
         }
         let cfg = self.config.locked().clone();

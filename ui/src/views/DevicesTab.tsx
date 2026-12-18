@@ -281,7 +281,7 @@ const EXPIRES: [number, string][] = [[1, "1 hour"], [24, "1 day"], [24 * 7, "7 d
 
 /** Who the capabilities editor offers: the account's devices but
  *  `except` (SSH Out), the account and its collaborators (Accept, SSH In),
- *  and the account's command-line devices (Accept). */
+ *  and the account's managed devices (Accept). */
 function pickable(shell: Shell, except?: string) {
   const { snap } = shell;
   const mine = snap.peers.filter((p) => !p.contact && p.id !== except);
@@ -357,7 +357,7 @@ export function NewKeyDialog({ shell }: { shell: Shell }) {
   );
 }
 
-/** Capabilities to start from, copied from another command-line device.
+/** Capabilities to start from, copied from another managed device.
  *  Entries naming `except` (the device being edited) are dropped: it
  *  doesn't accept itself. */
 function ImportCaps({ shell, except, pick, close }: {
@@ -453,7 +453,7 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
   );
 }
 
-/** A command-line device's capabilities: changed by its sponsor or an
+/** A managed device's capabilities: changed by its sponsor or an
  *  admin, shown to others. Without any yet, editing starts from its
  *  role. */
 export function CapsPage({ shell, id }: { shell: Shell; id: string }) {

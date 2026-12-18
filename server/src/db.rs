@@ -120,12 +120,12 @@ struct DeviceRec {
     /// a GitHub code or token).
     #[serde(default)]
     pending: bool,
-    /// A terminal-only device, as it says each time it connects.
+    /// A headless device, as it says each time it connects.
     #[serde(default)]
     cli: bool,
     /// Its capabilities (see `remotesync_coord::caps`): from its
     /// enrollment key, then as its sponsor or an admin sets them. Unset
-    /// for devices signed in before capabilities, and app devices: their
+    /// for devices signed in before capabilities, and user devices: their
     /// role and their own settings decide, as before.
     #[serde(default)]
     caps: Option<Caps>,
@@ -985,9 +985,7 @@ impl Db {
         })
     }
 
-    /// Records whether device `key` is a terminal-only one (as it says);
-    /// whether that changed.
-    /// How a device signed in, for the server's administrator: "personal"
+    /// How a device signed in, for the server's administrator: "user"
     /// (through GitHub, as the account's person) or "managed" (with an
     /// enrollment key), with "(assumed)" for a device registered before
     /// this was recorded, whose kind is inferred (see `DeviceRec::is_user`).
@@ -996,9 +994,9 @@ impl Db {
             bail!("no such device");
         };
         Ok(match d.user {
-            Some(true) => "personal".into(),
+            Some(true) => "user".into(),
             Some(false) => "managed".into(),
-            None if d.is_user() => "personal (assumed)".into(),
+            None if d.is_user() => "user (assumed)".into(),
             None => "managed (assumed)".into(),
         })
     }
@@ -1019,6 +1017,8 @@ impl Db {
         })
     }
 
+    /// Records whether device `key` is a headless one (as it says);
+    /// whether that changed.
     pub fn set_cli(&self, key: &str, cli: bool) -> Result<bool> {
         self.write(|w| {
             let mut t = w.open_table(DEVICES)?;
@@ -1133,15 +1133,15 @@ impl Db {
     }
 
     /// Sets device `key`'s capabilities: the account it's on, if it has
-    /// capabilities to set (a command-line device).
+    /// capabilities to set (a managed device).
     pub fn set_caps(&self, key: &str, caps: Caps) -> Result<Option<u64>> {
         self.write(|w| {
             let mut t = w.open_table(DEVICES)?;
             let Some(mut d) = get::<DeviceRec>(&t, key)? else {
                 return Ok(None);
             };
-            // Command-line devices only (signed in with a key before
-            // capabilities, they get some now).
+            // Managed devices only, and headless devices signed in with a
+            // key before capabilities (they get some now).
             if d.caps.is_none() && !d.cli {
                 return Ok(None);
             }
@@ -1813,7 +1813,7 @@ mod tests {
     }
 
     /// A device registered before how it signed in was recorded is assumed
-    /// personal (an early key gave the same role and no capabilities); the
+    /// a user device (an early key gave the same role and no capabilities); the
     /// administrator can record it as managed, which takes the account's
     /// authority away from it.
     #[test]
@@ -1822,7 +1822,7 @@ mod tests {
         db.upsert_account(&acct(1, "ann"), None).unwrap();
         db.register_device(1, &dev("k1", "probe"), 4, None, false)
             .unwrap();
-        assert_eq!(db.device_kind("k1").unwrap(), "personal");
+        assert_eq!(db.device_kind("k1").unwrap(), "user");
         // As a record written before `user` existed.
         db.write(|w| {
             let mut t = w.open_table(DEVICES)?;
@@ -1831,7 +1831,7 @@ mod tests {
             put(&mut t, "k1", &d)
         })
         .unwrap();
-        assert_eq!(db.device_kind("k1").unwrap(), "personal (assumed)");
+        assert_eq!(db.device_kind("k1").unwrap(), "user (assumed)");
         assert!(db.device("k1").unwrap().unwrap().1.user);
 
         assert_eq!(
@@ -1909,7 +1909,7 @@ mod tests {
         assert_eq!(d.role, Role::Receiver);
         let body = d.caps.unwrap().open(&db.caps_key()).unwrap();
         assert_eq!((body.device.as_str(), &body.caps), ("c1", &caps));
-        // An app device has none, and none can be set.
+        // The app's device has none, and none can be set.
         assert!(listed("a1").caps.is_none());
         assert_eq!(db.set_caps("a1", caps.clone()).unwrap(), None);
         // Set: signed again, newer.

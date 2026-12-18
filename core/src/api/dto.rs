@@ -392,7 +392,7 @@ pub struct PeerDto {
     /// Online, but its user hasn't used it for the away time (see
     /// `away.rs`).
     pub away: bool,
-    /// Terminal-only (`remotesync-cli`): no one at it to be away.
+    /// Headless (`remotesync-cli`): no one at it to be away.
     pub cli: bool,
     /// How it's reached: "local" | "internet" | "relay" (the relay is
     /// slower); none until it has been.
@@ -409,9 +409,9 @@ pub struct PeerDto {
     pub key: Option<String>,
     /// What it may do with files: "both" | "sender" | "receiver".
     pub role: &'static str,
-    /// A command-line device's capabilities, checked (see `config.rs`).
+    /// A managed device's capabilities, checked (see `config.rs`).
     pub caps: Option<remotesync_coord::caps::Caps>,
-    /// This device may change them: one of the sponsor's personal devices
+    /// This device may change them: one of the sponsor's user devices
     /// (signed in through GitHub, no capabilities of its own).
     pub caps_editable: bool,
     /// Listed, but not signed by this server's key: shown, never edited.
@@ -612,7 +612,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
     let cfg = node.config.locked().clone();
     let disc = node.discovered.locked().clone();
     let port = node.listen_port.locked().unwrap_or(cfg.port);
-    // The sponsor: a personal device of the account (as the server
+    // The sponsor: a user device of the account (as the server
     // checks). Admins' edits to other accounts' devices wait for a view
     // with their whole capabilities (collaborators see only their part).
     let (sponsor, me_key, account_devices) = {

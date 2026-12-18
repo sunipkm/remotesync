@@ -53,7 +53,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   popOut?: () => void;
 }) {
   const km = state.keyboardMouse;
-  // Terminal-only devices have no screen.
+  // Headless devices have no screen.
   const mine = state.peers.filter((p) => !p.contact && !p.cli);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
   const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));

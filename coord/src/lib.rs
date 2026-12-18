@@ -2,7 +2,7 @@
 //!
 //! - [`proto`]: the messages between a device and the coordination server
 //!   (one WebSocket per device, JSON).
-//! - [`caps`]: what may be done with a command-line device, signed by the
+//! - [`caps`]: what may be done with a managed device, signed by the
 //!   server.
 //! - [`ids`]: checking a listed device's ID against its key.
 //! - [`client`]: a device's side: signs in, keeps the connection up,

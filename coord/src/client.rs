@@ -28,7 +28,7 @@ pub struct Config {
     pub server: String,
     pub name: String,
     pub platform: String,
-    /// A terminal-only device (see `DeviceInfo::cli`).
+    /// A headless device (see `DeviceInfo::cli`).
     pub cli: bool,
     /// Asleep now (said again as it reconnects during a dark wake).
     pub asleep: std::sync::Arc<std::sync::atomic::AtomicBool>,

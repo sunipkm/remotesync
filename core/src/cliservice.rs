@@ -1,4 +1,4 @@
-//! `remotesync service on|off|status`: a terminal-only device (a server,
+//! `remotesync service on|off|status`: a headless device (a server,
 //! NAS or Pi) runs RemoteSync from boot, as a systemd service for the user
 //! (`remotesync@<user>`, as `install.sh --cli` sets up), so it's always
 //! there to reach. Linux only; the app has its own ways (Settings).

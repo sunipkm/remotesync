@@ -331,9 +331,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                         .as_ref()
                         .and_then(|c| c.peek())
                         .map(|b| b.caps)
-                        .ok_or_else(|| {
-                            anyhow!("{} has no capabilities (a personal device)", d.name)
-                        })?;
+                        .ok_or_else(|| anyhow!("{} has no capabilities (a user device)", d.name))?;
                     outln!("{}", serde_json::to_string_pretty(&caps)?);
                 }
                 Some(json) => {
@@ -364,7 +362,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     if let Some(k) = node.account.locked().new_key.take() {
                         break k;
                     }
-                    // A refusal (not a personal device, a name in use…).
+                    // A refusal (not a user device, a name in use…).
                     if let Some(e) = node.account.locked().server_error.take() {
                         bail!("{e}");
                     }

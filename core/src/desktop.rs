@@ -15,7 +15,7 @@ use crate::node::Node;
 
 /// What the desktop crate (`remotesync-desktop`) adds: keyboard and mouse
 /// sharing, idle time, Windows' console agent. The app installs it before
-/// it starts ([`install`]); the terminal-only client has none.
+/// it starts ([`install`]); the headless client has none.
 pub trait Part: Send + Sync + 'static {
     /// Keyboard and mouse sharing for a new node.
     fn sharing(&self, node: &Arc<Node>) -> Arc<dyn crate::kvm::Sharing>;

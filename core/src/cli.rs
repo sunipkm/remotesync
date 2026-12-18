@@ -495,7 +495,7 @@ pub enum LoginScreenCmd {
 
 #[derive(Subcommand)]
 pub enum ServiceCmd {
-    /// Run RemoteSync from boot (a terminal-only device on Linux: a
+    /// Run RemoteSync from boot (a headless device on Linux: a
     /// systemd service for you), so it's always there to reach.
     On,
     /// Stop running it from boot.
@@ -584,7 +584,7 @@ pub fn build() -> &'static str {
         .map_or(env!("CARGO_PKG_VERSION"), |b| b.as_str())
 }
 
-/// The terminal-only client (`remotesync-cli`): every command except the
+/// The headless client (`remotesync-cli`): every command except the
 /// window ones. Without a command it prints help.
 pub fn main_terminal(build: &str) {
     use clap::FromArgMatches;
@@ -615,10 +615,10 @@ pub fn main_terminal(build: &str) {
     run_main(cli, None)
 }
 
-/// The terminal-only client's name, when this is it (see [`main_terminal`]).
+/// The headless client's name, when this is it (see [`main_terminal`]).
 static TERMINAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Whether this program is the terminal-only client (`remotesync-cli`).
+/// Whether this program is the headless client (`remotesync-cli`).
 pub fn is_terminal_build() -> bool {
     TERMINAL.get().is_some()
 }
@@ -634,7 +634,7 @@ pub(crate) fn app_command() -> clap::Command {
     Cli::command().version(version())
 }
 
-/// The terminal-only client's commands, as `name`: the app's, less the
+/// The headless client's commands, as `name`: the app's, less the
 /// window ones.
 fn terminal_command(name: &str) -> clap::Command {
     app_command()

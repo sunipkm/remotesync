@@ -492,7 +492,7 @@ fn account_unblock(node: &Arc<Node>, account_id: u64) -> Res<()> {
     node.unblock_account(account_id).map_err(plain)
 }
 
-/// A key for a command-line device: never without capabilities.
+/// A key for a managed device: never without capabilities.
 fn account_create_key(
     node: &Arc<Node>,
     name: String,

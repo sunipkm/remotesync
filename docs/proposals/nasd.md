@@ -25,14 +25,14 @@ It would avoid one copy of each file (from the inbox into an archive volume), at
 ## The NASd System as a Device
 
 A NASd system's UI registers new devices and sets their permissions.
-Without the Manage capability, only personal devices, signed in through GitHub, may create enrollment keys and set capabilities.
-A personal device, however, holds its account's full authority: someone with root on the NASd system, or with administrator access to NASd's web UI, could approve devices into the account and reach every device it sponsors.
+Without the Manage capability, only user devices, signed in through GitHub, may create enrollment keys and set capabilities.
+A user device, however, holds its account's full authority: someone with root on the NASd system, or with administrator access to NASd's web UI, could approve devices into the account and reach every device it sponsors.
 
 The NASd system is therefore a managed device, signed in with an enrollment key, with a new capability: **Manage**.
 
 ### Manage
 
-- **Who grants it:** the sponsor, from a personal device, or a server administrator.
+- **Who grants it:** the sponsor, from a user device, or a server administrator.
   For a service account, the server operator grants it with the enrollment key (`rsadmin key create <account> --manage`).
 - **Manager:** a device with Manage.
 - **Fleet:** the devices enrolled with keys that the manager created.
@@ -43,8 +43,8 @@ The NASd system is therefore a managed device, signed in with an enrollment key,
   - Rename and remove devices.
   - Add entries for its fleet devices to its own Accept, within the capabilities its sponsor granted it.
 - **What it may not do:**
-  - Approve personal devices, or create keys outside its fleet.
-  - Grant entries that name people, such as the sponsor's personal devices or collaborators.
+  - Approve user devices, or create keys outside its fleet.
+  - Grant entries that name people, such as the sponsor's user devices or collaborators.
   - Change devices outside its fleet, or connect to them over SSH.
   - Grant Manage.
 - **The sponsor remains in control.**

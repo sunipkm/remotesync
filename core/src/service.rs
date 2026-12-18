@@ -175,7 +175,7 @@ impl Node {
                 (_, None) => Some("Not associated with this account or a collaborator".into()),
                 (Some(_), Some(_)) if tunnel && grant != Grant::Usual => None,
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
-                    Some("Personal device access only".into())
+                    Some("Only the owner's devices have access".into())
                 }
                 (Some(_), Some(Relation::Device)) if stream => None,
                 // Its manager renames it, though a managed device.

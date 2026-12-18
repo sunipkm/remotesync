@@ -412,10 +412,10 @@ async fn sign_in_introduce_relay_and_remove() {
     assert!(reason.contains("enrollment key"), "{reason}");
     assert_eq!(me.0.role, Role::Sender, "the key's role");
     // A device signed in with a key can't make keys (nor can any device
-    // of a service account): only personal devices.
+    // of a service account): only user devices.
     t.client.send(create("2a2b2c2d", "lab-nas-2", "s4"));
     let why = t.wait(refused).await;
-    assert!(why.contains("personal device"), "{why}");
+    assert!(why.contains("user device"), "{why}");
 
     // ── Capabilities: the key's, signed by the server ──
     use remotesync_coord::caps::Caps;
@@ -463,7 +463,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // capabilities for itself, no approving.
     t.client.send(create("3a3b3c3d", "lab-nas-3", "s5"));
     let why = t.wait(refused).await;
-    assert!(why.contains("personal device"), "{why}");
+    assert!(why.contains("user device"), "{why}");
     t.client.send(set());
     let why = t.wait(refused).await;
     assert!(why.contains("sponsor"), "{why}");
@@ -501,7 +501,7 @@ async fn sign_in_introduce_relay_and_remove() {
         .wait(|m| matches!(m, ServerMsg::Welcome { .. }).then_some(()))
         .await;
     let bk = boxed.key();
-    // Ann becomes an admin: her personal device is sent the managed ones.
+    // Ann becomes an admin: her user device is sent the managed ones.
     running
         .app
         .admin(remotesync_server::admin::Request::SetAdmin {
@@ -520,7 +520,7 @@ async fn sign_in_introduce_relay_and_remove() {
     // The device itself can't take anything over; Ann can.
     t.client.send(ClientMsg::TakeOver { key: bk.clone() });
     let why = t.wait(refused).await;
-    assert!(why.contains("personal device"), "{why}");
+    assert!(why.contains("user device"), "{why}");
     a.client.send(ClientMsg::TakeOver { key: bk.clone() });
     // It comes back on Ann's account.
     let back_on = boxed
@@ -1086,7 +1086,7 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
     nas.client.send(ClientMsg::Remove {
         key: other_me.key.clone(),
     });
-    assert!(nas.wait(refused).await.contains("personal"));
+    assert!(nas.wait(refused).await.contains("user device"));
     nas.client.send(ClientMsg::Remove {
         key: inst_me.key.clone(),
     });

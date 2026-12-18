@@ -1,7 +1,7 @@
 //! Keyboard and mouse sharing, as the engine sees it: the settings and
 //! what the UI shows ([`model`]), and the calls the app and the API make.
 //! The sharing itself is in the desktop crate (`remotesync-desktop`), which
-//! the app installs (see [`crate::desktop::install`]); the terminal-only
+//! the app installs (see [`crate::desktop::install`]); the headless
 //! client has none, and its calls say so.
 
 use std::sync::Arc;

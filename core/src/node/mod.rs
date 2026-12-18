@@ -268,7 +268,7 @@ pub struct Node {
     /// Keyboard and mouse sharing, from the desktop crate (see `kvm/`).
     pub(crate) sharing: std::sync::OnceLock<Arc<dyn crate::kvm::Sharing>>,
     pub(crate) tunnel: crate::tunnel::State,
-    /// A terminal-only device (`remotesync-cli`), not the app: it says so
+    /// A headless device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
     pub cli: std::sync::atomic::AtomicBool,
     /// Asleep (see `sleep/`); shared with the account client, which says

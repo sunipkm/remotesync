@@ -129,8 +129,8 @@ export interface EnrollKey { id: string; fingerprint: string; label: string; exp
 export type Ports = [number, number];
 /** Which devices: none, any, or these (device IDs). */
 export type Devices = "none" | "any" | { only: string[] };
-/** Who an Accept entry is: a person (their app devices), or one of the
- *  sponsor's command-line devices. */
+/** Who an Accept entry is: a person (their user devices), or one of the
+ *  sponsor's managed devices. */
 export type Who = { person: number } | { device: string };
 /** Names, or prefixes of names: none, all, or these (topics and commands
  *  match by prefix, services by whole name). */
@@ -141,9 +141,9 @@ export interface Gets {
   stream_in?: boolean; services?: Names; topics?: Names; commands?: Names;
 }
 export interface Entry { who: Who; gets: Gets }
-/** The sponsor's app devices with everything, or these entries only. */
+/** The sponsor's user devices with everything, or these entries only. */
 export type Accept = "any" | { selection: Entry[] };
-/** What may be done with a command-line device (docs/CAPABILITIES.md).
+/** What may be done with a managed device (docs/CAPABILITIES.md).
  *  Missing fields are off or empty. */
 export interface Caps {
   receive?: boolean;
@@ -197,7 +197,7 @@ export interface Peer {
   asleep?: boolean;
   /** Online, but no one has used it for the away time. */
   away?: boolean;
-  /** Terminal-only: no one at it to be away. */
+  /** Headless: no one at it to be away. */
   cli?: boolean;
   /** How it's reached (the relay is slower); none until it has been. */
   path?: "local" | "internet" | "relay" | null;
@@ -211,7 +211,7 @@ export interface Peer {
   key: string | null;
   /** What it may do with files (its enrollment key's). */
   role: Role;
-  /** A command-line device's capabilities, checked. */
+  /** A managed device's capabilities, checked. */
   caps?: Caps | null;
   /** This device may change them (their sponsor, or an admin). */
   capsEditable?: boolean;

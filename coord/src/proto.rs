@@ -155,7 +155,7 @@ pub struct DeviceInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub platform: String,
-    /// A terminal-only device (`remotesync-cli`), not an app (protocol
+    /// A headless device (`remotesync-cli`), not an app (protocol
     /// 1.2): what other devices may do there by default differs (see
     /// `tunnel.rs`).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -166,7 +166,7 @@ pub struct DeviceInfo {
     pub asleep: bool,
     /// Online, but its user hasn't used it for the account's away time
     /// (protocol 1.2). Never set for devices that don't say (older apps,
-    /// terminal-only devices).
+    /// headless devices).
     #[serde(default, skip_serializing_if = "is_false")]
     pub away: bool,
     pub status: DeviceStatus,
@@ -180,7 +180,7 @@ pub struct DeviceInfo {
     pub last_seen_ms: i64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub role: Role,
-    /// A command-line device's capabilities, signed by the server
+    /// A managed device's capabilities, signed by the server
     /// (protocol 1.2; see [`crate::caps`]). `role` is derived from them.
     /// A device that has them is a managed device (an instrument).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,7 +289,7 @@ pub enum ClientMsg {
         cert: String,
         name: String,
         platform: String,
-        /// A terminal-only device (protocol 1.2; see [`DeviceInfo::cli`]).
+        /// A headless device (protocol 1.2; see [`DeviceInfo::cli`]).
         #[serde(default, skip_serializing_if = "is_false")]
         cli: bool,
         /// Asleep as it connects (a dark wake; protocol 1.2).
@@ -412,7 +412,7 @@ pub enum ClientMsg {
     TakeOver {
         key: String,
     },
-    /// Sets command-line device `key`'s capabilities (protocol 1.2): from
+    /// Sets managed device `key`'s capabilities (protocol 1.2): from
     /// a device of its account (its sponsor), or an admin.
     SetCaps {
         key: String,
@@ -524,7 +524,7 @@ pub enum ServerMsg {
     Admins {
         admins: Vec<Account>,
     },
-    /// To an admin's personal devices: every managed device on the server
+    /// To an admin's user devices: every managed device on the server
     /// (with capabilities), by account, its capabilities whole (protocol
     /// 1.2). After `Welcome`, and whenever they change.
     Managed {

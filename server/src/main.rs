@@ -44,7 +44,7 @@ enum Cmd {
     /// List accounts and their device counts.
     Accounts,
     /// List an account's devices: ID, name, state, platform, and how it
-    /// signed in (personal or managed; "(assumed)" when not recorded).
+    /// signed in (user or managed; "(assumed)" when not recorded).
     Devices { login: String },
     /// Record how a device signed in, for one registered before that was
     /// recorded (`devices` shows it as assumed).
@@ -115,7 +115,7 @@ enum DeviceCmd {
         device: String,
     },
     /// Signed in through GitHub as its account's person.
-    Personal {
+    User {
         /// The device's ID, or its beginning, as `devices` lists it.
         device: String,
     },
@@ -125,7 +125,7 @@ impl DeviceCmd {
     fn parts(&self) -> (&str, bool) {
         match self {
             DeviceCmd::Managed { device } => (device, true),
-            DeviceCmd::Personal { device } => (device, false),
+            DeviceCmd::User { device } => (device, false),
         }
     }
 }
@@ -289,7 +289,7 @@ fn main() -> Result<()> {
             }
             let key = device_key(keys.iter().map(String::as_str), id)?;
             let (_, name) = db.set_device_user(&key, !managed)?;
-            let kind = if managed { "managed" } else { "personal" };
+            let kind = if managed { "managed" } else { "user" };
             println!("{name} is recorded as a {kind} device (the server isn't running).");
         }
         Cmd::Revoke { login } => {
