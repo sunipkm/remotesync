@@ -28,6 +28,12 @@ remotesync-server = { path = "server" }
 lto = "thin"
 strip = true
 
+# Dependencies are built without debug info: backtraces and debugging of the
+# workspace's own crates stay complete, and debug builds take a fraction of
+# the disk (most of a debug build is the dependencies' debug info).
+[profile.dev.package."*"]
+debug = false
+
 # As in nasd: no unwrap, expect or panic outside tests (clippy.toml lets
 # tests use them), nor their relatives. CI runs clippy with -D warnings, so
 # these fail the build. Mutexes: `Locked::locked()` (remotesync-net).
