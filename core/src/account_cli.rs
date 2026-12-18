@@ -536,6 +536,7 @@ pub(crate) fn rss_login(
         }
     };
     let mut args = vec!["login".to_string(), server.clone()];
+    let keys = crate::cli::is_terminal_build();
     if let Some(k) = key {
         args.extend(["--key".into(), k]);
     } else if with_token {
@@ -553,9 +554,11 @@ pub(crate) fn rss_login(
         eprintln!(
             "  2. Paste a GitHub token (scopes read:user, and read:org if the server needs an organisation)"
         );
-        eprintln!(
-            "  3. An enrollment key from one of your devices (Settings → Account, or `remotesync account key create`)"
-        );
+        if keys {
+            eprintln!(
+                "  3. An enrollment key from one of your devices (Devices → Add a Managed Device…, or `remotesync account key create`)"
+            );
+        }
         match ask("  Choose [1]: ")?.as_str() {
             "" | "1" => args.push("--code".into()),
             "2" => {
@@ -565,7 +568,7 @@ pub(crate) fn rss_login(
                 }
                 args.extend(["--github-token".into(), t.trim().to_string()]);
             }
-            "3" => {
+            "3" if keys => {
                 let k = ask("? Enrollment key (rsk_…): ")?;
                 args.extend(["--key".into(), k]);
             }

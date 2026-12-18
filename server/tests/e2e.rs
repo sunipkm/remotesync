@@ -96,6 +96,12 @@ fn start_device(server: &str, name: &str) -> Device {
 }
 
 fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -> Device {
+    // A key enrolls a managed device: remotesync-cli.
+    let cli = enroll_key.is_some();
+    start_device_as(server, name, enroll_key, cli)
+}
+
+fn start_device_as(server: &str, name: &str, enroll_key: Option<String>, cli: bool) -> Device {
     let dir = tempfile::tempdir().unwrap();
     let id = Arc::new(Identity::load_or_create(dir.path()).unwrap());
     let (client, events) = Client::spawn(
@@ -103,7 +109,7 @@ fn start_device_with_key(server: &str, name: &str, enroll_key: Option<String>) -
             server: server.into(),
             name: name.into(),
             platform: "test".into(),
-            cli: false,
+            cli,
             asleep: Default::default(),
             away: Default::default(),
             session: None,
@@ -368,6 +374,16 @@ async fn sign_in_introduce_relay_and_remove() {
     let why = a.wait(refused).await;
     assert!(why.contains("already have a key named"), "{why}");
     let enroll = format!("rsk_{id}_s3cret");
+    // An app can't use it: apps sign in through GitHub. The key stays
+    // unused.
+    let mut app = start_device_as(&public, "laptop", Some(enroll.clone()), false);
+    let reason = app
+        .wait(|m| match m {
+            ServerMsg::Denied { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("only a managed device"), "{reason}");
     let mut t = start_device_with_key(&public, "nas", Some(enroll.clone()));
     t.wait(|m| matches!(m, ServerMsg::LoggedIn { .. }).then_some(()))
         .await;

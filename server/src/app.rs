@@ -481,6 +481,20 @@ impl App {
                 }
                 resumed
             }
+            // An app signs in through GitHub; a key enrolls a managed
+            // device only, and stays unused.
+            (None, Some(_)) if !cli => {
+                send(
+                    ws,
+                    &ServerMsg::Denied {
+                        reason: "An enrollment key enrolls only a managed device. \
+                                 The app signs in through GitHub."
+                            .into(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
             (None, Some(k)) => match self.enroll(ws, &k, &key, &cert, &name, &platform).await? {
                 Some(v) => v,
                 None => return Ok(()),

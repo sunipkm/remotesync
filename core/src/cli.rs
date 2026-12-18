@@ -1587,6 +1587,12 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         } => {
             use crate::account::SignInHow;
             let key = key.or_else(|| std::env::var("REMOTESYNC_ENROLL_KEY").ok());
+            if key.is_some() && !is_terminal_build() {
+                bail!(
+                    "an enrollment key enrolls only a managed device (remotesync-cli); \
+                     the app signs in through GitHub: remotesync login {server}"
+                );
+            }
             let how = match (key, github_token) {
                 (Some(k), _) => SignInHow::Key(k),
                 (None, Some(t)) => SignInHow::Token(t),

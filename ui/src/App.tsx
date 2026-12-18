@@ -29,7 +29,7 @@ export type Route =
   | { kind: "device"; id: string }
   /** A command-line device's capabilities, a level below its page. */
   | { kind: "caps"; id: string }
-  /** A new CLI device key: its capabilities first. */
+  /** A new managed device key: its capabilities first. */
   | { kind: "newKey"; name: string; hours: number }
   /** To an admin: a managed device's capabilities (any account's). */
   | { kind: "managedCaps"; key: string }

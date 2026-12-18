@@ -1,5 +1,5 @@
 // The Devices tab: this device, your other devices (signed in as you, or
-// managed: enrolled with a key), and the keys that enroll CLI devices (NAS
+// managed: enrolled with a key), and the keys that enroll managed devices (NAS
 // boxes, servers, instruments). A device opens its page, which holds
 // everything that can be done with it.
 
@@ -136,8 +136,8 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
             </div>
           </div>
         ))}
-        <button className="add-row" onClick={() => setAdding(true)}><TerminalWindowIcon size={16} />Add a CLI Device…</button>
-        <div className="hint">Creates a one-time key to enroll a command-line device.</div>
+        <button className="add-row" onClick={() => setAdding(true)}><TerminalWindowIcon size={16} />Add a Managed Device…</button>
+        <div className="hint">Creates a one-time key that enrolls a managed device.</div>
       </div>
       {renamingMe && meKey && (
         <TextDialog title="Rename this device" label="Name" initial={snap.me.name} okLabel="Rename"
@@ -312,8 +312,8 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   };
   return (
     <Modal onClose={close} width={440}>
-      <h2>Add a CLI device</h2>
-      <div className="faint">Creates a one-time key to enroll a command-line device.</div>
+      <h2>Add a managed device</h2>
+      <div className="faint">Creates a one-time key that enrolls a managed device.</div>
       <label className="field">Name
         <input value={name} placeholder="Usually the device's name, e.g. lab-nas01" data-autofocus
           onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && next()} />
@@ -367,7 +367,7 @@ function ImportCaps({ shell, except, pick, close }: {
   return (
     <Modal onClose={close} width={420} sheet>
       <h2>Import</h2>
-      {from.length === 0 ? <div className="faint">No CLI device has capabilities yet.</div> : (
+      {from.length === 0 ? <div className="faint">No managed device has capabilities yet.</div> : (
         <div className="vstack" style={{ gap: 6 }}>
           {from.map((p) => (
             <button key={p.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => {
