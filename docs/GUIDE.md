@@ -81,8 +81,10 @@ curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 | GitHub device code        | `remotesync login <server> --code`                                  |
 | GitHub token              | `rss auth login --with-token < token`                               |
 
-Enrollment keys are created on one of your devices (*Devices → Add a CLI Device…*, or `remotesync account key create <name> [--hours <n>]`).
+Enrollment keys are created on one of your devices (*Devices → Add a Managed Device…*, or `remotesync account key create <name> [--hours <n>]`).
 
+- A key enrolls a managed device.
+  The app signs in only through GitHub, and the server rejects an enrollment key from it.
 - Each key is valid for one device.
   It is displayed once and is not stored.
   The server retains only its hash.
@@ -97,7 +99,7 @@ To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` 
 
 ### Capabilities
 
-A command-line device signed in with an enrollment key is a managed device.
+A device enrolled with an enrollment key is a managed device.
 Its capabilities define the operations other devices may perform on it.
 They are set when the key is created and may later be changed by the account that created the key (the sponsor), by a server administrator, or by the device's manager.
 
