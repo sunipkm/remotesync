@@ -1096,12 +1096,21 @@ mod tests {
         let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (_, ta) = transports(da.path());
         let (_, tb) = transports(db.path());
-        // TCP on a port whose UDP goes nowhere (bound, never read).
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let _udp_hole = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+        // TCP on a port whose UDP goes nowhere (bound, never read). The port
+        // must be free for both: a system may give the TCP listener a port
+        // number that a UDP socket of this process already holds (macOS).
+        let mut bound = None;
+        for _ in 0..100 {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if let Ok(udp) = std::net::UdpSocket::bind(("127.0.0.1", port)) {
+                bound = Some((listener, port, udp));
+                break;
+            }
+        }
+        let (listener, port, _udp_hole) = bound.expect("a port free for both TCP and UDP");
         let acceptor = tb.tls_acceptor();
         tokio::spawn(async move {
             while let Ok((tcp, addr)) = listener.accept().await {
