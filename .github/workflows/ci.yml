@@ -89,6 +89,12 @@ jobs:
       - run: npm ci && npm run build
       - name: Format check
         run: cargo fmt --all -- --check
+      # The Windows app bundles the terminal client as bin/rss.exe
+      # (src-tauri/tauri.windows.conf.json), and the app crate's build
+      # script requires that file even for clippy.
+      - name: Build the bundled terminal client (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked -p remotesync-cli
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # No #[non_exhaustive]: it forces catch-all arms that hide new
