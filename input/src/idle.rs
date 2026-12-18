@@ -164,10 +164,10 @@ mod imp {
     /// included: while that's held, this computer doesn't look idle.
     mod wayland {
         use std::collections::BTreeMap;
-        use std::os::fd::AsRawFd;
         use std::time::Duration;
 
         use anyhow::{Context, Result, bail};
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
         use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
         use wayland_protocols::ext::idle_notify::v1::client::{
@@ -206,21 +206,22 @@ mod imp {
                 let Some(guard) = queue.prepare_read() else {
                     continue;
                 };
-                let mut fd = libc::pollfd {
-                    fd: guard.connection_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
+                let fd = guard.connection_fd();
+                let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+                let timeout = Timespec {
+                    tv_sec: 2,
+                    tv_nsec: 0,
                 };
-                // SAFETY: one valid pollfd, for the call's length.
-                let n = unsafe { libc::poll(&mut fd, 1, 2000) };
-                if n > 0 && fd.revents & libc::POLLIN != 0 {
+                let n = poll(&mut fds, Some(&timeout)).unwrap_or(0);
+                let revents = fds[0].revents();
+                if n > 0 && revents.contains(PollFlags::IN) {
                     match guard.read() {
                         Ok(_) => {}
                         Err(wayland_client::backend::WaylandError::Io(e))
                             if e.kind() == std::io::ErrorKind::WouldBlock => {}
                         Err(e) => return Err(e.into()),
                     }
-                } else if n > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+                } else if n > 0 && revents.intersects(PollFlags::HUP | PollFlags::ERR) {
                     bail!("the compositor went away");
                 } else {
                     drop(guard);

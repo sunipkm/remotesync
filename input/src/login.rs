@@ -6,10 +6,10 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
+use rustix::ioctl::{Opcode, Updater};
 
 use crate::uinput::Uinput;
 use crate::{Access, Bounds, Capture, Desktop, Event, confine};
@@ -191,13 +191,13 @@ struct Crtc {
 const fn iowr(nr: u64, size: usize) -> u64 {
     3 << 30 | (size as u64) << 16 | (b'd' as u64) << 8 | nr
 }
-const DRM_IOCTL_MODE_GETRESOURCES: u64 = iowr(0xA0, std::mem::size_of::<CardRes>());
-const DRM_IOCTL_MODE_GETCRTC: u64 = iowr(0xA1, std::mem::size_of::<Crtc>());
+const DRM_IOCTL_MODE_GETRESOURCES: Opcode = iowr(0xA0, std::mem::size_of::<CardRes>()) as Opcode;
+const DRM_IOCTL_MODE_GETCRTC: Opcode = iowr(0xA1, std::mem::size_of::<Crtc>()) as Opcode;
 
-fn ioctl<T>(f: &File, req: u64, v: &mut T) -> Result<()> {
-    // SAFETY: a valid descriptor; the request reads and writes a T.
-    if unsafe { libc::ioctl(f.as_raw_fd(), req as _, v as *mut T) } < 0 {
-        bail!("{}", std::io::Error::last_os_error());
+fn ioctl<const REQ: Opcode, T>(f: &File, v: &mut T) -> Result<()> {
+    // SAFETY: the request reads and writes a T.
+    if let Err(e) = unsafe { rustix::ioctl::ioctl(f, Updater::<REQ, T>::new(v)) } {
+        bail!("{}", std::io::Error::from(e));
     }
     Ok(())
 }
@@ -205,21 +205,21 @@ fn ioctl<T>(f: &File, req: u64, v: &mut T) -> Result<()> {
 /// The displays lit on `card`: each active CRTC's position and mode.
 fn crtcs(card: &File) -> Result<Vec<Bounds>> {
     let mut res = CardRes::default();
-    ioctl(card, DRM_IOCTL_MODE_GETRESOURCES, &mut res)?;
+    ioctl::<DRM_IOCTL_MODE_GETRESOURCES, _>(card, &mut res)?;
     let mut ids = vec![0u32; res.count_crtcs as usize];
     let mut res2 = CardRes {
         crtc_id_ptr: ids.as_mut_ptr() as u64,
         count_crtcs: res.count_crtcs,
         ..Default::default()
     };
-    ioctl(card, DRM_IOCTL_MODE_GETRESOURCES, &mut res2)?;
+    ioctl::<DRM_IOCTL_MODE_GETRESOURCES, _>(card, &mut res2)?;
     let mut out = Vec::new();
     for id in ids.into_iter().take(res2.count_crtcs as usize) {
         let mut c = Crtc {
             crtc_id: id,
             ..Default::default()
         };
-        if ioctl(card, DRM_IOCTL_MODE_GETCRTC, &mut c).is_err() {
+        if ioctl::<DRM_IOCTL_MODE_GETCRTC, _>(card, &mut c).is_err() {
             continue;
         }
         if c.mode_valid != 0 && c.fb_id != 0 && c.mode.hdisplay > 0 && c.mode.vdisplay > 0 {

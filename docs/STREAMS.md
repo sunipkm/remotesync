@@ -240,7 +240,7 @@ NASd shows the status of incoming streams in its UI, which reads it from RemoteS
 ## Libraries
 
 The `remotesync-stream` crate is the library for programs.
-It depends only on `serde`, `serde_json` and `dirs` (and `libc` on Unix).
+It depends only on `serde`, `serde_json` and `dirs` (and `rustix` on Unix).
 Its `writer` feature, the writer of files of records for programs that receive streams, adds `anyhow`, `chrono`, `flate2`, `log` and `tar`.
 
 ```rust

@@ -22,6 +22,8 @@ const OWNER_EVERY: Duration = Duration::from_secs(30);
 
 /// The process at the other end of `s`: its process ID and user ID.
 fn peer(s: &UnixStream) -> Result<(i32, u32)> {
+    // libc: rustix's `socket_peercred` holds the process ID as a non-zero
+    // `Pid`, while the kernel reports 0 for a peer in another PID namespace.
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,

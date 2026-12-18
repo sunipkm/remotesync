@@ -10,6 +10,8 @@ Building, testing and releasing are described in [docs/DEVELOPMENT.md](docs/DEVE
   Errors are returned or handled locally.
 - Mutexes are locked with `Locked::locked()` (`remotesync-net`), which recovers from poisoning.
 - Strings that may contain non-ASCII text are sliced with `get()`, not byte indexing.
+- System calls go through `rustix`.
+  Raw `libc` is used only where `rustix` does not provide the function, with a comment stating why.
 - `#[non_exhaustive]` is not used, as it requires catch-all match arms that conceal new variants.
 
 CI enforces these conventions with clippy (`-D warnings`) and a check for `#[non_exhaustive]`.

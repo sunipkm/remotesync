@@ -13,12 +13,14 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_keyboard, wl_keyboard::WlKeyboard,
     wl_output::WlOutput, wl_pointer, wl_pointer::WlPointer, wl_registry, wl_seat, wl_seat::WlSeat,
@@ -163,30 +165,25 @@ fn run(
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
+        let conn_fd = guard.connection_fd();
         let mut fds = [
-            libc::pollfd {
-                fd: guard.connection_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            PollFd::new(&conn_fd, PollFlags::IN),
+            PollFd::new(&wake, PollFlags::IN),
         ];
-        // SAFETY: two valid pollfds, for the call's length.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 1000) };
-        if n < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() != std::io::ErrorKind::Interrupted {
-                return Err(e.into());
-            }
+        let timeout = Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        };
+        if let Err(e) = poll(&mut fds, Some(&timeout))
+            && e != Errno::INTR
+        {
+            return Err(std::io::Error::from(e).into());
         }
-        if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+        let revents = fds[0].revents();
+        if revents.intersects(PollFlags::HUP | PollFlags::ERR) {
             bail!("the compositor went away");
         }
-        if fds[0].revents & libc::POLLIN != 0 {
+        if revents.contains(PollFlags::IN) {
             match guard.read() {
                 Ok(_) => {}
                 Err(wayland_client::backend::WaylandError::Io(e))
@@ -500,21 +497,10 @@ impl State {
 
 /// An anonymous file of `size` zero bytes (transparent pixels).
 fn memfd(size: u64) -> std::io::Result<File> {
-    // The system call itself: glibc before 2.27 (the aarch64 build's)
-    // has no wrapper for it.
-    // SAFETY: a constant C string; the descriptor returned is owned here.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_memfd_create,
-            c"remotesync-edge".as_ptr(),
-            libc::MFD_CLOEXEC,
-        )
-    } as libc::c_int;
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: just created, owned by nothing else.
-    let file = unsafe { File::from_raw_fd(fd) };
+    // rustix makes the system call itself: glibc before 2.27 (the aarch64
+    // build's) has no wrapper for it.
+    let fd = rustix::fs::memfd_create(c"remotesync-edge", rustix::fs::MemfdFlags::CLOEXEC)?;
+    let file = File::from(fd);
     file.set_len(size)?;
     Ok(file)
 }
