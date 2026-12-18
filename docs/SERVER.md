@@ -177,26 +177,26 @@ Administrative commands run as the service user, or as root:
 alias rsadmin='sudo -u remotesync remotesync-server'
 ```
 
-| Command                                                                        | Effect                                                                                                 |  |
-| -------------------------------------------------------------------            | ----------------------------------------------------------------------------------------               |  |
-| `rsadmin tui`                                                                  | Open the administration TUI: account and device management, connections, log, statistics               |  |
-| `rsadmin accounts`                                                             | List accounts                                                                                          |  |
-| `rsadmin devices <login>`                                                      | List an account's devices, with how each signed in: personal or managed, "(assumed)" when not recorded |  |
-| `rsadmin device managed <id>`, `personal <id>`                                 | Record how a device signed in, for one registered before that was recorded                             |  |
-| `rsadmin revoke <login>`                                                       | End all sessions of an account                                                                         |  |
-| `rsadmin delete-account <login>`                                               | Delete an account with its devices, keys and collaborations                                            |  |
-| `rsadmin ban <login>`                                                          | Delete an account and reject future sign-ins                                                           |  |
-| `rsadmin unban <login\|id>`                                                    | Lift a ban                                                                                             |  |
-| `rsadmin bans`                                                                 | List banned accounts                                                                                   |  |
-| `rsadmin tag-admin <login> [--remove]`                                         | Mark an account as a server administrator                                                              |  |
-| `rsadmin service <name>`                                                       | Create a service account                                                                               |  |
-| `rsadmin key create <account> --name <name> [--hours N] [--role R] [--manage]` | Create an enrollment key                                                                               |  |
-| `rsadmin key list <account>`                                                   | List enrollment keys                                                                                   |  |
-| `rsadmin key revoke <account> <fingerprint or name>`                           | Revoke an enrollment key                                                                               |  |
-| `rsadmin rotate-caps-key`                                                      | Replace the capability signing key                                                                     |  |
-| `rsadmin backup [--keep N]`                                                    | Copy the database                                                                                      |  |
-| `rsadmin stats [--json]`                                                       | Show aggregate statistics                                                                              |  |
-| `sudo remotesync-server update [--check] [--yes]`                              | Install the latest server release                                                                      |  |
+| Command                                                                        | Effect                                                                                                 |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `rsadmin tui`                                                                  | Open the administration TUI: account and device management, connections, log, statistics               |
+| `rsadmin accounts`                                                             | List accounts                                                                                          |
+| `rsadmin devices <login>`                                                      | List an account's devices, with how each signed in: personal or managed, "(assumed)" when not recorded |
+| `rsadmin device managed <id>`, `personal <id>`                                 | Record how a device signed in, for one registered before that was recorded                             |
+| `rsadmin revoke <login>`                                                       | End all sessions of an account                                                                         |
+| `rsadmin delete-account <login>`                                               | Delete an account with its devices, keys and collaborations                                            |
+| `rsadmin ban <login>`                                                          | Delete an account and reject future sign-ins                                                           |
+| `rsadmin unban <login\|id>`                                                    | Lift a ban                                                                                             |
+| `rsadmin bans`                                                                 | List banned accounts                                                                                   |
+| `rsadmin tag-admin <login> [--remove]`                                         | Mark an account as a server administrator                                                              |
+| `rsadmin service <name>`                                                       | Create a service account                                                                               |
+| `rsadmin key create <account> --name <name> [--hours N] [--role R] [--manage]` | Create an enrollment key                                                                               |
+| `rsadmin key list <account>`                                                   | List enrollment keys                                                                                   |
+| `rsadmin key revoke <account> <fingerprint or name>`                           | Revoke an enrollment key                                                                               |
+| `rsadmin rotate-caps-key`                                                      | Replace the capability signing key                                                                     |
+| `rsadmin backup [--keep N]`                                                    | Copy the database                                                                                      |
+| `rsadmin stats [--json]`                                                       | Show aggregate statistics                                                                              |
+| `sudo remotesync-server update [--check] [--yes]`                              | Install the latest server release                                                                      |
 
 While the server runs, commands are executed by the server through its administration socket, and take effect immediately: affected devices are signed out, their connections close, and the relay rejects them.
 When the server is stopped, commands open the database directly.
@@ -315,6 +315,9 @@ Backups must be protected accordingly.
 `rsadmin backup` copies the database, while the server runs, to `/var/lib/remotesync/backups/server-<UTC time>.redb`.
 `--keep N` deletes all but the newest N copies.
 A systemd timer creates a backup monthly and keeps 12 (`systemctl list-timers remotesync-server-backup`).
+Upgrading the package creates a backup first, before the new version is installed.
+If that backup fails, the upgrade stops and nothing is changed; `REMOTESYNC_SKIP_BACKUP=1` upgrades without one.
+The timer keeps the newest 12 copies in the folder, upgrade backups included.
 
 > [!NOTE]
 > Backups contain the same secrets as the database, including GitHub tokens.

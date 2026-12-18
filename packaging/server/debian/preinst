@@ -1,0 +1,19 @@
+#!/bin/sh
+# remotesync-server: before an upgrade replaces the installed version, a
+# copy of the database by the installed version (through the running
+# server, or directly when it is stopped), in /var/lib/remotesync/backups/.
+# Without a copy the upgrade stops, and nothing is changed;
+# REMOTESYNC_SKIP_BACKUP=1 upgrades without one.
+set -e
+if [ "$1" = upgrade ] && [ -f /etc/remotesync/server.toml ] && [ -x /usr/bin/remotesync-server ]; then
+    if [ "${REMOTESYNC_SKIP_BACKUP:-}" = 1 ]; then
+        echo "remotesync-server: upgrading without a database backup (REMOTESYNC_SKIP_BACKUP=1)"
+    elif runuser -u remotesync -- /usr/bin/remotesync-server --config /etc/remotesync/server.toml backup; then
+        :
+    else
+        echo "remotesync-server: the database backup failed, so the upgrade stopped and nothing was changed." >&2
+        echo "To upgrade without a backup: sudo REMOTESYNC_SKIP_BACKUP=1 dpkg -i <package>" >&2
+        exit 1
+    fi
+fi
+exit 0
