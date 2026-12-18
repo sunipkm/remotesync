@@ -525,6 +525,37 @@ pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
     })
 }
 
+/// Open files (sockets included) this process may have, where the system
+/// allows it: macOS permits no more than this without a fixed hard limit.
+#[cfg(unix)]
+const OPEN_FILES: u64 = 10_240;
+
+/// Raises this process's limit on open files towards [`OPEN_FILES`]. The
+/// default is 256 for a macOS app and 1024 on most Linux systems, and one
+/// hole punch behind a router that changes ports opens 256 sockets.
+#[cfg(unix)]
+pub fn raise_open_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let now = getrlimit(Resource::Nofile);
+    let most = now.maximum.map_or(OPEN_FILES, |m| m.min(OPEN_FILES));
+    // None: unlimited already.
+    let Some(current) = now.current.filter(|c| *c < most) else {
+        return;
+    };
+    let wanted = Rlimit {
+        current: Some(most),
+        maximum: now.maximum,
+    };
+    match setrlimit(Resource::Nofile, wanted) {
+        Ok(()) => log::debug!("open files: up to {most} (was {current})"),
+        Err(e) => log::warn!("open files: limited to {current} ({e})"),
+    }
+}
+
+/// Windows has no such limit on sockets.
+#[cfg(not(unix))]
+pub fn raise_open_files() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +645,27 @@ mod tests {
         assert_eq!(paths, ["proj", "proj/sub", "proj/sub/a.txt", "lone.bin"]);
         assert_eq!(m.total_bytes(), 5);
         assert_eq!(m.total_files(), 2);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod open_files_tests {
+    /// More sockets than a macOS app may open by default. Run under
+    /// `ulimit -Sn 256` to see the limit raised.
+    #[test]
+    fn enough_sockets_for_hole_punching() {
+        use rustix::process::{Resource, getrlimit};
+        super::raise_open_files();
+        let limit = getrlimit(Resource::Nofile);
+        let most = limit
+            .maximum
+            .map_or(super::OPEN_FILES, |m| m.min(super::OPEN_FILES));
+        assert!(limit.current.is_none_or(|c| c >= most));
+        if most >= 1024 {
+            let sockets: Vec<_> = (0..600)
+                .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
+                .collect();
+            assert_eq!(sockets.len(), 600);
+        }
     }
 }
