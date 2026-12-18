@@ -12,10 +12,11 @@
 //! sides exchange certificates and check them against the authenticated
 //! key; the resulting [`Stream`] has the same device ID as a LAN one.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{
@@ -28,8 +29,9 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
+use crate::Locked;
 use crate::identity::{self, Identity};
-use crate::transport::{Inner, Stream};
+use crate::transport::{ACCEPT_WAIT, Inner, POOL_IDLE, STREAM_ACCEPTED, Stream};
 
 /// How long an iroh connection attempt may take, relay setup included.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -156,6 +158,14 @@ impl EndpointHooks for Gate {
 /// that its owner connects again, by a better path if one forms).
 pub type RelayedFn = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) + Send + Sync>;
 
+/// A connection kept for the next operations to a device, with that
+/// device's ID (verified on its first stream) and when it was last used.
+struct Kept {
+    conn: Connection,
+    peer_id: String,
+    used: Instant,
+}
+
 #[derive(Clone)]
 pub struct Remote {
     ep: iroh::Endpoint,
@@ -163,6 +173,10 @@ pub struct Remote {
     cert: Arc<Vec<u8>>,
     alpns: Arc<Vec<Vec<u8>>>,
     relayed: Arc<std::sync::Mutex<Option<RelayedFn>>>,
+    /// One connection per device key, each operation a stream on it: as on
+    /// the local network (`POOL_IDLE`), so that a device reached only
+    /// through the relay is not connected to afresh for every operation.
+    pool: Arc<std::sync::Mutex<HashMap<[u8; 32], Kept>>>,
 }
 
 impl Remote {
@@ -215,6 +229,7 @@ impl Remote {
             cert: Arc::new(identity.cert.as_ref().to_vec()),
             alpns: Arc::new(cfg.alpns),
             relayed: Arc::default(),
+            pool: Arc::default(),
         })
     }
 
@@ -271,6 +286,9 @@ impl Remote {
 
     /// Connects to the device with this key, by any path iroh can find.
     pub async fn connect(&self, key: &[u8; 32]) -> Result<Stream> {
+        if let Some(s) = self.kept_stream(key).await {
+            return Ok(s);
+        }
         let id = endpoint_id(key)?;
         let (first, rest) = self
             .alpns
@@ -289,7 +307,47 @@ impl Remote {
         .map_err(|_| anyhow!("connection timed out"))??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let peer_id = exchange_certs(&mut send, &mut recv, &self.cert, &conn).await?;
+        self.pool.locked().insert(
+            *key,
+            Kept {
+                conn: conn.clone(),
+                peer_id: peer_id.clone(),
+                used: Instant::now(),
+            },
+        );
         Ok(stream(conn, send, recv, peer_id, self.relayed_hook()))
+    }
+
+    /// A new stream on the kept connection to the device with this key, if
+    /// there is one that takes it.
+    async fn kept_stream(&self, key: &[u8; 32]) -> Option<Stream> {
+        let (conn, peer_id) = {
+            let mut pool = self.pool.locked();
+            let now = Instant::now();
+            pool.retain(|_, k| {
+                k.conn.close_reason().is_none() && now.duration_since(k.used) < POOL_IDLE
+            });
+            let k = pool.get_mut(key)?;
+            k.used = now;
+            (k.conn.clone(), k.peer_id.clone())
+        };
+        match later_stream(&conn).await {
+            Ok((send, recv)) => Some(iroh_stream(conn, send, recv, peer_id)),
+            Err(e) => {
+                log::debug!(
+                    "kept connection to {}: {e:#}; connecting again",
+                    identity::short_id(&peer_id)
+                );
+                let mut pool = self.pool.locked();
+                if pool
+                    .get(key)
+                    .is_some_and(|k| k.conn.stable_id() == conn.stable_id())
+                {
+                    pool.remove(key);
+                }
+                None
+            }
+        }
     }
 
     /// Accepts the next incoming connection and its operation stream.
@@ -322,6 +380,7 @@ impl Remote {
     }
 }
 
+/// The first stream of a new connection, whose path is watched from now on.
 fn stream(
     conn: Connection,
     send: SendStream,
@@ -329,14 +388,51 @@ fn stream(
     peer_id: String,
     relayed: Option<RelayedFn>,
 ) -> Stream {
-    let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
     watch_path(&conn, peer_id.clone(), relayed);
+    iroh_stream(conn, send, recv, peer_id)
+}
+
+fn iroh_stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String) -> Stream {
+    let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
     Stream {
         alpn: conn.alpn().to_vec(),
         inner: Inner::Iroh { send, recv, conn },
         peer_id,
         peer_addr,
     }
+}
+
+/// Client side: a later operation stream on a kept connection. The two
+/// devices first exchange [`STREAM_ACCEPTED`]: a device that takes a single
+/// stream per connection (an earlier build) never accepts this one, and this
+/// fails within [`ACCEPT_WAIT`] for the caller to connect afresh, before
+/// anything of the operation is sent.
+async fn later_stream(conn: &Connection) -> Result<(SendStream, RecvStream)> {
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&[STREAM_ACCEPTED]).await?;
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte))
+        .await
+        .map_err(|_| anyhow!("the other device didn't take a second stream"))??;
+    if byte[0] != STREAM_ACCEPTED {
+        bail!("unexpected answer {} on a kept connection", byte[0]);
+    }
+    Ok((send, recv))
+}
+
+/// Server side: the next operation stream on a connection the other device
+/// keeps (its first stream came through [`Remote::accept`]); an error once
+/// the connection closed. The other device sends [`STREAM_ACCEPTED`] first,
+/// and gets it back. `peer_id` is the device verified on the first stream.
+pub async fn next_stream(conn: &Connection, peer_id: &str) -> Result<Stream> {
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte)).await??;
+    if byte[0] != STREAM_ACCEPTED {
+        bail!("unexpected first byte {} on a kept connection", byte[0]);
+    }
+    send.write_all(&[STREAM_ACCEPTED]).await?;
+    Ok(iroh_stream(conn.clone(), send, recv, peer_id.to_string()))
 }
 
 /// The IP address of the selected path, if it's a direct one.
@@ -524,6 +620,92 @@ mod tests {
         assert!(rc.connect(&b.public_key()).await.is_err());
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         acceptor.abort();
+    }
+
+    /// Sends `byte` on a new operation to `key` and returns the answer and
+    /// the ID of the connection it went on.
+    async fn ask(r: &Remote, key: &[u8; 32], byte: u8) -> (u8, usize) {
+        let mut s = r.connect(key).await.unwrap();
+        let conn = s.iroh_connection().unwrap().stable_id();
+        s.write_all(&[byte]).await.unwrap();
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b).await.unwrap();
+        s.finish().await;
+        (b[0], conn)
+    }
+
+    /// Each operation is a stream on one kept connection (as the account's
+    /// accept loop serves them), not a new connection each time.
+    #[tokio::test]
+    async fn operations_share_one_connection() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        let rb2 = rb.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(first)) = rb2.accept().await {
+                tokio::spawn(async move {
+                    let echo = |mut s: Stream| {
+                        tokio::spawn(async move {
+                            let mut b = [0u8; 1];
+                            if s.read_exact(&mut b).await.is_ok() {
+                                let _ = s.write_all(&[b[0] + 1]).await;
+                                s.finish().await;
+                            }
+                        });
+                    };
+                    let conn = first.iroh_connection().unwrap();
+                    let peer = first.peer_id.clone();
+                    echo(first);
+                    while let Ok(s) = next_stream(&conn, &peer).await {
+                        echo(s);
+                    }
+                });
+            }
+        });
+        ra.add_peer(&rb.addr()).unwrap();
+        let (r1, c1) = ask(&ra, &b.public_key(), 1).await;
+        let (r2, c2) = ask(&ra, &b.public_key(), 5).await;
+        let (r3, c3) = ask(&ra, &b.public_key(), 9).await;
+        assert_eq!((r1, r2, r3), (2, 6, 10));
+        assert_eq!((c1, c1), (c2, c3), "one connection");
+    }
+
+    /// A device that takes one stream per connection (an earlier build)
+    /// never accepts a second: the operation goes on a new connection
+    /// instead, within `ACCEPT_WAIT`, and works.
+    #[tokio::test]
+    async fn a_device_taking_one_stream_per_connection_still_works() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        let rb2 = rb.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(mut s)) = rb2.accept().await {
+                tokio::spawn(async move {
+                    // The earlier way: the first stream only, the
+                    // connection held open a while.
+                    let mut b = [0u8; 1];
+                    if s.read_exact(&mut b).await.is_ok() {
+                        let _ = s.write_all(&[b[0] + 1]).await;
+                    }
+                    let _conn = s.iroh_connection();
+                    s.finish().await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+            }
+        });
+        ra.add_peer(&rb.addr()).unwrap();
+        let (r1, c1) = ask(&ra, &b.public_key(), 1).await;
+        let t = Instant::now();
+        let (r2, c2) = ask(&ra, &b.public_key(), 5).await;
+        assert_eq!((r1, r2), (2, 6));
+        assert_ne!(c1, c2, "a new connection");
+        assert!(
+            t.elapsed() < ACCEPT_WAIT + Duration::from_secs(3),
+            "took {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

@@ -43,17 +43,17 @@ pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
 /// screen layout, the sync) would otherwise make a new connection every few
 /// seconds. One unused this long leaves the pool; it closes once no stream
 /// holds it either.
-const POOL_IDLE: Duration = Duration::from_secs(90);
+pub(crate) const POOL_IDLE: Duration = Duration::from_secs(90);
 
 /// On a kept connection, the receiving side answers each stream after the
 /// first with this byte as it accepts it: a device that takes one stream
 /// per connection (an earlier build) never does, and the stream is opened
 /// on a new connection instead.
-const STREAM_ACCEPTED: u8 = 0x01;
+pub(crate) const STREAM_ACCEPTED: u8 = 0x01;
 
 /// How long to wait for [`STREAM_ACCEPTED`] on a kept connection (on the
 /// local network, a device that does answers within milliseconds).
-const ACCEPT_WAIT: Duration = Duration::from_millis(1500);
+pub(crate) const ACCEPT_WAIT: Duration = Duration::from_millis(1500);
 /// After QUIC lost to an address: TCP alone for this long, doubling with
 /// each loss in a row up to [`UDP_HOLD_MAX`].
 const UDP_HOLD: Duration = Duration::from_secs(30);
@@ -303,6 +303,16 @@ impl Stream {
         }
     }
 
+    /// The iroh connection a stream from another network runs on, which
+    /// carries the other device's next operations too (see
+    /// [`crate::remote::next_stream`]).
+    pub fn iroh_connection(&self) -> Option<iroh::endpoint::Connection> {
+        match &self.inner {
+            Inner::Iroh { conn, .. } => Some(conn.clone()),
+            _ => None,
+        }
+    }
+
     pub fn probe(&self) -> PathProbe {
         PathProbe(match &self.inner {
             Inner::Iroh { conn, .. } => Probe::Iroh {
@@ -337,15 +347,13 @@ impl Stream {
                 let _ = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
                 drop(recv);
             }
-            Inner::Iroh {
-                mut send,
-                recv,
-                conn,
-            } => {
+            // The connection stays open for the next operations (the side
+            // that connected keeps it for `POOL_IDLE`); it closes once
+            // nothing holds it.
+            Inner::Iroh { mut send, recv, .. } => {
                 let _ = send.finish();
                 let _ = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
                 drop(recv);
-                conn.close(0u32.into(), b"done");
             }
             Inner::Shared { mut send, recv } => {
                 let _ = send.finish();
@@ -935,6 +943,23 @@ mod tests {
         (id, t)
     }
 
+    /// A QUIC endpoint and a TCP listener on one port, free for both: tests
+    /// run in parallel, and another may hold the TCP port matching a new
+    /// QUIC endpoint's (or the system may hand out such a port, as macOS
+    /// does).
+    async fn quic_and_tcp_server(
+        t: &Transports,
+    ) -> (quinn::Endpoint, u16, tokio::net::TcpListener) {
+        for _ in 0..100 {
+            let ep = t.bind_server(0).unwrap();
+            let port = ep.local_addr().unwrap().port();
+            if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                return (ep, port, listener);
+            }
+        }
+        panic!("no port free for both QUIC and TCP");
+    }
+
     /// A server that answers each stream with its first byte plus one, on
     /// every stream of every connection (as `serve.rs` serves them).
     fn echo_server(t: &Transports) -> SocketAddr {
@@ -1052,11 +1077,7 @@ mod tests {
         let (_, server) = transports_with(dirs[0].path(), &[v(3), v(2)]);
         let (_, newer) = transports_with(dirs[1].path(), &[v(4), v(3), v(2)]);
         let (_, older) = transports_with(dirs[2].path(), &[v(1)]);
-        let ep = server.bind_server(0).unwrap();
-        let port = ep.local_addr().unwrap().port();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap();
+        let (ep, port, listener) = quic_and_tcp_server(&server).await;
         let acceptor = server.tls_acceptor();
         tokio::spawn(async move {
             loop {
@@ -1214,11 +1235,7 @@ mod tests {
         let (a, ta) = transports(da.path());
         let (b, tb) = transports(db.path());
 
-        let ep = tb.bind_server(0).unwrap();
-        let port = ep.local_addr().unwrap().port();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap();
+        let (ep, port, listener) = quic_and_tcp_server(&tb).await;
         let acceptor = tb.tls_acceptor();
         let a_id = a.id.clone();
         let server = tokio::spawn(async move {

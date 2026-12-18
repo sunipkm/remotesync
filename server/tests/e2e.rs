@@ -1077,3 +1077,102 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
     inst.wait(|m| matches!(m, ServerMsg::Denied { .. }).then_some(()))
         .await;
 }
+
+/// A TCP proxy to `upstream` that can stop forwarding on the connections it
+/// carries, without closing them: what a network change does to a
+/// connection, unnoticed by either end. Connections made after a freeze
+/// are forwarded.
+async fn freezable_proxy(
+    upstream: std::net::SocketAddr,
+) -> (String, Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let carried: Arc<Mutex<Vec<Arc<AtomicBool>>>> = Arc::default();
+    let all = carried.clone();
+    tokio::spawn(async move {
+        while let Ok((down, _)) = listener.accept().await {
+            let Ok(up) = tokio::net::TcpStream::connect(upstream).await else {
+                continue;
+            };
+            let frozen = Arc::new(AtomicBool::new(false));
+            all.locked().push(frozen.clone());
+            let (dr, dw) = down.into_split();
+            let (ur, uw) = up.into_split();
+            for (mut from, mut to, frozen) in [
+                (
+                    Box::new(dr) as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+                    Box::new(uw) as Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
+                    frozen.clone(),
+                ),
+                (Box::new(ur), Box::new(dw), frozen),
+            ] {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    while let Ok(n) = from.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if frozen.load(Ordering::Relaxed) {
+                            continue; // dropped, as on a network that is gone
+                        }
+                        if to.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+    });
+    (url, carried)
+}
+
+/// After a network change, the connection to the server may be dead with
+/// neither end knowing. A check (`Client::check_connection`) finds out
+/// within seconds rather than after the 75-s silence limit, and the client
+/// connects again; on a live connection, a check changes nothing.
+#[tokio::test]
+async fn a_checked_connection_that_died_is_replaced_at_once() {
+    use std::sync::atomic::Ordering;
+    let (_srv, url) = server().await;
+    let upstream = url.trim_start_matches("http://").parse().unwrap();
+    let (proxy, carried) = freezable_proxy(upstream).await;
+    let mut d = start_device(&proxy, "laptop");
+    d.wait(|_| Some(())).await; // connected: the server has spoken
+
+    // A live connection: the check passes, nothing reconnects.
+    d.client.check_connection();
+    let quiet = tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            if let Event::Disconnected { error } = d.events.recv().await.expect("client stopped") {
+                return error;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "a live connection was dropped: {quiet:?}");
+
+    // The network changes: the connection carries nothing any more.
+    for f in carried.locked().iter() {
+        f.store(true, Ordering::Relaxed);
+    }
+    let t = std::time::Instant::now();
+    d.client.check_connection();
+    let error = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Event::Disconnected { error } = d.events.recv().await.expect("client stopped") {
+                return error;
+            }
+        }
+    })
+    .await
+    .expect("the dead connection was not noticed");
+    assert!(error.contains("network changed"), "{error}");
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        t.elapsed()
+    );
+    // And it is back, on a new connection.
+    d.wait(|_| Some(())).await;
+}
