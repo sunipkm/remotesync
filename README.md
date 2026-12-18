@@ -105,7 +105,6 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the complete model.
 | [docs/STREAMS.md](docs/STREAMS.md)             | Streams of records and files, and the `remotesync-stream` library                         |
 | [docs/INPUT-SHARING.md](docs/INPUT-SHARING.md) | Input sharing: the `input` and `desktop` crates                                           |
 | [docs/SERVICE.md](docs/SERVICE.md)             | The background service: per-user nodes, the Windows service and console agent, front ends |
-| [docs/proposals/](docs/proposals/)             | Proposed designs                                                                          |
 | [CONTRIBUTING.md](CONTRIBUTING.md)             | Code conventions and documentation style                                                  |
 
 ## Building
