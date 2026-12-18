@@ -60,6 +60,9 @@ pub struct State {
     pub(crate) layout_changed: tokio::sync::Notify,
     /// The desk in use (its ID), if any.
     pub(crate) active: Mutex<Option<String>>,
+    /// Since when this computer, disconnected from all desks, is on
+    /// another network (see `network.rs`).
+    pub(crate) elsewhere_since: Mutex<Option<Instant>>,
     /// Keys pressed while this computer's input is elsewhere (logged when
     /// it comes back: with the other side's count, it shows where typing
     /// went).

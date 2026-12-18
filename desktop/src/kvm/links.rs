@@ -113,6 +113,7 @@ impl Kvm {
                 tokio::time::sleep(RELINK).await;
                 continue;
             }
+            self.watch_network().await;
             self.choose_desk();
             let devices = self.desk_members();
             for device in devices {

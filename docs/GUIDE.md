@@ -305,6 +305,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
 - *Disconnect*, beside the desk in use and in the tray's *Desks* menu, disconnects the computer from all desks.
   The computer then uses no desk while only the devices it disconnected from are reachable, including after a restart.
   When a device of another desk connects, that desk is used.
+  When the computer has been on another network for one minute, with none of the devices it disconnected from reachable, the disconnection ends, and returning to the desk connects to it.
   *Use* connects to a desk again, also when it is chosen on another of the desk's devices.
   The other devices continue to use the desk, and a pointer moved from them to the disconnected computer returns.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).

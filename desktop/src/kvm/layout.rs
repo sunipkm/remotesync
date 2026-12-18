@@ -23,7 +23,8 @@
 //!
 //! A computer can disconnect from all desks: none is in use here, whatever
 //! is reachable, until a device other than those it left connects (it was
-//! moved to another desk) or a desk is chosen. The links stay, as they tell
+//! moved to another desk), it's moved to another network (`network.rs`) or
+//! a desk is chosen. The links stay, as they tell
 //! when that happens; input from the devices it left goes back to them.
 //!
 //! Devices with `remotesync.layout/2` (before names) still swap
@@ -397,7 +398,7 @@ impl Kvm {
 
     /// The desks' devices that are here: answered over a direct path,
     /// taking input or not.
-    fn devices_here(&self) -> Vec<String> {
+    pub(crate) fn devices_here(&self) -> Vec<String> {
         let members = self.desk_members();
         let st = self.kvm.status.locked();
         members
@@ -480,6 +481,7 @@ impl Kvm {
             km.disconnected = Some(Disconnected {
                 at: now_ms(),
                 devices,
+                network: None, // noted within seconds (`watch_network`)
             });
             *active = None;
         }
