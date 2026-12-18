@@ -10,6 +10,8 @@ const MB = 1024 * 1024;
 
 const BRAVO = "fbdd86d55e9db6e6f35f9f68faa20cf1470de921dd0b5c18c41e070d2192aa64";
 const ATLAS = "a17c42e09b3d5f61c8e2a4b7d9f0c1e3a5b7d9f1c3e5a7b9d1f3c5e7a9b1d3f5";
+// A command-line device signed in as "you" through GitHub (no key, no capabilities).
+const BUILD = "9b3e".padEnd(64, "c");
 const MAYA = "c0a17e22" + "0".repeat(56);
 const MAYA_PHONE = "77e3b0c1" + "0".repeat(56);
 
@@ -100,6 +102,7 @@ function snapshot(): Snapshot {
       { id: BRAVO, shortId: "FBDD-86D5", name: "bravo", online: true, lan: true, contact: false, person: "7", key: "bb".repeat(32), role: "both" },
       { id: ATLAS, shortId: "A17C-42E0", name: "atlas", online: true, lan: false, cli: true, path: "relay", contact: false, person: "7", key: "dd".repeat(32), role: "receiver",
         caps: { receive: true, tunnel: [[8080, 8080]], accept: { selection: [{ who: { person: 7 }, gets: { receive: true } }] }, ssh_in: [42] }, capsEditable: true },
+      { id: BUILD, shortId: "9B3E-11D0", name: "build-box", online: true, lan: false, cli: true, path: "internet", contact: false, person: "7", key: "9c".repeat(32), role: "both" },
       { id: MAYA, shortId: "C0A1-7E22", name: "maya-laptop", online: true, away: true, lan: false, path: "internet", contact: true, person: "42", key: "ee".repeat(32), role: "both" },
       { id: MAYA_PHONE, shortId: "77E3-B0C1", name: "maya-phone", online: false, lan: false, contact: true, person: "42", key: "ff".repeat(32), role: "both" },
     ],
