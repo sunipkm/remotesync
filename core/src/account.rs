@@ -380,6 +380,14 @@ impl Node {
         self.notify();
     }
 
+    /// Checks that the connection to the account server still answers, and
+    /// connects again at once if not (see `Client::check_connection`).
+    pub(crate) fn check_server_connection(&self) {
+        if let Some(c) = self.account.locked().client.as_ref() {
+            c.check_connection();
+        }
+    }
+
     pub(crate) fn send_server(&self, msg: ClientMsg) -> Result<()> {
         let st = self.account.locked();
         let c = st.client.as_ref().ok_or_else(|| anyhow!("not signed in"))?;
@@ -705,12 +713,34 @@ impl Node {
             while let Some(res) = r.accept().await {
                 let node = node.clone();
                 tokio::spawn(async move {
-                    let res = async {
-                        let s = res?;
-                        node.handle_stream(s).await
+                    let first = match res {
+                        Ok(s) => s,
+                        Err(e) => return log::debug!("remote connection: {e:#}"),
                     };
-                    if let Err(e) = res.await {
-                        log::debug!("remote connection: {e:#}");
+                    // The other device keeps the connection for its next
+                    // operations: each a stream, served as it comes.
+                    let conn = first.iroh_connection();
+                    let peer_id = first.peer_id.clone();
+                    let serve = |stream: Stream| {
+                        let node = node.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = node.handle_stream(stream).await {
+                                log::debug!("remote connection: {e:#}");
+                            }
+                        });
+                    };
+                    serve(first);
+                    if let Some(conn) = conn {
+                        loop {
+                            match remotesync_net::remote::next_stream(&conn, &peer_id).await {
+                                Ok(stream) => serve(stream),
+                                // One stream gone wrong: the next ones still come.
+                                Err(e) if conn.close_reason().is_none() => {
+                                    log::debug!("remote stream: {e:#}");
+                                }
+                                Err(_) => break,
+                            }
+                        }
                     }
                 });
             }
@@ -734,8 +764,12 @@ impl Node {
                 }
                 tokio::select! {
                     _ = remote.addr_changed() => {
-                        // A new network: on its LAN at once, too.
+                        // A new network: on its LAN at once, too; and the
+                        // connection to the server may have died with the
+                        // old one, so the server (which tells the other
+                        // devices where this one is) is checked at once.
                         crate::discovery::refresh(&node);
+                        node.check_server_connection();
                     }
                     // Re-announce now and then (the server forgets on reconnect).
                     _ = tokio::time::sleep(Duration::from_secs(300)) => {}

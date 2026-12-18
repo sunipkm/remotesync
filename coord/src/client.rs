@@ -163,7 +163,12 @@ pub enum Event {
 pub struct Client {
     tx: mpsc::UnboundedSender<ClientMsg>,
     stop: watch::Sender<bool>,
+    check: Arc<tokio::sync::Notify>,
 }
+
+/// How long the server has to answer a check (see
+/// [`Client::check_connection`]) before the connection counts as dead.
+const CHECK_WAIT: Duration = Duration::from_secs(5);
 
 impl Client {
     /// Starts the connection task. Must be called within a Tokio runtime
@@ -172,8 +177,18 @@ impl Client {
         let (tx, rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let (stop, stop_rx) = watch::channel(false);
-        tokio::spawn(run(cfg, identity, rx, ev_tx, stop_rx));
-        (Client { tx, stop }, ev_rx)
+        let check = Arc::new(tokio::sync::Notify::new());
+        tokio::spawn(run(cfg, identity, rx, ev_tx, stop_rx, check.clone()));
+        (Client { tx, stop, check }, ev_rx)
+    }
+
+    /// Checks at once that the server still answers, as after a network
+    /// change, when the connection may be dead without either side knowing:
+    /// without an answer within [`CHECK_WAIT`], the client connects again
+    /// right away (otherwise it would notice only when the server has been
+    /// silent for 75 s).
+    pub fn check_connection(&self) {
+        self.check.notify_one();
     }
 
     /// Sends a message now, or after reconnecting. A [`ClientMsg::Presence`]
@@ -213,6 +228,7 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<ClientMsg>,
     events: mpsc::UnboundedSender<Event>,
     mut stop: watch::Receiver<bool>,
+    check: Arc<tokio::sync::Notify>,
 ) {
     let mut presence: Option<ClientMsg> = None;
     let mut backoff = Duration::from_secs(1);
@@ -220,7 +236,7 @@ async fn run(
         let _ = events.send(Event::Connecting);
         let started = std::time::Instant::now();
         let end = tokio::select! {
-            e = session(&mut cfg, &identity, &mut rx, &events, &mut presence) => e,
+            e = session(&mut cfg, &identity, &mut rx, &events, &mut presence, &check) => e,
             _ = stop.wait_for(|s| *s) => End::Stop,
         };
         match end {
@@ -260,6 +276,7 @@ async fn session(
     rx: &mut mpsc::UnboundedReceiver<ClientMsg>,
     events: &mpsc::UnboundedSender<Event>,
     presence: &mut Option<ClientMsg>,
+    check: &tokio::sync::Notify,
 ) -> End {
     let res: Result<End> = async {
         let url = ws_url(&cfg.server)?;
@@ -283,7 +300,9 @@ async fn session(
         .map_err(|_| anyhow!("connecting to the server timed out"))??;
 
         // The server speaks first: a nonce to sign.
-        let nonce = match recv(&mut ws).await? {
+        // When the server last sent anything (pongs included).
+        let mut heard = std::time::Instant::now();
+        let nonce = match recv(&mut ws, &mut heard).await? {
             Some(ServerMsg::Challenge {
                 nonce,
                 info,
@@ -346,9 +365,12 @@ async fn session(
         let mut ping = tokio::time::interval(Duration::from_secs(25));
         ping.tick().await;
         let mut certs = Certs::default();
+        // A check in progress: when it started (see `Client::check_connection`).
+        let mut checking: Option<std::time::Instant> = None;
         loop {
+            let check_due = checking.map(|t| tokio::time::Instant::from_std(t + CHECK_WAIT));
             tokio::select! {
-                msg = recv(&mut ws) => {
+                msg = recv(&mut ws, &mut heard) => {
                     let Some(mut msg) = msg? else { bail!("server closed the connection") };
                     certs.fill(&mut msg);
                     match &msg {
@@ -382,6 +404,18 @@ async fn session(
                 _ = ping.tick() => {
                     ws.send(Message::ping(Vec::<u8>::new())).await?;
                 }
+                _ = check.notified(), if checking.is_none() => {
+                    checking = Some(std::time::Instant::now());
+                    ws.send(Message::ping(Vec::<u8>::new())).await?;
+                }
+                _ = tokio::time::sleep_until(check_due.unwrap_or_else(tokio::time::Instant::now)), if check_due.is_some() => {
+                    match checking.take() {
+                        Some(started) if heard < started => {
+                            bail!("the server stopped answering (the network changed)")
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -402,14 +436,16 @@ async fn send(ws: &mut Ws, msg: &ClientMsg) -> Result<()> {
 
 /// The next server message; `None` when the server closed the socket.
 /// Pings and pongs are handled by the library; anything silent for
-/// 75 s counts as a dead connection.
-async fn recv(ws: &mut Ws) -> Result<Option<ServerMsg>> {
+/// 75 s counts as a dead connection. `heard` is set to the time of every
+/// frame received, pongs included.
+async fn recv(ws: &mut Ws, heard: &mut std::time::Instant) -> Result<Option<ServerMsg>> {
     loop {
         let next = tokio::time::timeout(Duration::from_secs(75), ws.next())
             .await
             .map_err(|_| anyhow!("server stopped answering"))?;
         let Some(msg) = next else { return Ok(None) };
         let msg = msg?;
+        *heard = std::time::Instant::now();
         if msg.is_close() {
             return Ok(None);
         }
