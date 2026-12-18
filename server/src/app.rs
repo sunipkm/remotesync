@@ -1597,6 +1597,15 @@ impl App {
                 self.push_keys(account);
                 Ok(message)
             }
+            Request::SetDeviceKind { key, managed } => {
+                let (account, name) = self.db.set_device_user(&key, !managed)?;
+                // Its authority follows at once (each request reads the
+                // record); its account's devices see the change.
+                self.push_devices(account);
+                let kind = if managed { "managed" } else { "personal" };
+                log::info!("admin: {name} recorded as a {kind} device");
+                Ok(format!("{name} is recorded as a {kind} device"))
+            }
             Request::RemoveDevice { key } => {
                 let (account, d) = self
                     .db
@@ -1645,6 +1654,7 @@ impl App {
                 .map(|d| {
                     names.insert(d.key.clone(), (a.login.clone(), d.name.clone()));
                     DeviceView {
+                        kind: self.db.device_kind(&d.key).unwrap_or_default(),
                         connections: conns.iter().filter(|c| c.1 == d.key).count(),
                         on_relay: on_relay.contains(&d.key),
                         key: d.key,

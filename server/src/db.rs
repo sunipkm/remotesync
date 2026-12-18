@@ -987,6 +987,38 @@ impl Db {
 
     /// Records whether device `key` is a terminal-only one (as it says);
     /// whether that changed.
+    /// How a device signed in, for the server's administrator: "personal"
+    /// (through GitHub, as the account's person) or "managed" (with an
+    /// enrollment key), with "(assumed)" for a device registered before
+    /// this was recorded, whose kind is inferred (see `DeviceRec::is_user`).
+    pub fn device_kind(&self, key: &str) -> Result<String> {
+        let Some(d) = self.read::<DeviceRec>(DEVICES, key)? else {
+            bail!("no such device");
+        };
+        Ok(match d.user {
+            Some(true) => "personal".into(),
+            Some(false) => "managed".into(),
+            None if d.is_user() => "personal (assumed)".into(),
+            None => "managed (assumed)".into(),
+        })
+    }
+
+    /// Records how a device signed in (`user`: as the account's person),
+    /// as the server's administrator states it: for a device registered
+    /// before this was recorded, whose inferred kind may be wrong. Its
+    /// account and name.
+    pub fn set_device_user(&self, key: &str, user: bool) -> Result<(u64, String)> {
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let Some(mut d) = get::<DeviceRec>(&t, key)? else {
+                bail!("no such device");
+            };
+            d.user = Some(user);
+            put(&mut t, key, &d)?;
+            Ok((d.account, d.name))
+        })
+    }
+
     pub fn set_cli(&self, key: &str, cli: bool) -> Result<bool> {
         self.write(|w| {
             let mut t = w.open_table(DEVICES)?;
@@ -1778,6 +1810,37 @@ mod tests {
         assert!(!db.relay_allowed("k2", "other").unwrap());
         db.remove_device("k2").unwrap();
         assert!(db.session("tok").unwrap().is_none());
+    }
+
+    /// A device registered before how it signed in was recorded is assumed
+    /// personal (an early key gave the same role and no capabilities); the
+    /// administrator can record it as managed, which takes the account's
+    /// authority away from it.
+    #[test]
+    fn a_device_of_unrecorded_kind_can_be_recorded_as_managed() {
+        let db = Db::memory().unwrap();
+        db.upsert_account(&acct(1, "ann"), None).unwrap();
+        db.register_device(1, &dev("k1", "probe"), 4, None, false)
+            .unwrap();
+        assert_eq!(db.device_kind("k1").unwrap(), "personal");
+        // As a record written before `user` existed.
+        db.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let mut d = get::<DeviceRec>(&t, "k1")?.unwrap();
+            d.user = None;
+            put(&mut t, "k1", &d)
+        })
+        .unwrap();
+        assert_eq!(db.device_kind("k1").unwrap(), "personal (assumed)");
+        assert!(db.device("k1").unwrap().unwrap().1.user);
+
+        assert_eq!(
+            db.set_device_user("k1", false).unwrap(),
+            (1, "probe".to_string())
+        );
+        assert_eq!(db.device_kind("k1").unwrap(), "managed");
+        assert!(!db.device("k1").unwrap().unwrap().1.user);
+        assert!(db.set_device_user("nope", false).is_err());
     }
 
     #[test]

@@ -134,6 +134,9 @@ pub struct State {
     pub new_key: Option<NewKey>,
     /// Keys sent to the server, not yet confirmed: ID -> (secret, name).
     pending_keys: HashMap<String, (String, String)>,
+    /// The server's last refusal of a request (its message), for a command
+    /// waiting on an answer to report it.
+    pub server_error: Option<String>,
     /// A one-shot CLI command: reach out, but don't publish presence or
     /// accept connections (the running app stays the device others reach).
     pub passive: bool,
@@ -665,7 +668,10 @@ impl Node {
                     });
                 }
             }
-            ServerMsg::Error { message } => self.log(format!("Account server: {message}")),
+            ServerMsg::Error { message } => {
+                self.log(format!("Account server: {message}"));
+                self.account.locked().server_error = Some(message);
+            }
         }
         Ok(())
     }

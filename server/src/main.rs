@@ -43,8 +43,15 @@ enum Cmd {
     },
     /// List accounts and their device counts.
     Accounts,
-    /// List an account's devices.
+    /// List an account's devices: ID, name, state, platform, and how it
+    /// signed in (personal or managed; "(assumed)" when not recorded).
     Devices { login: String },
+    /// Record how a device signed in, for one registered before that was
+    /// recorded (`devices` shows it as assumed).
+    Device {
+        #[command(subcommand)]
+        cmd: DeviceCmd,
+    },
     /// End every session of an account (its devices must sign in again).
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
@@ -97,6 +104,44 @@ enum Cmd {
         #[arg(long)]
         keep: Option<usize>,
     },
+}
+
+#[derive(Subcommand)]
+enum DeviceCmd {
+    /// Signed in with an enrollment key: it does not act as its account's
+    /// person (no keys, devices, capabilities or collaborators to manage).
+    Managed {
+        /// The device's ID, or its beginning, as `devices` lists it.
+        device: String,
+    },
+    /// Signed in through GitHub as its account's person.
+    Personal {
+        /// The device's ID, or its beginning, as `devices` lists it.
+        device: String,
+    },
+}
+
+impl DeviceCmd {
+    fn parts(&self) -> (&str, bool) {
+        match self {
+            DeviceCmd::Managed { device } => (device, true),
+            DeviceCmd::Personal { device } => (device, false),
+        }
+    }
+}
+
+/// The one device whose ID begins with `id` (at least 8 hex digits).
+fn device_key<'a>(keys: impl Iterator<Item = &'a str>, id: &str) -> Result<String> {
+    let id = id.to_ascii_lowercase();
+    if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("give at least the first 8 hex digits of the device's ID, as `devices` lists it");
+    }
+    let mut found = keys.filter(|k| k.starts_with(&id));
+    match (found.next(), found.next()) {
+        (Some(k), None) => Ok(k.to_string()),
+        (Some(_), Some(_)) => bail!("more than one device's ID begins with {id}"),
+        (None, _) => bail!("no device's ID begins with {id}"),
+    }
 }
 
 #[derive(Subcommand)]
@@ -227,8 +272,25 @@ fn main() -> Result<()> {
         Cmd::Devices { login } => {
             let a = find(&db, &login)?;
             for d in db.devices(a.id)? {
-                println!("{}  {:<24} {}", &d.key[..16], d.name, d.platform);
+                println!(
+                    "{}  {:<24} {:<16} {}",
+                    &d.key[..16],
+                    d.name,
+                    d.platform,
+                    db.device_kind(&d.key).unwrap_or_default()
+                );
             }
+        }
+        Cmd::Device { cmd } => {
+            let (id, managed) = cmd.parts();
+            let mut keys = Vec::new();
+            for (a, _) in db.accounts()? {
+                keys.extend(db.devices(a.id)?.into_iter().map(|d| d.key));
+            }
+            let key = device_key(keys.iter().map(String::as_str), id)?;
+            let (_, name) = db.set_device_user(&key, !managed)?;
+            let kind = if managed { "managed" } else { "personal" };
+            println!("{name} is recorded as a {kind} device (the server isn't running).");
         }
         Cmd::Revoke { login } => {
             let a = find(&db, &login)?;
@@ -357,6 +419,17 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             account: find(login)?.id,
             admin: !remove,
         }),
+        Cmd::Device { cmd } => {
+            let (id, managed) = cmd.parts();
+            let keys = snap
+                .accounts
+                .iter()
+                .flat_map(|a| a.devices.iter().map(|d| d.key.as_str()));
+            Some(Request::SetDeviceKind {
+                key: device_key(keys, id)?,
+                managed,
+            })
+        }
         Cmd::Key { cmd } => Some(cmd.request(find(cmd.account())?.id)),
         _ => None,
     };
@@ -389,11 +462,12 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                     "offline"
                 };
                 println!(
-                    "{}  {:<24} {:<8} {}",
+                    "{}  {:<24} {:<8} {:<16} {}",
                     &d.key[..16],
                     d.name,
                     state,
-                    d.platform
+                    d.platform,
+                    d.kind
                 );
             }
             return Ok(Some(()));
@@ -432,7 +506,8 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         | Cmd::Unban { .. }
         | Cmd::Bans
         | Cmd::RotateCapsKey
-        | Cmd::TagAdmin { .. } => {
+        | Cmd::TagAdmin { .. }
+        | Cmd::Device { .. } => {
             bail!("answered above")
         }
     };
