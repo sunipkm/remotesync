@@ -287,7 +287,7 @@ function Account({ shell }: { shell: Shell }) {
       </>}
       <div style={{ padding: "8px 16px" }}>
         <button className="btn big danger" onClick={async () => {
-          if (await api.confirm("This device disconnects from your account. Other personal devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
+          if (await api.confirm("This device disconnects from your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
             run(() => api.account.signOut());
         }}>Sign Out</button>
       </div>
@@ -400,11 +400,11 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         </Row>
       )}
       <div className="sect">SSH and Tunnels</div>
-      <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Lets personal devices remotely access this device over SSH."}>
+      <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Lets your devices remotely access this device over SSH."}>
         <Switch on={t.allow} label="SSH and Tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
       </Row>
       {t.allow && <>
-        <Row label="Listening Ports" hint="Personal devices can connect to services on these ports.">
+        <Row label="Listening Ports" hint="Your devices can connect to services on these ports.">
           <PortList shell={shell} listen={false} now={t.connect} />
         </Row>
         <Row label="Incoming Ports" hint="Access services on a remote device bound to an incoming port.">
@@ -496,7 +496,7 @@ function Folders({ shell }: { shell: Shell }) {
   const edit = (i: number, patch: Partial<Settings["shares"][number]>) => d.set("shares", shares.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <Page shell={shell} title="Shared Folders" edit={d}>
-      <div className="hint" style={{ paddingTop: 12 }}>Personal device access only.</div>
+      <div className="hint" style={{ paddingTop: 12 }}>Your devices only.</div>
       {shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
       {shares.map((sh, i) => (
         <div key={i} className="prow" style={{ alignItems: "flex-start" }}>
