@@ -3,7 +3,7 @@
 This document is intended for developers of instrument software and for administrators of devices that send or receive streams.
 It defines streams, how they are accepted, stored and delivered, and the commands and libraries that use them.
 It builds on the capabilities of managed devices ([CAPABILITIES.md](CAPABILITIES.md)).
-The questions and answers that led to this design are recorded in [proposals/streams-questions.md](proposals/streams-questions.md).
+The questions and answers that led to this design are recorded in the development repository, in `docs/proposals/remotesync/streams-questions.md`.
 
 A stream carries data from one device into files on another device.
 A stream carries either records or whole files.

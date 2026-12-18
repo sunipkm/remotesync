@@ -10,4 +10,4 @@ The most frequently violated rules:
 - Verify every claim against the code before writing it, and leave no placeholders.
 - Do not use `unwrap`, `expect` or `panic!` outside tests.
 
-Reference documentation is in `docs/`; designs not yet fully implemented are in `docs/proposals/`.
+Reference documentation is in `docs/`; designs not yet fully implemented are in the development repository's `docs/proposals/remotesync/`.
