@@ -3,17 +3,17 @@
 // room, else a card over it.
 
 import { useEffect, useState } from "react";
-import { FileTextIcon, FolderSimpleIcon, PaperPlaneTiltIcon, ProhibitIcon, PushPinIcon, XIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, FileTextIcon, FolderSimpleIcon, PaperPlaneTiltIcon, ProhibitIcon, PushPinIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import type { Message, Peer } from "../types";
+import type { Message } from "../types";
 import type { Convo } from "../lib/convos";
 import { bytes, plural } from "../lib/format";
 import { AdminBadge, isAdmin } from "./AdminBadge";
 import { Avatar } from "./Avatar";
 import { DevIcon, RoleBadge } from "./Bits";
 import { ConnTestButton, DeviceStatus } from "./ConnTest";
-import { DeviceActions, canBrowse, canSendTo } from "./DeviceActions";
+import { canBrowse, canSendTo } from "./DeviceActions";
 
 export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo; close: () => void }) {
   const { snap } = shell;
@@ -23,7 +23,6 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
   const accountId = convo.person ? Number(convo.person.id) : null;
   const admin = accountId !== null && isAdmin(a, accountId);
   const [files, setFiles] = useState<Message[]>([]);
-  const [actions, setActions] = useState<Peer | null>(null);
   useEffect(() => {
     api.messages(convo.key)
       .then((m) => setFiles(m.filter((x) => x.file?.available).reverse()))
@@ -79,16 +78,18 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
             </div>
           )}
           {convo.devices.map((d) => (
-            <div key={d.id} className="prow">
+            // Your own device opens its page, which holds everything that
+            // can be done with it.
+            <div key={d.id} className={`prow ${own ? "clickable" : ""}`} onClick={own ? () => shell.open({ kind: "device", id: d.id }) : undefined}>
               <DevIcon p={d} size={34} />
               <div className="body">
                 <div className="t"><span className="nm">{d.name}</span><RoleBadge role={d.role} /></div>
                 <div className="s"><DeviceStatus p={d} /></div>
               </div>
-              <div className="acts-r">
+              <div className="acts-r" onClick={(e) => e.stopPropagation()}>
                 {d.online && <ConnTestButton shell={shell} p={d} />}
-                {own && <button className="btn round" title={`More for ${d.name}`} aria-label={`More for ${d.name}`} onClick={() => setActions(d)}>⋯</button>}
               </div>
+              {own && <CaretRightIcon size={15} color="var(--faint)" />}
             </div>
           ))}
         </>}
@@ -134,10 +135,15 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
       )}
       {lone && convo.devices[0].key && (
         <div className="actions-foot">
-          <button className="btn danger" onClick={() => setActions(convo.devices[0])}>Remove from My Devices</button>
+          <button className="btn danger" onClick={async () => {
+            const d = convo.devices[0];
+            if (d.key && await api.confirm(`${d.name} will be signed out and lose access to your other devices.`, `Remove ${d.name}?`, "Remove")) {
+              close();
+              run(() => api.account.remove(d.key!), `Removed ${d.name}`);
+            }
+          }}>Remove from My Devices</button>
         </div>
       )}
-      {actions && <DeviceActions shell={shell} p={actions} close={() => setActions(null)} />}
     </div>
   );
 }
