@@ -298,6 +298,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   Changes to a desk not in use reach its devices once they are reachable.
 - The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.
   Of the available desks, the one chosen last is in use.
+  A desk with a device missing is used only when no desk is available: with the middle one of three computers missing, a profile of the other two takes over.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
 - Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).

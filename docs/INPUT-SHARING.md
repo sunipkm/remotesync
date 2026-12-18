@@ -93,7 +93,9 @@ The app, running in the user's session, hands the session's environment to the d
 - A desk may have a name (`Desk::name`).
   Named desks are profiles: several may hold the same devices, and are never merged.
   Unnamed desks of the same devices, as two devices create before their first exchange, are merged into the one changed last.
-- The desk in use is chosen from the desks with a device this computer reaches directly: the one chosen last (`Desk::chosen`), then the one with the most devices reached, then the one used last.
+- The desk in use is chosen first from the complete desks, whose devices this computer all reaches directly, and otherwise from the desks with any device reached.
+  A desk with a device missing may leave the others apart, as the middle one of three computers does.
+  Of either, the one chosen last (`Desk::chosen`) is used, then the one with the most devices reached, then the one used last.
   Choosing a desk is a change of the desk, so the choice reaches all its devices.
   With no desk reachable, the desk last arranged remains in use for a while, and arranging a device that belongs to no desk starts a new one.
 - A deleted desk keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.

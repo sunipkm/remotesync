@@ -252,26 +252,35 @@ pub(crate) fn desk_for(
     Some(id)
 }
 
-/// The desk to use, of those with devices `reachable` directly: the one
-/// chosen last, then the one with the most such devices, then the one used
-/// last; with none reachable, `current` while it was used in the last
-/// [`GRACE_MS`], else none.
+/// The desk to use. First of the complete desks, whose devices are all
+/// `reachable` directly (with one missing, the others may not touch: the
+/// middle one of three, say); then of those with any device reachable.
+/// Of either: the one chosen last, then the one with the most devices
+/// reachable, then the one used last. With none reachable, `current` while
+/// it was used in the last [`GRACE_MS`], else none.
 fn pick_desk(
     desks: &[Desk],
     reachable: impl Fn(&str) -> bool,
     current: Option<&str>,
     now: u64,
 ) -> Option<String> {
-    let best = desks
+    let counted: Vec<(usize, bool, &Desk)> = desks
         .iter()
         .map(|d| {
             let n = d.screens.iter().filter(|s| reachable(&s.device)).count();
-            (n, d)
+            (n, n > 0 && n == d.screens.len(), d)
         })
-        .filter(|(n, _)| *n > 0)
-        .max_by_key(|(n, d)| (d.chosen, *n, d.used));
-    if let Some((_, d)) = best {
-        return Some(d.id.clone());
+        .filter(|(n, _, _)| *n > 0)
+        .collect();
+    let best = |complete_only: bool| {
+        counted
+            .iter()
+            .filter(|(_, complete, _)| *complete || !complete_only)
+            .max_by_key(|(n, _, d)| (d.chosen, *n, d.used))
+            .map(|(_, _, d)| d.id.clone())
+    };
+    if let Some(id) = best(true).or_else(|| best(false)) {
+        return Some(id);
     }
     current
         .and_then(|c| desks.iter().find(|d| d.id == c))
@@ -961,6 +970,35 @@ mod tests {
         assert_eq!(
             pick_desk(&[small, big], at_home, None, now).as_deref(),
             Some("small")
+        );
+    }
+
+    #[test]
+    fn a_complete_desk_wins_over_one_with_a_device_missing() {
+        // Left, middle and right; the middle one away. A profile of left
+        // and right, side by side, takes over, even chosen earlier.
+        let mut three = desk("three", 10, &["middle", "right"]);
+        three.chosen = 200;
+        let mut two = desk("two", 5, &["right"]);
+        two.chosen = 100;
+        let now = 1_000_000_000;
+        let no_middle = |d: &str| d == "right";
+        let desks = [three.clone(), two.clone()];
+        assert_eq!(
+            pick_desk(&desks, no_middle, None, now).as_deref(),
+            Some("two")
+        );
+        // All here: both complete, the one chosen last.
+        assert_eq!(
+            pick_desk(&desks, |_| true, None, now).as_deref(),
+            Some("three")
+        );
+        // No complete desk: the incomplete one still serves (the right one
+        // away, left and middle still touch).
+        let no_right = |d: &str| d == "middle";
+        assert_eq!(
+            pick_desk(&[three], no_right, None, now).as_deref(),
+            Some("three")
         );
     }
 
