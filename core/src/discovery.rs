@@ -210,8 +210,9 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
 pub const HOST_TTL_SECS: u32 = 30;
 
 /// Stops discovery, first telling peers this device is leaving (mDNS
-/// goodbye packets) so they show it offline at once. Waits briefly for
-/// those to go out: the process usually exits right after.
+/// goodbye packets) so they show it offline at once, then closes its
+/// connections (see [`Node::close_connections`]). Waits briefly for those
+/// to go out: the process usually exits right after.
 ///
 /// Keyboard and mouse sharing goes first: input on another computer comes
 /// back, and other computers' input here goes back to them.
@@ -222,4 +223,5 @@ pub fn shutdown(node: &Node) {
     {
         let _ = done.recv_timeout(std::time::Duration::from_secs(1));
     }
+    node.close_connections();
 }

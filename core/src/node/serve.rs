@@ -152,6 +152,21 @@ impl Node {
     /// Closes the QUIC server and opens a fresh one on the same port (in
     /// the background, as soon as the port is free): after the system
     /// slept, a Mac's stopped answering new connections.
+    /// Ends every connection to other devices, telling them (QUIC close),
+    /// so they see this process gone at once rather than after the idle
+    /// timeout, and connect again to whatever comes next: a daemon that
+    /// starts again for a desktop session is found in seconds. For a
+    /// process about to end; waits briefly for the closes to go out.
+    pub fn close_connections(&self) {
+        self.drop_punched();
+        let _ = self.transports.close_server();
+        let remote = self.account.locked().remote();
+        if let Some(r) = remote {
+            self.rt.spawn(async move { r.close().await });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     pub(crate) fn reopen_quic(self: &Arc<Self>) {
         let Some(port) = self.transports.close_server() else {
             return;
