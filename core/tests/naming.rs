@@ -219,6 +219,10 @@ async fn fleet() {
         device("other-box", &dirs[1]),
         device("camera", &dirs[2]),
     );
+    // Keys enroll managed devices: headless ones.
+    for d in [&nas, &camera, &other] {
+        d.cli.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     nas.sign_in_with(&url, Some(key_for("lab-nas-key", true)))
         .unwrap();
     other
