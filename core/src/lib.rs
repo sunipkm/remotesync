@@ -21,6 +21,7 @@ pub mod discovery;
 pub mod docs;
 pub mod enroll;
 pub mod fsutil;
+pub mod guests;
 pub use remotesync_net::identity;
 pub mod away;
 pub mod integration;

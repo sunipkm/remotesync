@@ -478,6 +478,34 @@ enum TunnelCmd {
     Deny { what: Vec<String> },
     /// What's allowed here.
     Status,
+    /// Collaborators let in to one of your user devices (`here`: this one).
+    /// Without a command: who has access.
+    Collaborators {
+        device: String,
+        #[command(subcommand)]
+        cmd: Option<CollaboratorsCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CollaboratorsCmd {
+    /// Let a collaborator in over SSH, and to the ports given, instead of
+    /// what they had.
+    Add {
+        /// Their GitHub login.
+        login: String,
+        /// Ports and ranges besides SSH: `5432,8000-8100,udp/53`.
+        #[arg(long, default_value = "")]
+        ports: String,
+        /// The ports only.
+        #[arg(long, requires = "ports")]
+        no_ssh: bool,
+    },
+    /// Take a collaborator's access away.
+    Remove {
+        /// Their GitHub login.
+        login: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1105,6 +1133,7 @@ fn run_primary(
     node.watch_away();
     std::thread::spawn(crate::integration::ensure_switched_on);
     node.start_renames();
+    node.start_guests();
     node.start_streams();
     node.keep_ssh_entries();
     if let Err(e) = discovery::start(&node, advertise.then_some(port)) {
@@ -1413,6 +1442,19 @@ fn paired_id(node: &Node, query: &str) -> Result<String> {
     }
 }
 
+/// The account of the collaborator `login` (`@` before it or not).
+fn collaborator(node: &Node, login: &str) -> Result<u64> {
+    let login = login.trim_start_matches('@');
+    let cfg = node.config.locked();
+    let me = cfg.account.as_ref().and_then(|a| a.id);
+    cfg.people
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case(login))
+        .filter_map(|p| p.id.parse().ok())
+        .find(|id| me != Some(*id))
+        .ok_or_else(|| anyhow::anyhow!("@{login} isn't a collaborator of yours"))
+}
+
 async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     stdin_prompts(&node);
     let needs_discovery = matches!(
@@ -1429,6 +1471,10 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::Sync
             | Cmd::Tunnel {
                 device: Some(_),
+                ..
+            }
+            | Cmd::Tunnel {
+                cmd: Some(TunnelCmd::Collaborators { .. }),
                 ..
             }
             | Cmd::Forward { .. }
@@ -1470,7 +1516,11 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
             | Cmd::AcceptFile { .. }
             | Cmd::DeclineFile { .. }
             | Cmd::Tunnel {
-                cmd: Some(TunnelCmd::Allow { .. } | TunnelCmd::Deny { .. }),
+                cmd: Some(
+                    TunnelCmd::Allow { .. }
+                        | TunnelCmd::Deny { .. }
+                        | TunnelCmd::Collaborators { .. }
+                ),
                 ..
             }
     );
@@ -1730,6 +1780,28 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             TunnelCmd::Allow { what } => outln!("{}", node.tunnel_settings(&what, true)?),
             TunnelCmd::Deny { what } => outln!("{}", node.tunnel_settings(&what, false)?),
             TunnelCmd::Status => outln!("{}", node.tunnel_status()),
+            TunnelCmd::Collaborators { device, cmd } => {
+                let id = if device == "here" {
+                    node.id().to_string()
+                } else {
+                    paired_id(node, &device)?
+                };
+                let guests = match cmd {
+                    None => node.device_guests(&id).await?,
+                    Some(CollaboratorsCmd::Add {
+                        login,
+                        ports,
+                        no_ssh,
+                    }) => {
+                        let account = collaborator(node, &login)?;
+                        node.give_access(&id, account, !no_ssh, &ports).await?
+                    }
+                    Some(CollaboratorsCmd::Remove { login }) => {
+                        node.remove_access(&id, collaborator(node, &login)?).await?
+                    }
+                };
+                outln!("{}", crate::guests::guests_text(&guests));
+            }
         },
         Cmd::Tunnel {
             cmd: None,

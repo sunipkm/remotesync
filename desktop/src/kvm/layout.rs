@@ -696,7 +696,7 @@ impl Kvm {
             }
             Err(e)
                 if e.downcast_ref::<remotesync_core::service::Rejected>()
-                    .is_some_and(|r| r.0.starts_with("no service")) =>
+                    .is_some_and(remotesync_core::service::Rejected::no_service) =>
             {
                 let mut s = self
                     .node

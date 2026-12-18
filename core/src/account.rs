@@ -982,6 +982,10 @@ impl Node {
             cfg.peers
                 .retain(|p| p.relation != Relation::Contact || theirs.contains(&p.id));
             cfg.people.retain(|p| keep.contains(&p.id));
+            // The collaboration ended: so does the access, for good.
+            cfg.tunnel
+                .guests
+                .retain(|g| keep.contains(&g.account.to_string()));
             for a in &contacts.invites_in {
                 if !st.contacts.invites_in.contains(a) {
                     requests.push(a.login.clone());
@@ -1094,6 +1098,7 @@ fn set_person(cfg: &mut Config, account: &Account, devices: Vec<String>) {
 fn forget_people(cfg: &mut Config) {
     cfg.peers.clear();
     cfg.people.clear();
+    cfg.tunnel.guests.clear();
 }
 
 /// This device's account key (hex).

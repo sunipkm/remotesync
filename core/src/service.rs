@@ -68,6 +68,15 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
+impl Rejected {
+    /// The other device doesn't have the service (an older RemoteSync).
+    pub fn no_service(&self) -> bool {
+        self.0
+            .get(..10)
+            .is_some_and(|s| s.eq_ignore_ascii_case("no service"))
+    }
+}
+
 /// An accepted stream, handed to the service's handler.
 pub struct ServiceConn {
     pub service: String,
@@ -174,6 +183,8 @@ impl Node {
                 (None, _) => Some(format!("No service “{name}” present")),
                 (_, None) => Some("Not associated with this account or a collaborator".into()),
                 (Some(_), Some(_)) if tunnel && grant != Grant::Usual => None,
+                // A user device: the collaborators let in (`guests.rs`).
+                (Some(_), Some(Relation::Contact)) if tunnel => None,
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {
                     Some("Only the owner's devices have access".into())
                 }

@@ -16,6 +16,7 @@ import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
 import { count, isEmpty, normalize } from "../lib/caps";
 import { CapsEditor } from "../components/CapsEditor";
+import { CollaboratorAccess } from "../components/CollaboratorAccess";
 import { CONNECTION } from "./Transfers";
 
 /** Signed in with an enrollment key: it has capabilities (or this device may
@@ -223,6 +224,7 @@ function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
         {p.manager && <div className="set"><div className="lbl">Manager</div><div className="val">{p.manager}</div></div>}
         <div className="set"><div className="lbl">Device ID</div><div className="val mono selectable">{p.shortId}</div></div>
         {!p.contact && !p.cli && <KeyboardMouseSection shell={shell} p={p} />}
+        {!p.contact && !isManaged(p) && <CollaboratorAccess shell={shell} id={p.id} online={p.online} />}
       </div>
       {key && (
         <div className="actions-foot">

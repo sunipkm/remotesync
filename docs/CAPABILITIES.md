@@ -146,6 +146,7 @@ SSH is independent of Accept: Accept neither grants nor blocks SSH.
 
 - **The sponsor** may always connect over SSH, from any of its devices.
 - **SSH In** lists the collaborators who may also connect.
+  A user device has no capabilities: its [collaborator access](GUIDE.md#collaborator-access) is set separately.
   The list is empty by default.
   There is no option for all collaborators.
 - If the caller is a managed device, its SSH Out must name this device.

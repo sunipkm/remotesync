@@ -115,7 +115,7 @@ impl Node {
             .open_service(&id, SERVICE, Flow::Any)
             .await
             .map_err(|e| match e.downcast_ref::<crate::service::Rejected>() {
-                Some(r) if r.0.starts_with("no service") => {
+                Some(r) if r.no_service() => {
                     anyhow!("{current} has to update RemoteSync to be renamed from here")
                 }
                 _ => anyhow!("{current} isn't online: rename it when it is"),

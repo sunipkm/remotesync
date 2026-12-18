@@ -10,6 +10,7 @@ import type { Shell } from "../App";
 import type { CliToolState, Desk, LoginScreenState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
+import { CollaboratorAccess } from "../components/CollaboratorAccess";
 import { Seg, Switch } from "../components/Bits";
 import { ScreenLayout, deskLabel } from "../components/ScreenLayout";
 import { TextDialog } from "../components/Modal";
@@ -489,6 +490,7 @@ function RemoteAccess({ shell }: { shell: Shell }) {
           try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
         }}>Set up</button>
       </Row>
+      <CollaboratorAccess shell={shell} id={shell.snap.me.id} online />
       {service?.available && <>
         <div className="sect">Reachable</div>
         <Row label={service.label} hint={service.stale ? "The service needs this version." : service.hint}>

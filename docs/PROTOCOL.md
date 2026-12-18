@@ -92,7 +92,7 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 
 ### Services
 
-- A service opened over a device-to-device connection (`Request::Service`) carries its major version in its name: `remotesync.stream/1`, `remotesync.tunnel/1`, `remotesync.input/1`, `remotesync.rename/1`.
+- A service opened over a device-to-device connection (`Request::Service`) carries its major version in its name: `remotesync.stream/1`, `remotesync.tunnel/1`, `remotesync.input/1`, `remotesync.rename/1`, `remotesync.guests/1`.
 - A device that does not offer a service rejects it with "No service “<name>” present".
   The opening device reports the reason.
 - A service changes within its version only in ways its older peers ignore.

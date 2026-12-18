@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { Caps, CliToolState, ConnTest, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { Caps, CliToolState, ConnTest, Guest, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -222,6 +222,13 @@ export const api = {
   setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
   /** Sets the listening ports here (or, `listen`, the incoming ones): "none", "any", or "22, 5432, 8000-8100". */
   setTunnelPorts: (listen: boolean, ports: string) => call<void>("set_tunnel_ports", { listen, ports }),
+  /** Collaborators who may connect to `device`, a user device of yours:
+   *  this one, or another while it's online. */
+  deviceGuests: (device: string) => call<Guest[]>("device_guests", { device }),
+  /** Lets a collaborator in, instead of what they had: the list after. */
+  giveAccess: (device: string, accountId: number, ssh: boolean, ports: string) =>
+    call<Guest[]>("give_access", { device, accountId, ssh, ports }),
+  removeAccess: (device: string, accountId: number) => call<Guest[]>("remove_access", { device, accountId }),
   /** Saves the desk in use as a new desk named `name`, and uses it: its ID. */
   saveDeskAs: (name: string) => call<string>("save_desk_as", { name }),
   /** Creates an empty desk named `name`, not in use: its ID. */

@@ -2,7 +2,7 @@
 // developed and screenshotted (see scripts/ui-screenshots.mjs) without the
 // network stack. URL query parameters pick scenarios, e.g. `?prompt=offer`.
 
-import type { DirEntry, Message, Snapshot, Transfer } from "./types";
+import type { DirEntry, Guest, Message, Snapshot, Transfer } from "./types";
 
 const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
 const now = Date.now();
@@ -202,6 +202,8 @@ let speedCancelled = false;
 let tunnelAllow = false;
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
+/** Who may connect to each user device. */
+const guests: Record<string, Guest[]> = {};
 const km: {
   disconnected: boolean; allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean;
   screens: { device: string; x: number; y: number; displays: MockRect[] }[];
@@ -399,6 +401,15 @@ export const mock = {
         return undefined as T;
       }
       case "write_ssh_config": return "Added studio.rs, maya-phone.rs. Try: ssh studio.rs" as T;
+      case "device_guests": return (guests[args.device as string] ?? []) as T;
+      case "give_access": case "remove_access": {
+        const { device, accountId, ssh, ports } = args as { device: string; accountId: number; ssh: boolean; ports: string };
+        const rest = (guests[device] ?? []).filter((g) => g.account !== accountId);
+        const login = people.find((p) => p.id === String(accountId))?.name ?? "";
+        guests[device] = cmd === "remove_access" ? rest
+          : [...rest, { account: accountId, login, ssh, ports: ports.split(",").map((x) => x.trim()).filter(Boolean) }];
+        return guests[device] as T;
+      }
       case "set_tunnel_allow": tunnelAllow = args.allow as boolean; push(); return undefined as T;
       case "set_tunnel_ports": {
         const list = args.listen ? tunnelListen : tunnelConnect;
