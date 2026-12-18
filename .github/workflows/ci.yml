@@ -116,7 +116,7 @@ jobs:
       # not on the release tag.
       - name: Package the library crates
         if: runner.os == 'Linux'
-        run: cargo package --locked --no-verify -p remotesync-net -p remotesync-coord -p remotesync-input -p remotesync-core -p remotesync-desktop
+        run: cargo package --locked --no-verify -p remotesync-net -p remotesync-coord -p remotesync-input -p remotesync-stream -p remotesync-core -p remotesync-desktop
 
       # macOS signing. Without Apple secrets the app is ad-hoc signed
       # (tauri.conf.json `signingIdentity: "-"`): it opens after the user
