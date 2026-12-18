@@ -141,8 +141,10 @@ def release_version() -> str:
         )
     # The files scripts/version.py stamps the version into change; nothing else.
     stamped = {"Cargo.toml", "Cargo.lock", "src-tauri/tauri.conf.json"}
-    status = git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") or ""
-    changed = {line[3:] for line in status.splitlines()} - stamped
+    # Names only: a porcelain status line starts with a space, which the
+    # output's strip() removed from the first line.
+    diff = git("--no-optional-locks", "diff", "--name-only", "HEAD") or ""
+    changed = set(diff.splitlines()) - stamped
     if changed:
         sys.exit(f"not publishing: uncommitted changes ({', '.join(sorted(changed))})")
     return releases[0]
