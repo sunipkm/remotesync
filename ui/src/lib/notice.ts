@@ -1,7 +1,7 @@
 // The Privacy & Security notice's text (from docs/security-notice.md). Its
 // version: raise it when the text changes, and the bubble shows again.
 
-export const NOTICE_VERSION = 3;
+export const NOTICE_VERSION = 4;
 
 export type System = "macos" | "windows" | "linux-x11" | "linux-wayland";
 /** A point, or a point with sub-points. `*italic*`, `**bold**`. */
@@ -14,7 +14,7 @@ export const GENERAL: Item[] = [
   "With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
   "When control passes between devices, the text on the clipboard is transferred to the device receiving control.",
   "SSH and tunnels are disabled until enabled under *Settings → Remote Access*.",
-  "All connections are end-to-end encrypted. Devices connect directly when possible; otherwise the relay forwards traffic it cannot decrypt. The server coordinates connections and stores account data, but cannot read files or messages.",
+  "All connections are end-to-end encrypted. Devices connect directly when possible. Otherwise, the relay forwards traffic it cannot decrypt. The server coordinates connections and stores account data, but cannot read files or messages.",
 ];
 
 export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
@@ -29,9 +29,9 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
     "With *Keep running when logged out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.",
   ] },
   { system: "linux-x11", title: "Linux (X11)", items: [
-    "X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission. RemoteSync uses this access; other programs have it as well.",
+    "X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission. RemoteSync uses this access. Other programs have it as well.",
     "Input from other devices reaches the lock screen, so the password can be typed from another computer.",
-    "With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges. That administrator's other devices can then type at the login screen, before anyone logs in.",
+    "With *Type at the login screen* enabled by an administrator, a RemoteSync component runs with administrator privileges. That administrator's other devices can then type at the login screen, before anyone logs in.",
   ] },
   { system: "linux-wayland", title: "Linux (Wayland)", items: [
     "**Virtual keyboard and pointer:** the package permits the logged-in user to create virtual input devices. Any program run by that user can use them to type and click, including on the lock screen. RemoteSync uses them so that other devices can unlock this computer.",
@@ -41,7 +41,7 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
       "On desktops without that request, such as COSMIC, no permission is requested. RemoteSync takes the keyboard and pointer when the pointer reaches a screen edge with another device beyond it.",
     ]],
     "**Receiving control without the virtual keyboard and pointer:** the desktop requests permission once, and records it.",
-    "With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges. That administrator's other devices can then type at the login screen, before anyone logs in.",
+    "With *Type at the login screen* enabled by an administrator, a RemoteSync component runs with administrator privileges. That administrator's other devices can then type at the login screen, before anyone logs in.",
   ] },
 ];
 
