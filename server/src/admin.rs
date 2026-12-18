@@ -31,6 +31,13 @@ pub enum Request {
     DeleteAccount {
         account: u64,
     },
+    /// Records how a device signed in: `managed` (with an enrollment key,
+    /// so it does not act as the account's person) or personal. For a
+    /// device registered before this was recorded.
+    SetDeviceKind {
+        key: String,
+        managed: bool,
+    },
     /// Removes one device from its account and disconnects it.
     RemoveDevice {
         key: String,
@@ -153,6 +160,10 @@ pub struct DeviceView {
     /// What it may do with files (from its enrollment key).
     #[serde(default)]
     pub role: remotesync_coord::proto::Role,
+    /// How it signed in: "personal", "managed", or either with
+    /// "(assumed)" when that was not recorded (see `Db::device_kind`).
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

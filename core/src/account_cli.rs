@@ -357,11 +357,16 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                     Some((_, my_id)) => fleet_key_caps(role, &my_id),
                     None => remotesync_coord::caps::Caps::preset(role),
                 };
+                node.account.locked().server_error = None;
                 node.create_enroll_key(&name, hours, role, Some(caps))?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let new = loop {
                     if let Some(k) = node.account.locked().new_key.take() {
                         break k;
+                    }
+                    // A refusal (not a personal device, a name in use…).
+                    if let Some(e) = node.account.locked().server_error.take() {
+                        bail!("{e}");
                     }
                     if tokio::time::Instant::now() > deadline {
                         bail!("the server didn't answer");

@@ -830,6 +830,7 @@ mod tests {
                     connections: 1,
                     on_relay: true,
                     role: Default::default(),
+                    kind: "personal".into(),
                 }],
                 keys: vec![],
                 contacts: vec!["bob".into()],
@@ -1074,6 +1075,7 @@ mod tests {
             last_seen_ms: now - seen,
             connections: conns,
             on_relay: relay,
+            kind: String::new(),
             role: match name {
                 "lab-nas01" => remotesync_coord::proto::Role::Receiver,
                 n if n.starts_with("spectro") => remotesync_coord::proto::Role::Sender,
