@@ -361,6 +361,14 @@ export const mock = {
         push();
         return id as T;
       }
+      case "new_desk": {
+        const name = String(args.name).trim();
+        if (km.desks.some((d) => d.name.toLowerCase() === name.toLowerCase())) throw new Error(`A desk named ${name} exists`);
+        const id = `desk-${Date.now()}`;
+        km.desks.push({ id, name, active: false, available: false, screens: [] });
+        push();
+        return id as T;
+      }
       case "rename_desk": {
         const d = km.desks.find((d) => d.id === args.id);
         if (d) d.name = String(args.name).trim();

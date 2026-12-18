@@ -329,6 +329,24 @@ function Chat({ shell }: { shell: Shell }) {
   );
 }
 
+/** New Desk…: an empty desk, named, then arranged in the Arrange window. */
+function NewDesk({ shell }: { shell: Shell }) {
+  const [open, setOpen] = useState(false);
+  const desks = shell.snap.keyboardMouse.desks ?? [];
+  const taken = (name: string) =>
+    desks.some((d) => d.name.toLowerCase() === name.toLowerCase()) ? "A desk with this name exists" : null;
+  return (
+    <>
+      <button className="btn" onClick={() => setOpen(true)}>New Desk…</button>
+      {open && (
+        <TextDialog title="New Desk" label="Name" initial="" okLabel="Create" validate={taken}
+          onOk={(t) => { setOpen(false); api.newDesk(t).then((id) => api.openArrangeWindow(id)).catch(shell.fail); }}
+          onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+}
+
 /** The desks: each one's state, and choosing, naming and deleting them
  *  (on all of a desk's devices). */
 function Desks({ shell }: { shell: Shell }) {
@@ -387,7 +405,10 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Keyboard and Mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
-      {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
+      {!st.unavailable && (
+        <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)}
+          actions={<NewDesk shell={shell} />} />
+      )}
       {!st.unavailable && <Desks shell={shell} />}
       <Row label="Keep screens on while I use this desk">
         <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while I use this desk" />

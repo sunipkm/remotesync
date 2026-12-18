@@ -5,7 +5,7 @@
 // with one of its displays flush against another's; the pointer crosses
 // wherever two displays of different computers touch.
 
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { ArrowsOutIcon, DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Desk, Peer, Rect, Screen, Snapshot } from "../types";
@@ -50,10 +50,12 @@ export function deskLabel(d: Desk, peers: Peer[]): string {
   return d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
 }
 
-export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, popOut }: {
+export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, popOut, actions }: {
   snap: Snapshot;
   /** The desk shown and edited (none: the desk in use). */
   desk?: string;
+  /** Buttons at the right of the row under the arrangement. */
+  actions?: ReactNode;
   fail: (e: unknown) => void;
   height?: number;
   /** Opens the arrangement in a window of its own (Arrange…, always shown;
@@ -191,8 +193,11 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
           ));
         })}
       </div>
-      {popOut && (
-        <button className="btn" style={{ marginTop: 10 }} onClick={popOut}><ArrowsOutIcon size={15} />Arrange…</button>
+      {(popOut || actions) && (
+        <div className="layout-actions">
+          {popOut && <button className="btn" onClick={popOut}><ArrowsOutIcon size={15} />Arrange…</button>}
+          {actions && <div className="desk-actions" style={{ marginLeft: "auto" }}>{actions}</div>}
+        </div>
       )}
       {!compact && unplaced.length > 0 && (
         <div className="layout-pool">

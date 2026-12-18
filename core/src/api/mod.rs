@@ -544,6 +544,11 @@ fn save_desk_as(node: &Arc<Node>, name: String) -> Res<String> {
     node.save_desk_as(&name).map_err(plain)
 }
 
+/// Creates an empty desk named `name`, not in use: its ID.
+fn new_desk(node: &Arc<Node>, name: String) -> Res<String> {
+    node.new_desk(&name).map_err(plain)
+}
+
 fn rename_desk(node: &Arc<Node>, id: String, name: String) -> Res<()> {
     node.rename_desk(&id, &name).map_err(plain)
 }
@@ -695,6 +700,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "account_clear_new_key" => account_clear_new_key();
         "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>, desk: Option<String>);
         "save_desk_as" => save_desk_as(name: String);
+        "new_desk" => new_desk(name: String);
         "rename_desk" => rename_desk(id: String, name: String);
         "use_desk" => use_desk(id: String);
         "delete_desk" => delete_desk(id: String);

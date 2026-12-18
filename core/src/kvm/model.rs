@@ -153,13 +153,17 @@ pub struct Desk {
     /// devices are reachable.
     #[serde(default)]
     pub chosen: u64,
+    /// Deleted here: kept only so the deletion reaches the devices taken
+    /// out of it (here only; the deletion travels as those devices).
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 impl Desk {
-    /// A desk deleted (or emptied): kept only so the change reaches the
-    /// devices taken out of it.
-    pub fn is_empty(&self) -> bool {
-        self.screens.is_empty()
+    /// A desk to list and edit: not deleted, and with devices or a name (a
+    /// named desk may be empty: a new one, before its devices are placed).
+    pub fn is_listed(&self) -> bool {
+        !self.deleted && (!self.screens.is_empty() || !self.name.is_empty())
     }
 }
 
@@ -173,7 +177,7 @@ pub struct DeskInfo {
     pub devices: Vec<String>,
     /// The desk in use.
     pub active: bool,
-    /// All its devices are reachable directly now: the desk can be chosen
+    /// It has devices, all reachable directly now: the desk can be chosen
     /// for use.
     pub available: bool,
     /// Its arrangement (this computer's desktop box at 0, 0).

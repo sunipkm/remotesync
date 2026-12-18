@@ -224,6 +224,8 @@ export const api = {
   setTunnelPorts: (listen: boolean, ports: string) => call<void>("set_tunnel_ports", { listen, ports }),
   /** Saves the desk in use as a new desk named `name`, and uses it: its ID. */
   saveDeskAs: (name: string) => call<string>("save_desk_as", { name }),
+  /** Creates an empty desk named `name`, not in use: its ID. */
+  newDesk: (name: string) => call<string>("new_desk", { name }),
   renameDesk: (id: string, name: string) => call<void>("rename_desk", { id, name }),
   /** Chooses the desk `id`, on all its devices. */
   useDesk: (id: string) => call<void>("use_desk", { id }),

@@ -125,7 +125,7 @@ fn desk_name(desks: &[Desk], name: &str, except: Option<&str>) -> Result<String>
         bail!("A name has at most {NAME_MAX} characters");
     }
     let taken = desks.iter().any(|d| {
-        !d.is_empty()
+        d.is_listed()
             && Some(d.id.as_str()) != except
             && d.name.to_lowercase() == name.to_lowercase()
     });
@@ -206,6 +206,7 @@ pub(crate) fn migrate(km: &mut KeyboardMouse, me: &str) -> bool {
         screens: std::mem::take(&mut km.screens),
         name: String::new(),
         chosen: 0,
+        deleted: false,
     });
     km.layout_version = 0;
     true
@@ -248,6 +249,7 @@ pub(crate) fn desk_for(
         screens: Vec::new(),
         name: String::new(),
         chosen: 0,
+        deleted: false,
     });
     Some(id)
 }
@@ -519,6 +521,7 @@ impl Kvm {
                         screens,
                         name: if named { l.name.clone() } else { String::new() },
                         chosen: if named { l.chosen } else { 0 },
+                        deleted: false,
                     }),
                 }
                 changed.push((l.desk, l.from, l.by));
@@ -667,7 +670,11 @@ impl Kvm {
             let km = &mut cfg.keyboard_mouse;
             let name = desk_name(&km.desks, name, None)?;
             let from = active
-                .and_then(|a| km.desks.iter().find(|d| d.id == a && !d.is_empty()))
+                .and_then(|a| {
+                    km.desks
+                        .iter()
+                        .find(|d| d.id == a && d.is_listed() && !d.screens.is_empty())
+                })
                 .map(|d| d.screens.clone())
                 .ok_or_else(|| anyhow!("No desk is in use"))?;
             let now = now_ms();
@@ -680,11 +687,42 @@ impl Kvm {
                 screens: from,
                 name,
                 chosen: now,
+                deleted: false,
             };
             self.layout_edited(&mut desk);
             let id = desk.id.clone();
             km.desks.push(desk);
             *self.kvm.active.locked() = Some(id.clone());
+            id
+        };
+        self.node.save_config()?;
+        self.node.notify();
+        Ok(id)
+    }
+
+    /// Creates an empty desk named `name`, not in use: its ID. Its devices
+    /// are placed in it afterwards, and it reaches them as they are.
+    pub fn new_desk(&self, name: &str) -> Result<String> {
+        let id = {
+            let mut cfg = self.node.config.locked();
+            let km = &mut cfg.keyboard_mouse;
+            let name = desk_name(&km.desks, name, None)?;
+            let mut desk = Desk {
+                id: new_desk_id(self.node.id()),
+                version: 0,
+                by: String::new(),
+                left: Vec::new(),
+                used: 0,
+                screens: Vec::new(),
+                name,
+                chosen: 0,
+                deleted: false,
+            };
+            self.layout_edited(&mut desk);
+            // Created, not used.
+            desk.used = 0;
+            let id = desk.id.clone();
+            km.desks.push(desk);
             id
         };
         self.node.save_config()?;
@@ -701,7 +739,7 @@ impl Kvm {
                 .keyboard_mouse
                 .desks
                 .iter_mut()
-                .find(|d| d.id == id && !d.is_empty())
+                .find(|d| d.id == id && d.is_listed())
                 .ok_or_else(|| anyhow!("No such desk"))?;
             f(desk, &desks)?;
             self.layout_edited(desk);
@@ -734,6 +772,7 @@ impl Kvm {
     /// deletion reaches them), and another desk is chosen for use.
     pub fn delete_desk(&self, id: &str) -> Result<()> {
         self.edit_desk(id, |desk, _| {
+            desk.deleted = true;
             for s in std::mem::take(&mut desk.screens) {
                 if !desk.left.contains(&s.device) {
                     desk.left.push(s.device);
@@ -795,6 +834,7 @@ mod tests {
             screens: devices.iter().map(|d| screen(d)).collect(),
             name: String::new(),
             chosen: 0,
+            deleted: false,
         }
     }
 
@@ -1024,7 +1064,10 @@ mod tests {
         home.name = "Home".into();
         let mut gone = desk("gone", 1, &[]);
         gone.name = "Old".into();
-        let desks = [home, gone];
+        gone.deleted = true;
+        let mut empty = desk("new", 1, &[]);
+        empty.name = "Fresh".into();
+        let desks = [home, gone, empty];
         assert_eq!(desk_name(&desks, "  Office  ", None).unwrap(), "Office");
         assert!(desk_name(&desks, "   ", None).is_err());
         assert!(desk_name(&desks, &"x".repeat(41), None).is_err());
@@ -1039,6 +1082,10 @@ mod tests {
         assert!(
             desk_name(&desks, "Old", None).is_ok(),
             "a deleted desk's name is free"
+        );
+        assert!(
+            desk_name(&desks, "fresh", None).is_err(),
+            "a new, empty desk's name is taken"
         );
     }
 
