@@ -33,7 +33,9 @@ pub trait Sharing: Send + Sync + 'static {
     fn status(&self) -> Status;
     fn arranged_screens(&self) -> Vec<Screen>;
     fn request_access(&self);
-    fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()>;
+    /// Places `device` in `desk` (none: the desk in use, see
+    /// [`Node::place_screen`]), or takes it out.
+    fn place_screen(&self, desk: Option<&str>, device: &str, at: Option<(i32, i32)>) -> Result<()>;
     /// The desk in use, if any.
     fn active_desk(&self) -> Option<String>;
     /// Saves the desk in use as a new desk named `name`, and uses it; its
@@ -106,7 +108,12 @@ impl Node {
     }
 
     pub fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
-        self.with_sharing(|s| s.place_screen(device, at))
+        self.with_sharing(|s| s.place_screen(None, device, at))
+    }
+
+    /// Places `device` in the desk `desk`, in use or not, or takes it out.
+    pub fn place_screen_in(&self, desk: &str, device: &str, at: Option<(i32, i32)>) -> Result<()> {
+        self.with_sharing(|s| s.place_screen(Some(desk), device, at))
     }
 
     pub fn set_keep_screens_on(&self, on: bool) -> Result<()> {
@@ -138,6 +145,7 @@ impl Node {
                 devices: d.screens.iter().map(|s| s.device.clone()).collect(),
                 active: active.as_deref() == Some(d.id.as_str()),
                 available: d.screens.iter().any(|s| here(&s.device)),
+                screens: d.screens.clone(),
             })
             .collect();
         out.sort_by(|a, b| {

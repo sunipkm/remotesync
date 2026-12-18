@@ -212,9 +212,10 @@ export const api = {
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
-  /** Places a device's screen with its top-left at (x, y), or takes it out (null). */
-  placeScreen: (device: string, at: { x: number; y: number } | null) =>
-    call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null }),
+  /** Places a device's screen with its top-left at (x, y), or takes it out
+   *  (null): in the desk `desk`, or the desk in use. */
+  placeScreen: (device: string, at: { x: number; y: number } | null, desk?: string) =>
+    call<void>("place_screen", { device, x: at?.x ?? null, y: at?.y ?? null, desk: desk ?? null }),
   writeSshConfig: () => call<string>("write_ssh_config"),
   setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
   /** Sets the listening ports here (or, `listen`, the incoming ones): "none", "any", or "22, 5432, 8000-8100". */

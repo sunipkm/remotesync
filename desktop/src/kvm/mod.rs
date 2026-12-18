@@ -98,8 +98,11 @@ impl Sharing for Kvm {
     fn request_access(&self) {
         self.request_keyboard_mouse_access();
     }
-    fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
-        Kvm::place_screen(self, device, at)
+    fn place_screen(&self, desk: Option<&str>, device: &str, at: Option<(i32, i32)>) -> Result<()> {
+        match desk {
+            Some(d) => Kvm::place_screen_in(self, d, device, at),
+            None => Kvm::place_screen(self, device, at),
+        }
     }
     fn active_desk(&self) -> Option<String> {
         Kvm::active_desk(self)

@@ -524,9 +524,19 @@ fn account_clear_new_key(node: &Arc<Node>) -> Res<()> {
 
 /// Places `device`'s screen with its top-left at (x, y) in the keyboard
 /// and mouse arrangement (this computer's screen at 0, 0), or takes it out
-/// (no position).
-fn place_screen(node: &Arc<Node>, device: String, x: Option<i32>, y: Option<i32>) -> Res<()> {
-    node.place_screen(&device, x.zip(y)).map_err(plain)
+/// (no position): in the desk `desk`, or (none) the desk in use.
+fn place_screen(
+    node: &Arc<Node>,
+    device: String,
+    x: Option<i32>,
+    y: Option<i32>,
+    desk: Option<String>,
+) -> Res<()> {
+    match desk {
+        Some(d) => node.place_screen_in(&d, &device, x.zip(y)),
+        None => node.place_screen(&device, x.zip(y)),
+    }
+    .map_err(plain)
 }
 
 /// Saves the desk in use as a new desk named `name`, and uses it: its ID.
@@ -683,7 +693,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "take_over_device" => take_over_device(key: String);
         "account_revoke_key" => account_revoke_key(id: String);
         "account_clear_new_key" => account_clear_new_key();
-        "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>);
+        "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>, desk: Option<String>);
         "save_desk_as" => save_desk_as(name: String);
         "rename_desk" => rename_desk(id: String, name: String);
         "use_desk" => use_desk(id: String);

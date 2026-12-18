@@ -8,7 +8,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { ArrowsOutIcon, DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
-import type { Peer, Rect, Screen, Snapshot } from "../types";
+import type { Desk, Peer, Rect, Screen, Snapshot } from "../types";
+import { Seg } from "./Bits";
 import { nextTo, placed as placedRects, reconnect, snapGroup } from "../lib/screens";
 import { CONNECTION } from "../views/Transfers";
 
@@ -44,6 +45,12 @@ interface View { scale: number; ox: number; oy: number }
 /** The display a computer's name goes on: its largest. */
 const largest = (ds: Rect[]) => ds.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
 
+/** A desk's name; an unnamed desk's, its devices' names. */
+export function deskLabel(d: Desk, peers: Peer[]): string {
+  const names = new Map(peers.map((p) => [p.id, p.name]));
+  return d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
+}
+
 export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   snap: Snapshot;
   fail: (e: unknown) => void;
@@ -56,13 +63,20 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   // Headless devices have no screen.
   const mine = state.peers.filter((p) => !p.contact && !p.cli);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
-  const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));
+  // The desk shown and edited: the one picked, else the one in use.
+  const desks = km.desks ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  const desk = desks.find((d) => d.id === picked) ?? desks.find((d) => d.active);
+  const away = !!desk && !desk.active;
+  const groups: Screen[] = (desk ? desk.screens : km.screens).filter((s) => mine.some((p) => p.id === s.device));
   // Only devices here join this desk: found on this network, connected
   // over a local path (networks that block multicast hide devices from
   // discovery), or already linked.
   const here = (p: Peer) =>
     p.lan || p.path === "local" || ["connected", "refused"].includes(km.status.links[p.id]?.state ?? "");
-  const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id) && here(p));
+  // A desk not in use: every device may be arranged in it (it is
+  // arranged for another place, or another time).
+  const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id) && (away || here(p)));
 
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(520);
@@ -120,7 +134,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   /** Saves the groups that changed, and moves any left unreachable. */
   const save = (now: Screen[], changed: Screen[]) => {
     const all = [...changed, ...reconnect(meDisplays, now)];
-    Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }))).catch(fail);
+    Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }, desk?.id))).catch(fail);
   };
   const end = () => {
     if (!drag) return;
@@ -132,11 +146,12 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
     setDrag(null);
   };
 
-  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects())).catch(fail);
+  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects()), desk?.id).catch(fail);
   const remove = (device: string) =>
-    api.placeScreen(device, null).then(() => save(groups.filter((g) => g.device !== device), [])).catch(fail);
+    api.placeScreen(device, null, desk?.id).then(() => save(groups.filter((g) => g.device !== device), [])).catch(fail);
 
   const linkText = (id: string) => {
+    if (away) return "";
     const link = km.status.links[id];
     if (km.status.controlling === id) return "In use";
     if (!link || link.state === "offline") return "Waiting";
@@ -149,6 +164,12 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   const big = largest(meDisplays);
   return (
     <div className="screen-layout">
+      {desks.length > 1 && (
+        <div style={{ marginBottom: 10 }}>
+          <Seg label="Desk" value={desk?.id ?? ""} set={(v) => setPicked(v)}
+            options={desks.map((d) => [d.id, deskLabel(d, state.peers)] as [string, string])} />
+        </div>
+      )}
       <div className="layout-canvas" ref={box} style={{ height: HEIGHT }} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
         {meDisplays.map((d, i) => (
           <div key={`me${i}`} className="layout-screen me" style={at(d)}>

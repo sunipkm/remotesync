@@ -36,6 +36,8 @@ export interface Desk {
   active: boolean;
   /** One of its devices is reachable directly now. */
   available: boolean;
+  /** Its arrangement (this computer's desktop box at 0, 0). */
+  screens: Screen[];
 }
 
 /** Keyboard and mouse sharing: settings and what's going on. */

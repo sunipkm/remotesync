@@ -175,6 +175,8 @@ pub struct DeskInfo {
     pub active: bool,
     /// One of its devices is reachable directly now: the desk can be used.
     pub available: bool,
+    /// Its arrangement (this computer's desktop box at 0, 0).
+    pub screens: Vec<Screen>,
 }
 
 /// An arranged device.
