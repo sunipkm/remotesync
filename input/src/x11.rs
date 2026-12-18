@@ -34,7 +34,13 @@ pub struct X11Desktop {
     conn: RustConnection,
     root: Window,
     held: Mutex<Held>,
+    /// When the X server was last asked whether it is there, and whether
+    /// it was (see [`Desktop::alive`]).
+    liveness: Mutex<(Instant, bool)>,
 }
+
+/// How often [`Desktop::alive`] asks the X server.
+const ALIVE_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Held {
@@ -56,6 +62,7 @@ impl X11Desktop {
             conn,
             root,
             held: Mutex::new(Held::default()),
+            liveness: Mutex::new((Instant::now(), true)),
         })
     }
 
@@ -193,6 +200,28 @@ impl Desktop for X11Desktop {
         }
         self.conn.flush()?;
         self.pointer()
+    }
+
+    /// Whether the X server is still there: a round trip, at most once a
+    /// second. A server that went away (the session ended, or the display
+    /// server restarted, even at the same `DISPLAY`) stays gone for this
+    /// connection, so a daemon starts again for the next session.
+    fn alive(&self) -> bool {
+        let mut l = self.liveness.lock().unwrap_or_else(|p| p.into_inner());
+        if !l.1 || l.0.elapsed() < ALIVE_EVERY {
+            return l.1;
+        }
+        let there = self
+            .conn
+            .get_input_focus()
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        *l = (Instant::now(), there);
+        if !there {
+            log::info!("the X server went away");
+        }
+        there
     }
 
     fn release_all(&self) {
@@ -414,4 +443,44 @@ fn capture_loop(
     conn.free_pixmap(pixmap)?;
     conn.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A display server that goes away is noticed (a daemon then starts
+    /// again for the next session). Needs Xvfb; skipped without it.
+    #[test]
+    fn a_server_that_goes_away_is_not_alive() {
+        let display = ":97";
+        let Ok(mut xvfb) = std::process::Command::new("Xvfb")
+            .args([display, "-nolisten", "tcp", "-screen", "0", "640x480x24"])
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            eprintln!("no Xvfb: skipped");
+            return;
+        };
+        let mut desktop = None;
+        for _ in 0..50 {
+            if let Ok(d) = X11Desktop::open(Some(display)) {
+                desktop = Some(d);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let Some(d) = desktop else {
+            let _ = xvfb.kill();
+            panic!("Xvfb did not start on {display}");
+        };
+        assert!(d.alive());
+        xvfb.kill().unwrap();
+        xvfb.wait().unwrap();
+        // Within a second, the last answer stands; after it, the server
+        // is asked again.
+        std::thread::sleep(ALIVE_EVERY + Duration::from_millis(100));
+        assert!(!d.alive());
+        assert!(!d.alive(), "gone stays gone");
+    }
 }
