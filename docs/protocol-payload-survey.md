@@ -1,14 +1,18 @@
-# Protocol payload survey
+# Protocol Payload Survey
 
-Protocol 1.2 has not been released, so any rename here costs nothing.
+This document is intended for developers reviewing the names and sentences that RemoteSync's protocols send.
+When this survey was written, protocol 1.2 had not been released, so a rename cost nothing.
 Edit the **Proposed** column: leave it blank to keep the current form, or write `-` to remove the item.
 
 Two wire formats are in use:
 
-- **Device ↔ server:** JSON over a WebSocket, without compression. Message names, field names and sentences all travel as text.
-- **Device ↔ device:** postcard, which is binary. Field and message names never travel. Only string values do: refusal sentences and service names.
+- **Device ↔ server:** JSON over a WebSocket, without compression.
+  Message names, field names and sentences all travel as text.
+- **Device ↔ device:** postcard, which is binary.
+  Field and message names never travel.
+  Only string values do: refusal sentences and service names.
 
-## 1. Where the bytes go
+## 1. Where the Bytes Go
 
 Short names matter less than how often the large messages are sent.
 
@@ -20,11 +24,12 @@ Short names matter less than how often the large messages are sent.
 | `key`, device IDs | 64 hex characters, repeated in `connect`, `punch`, `rename` and so on. | Keep: needed to tell devices apart. |
 | `addr.direct` | Every local address, as text. | |
 
-A possible change is to send only what changed, for example `device {key, asleep}`, instead of the full list. That change is larger than any rename below.
+A possible change is to send only what changed, for example `device {key, asleep}`, instead of the full list.
+That change is larger than any rename below.
 
-## 2. Message names (`"t"` tag)
+## 2. Message Names (`"t"` Tag)
 
-### Device → server
+### Device → Server
 
 | Now | Fields | Proposed |
 |---|---|---|
@@ -48,7 +53,7 @@ A possible change is to send only what changed, for example `device {key, asleep
 | `create_key` | id, label, hours, hash, role | |
 | `revoke_key` | id | |
 
-### Server → device
+### Server → Device
 
 | Now | Fields | Proposed |
 |---|---|---|
@@ -69,7 +74,7 @@ A possible change is to send only what changed, for example `device {key, asleep
 | `denied` | reason | see §4 |
 | `error` | message | see §4 |
 
-## 3. Field names
+## 3. Field Names
 
 | Now | Where | Proposed |
 |---|---|---|
@@ -91,60 +96,62 @@ A possible change is to send only what changed, for example `device {key, asleep
 | `platform` | DeviceInfo | |
 | `cli` | DeviceInfo | |
 
-Fields with default values can be left out when unset (`skip_serializing_if`). That saves more than shortening names: `false`, empty lists and `null` are sent today.
+Fields with default values can be left out when unset (`skip_serializing_if`).
+That saves more than shortening names: `false`, empty lists and `null` are sent today.
 
-## 4. Server sentences
+## 4. Server Sentences
 
 All of these travel as English text in `error {message}` or `denied {reason}`, and the app shows some of them as is.
-One option is to send a short code (for example `banned`) and keep the wording in the app, next to the other UI text. Write a code in **Proposed**, or new wording, or `-`.
+One option is to send a short code (for example `banned`) and keep the wording in the app, next to the other UI text.
+Write a code in **Proposed**, or new wording, or `-`.
 
-### Shown to the user
+### Shown to the User
 
-| Now | Proposed |
-|---|---|
-| This device was removed from the account. | |
-| That enrollment key isn't valid (unknown, used up or expired). | ... is not valid (unknown, used, or expired).|
-| This account has too many devices. Remove one first. | Devices limit exceeded. Remove a device first.|
-| This device waits for approval on one of your others | This device requires approval from another personal device.|
-| A device renames itself: update RemoteSync to rename it from here |  Update RemoteSync: Device name is assigned on-device only.|
-| Do not disturb lasts up to 24 hours | |
-| This account is banned from this server. | |
-| This account was deleted by the server's administrator. | |
-| This account was banned by the server's administrator. | [Is this not redundant?]|
-| Your account is no longer allowed on this server (organisation membership). | Invalid account: Organization membership revoked.|
-| Sign in again: GitHub no longer accepts this server's token, so your organisation membership can't be confirmed. | Sign in again: Authentication token expired. |
-| too many sign-ins in progress; try again shortly | sign-in attempt quota exceeded: retry shortly|
-| sign-in timed out | |
-| {name} is offline | |
-| not allowed to connect to that device | |
-| only a device that both sends and receives can approve devices | Only a device with send/receive permissions can approve new devices.|
-| only a device that both sends and receives can create enrollment keys | Only a device with send/receive permissions can  create enrollment keys.|
-| a service account's keys come from the server's administrator | Server administrator assigns service account keys.|
-| too many enrollment keys; revoke some first | Enrollment key quota exceeded: Revoke unused keys.|
-| no live enrollment key “{which}” on that account | |
-| You can close this tab and go back to RemoteSync. *(sign-in web page, not the protocol)* | |
+| Now                                                                                                              | Proposed                                                                 |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| This device was removed from the account.                                                                        |                                                                          |
+| That enrollment key isn't valid (unknown, used up or expired).                                                   | ... is not valid (unknown, used, or expired).                            |
+| This account has too many devices. Remove one first.                                                             | Devices limit exceeded. Remove a device first.                           |
+| This device waits for approval on one of your others                                                             | This device requires approval from another personal device.              |
+| A device renames itself: update RemoteSync to rename it from here                                                | Update RemoteSync: Device name is assigned on-device only.               |
+| Do not disturb lasts up to 24 hours                                                                              |                                                                          |
+| This account is banned from this server.                                                                         |                                                                          |
+| This account was deleted by the server's administrator.                                                          |                                                                          |
+| This account was banned by the server's administrator.                                                           | [Is this not redundant?]                                                 |
+| Your account is no longer allowed on this server (organisation membership).                                      | Invalid account: Organization membership revoked.                        |
+| Sign in again: GitHub no longer accepts this server's token, so your organisation membership can't be confirmed. | Sign in again: Authentication token expired.                             |
+| too many sign-ins in progress; try again shortly                                                                 | sign-in attempt quota exceeded: retry shortly                            |
+| sign-in timed out                                                                                                |                                                                          |
+| {name} is offline                                                                                                |                                                                          |
+| not allowed to connect to that device                                                                            |                                                                          |
+| only a device that both sends and receives can approve devices                                                   | Only a device with send/receive permissions can approve new devices.     |
+| only a device that both sends and receives can create enrollment keys                                            | Only a device with send/receive permissions can  create enrollment keys. |
+| a service account's keys come from the server's administrator                                                    | Server administrator assigns service account keys.                       |
+| too many enrollment keys; revoke some first                                                                      | Enrollment key quota exceeded: Revoke unused keys.                       |
+| no live enrollment key “{which}” on that account                                                                 |                                                                          |
+| You can close this tab and go back to RemoteSync. *(sign-in web page, not the protocol)*                         |                                                                          |
 
-### Only a buggy or hostile client sees these
+### Only a Buggy or Hostile Client Sees These
 
-| Now | Proposed |
-|---|---|
-| no hello | |
-| expected hello | |
-| proof of key failed | |
-| account gone | |
-| too many messages | |
-| unexpected message | |
-| presence for another key | |
-| too many addresses | |
-| no such invitation | |
-| enrollment keys are handled on the connection | |
-| not a key request | |
-| malformed enrollment key | |
-| no such device on this account | |
-| account {account} isn't banned *(admin command)* | |
-| message too large | |
+| Now                                              | Proposed |
+| ------------------------------------------------ | -------- |
+| no hello                                         |          |
+| expected hello                                   |          |
+| proof of key failed                              |          |
+| account gone                                     |          |
+| too many messages                                |          |
+| unexpected message                               |          |
+| presence for another key                         |          |
+| too many addresses                               |          |
+| no such invitation                               |          |
+| enrollment keys are handled on the connection    |          |
+| not a key request                                |          |
+| malformed enrollment key                         |          |
+| no such device on this account                   |          |
+| account {account} isn't banned *(admin command)* |          |
+| message too large                                |          |
 
-## 5. Device ↔ device strings (postcard)
+## 5. Device ↔ Device Strings (postcard)
 
 | Now | Where | Proposed |
 |---|---|---|
@@ -162,16 +169,16 @@ One option is to send a short code (for example `banned`) and keep the wording i
 
 "Too old: update RemoteSync there" in kvm.rs is created locally and never sent.
 
-### Service names
+### Service Names
 
 Each one is sent when a stream opens.
 
-| Now | Proposed |
-|---|---|
-| remotesync.input/1 | |
-| remotesync.layout/2 | |
-| remotesync.tunnel/1 | |
-| remotesync.rename/1 | |
-| remotesync.desk-in-use/1 | |
+| Now                      | Proposed |
+| ------------------------ | -------- |
+| remotesync.input/1       |          |
+| remotesync.layout/2      |          |
+| remotesync.tunnel/1      |          |
+| remotesync.rename/1      |          |
+| remotesync.desk-in-use/1 |          |
 
-The `remotesync.` prefix could be dropped (`input/1`), because only RemoteSync devices talk to each other.
+The `remotesync.` prefix could be dropped (`input/1`), because only RemoteSync devices communicate with each other.

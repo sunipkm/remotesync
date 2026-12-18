@@ -29,14 +29,16 @@ Test at least these pairs:
 
 For each network, record:
 
-- whether its router changes ports per destination, as reported by the address responder: the log shows `hard NAT` (changes ports) or `easy NAT` (keeps one port) with `RUST_LOG=remotesync_core::punched=debug`;
-- whether UPnP, NAT-PMP or PCP is enabled on the router (iroh uses them when available);
-- whether outbound UDP is permitted.
+- Whether its router changes ports per destination, as reported by the address responder.
+  The log shows `hard NAT` (changes ports) or `easy NAT` (keeps one port) with `RUST_LOG=remotesync_core::punched=debug`.
+- Whether UPnP, NAT-PMP or PCP is enabled on the router (iroh uses them when available).
+- Whether outbound UDP is permitted.
 
 ## Procedure
 
 1. Sign both devices in to the same account.
-2. Confirm that they are not on the same local network; otherwise the local path is used, which is the intended behavior but not what is being measured.
+2. Confirm that they are not on the same local network.
+   Otherwise, the local path is used, which is the intended behavior but not the behavior being measured.
 3. Keep device B running (`remotesync daemon` or the app).
 4. On device A, run each measurement:
 

@@ -23,7 +23,8 @@ Services carried by the device-to-device protocol, and the stream socket between
   Peers interoperate only if they share a major version.
 - Each peer supports a range of major versions, `min_major..=current.major`.
   Peers use the newest major version both support, and the lower minor version when both are at that major version.
-- A version that has not been released may still change; every change made before its release belongs to it.
+- A version that has not been released may still change.
+  Every change made before its release belongs to it.
   Once released, its messages and fields are fixed.
 - When peers share no major version, the user is told which peer to update.
   The failure is never silent, and never reported as a decoding error.
@@ -46,7 +47,8 @@ The postcard format encodes fields by position, without names, so:
 - New messages are permitted: an older peer reads an unknown `t` value as `Unknown` and ignores it.
 - New fields must be optional (`#[serde(default)]`), so that an older peer ignores them.
 - Capabilities (`Caps`, and an Accept entry and its part) keep the fields a device does not know, and send them back unchanged, so that a device editing capabilities does not remove a newer version's fields.
-  The server refuses capabilities with fields it does not know, since it would sign permissions it cannot check; the server is therefore updated before the apps that use a new capability.
+  The server rejects capabilities with fields it does not know, since it would sign permissions it cannot check.
+  The server is therefore updated before the apps that use a new capability.
   A new kind of Accept entry, or any other new enum variant in capabilities, cannot be kept this way and requires a new major version.
 - Renaming or removing a field or message, changing its meaning, or changing whether a field is required or optional, requires a new major version.
 
@@ -74,23 +76,27 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 
 - `core/src/wire-v1.txt` pins the encoding of one sample of every device-to-device message kind.
   The test `wire_format_is_pinned` fails:
-  - when a pinned line no longer matches, which indicates a breaking change and requires a new major version (and a new `wire-v2.txt`);
-  - when a message kind is not yet pinned; append the printed lines and raise the minor version.
+  - When a pinned line no longer matches, which indicates a breaking change and requires a new major version (and a new `wire-v2.txt`).
+  - When a message kind has no pinned line.
+    Append the printed lines and raise the minor version.
 - `newer_messages_and_fields_are_tolerated` (`coord`) verifies that unknown JSON messages and fields are ignored.
 - `versions_are_agreed_in_the_handshake` (`net`) verifies ALPN negotiation, and the reported failure, over QUIC and TCP.
 
 ### Raising the Major Version
 
 1. Set `PROTOCOL.current` to `N.0`.
-2. Keep `min_major` at the previous major version for as long as the previous messages remain supported; peers then meet at the previous major version.
+2. Keep `min_major` at the previous major version for as long as the previous messages remain supported.
+   Peers then meet at the previous major version.
 3. Raise `min_major` only when support for the previous major version ends.
 4. Start `wire-vN.txt` for the new major version.
 
 ### Services
 
 - A service opened over a device-to-device connection (`Request::Service`) carries its major version in its name: `remotesync.stream/1`, `remotesync.tunnel/1`, `remotesync.input/1`, `remotesync.rename/1`.
-- A device that does not offer a service rejects it with "No service “<name>” present"; the opening device reports the reason.
-- A service changes within its version only in ways its older peers ignore; any other change requires a new name, and a device that supports both versions registers both.
+- A device that does not offer a service rejects it with "No service “<name>” present".
+  The opening device reports the reason.
+- A service changes within its version only in ways its older peers ignore.
+  Any other change requires a new name, and a device that supports both versions registers both.
 - The stream socket protocol, between programs and the RemoteSync daemon on one device, carries its version in its opening message ([STREAMS.md](STREAMS.md#stream-socket-protocol)).
 
 ## Changes
@@ -145,13 +151,15 @@ JSON message names below are the values of the `t` field.
 - `away { away }`, and `hello.away`, report that the device's user has been inactive for the account's away time (`DeviceInfo::away`).
   A device that sends neither counts as in use while online.
 - `away_time { minutes }`, in both directions, carries the account's away time.
-  The device sets it; the server stores it with the account and sends it after `welcome` and whenever it changes.
+  The device sets it.
+  The server stores it with the account and sends it after `welcome` and whenever it changes.
 - `busy { until, reason }`, in both directions, carries Do Not Disturb: the end time (Unix milliseconds, at most 24 hours ahead; absent to end it) and an optional reason of at most 60 characters.
   The server stores it with the account, sends it to the account's devices after `welcome` and whenever it changes, and shows it to collaborators as `busy_until` and `busy_reason` on `Account`.
 
 *Message size*
 
-- The server sends each `DeviceInfo::cert` to each device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages; the device restores it.
+- The server sends each `DeviceInfo::cert` to each device once per connection, and omits it from later `devices`, `contacts` and `welcome` messages.
+  The device restores it.
 - Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
 
 *Capabilities of command-line devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
@@ -172,7 +180,8 @@ JSON message names below are the values of the `t` field.
 *Administration*
 
 - `managed { accounts }` is sent to the personal devices of server administrators: every managed device on the server, with its complete capabilities.
-- `take_over { key }` moves a managed device, with its sessions, to the administrator's account; the device reconnects there.
+- `take_over { key }` moves a managed device, with its sessions, to the administrator's account.
+  The device reconnects there.
   Only capabilities valid on that account are kept.
 
 **1.3**
@@ -181,25 +190,31 @@ JSON message names below are the values of the `t` field.
 
 - `challenge.server_proof` proves that the server holds its capability signing key (CSK): an Ed25519 signature by `ServerInfo::caps_key` over `SERVER_PROOF_CONTEXT` followed by 32 bytes exported from the TLS connection with the label `EXPORTER-remotesync-server-identity` ([RFC 8446, section 7.5](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)).
   The exported bytes are unique to the connection, so a proof cannot be relayed to another connection.
-- A device that has pinned a CSK verifies the proof before it sends `hello`, and refuses a server whose proof is missing or does not verify.
+- A device that has pinned a CSK verifies the proof before it sends `hello`, and rejects a server whose proof is missing or does not verify.
   Over plain TCP, which has no exported bytes, the server sends no proof and the device does not check one.
-- `ServerInfo::caps_handovers` carries every handover, oldest first; each vouches for the next handover's `prev`, and the last for `caps_key`.
+- `ServerInfo::caps_handovers` carries every handover, oldest first.
+  Each handover vouches for the next handover's `prev`, and the last for `caps_key`.
   A device follows the chain from its pinned key, so it accepts a key replaced several times while it was offline.
 
 **1.4**
 
 *Capabilities* (see [CAPABILITIES.md](CAPABILITIES.md))
 
-- `Caps` adds `stream_in`, `services`, `topics`, `commands` and `manage`; an Accept entry's part (`Gets`) adds `stream_in`, `services`, `topics` and `commands`.
+- `Caps` adds `stream_in`, `services`, `topics`, `commands` and `manage`.
+  An Accept entry's part (`Gets`) adds `stream_in`, `services`, `topics` and `commands`.
 - `services`, `topics` and `commands` are `none`, `any`, or `{"only": [...]}`, a list of at most 64 names of 1 to 64 bytes each, without spaces or control characters.
-  Topics and commands match by prefix (`gps/` covers `gps/fix`); services match by their whole name.
+  Topics and commands match by prefix (`gps/` covers `gps/fix`).
+  Services match by their whole name.
 
 *Managers and fleets*
 
-- A **manager** is a managed device with Manage; the devices signed in with enrollment keys it creates form its **fleet**.
+- A **manager** is a managed device with Manage.
+  The devices signed in with enrollment keys it creates form its **fleet**.
 - `DeviceInfo::manager` and `KeyInfo::manager` hold the key of the manager whose fleet the device or key belongs to.
 - `create_key` from a manager creates a key for its fleet.
-  The key requires capabilities, which may give Accept entries only to devices of the fleet or to the manager, and SSH Out only to devices of the fleet or the manager; they may not give Manage, SSH In, or Accept *Any*.
+  The key requires capabilities, which may give Accept entries only to devices of the fleet or to the manager, and SSH Out only to devices of the fleet or the manager.
+  They may not give Manage, SSH In, or Accept *Any*.
 - `set_caps` is accepted from a manager for a device of its fleet, under the same rules, and for the manager itself, changing only its Accept entries for devices of its fleet.
-- `revoke_key` from a manager revokes only keys it created; `remove` from a manager removes only devices of its fleet.
+- `revoke_key` from a manager revokes only keys it created.
+  A `remove` from a manager removes only devices of its fleet.
 - When a manager is removed or taken over, its fleet's devices remain on their account, without a manager.
