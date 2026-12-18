@@ -294,7 +294,9 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   *Settings → Keyboard and Mouse → Desks* lists the desks.
   *Use* chooses a desk on all its devices, and is available when all its devices are reachable directly.
   The menu of a desk holds *Arrange…*, which opens the Arrange window on that desk without choosing it, *Rename…* and *Delete*.
-  The Arrange window holds changes until *Save* applies them to the desk; *Save As…* saves them as a new desk instead, and *Cancel* discards them.
+  The Arrange window holds changes until *Save* applies them to the desk.
+  *Save As…* saves them as a new desk instead, and leaves the desk unchanged.
+  *Cancel* discards them.
   *New Desk…* creates an empty desk under a name and opens the Arrange window on it, where any of your devices can be placed.
   Changes to a desk not in use reach its devices once they are reachable.
 - The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.
