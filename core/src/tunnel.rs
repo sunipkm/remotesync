@@ -418,6 +418,8 @@ where
                 }
             }
         } else {
+            // Senders come and go for as long as the forward runs.
+            flows.retain(|_, tx| !tx.is_closed());
             flows.insert(from, start_flow(&socket, &open, from, d));
         }
     }

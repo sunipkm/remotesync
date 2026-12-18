@@ -16,18 +16,21 @@
 //! - The two devices swap offers through the account server and punch at
 //!   once ([`punch`]): both straight at each other when both routers keep
 //!   their ports; when one changes them, the "birthday" way: that side
-//!   opens [`MANY`] sockets towards the other, and the other sends to
-//!   random ports at its address until one of them meets.
+//!   opens [`POOL`] sockets towards the other, shared by every attempt
+//!   under way ([`Pool`]), and the other tries the ports of its address,
+//!   each once and in random order, until one of them meets.
 //! - The winning socket then carries our own QUIC ([`ObfsSocket`]), the
 //!   same stack as on the LAN.
 
 mod discovery;
+mod pool;
 mod rendezvous;
 mod socket;
 mod wire;
 
 pub use discovery::{NatInfo, local_ip_towards, nat_info, serve_whoami, whoami};
-pub use rendezvous::{MANY, Offer, punch, sockets};
+pub use pool::{POOL, Pool, Won};
+pub use rendezvous::{Offer, punch, socket};
 pub use socket::ObfsSocket;
 use wire::*;
 pub use wire::{scramble, unscramble};
@@ -95,10 +98,10 @@ mod tests {
 
     #[tokio::test]
     async fn two_sides_punch_through() {
-        let a = sockets(false).unwrap();
-        let b = sockets(false).unwrap();
-        let addr = |s: &[UdpSocket]| {
-            let p = s[0].local_addr().unwrap().port();
+        let a = socket().unwrap();
+        let b = socket().unwrap();
+        let addr = |s: &UdpSocket| {
+            let p = s.local_addr().unwrap().port();
             vec![SocketAddr::from(([127, 0, 0, 1], p))]
         };
         let oa = Offer {
@@ -111,27 +114,29 @@ mod tests {
             addrs: addr(&b),
             hard: false,
         };
+        let pool = Pool::default();
         let (ra, rb) = tokio::join!(
-            punch(a, &oa, &ob, Duration::from_secs(3)),
-            punch(b, &ob, &oa, Duration::from_secs(3))
+            punch(a, &pool, &oa, &ob, Duration::from_secs(3)),
+            punch(b, &pool, &ob, &oa, Duration::from_secs(3))
         );
+        assert_eq!(pool.open(), 0, "not needed");
         let (_, a_to) = ra.unwrap();
         let (_, b_to) = rb.unwrap();
         assert_eq!(a_to, ob.addrs[0]);
         assert_eq!(b_to, oa.addrs[0]);
     }
 
-    /// The birthday way, on one host: the "hard" side's many sockets
-    /// against the other's random ports, until one meets.
+    /// The birthday way, on one host: the "hard" side's sockets against the
+    /// other's tries, until one meets (a router between: `tests/punch.rs`).
     #[tokio::test]
     async fn the_birthday_way_meets() {
-        let hard = sockets(true).unwrap();
-        let easy = sockets(false).unwrap();
-        let easy_at = SocketAddr::from(([127, 0, 0, 1], easy[0].local_addr().unwrap().port()));
+        let hard = socket().unwrap();
+        let easy = socket().unwrap();
+        let easy_at = SocketAddr::from(([127, 0, 0, 1], easy.local_addr().unwrap().port()));
         let oh = Offer {
             session: 9,
             // Its public address (here, loopback): the easy side sprays
-            // random ports there, and meets one of the many sockets.
+            // ports there, and meets one of the sockets.
             addrs: vec![SocketAddr::from(([127, 0, 0, 1], 9))],
             hard: true,
         };
@@ -140,10 +145,12 @@ mod tests {
             addrs: vec![easy_at],
             hard: false,
         };
+        let pool = Pool::default();
         let (rh, re) = tokio::join!(
-            punch(hard, &oh, &oe, Duration::from_secs(10)),
-            punch(easy, &oe, &oh, Duration::from_secs(10))
+            punch(hard, &pool, &oh, &oe, Duration::from_secs(10)),
+            punch(easy, &pool, &oe, &oh, Duration::from_secs(10))
         );
+        assert_eq!(pool.open(), 0, "closed with the last attempt");
         let (_, h_to) = rh.unwrap();
         assert_eq!(h_to, easy_at);
         re.unwrap();
@@ -170,8 +177,8 @@ mod tests {
         let sa = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sb = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let b_at = sb.local_addr().unwrap();
-        let server = tb.punched_endpoint(sb, true).unwrap();
-        let client = ta.punched_endpoint(sa, false).unwrap();
+        let server = tb.punched_endpoint(sb.into(), true).unwrap();
+        let client = ta.punched_endpoint(sa.into(), false).unwrap();
         let b_id = b.id.clone();
         let accept = tokio::spawn(async move {
             let conn = server.accept().await.unwrap().await.unwrap();

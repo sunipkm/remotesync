@@ -35,5 +35,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 [dev-dependencies]
 tempfile = "3.27.0"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The limit on open files, lowered to macOS's default (tests/punch.rs).
+rustix = { version = "1.1.6", features = ["process"] }
+
 [lints]
 workspace = true

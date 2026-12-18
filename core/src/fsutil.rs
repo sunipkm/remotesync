@@ -530,9 +530,10 @@ pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
 #[cfg(unix)]
 const OPEN_FILES: u64 = 10_240;
 
-/// Raises this process's limit on open files towards [`OPEN_FILES`]. The
-/// default is 256 for a macOS app and 1024 on most Linux systems, and one
-/// hole punch behind a router that changes ports opens 256 sockets.
+/// Raises this process's limit on open files towards [`OPEN_FILES`]: a
+/// margin for many connections, tunnels and transfers at once. The default
+/// is 256 for a macOS app and 1024 on most Linux systems. (Hole punching
+/// keeps to 64 sockets in all: `remotesync_net::punch::Pool`.)
 #[cfg(unix)]
 pub fn raise_open_files() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};

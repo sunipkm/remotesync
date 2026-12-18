@@ -52,6 +52,8 @@ pub(crate) struct State {
     seen: Mutex<HashMap<String, String>>,
     /// Asks waiting for their answer, by session.
     waiting: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Offer>>>,
+    /// The sockets every attempt behind a hard NAT shares.
+    pool: punch::Pool,
     reaping: std::sync::atomic::AtomicBool,
     /// One attempt per device at a time: operations starting together
     /// wait for it and share its connection.
@@ -83,28 +85,23 @@ impl Node {
         Some(ports.into_iter().map(|p| SocketAddr::new(ip, p)).collect())
     }
 
-    /// This side's sockets and offer: learns its public address and its
+    /// This side's socket and offer: learns its public address and its
     /// router's behaviour first.
-    async fn punch_half(&self, session: u64) -> Result<(Vec<tokio::net::UdpSocket>, Offer)> {
+    async fn punch_half(&self, session: u64) -> Result<(tokio::net::UdpSocket, Offer)> {
         let servers = self
             .punch_servers()
             .await
             .ok_or_else(|| anyhow!("the account server has no address responder"))?;
-        let mut socks = punch::sockets(false)?;
-        let nat =
-            tokio::time::timeout(Duration::from_secs(3), punch::nat_info(&socks[0], &servers))
-                .await
-                .map_err(|_| anyhow!("no answer from the address responder"))??;
-        let port = socks[0].local_addr()?.port();
+        let sock = punch::socket()?;
+        let nat = tokio::time::timeout(Duration::from_secs(3), punch::nat_info(&sock, &servers))
+            .await
+            .map_err(|_| anyhow!("no answer from the address responder"))??;
+        let port = sock.local_addr()?.port();
         let mut addrs = vec![nat.public];
         if let Some(ip) = punch::local_ip_towards(servers[0])
             && SocketAddr::new(ip, port) != nat.public
         {
             addrs.push(SocketAddr::new(ip, port));
-        }
-        if nat.hard {
-            // The first socket stays (the others' addresses are guessed).
-            socks.extend(punch::sockets(true)?.into_iter().take(punch::MANY - 1));
         }
         log::debug!(
             "punch: public {} ({})",
@@ -112,7 +109,7 @@ impl Node {
             if nat.hard { "hard NAT" } else { "easy NAT" }
         );
         Ok((
-            socks,
+            sock,
             Offer {
                 session,
                 addrs,
@@ -250,26 +247,23 @@ impl Node {
             bail!("a one-off command doesn't punch");
         }
         let session: u64 = rand::random();
-        let (socks, mine) = self.punch_half(session).await?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.punched.waiting.locked().insert(session, tx);
-        let sent = self.send_server(ClientMsg::Punch {
-            key: key.to_string(),
-            offer: mine.clone(),
-        });
-        let theirs = match sent {
-            Ok(()) => tokio::time::timeout(ANSWER, rx).await,
-            Err(e) => {
-                self.punched.waiting.locked().remove(&session);
-                return Err(e);
-            }
+        let (sock, mine) = self.punch_half(session).await?;
+        let theirs = {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.punched.waiting.locked().insert(session, tx);
+            let _forget = Forget(&self.punched.waiting, session);
+            self.send_server(ClientMsg::Punch {
+                key: key.to_string(),
+                offer: mine.clone(),
+            })?;
+            tokio::time::timeout(ANSWER, rx).await
         };
-        self.punched.waiting.locked().remove(&session);
         let theirs = theirs
             .map_err(|_| anyhow!("no answer (an older RemoteSync, or offline)"))?
             .map_err(|_| anyhow!("no answer"))?;
         both_hard(&mine, &theirs)?;
-        let (sock, at) = punch::punch(socks, &mine, &theirs, within(&mine, &theirs)).await?;
+        let (pool, limit) = (&self.punched.pool, within(&mine, &theirs));
+        let (sock, at) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
         let endpoint = self.transports.punched_endpoint(sock, false)?;
         let conn = tokio::time::timeout(
             Duration::from_secs(6),
@@ -317,13 +311,14 @@ impl Node {
             .find(|p| p.key.as_deref() == Some(from_key))
             .map(|p| p.id.clone())
             .context("not a known device")?;
-        let (socks, mine) = self.punch_half(theirs.session).await?;
+        let (sock, mine) = self.punch_half(theirs.session).await?;
         self.send_server(ClientMsg::Punch {
             key: from_key.to_string(),
             offer: mine.clone(),
         })?;
         both_hard(&mine, &theirs)?;
-        let (sock, _) = punch::punch(socks, &mine, &theirs, within(&mine, &theirs)).await?;
+        let (pool, limit) = (&self.punched.pool, within(&mine, &theirs));
+        let (sock, _) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
         let endpoint = self.transports.punched_endpoint(sock, true)?;
         let incoming = tokio::time::timeout(Duration::from_secs(8), endpoint.accept())
             .await
@@ -454,6 +449,19 @@ impl Node {
             .locked()
             .get(id)
             .is_some_and(|k| k.conn.close_reason().is_none())
+    }
+}
+
+/// Takes an ask off the waiting list however it ends (its operation may be
+/// dropped midway).
+struct Forget<'a>(
+    &'a Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Offer>>>,
+    u64,
+);
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.0.locked().remove(&self.1);
     }
 }
 

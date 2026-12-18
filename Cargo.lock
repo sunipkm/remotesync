@@ -6290,6 +6290,7 @@ dependencies = [
  "quinn",
  "rand 0.10.4",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "socket2",
