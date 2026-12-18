@@ -49,18 +49,22 @@ impl Kvm {
                     }
                 }
             });
-        let me = Arc::downgrade(self);
-        self.node
-            .register_service(layout::SERVICE, Flow::Both, Who::Own, move |conn| {
-                let me = me.clone();
-                async move {
-                    if let Some(node) = me.upgrade()
-                        && let Err(e) = node.answer_layout(conn).await
-                    {
-                        log::debug!("arrangement: {e:#}");
+        // The arrangement, with names, and as devices from before names
+        // swap it.
+        for (service, named) in [(layout::SERVICE, true), (layout::SERVICE_V2, false)] {
+            let me = Arc::downgrade(self);
+            self.node
+                .register_service(service, Flow::Both, Who::Own, move |conn| {
+                    let me = me.clone();
+                    async move {
+                        if let Some(node) = me.upgrade()
+                            && let Err(e) = node.answer_layout(conn, named).await
+                        {
+                            log::debug!("arrangement: {e:#}");
+                        }
                     }
-                }
-            });
+                });
+        }
         let node = self.clone();
         self.node.rt.spawn(async move { node.keep_layout().await });
         self.start_desk_awake();

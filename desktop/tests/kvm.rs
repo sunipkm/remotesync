@@ -330,6 +330,51 @@ async fn run() {
     })
     .await;
 
+    // Profiles. Saved under a name on the sharer: the receiver has it,
+    // and uses it (the latest choice).
+    let first = desk(&sharer).unwrap();
+    let right = sharer.save_desk_as("Right").unwrap();
+    until("the receiver uses the named desk", || {
+        receiver
+            .desks()
+            .iter()
+            .any(|d| d.id == right && d.name == "Right" && d.active)
+    })
+    .await;
+    assert_eq!(
+        sharer.desks().len(),
+        2,
+        "both profiles of the same devices stay"
+    );
+    assert!(
+        sharer.save_desk_as("right").is_err(),
+        "names are unique, in any case"
+    );
+    // Chosen on the receiver: the sharer switches too.
+    receiver.use_desk(&first).unwrap();
+    until("the sharer follows the receiver's choice", || {
+        sharer.desks().iter().any(|d| d.id == first && d.active)
+    })
+    .await;
+    // Renamed on the receiver, deleted on the sharer: both see both.
+    receiver.rename_desk(&first, "Left").unwrap();
+    until("the sharer has the new name", || {
+        sharer
+            .desks()
+            .iter()
+            .any(|d| d.id == first && d.name == "Left")
+    })
+    .await;
+    sharer.delete_desk(&right).unwrap();
+    until("the receiver drops the deleted desk", || {
+        receiver.desks().iter().all(|d| d.id != right)
+    })
+    .await;
+    until("the receiver still uses the other", || {
+        receiver.desks().iter().any(|d| d.id == first && d.active)
+    })
+    .await;
+
     // Taken out and put back while linked (it says its displays once per
     // link): it keeps the displays it said, not the placeholder.
     let displays_of = |n: &Arc<Node>, id: &str| {

@@ -3,7 +3,7 @@
 use remotesync_core::Locked;
 use remotesync_core::api::client::Remote;
 use remotesync_core::api::events::{self, Update};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,9 +11,9 @@ use std::time::Duration;
 use remotesync_core::node::{Node, UiEvent};
 use remotesync_core::notify::{self, Action};
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent, Wry};
 
 use crate::commands::{self, AppState, Engine};
 use crate::media;
@@ -237,16 +237,141 @@ fn in_front(app: &AppHandle) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
 }
 
+/// A desk as the tray offers it.
+#[derive(Debug, Clone, PartialEq)]
+struct TrayDesk {
+    id: String,
+    /// Its name, or (unnamed) its devices' names.
+    label: String,
+    active: bool,
+}
+
+/// The desks to offer in the tray, from a state snapshot as the frontend
+/// gets it: those available now, while keyboard and mouse sharing works
+/// here.
+fn tray_desks(state: &serde_json::Value) -> Vec<TrayDesk> {
+    if state
+        .pointer("/keyboardMouse/status/unavailable")
+        .is_some_and(|u| !u.is_null())
+    {
+        return Vec::new();
+    }
+    let names: HashMap<&str, &str> = state
+        .pointer("/peers")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p.get("id")?.as_str()?, p.get("name")?.as_str()?)))
+        .collect();
+    state
+        .pointer("/keyboardMouse/desks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("available").and_then(serde_json::Value::as_bool) == Some(true))
+        .filter_map(|d| {
+            let id = d.get("id")?.as_str()?.to_string();
+            let name = d
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let label = if name.is_empty() {
+                d.get("devices")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .map(|id| names.get(id).copied().unwrap_or(id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                name.to_string()
+            };
+            let active = d.get("active").and_then(serde_json::Value::as_bool) == Some(true);
+            Some(TrayDesk { id, label, active })
+        })
+        .collect()
+}
+
+/// The desks the tray menu offers now (None: rebuild at the next state).
+static TRAY_DESKS: Mutex<Option<Vec<TrayDesk>>> = Mutex::new(None);
+
+/// Rebuilds the tray menu when the desks it offers change.
+fn update_tray(app: &AppHandle, state: &serde_json::Value) {
+    let desks = tray_desks(state);
+    {
+        let mut last = TRAY_DESKS.locked();
+        if last.as_ref() == Some(&desks) {
+            return;
+        }
+        *last = Some(desks.clone());
+    }
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
+    match tray_menu(app, &desks) {
+        Ok(menu) => {
+            if let Err(e) = tray.set_menu(Some(menu)) {
+                log::warn!("tray menu: {e}");
+            }
+        }
+        Err(e) => log::warn!("tray menu: {e}"),
+    }
+}
+
+/// The tray menu, with a Desks submenu when any desk is available.
+fn tray_menu(app: &AppHandle, desks: &[TrayDesk]) -> tauri::Result<Menu<Wry>> {
+    let show = MenuItem::with_id(app, "show", "Show RemoteSync", true, None::<&str>)?;
+    let send = MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit RemoteSync", true, None::<&str>)?;
+    let items = desks
+        .iter()
+        .map(|d| {
+            CheckMenuItem::with_id(
+                app,
+                format!("desk:{}", d.id),
+                &d.label,
+                true,
+                d.active,
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+    let submenu = if refs.is_empty() {
+        None
+    } else {
+        Some(Submenu::with_items(app, "Desks", true, &refs)?)
+    };
+    let mut all: Vec<&dyn IsMenuItem<Wry>> = vec![&show, &send];
+    if let Some(m) = &submenu {
+        all.push(m);
+    }
+    all.push(&separator);
+    all.push(&quit);
+    Menu::with_items(app, &all)
+}
+
+/// Chooses the desk `id`, from the tray, through the engine (the app's own
+/// or the daemon's).
+fn use_desk_from_tray(app: &AppHandle, id: String) {
+    // The menu is rebuilt at the next state, with the right one checked
+    // (a check item checks itself when clicked).
+    *TRAY_DESKS.locked() = None;
+    let engine = app.state::<AppState>().engine.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = engine
+            .call("use_desk", serde_json::json!({ "id": id }))
+            .await
+        {
+            log::warn!("choosing a desk from the tray: {e}");
+        }
+    });
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let menu = Menu::with_items(
-        app,
-        &[
-            &MenuItem::with_id(app, "show", "Show RemoteSync", true, None::<&str>)?,
-            &MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit RemoteSync", true, None::<&str>)?,
-        ],
-    )?;
+    let menu = tray_menu(app, &[])?;
     let mut tray = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("RemoteSync")
@@ -260,7 +385,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("pick-and-send", ());
             }
             "quit" => app.exit(0),
-            _ => {}
+            id => {
+                if let Some(desk) = id.strip_prefix("desk:") {
+                    use_desk_from_tray(app, desk.to_string());
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if cfg!(target_os = "macos") {
@@ -390,7 +519,13 @@ fn start_pump(
                 if local {
                     let busy = node.transfers.locked().iter().any(|t| !t.is_finished());
                     if dirty.swap(false, Ordering::Relaxed) || (busy && tick.is_multiple_of(2)) {
-                        let _ = app.emit("state", remotesync_core::api::dto::snapshot(&node));
+                        match serde_json::to_value(remotesync_core::api::dto::snapshot(&node)) {
+                            Ok(state) => {
+                                update_tray(&app, &state);
+                                let _ = app.emit("state", state);
+                            }
+                            Err(e) => log::warn!("the state: {e}"),
+                        }
                     }
                 }
                 if !ready.load(Ordering::Relaxed) {
@@ -447,6 +582,7 @@ fn follow(app: &AppHandle, node: &Arc<Node>, remote: &Remote, pending: &Mutex<Ve
                 {
                     node.config.locked().close_to_tray = b;
                 }
+                update_tray(app, &state);
                 let _ = app.emit("state", state);
             }
             Update::Event { event } => node.push_ui_event(event),
@@ -655,5 +791,45 @@ fn announce_prompts(app: &AppHandle, node: &Node, seen: &mut HashSet<u64>) {
             let (title, body) = events::prompt_text(&kind);
             prompt_arrived(app, node, &title, &body);
         }
+    }
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_offers_the_desks_available_now() {
+        let state = serde_json::json!({
+            "peers": [{ "id": "mac", "name": "sunip-mbp" }, { "id": "pc", "name": "dragonfly" }],
+            "keyboardMouse": {
+                "status": { "unavailable": null },
+                "desks": [
+                    { "id": "a", "name": "Laptop Left", "devices": ["mac"], "active": true, "available": true },
+                    { "id": "b", "name": "", "devices": ["mac", "pc"], "active": false, "available": true },
+                    { "id": "c", "name": "Work", "devices": ["x"], "active": false, "available": false },
+                ],
+            },
+        });
+        assert_eq!(
+            tray_desks(&state),
+            vec![
+                TrayDesk {
+                    id: "a".into(),
+                    label: "Laptop Left".into(),
+                    active: true
+                },
+                TrayDesk {
+                    id: "b".into(),
+                    label: "sunip-mbp, dragonfly".into(),
+                    active: false
+                },
+            ]
+        );
+        // Sharing unavailable here: none.
+        let mut off = state.clone();
+        off["keyboardMouse"]["status"]["unavailable"] = "Wayland".into();
+        assert!(tray_desks(&off).is_empty());
+        assert!(tray_desks(&serde_json::json!({})).is_empty());
     }
 }

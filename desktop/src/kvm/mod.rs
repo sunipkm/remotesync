@@ -101,6 +101,21 @@ impl Sharing for Kvm {
     fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
         Kvm::place_screen(self, device, at)
     }
+    fn active_desk(&self) -> Option<String> {
+        Kvm::active_desk(self)
+    }
+    fn save_desk_as(&self, name: &str) -> Result<String> {
+        Kvm::save_desk_as(self, name)
+    }
+    fn rename_desk(&self, id: &str, name: &str) -> Result<()> {
+        Kvm::rename_desk(self, id, name)
+    }
+    fn use_desk(&self, id: &str) -> Result<()> {
+        Kvm::use_desk(self, id)
+    }
+    fn delete_desk(&self, id: &str) -> Result<()> {
+        Kvm::delete_desk(self, id)
+    }
     fn set_keep_screens_on(&self, on: bool) -> Result<()> {
         Kvm::set_keep_screens_on(self, on)
     }
