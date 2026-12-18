@@ -48,8 +48,8 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   snap: Snapshot;
   fail: (e: unknown) => void;
   height?: number;
-  /** Opens the arrangement in a window of its own (when this one is too
-   *  narrow to drag in). */
+  /** Opens the arrangement in a window of its own (Arrange…, always shown;
+   *  the only way to arrange when this one is too narrow to drag in). */
   popOut?: () => void;
 }) {
   const km = state.keyboardMouse;
@@ -173,7 +173,7 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
           ));
         })}
       </div>
-      {compact && (
+      {popOut && (
         <button className="btn" style={{ marginTop: 10 }} onClick={popOut}><ArrowsOutIcon size={15} />Arrange…</button>
       )}
       {!compact && unplaced.length > 0 && (
