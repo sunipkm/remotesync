@@ -607,7 +607,7 @@ impl Transports {
     /// server too if `server` (the side that was asked).
     pub fn punched_endpoint(
         &self,
-        sock: tokio::net::UdpSocket,
+        sock: Arc<tokio::net::UdpSocket>,
         server: bool,
     ) -> Result<quinn::Endpoint> {
         let mut ep = quinn::Endpoint::new_with_abstract_socket(

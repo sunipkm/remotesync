@@ -50,9 +50,13 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
      Comparing the two answers shows whether the router keeps one port for all destinations.
    - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
      Both peers then probe each other.
-   - When one router changes ports, that peer opens 256 sockets towards the other peer's address, while the other peer sends to 2048 random ports per round at its IP address.
-     A match occurs in approximately 99.9% of rounds (birthday paradox).
-     The app and the daemon raise their limit on open files at startup, as the macOS default of 256 does not allow these sockets.
+   - When one router changes ports, that peer opens 64 sockets towards the other peer's address, while the other peer sends to the ports of its IP address, each once and in random order, at about 3000 per second.
+     A match occurs in 99% of attempts within 1.5 s (birthday paradox).
+     An attempt lasts up to 8 s.
+   - All attempts of a device share the 64 sockets (`punch::Pool`), because each probe names its attempt.
+     The socket that meets leaves the pool to carry the connection, and a new one replaces it.
+     The pool opens only after the offers show that a match is possible, and closes with the last attempt.
+   - The app and the daemon raise their limit on open files at startup, as a margin above the macOS default of 256.
    - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
      A failure backs off for 5 minutes.
    - When both routers change ports, no punched path is possible.

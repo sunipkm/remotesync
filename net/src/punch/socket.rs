@@ -30,9 +30,9 @@ impl fmt::Debug for ObfsSocket {
 }
 
 impl ObfsSocket {
-    pub fn new(sock: UdpSocket) -> Arc<ObfsSocket> {
+    pub fn new(sock: Arc<UdpSocket>) -> Arc<ObfsSocket> {
         // Room for fast transfers (see `transport::udp_socket`).
-        let r = socket2::SockRef::from(&sock);
+        let r = socket2::SockRef::from(&*sock);
         for n in [8 << 20, 4 << 20, 2 << 20, 1 << 20] {
             if r.set_recv_buffer_size(n).is_ok() {
                 break;
@@ -43,7 +43,7 @@ impl ObfsSocket {
                 break;
             }
         }
-        Arc::new(ObfsSocket { io: Arc::new(sock) })
+        Arc::new(ObfsSocket { io: sock })
     }
 }
 
