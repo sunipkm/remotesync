@@ -29,7 +29,8 @@ The sheet it opens has the same title.
 - When control passes between devices, the text on the clipboard is transferred to the device receiving control.
 - SSH and tunnels are disabled until enabled under *Settings → Remote Access*.
 - All connections are end-to-end encrypted.
-  Devices connect directly when possible; otherwise the relay forwards traffic it cannot decrypt.
+  Devices connect directly when possible.
+  Otherwise, the relay forwards traffic it cannot decrypt.
   The server coordinates connections and stores account data, but cannot read files or messages.
 
 ## macOS
@@ -52,9 +53,10 @@ The sheet it opens has the same title.
 ## Linux (X11)
 
 - X11 permits any program to observe and simulate keyboard and mouse input, and to read the clipboard, without additional permission.
-  RemoteSync uses this access; other programs have it as well.
+  RemoteSync uses this access.
+  Other programs have it as well.
 - Input from other devices reaches the lock screen, so the password can be typed from another computer.
-- With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges.
+- With *Type at the login screen* enabled by an administrator, a RemoteSync component runs with administrator privileges.
   That administrator's other devices can then type at the login screen, before anyone logs in.
 
 ## Linux (Wayland)
@@ -68,5 +70,5 @@ The sheet it opens has the same title.
   - On desktops without that request, such as COSMIC, no permission is requested.
     RemoteSync takes the keyboard and pointer when the pointer reaches a screen edge with another device beyond it.
 - **Receiving control without the virtual keyboard and pointer:** the desktop requests permission once, and records it.
-- With *Type at the login screen* turned on by an administrator, a RemoteSync component runs with administrator privileges.
+- With *Type at the login screen* enabled by an administrator, a RemoteSync component runs with administrator privileges.
   That administrator's other devices can then type at the login screen, before anyone logs in.
