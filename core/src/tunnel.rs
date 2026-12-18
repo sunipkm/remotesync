@@ -227,7 +227,7 @@ pub struct TunnelSettings {
     #[serde(default)]
     pub allow: bool,
     /// `allow` was set (`tunnel allow on|off`, or the switch): no default
-    /// for a terminal-only device then.
+    /// for a headless device then.
     #[serde(default)]
     pub chosen: bool,
     /// Listening ports: on this device's localhost, something listens
@@ -588,11 +588,11 @@ impl Node {
                 cfg.tunnel.chosen,
             )
         };
-        // A command-line device that may only SSH to some devices.
+        // A managed device that may only SSH to some devices.
         if ssh && theirs.is_some_and(|c| !c.ssh_out.includes(self.id())) {
             return Some(format!("SSH from that device to {name} isn't allowed"));
         }
-        // A command-line device's capabilities decide: SSH apart (its
+        // A managed device's capabilities decide: SSH apart (its
         // sponsor, and the collaborators SSH In names), ports by Accept.
         // Its own settings, once chosen, can only narrow them.
         if grant != crate::config::Grant::Usual {
@@ -638,7 +638,7 @@ impl Node {
                 )
             });
         }
-        // In by a terminal-only device's default: any port of its own to
+        // In by a headless device's default: any port of its own to
         // reach (forwards to its services); listening still as allowed.
         if !listen && !self.config.locked().tunnel.allow && self.cli_default() {
             return None;

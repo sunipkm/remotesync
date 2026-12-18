@@ -69,7 +69,7 @@ pub struct Peer {
     /// What it may do with files (from the account server).
     #[serde(default)]
     pub role: Role,
-    /// A command-line device's capabilities, as the server signed them
+    /// A managed device's capabilities, as the server signed them
     /// (see [`Config::caps_of`]).
     #[serde(default)]
     pub caps: Option<caps::Signed>,
@@ -178,7 +178,7 @@ pub struct AccountConfig {
     /// This device's key (hex), as the server lists it.
     #[serde(default, skip_serializing)]
     pub key: Option<String>,
-    /// This device's capabilities, if it's a command-line device, as the
+    /// This device's capabilities, if it's a managed device, as the
     /// server signed them (see [`Config::my_caps`]).
     #[serde(default, skip_serializing)]
     pub caps: Option<caps::Signed>,
@@ -380,7 +380,7 @@ impl Config {
     }
 
     /// This device's capabilities and its sponsor (the account it's on),
-    /// if it has any (a command-line device).
+    /// if it has any (a managed device).
     fn mine(&self) -> Option<(Caps, u64)> {
         let a = self.account.as_ref()?;
         let (caps, sponsor) = self.checked(a.caps.as_ref(), a.key.as_deref())?;
@@ -397,8 +397,8 @@ impl Config {
         Some((caps, sponsor))
     }
 
-    /// This device's capabilities, if it has any (a command-line device);
-    /// app devices have none and follow the usual rules.
+    /// This device's capabilities, if it has any (a managed device);
+    /// user devices have none and follow the usual rules.
     pub fn my_caps(&self) -> Option<Caps> {
         self.mine().map(|(c, _)| c)
     }
@@ -411,7 +411,7 @@ impl Config {
     }
 
     /// `peer` as its record here says: its account, and whether it's a
-    /// command-line device.
+    /// managed device.
     fn caller<'a>(&self, peer: &'a str) -> Option<caps::Caller<'a>> {
         let p = self.peer(peer)?;
         Some(caps::Caller {

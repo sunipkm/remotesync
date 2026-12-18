@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds RemoteSync for Windows (x64) into dist\: the NSIS installer (zipped)
-  and the terminal-only client (remotesync-cli), with checksums.
+  and the headless client (remotesync-cli), with checksums.
 
 .DESCRIPTION
     powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-Install] [-SkipTests] [-KeepOld]

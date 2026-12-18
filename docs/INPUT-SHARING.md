@@ -13,7 +13,7 @@ User-facing behavior is described in [GUIDE.md](GUIDE.md#input-sharing).
 
 - The desktop app installs `remotesync-desktop` into the engine with `remotesync_desktop::install()`, through the `remotesync_core::desktop::Part` trait.
   The engine reaches input sharing through `remotesync_core::kvm::Sharing`.
-- `remotesync-core` does not depend on either crate, so the command-line client contains no input code.
+- `remotesync-core` does not depend on either crate, so the headless client contains no input code.
 - Input sharing is supported only between devices of the same account, and only over direct paths (local, or punched), never through the relay.
 
 ### The `Desktop` Trait

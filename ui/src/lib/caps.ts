@@ -1,4 +1,4 @@
-// Capabilities of command-line devices (docs/CAPABILITIES.md): reading and
+// Capabilities of managed devices (docs/CAPABILITIES.md): reading and
 // writing port lists, and a short summary.
 
 import type { Caps, Gets, Names, Ports } from "../types";

@@ -169,7 +169,7 @@ struct Conn {
     sees_pending: bool,
     /// One of its person's own devices (signed in through GitHub, no
     /// capabilities): an admin's gets the managed devices' list.
-    personal: bool,
+    user_device: bool,
     /// The device said it's asleep (see `DeviceInfo::asleep`).
     asleep: bool,
     /// Its user isn't using it (see `DeviceInfo::away`).
@@ -532,7 +532,7 @@ impl App {
             .await?;
             return Ok(());
         };
-        let personal = me.user && me.caps.is_none();
+        let user_device = me.user && me.caps.is_none();
         self.db.seen(&key)?;
         send(
             ws,
@@ -572,7 +572,7 @@ impl App {
                 tx,
                 addr: None,
                 sees_pending: protocol >= remotesync_coord::version::Version::new(1, 2),
-                personal,
+                user_device,
                 asleep,
                 away,
             },
@@ -892,7 +892,7 @@ impl App {
                     if !matches!(msg, ClientMsg::Rename { .. } | ClientMsg::Presence { .. } | ClientMsg::Sleeping { .. } | ClientMsg::Away { .. } | ClientMsg::Unknown)
                         && !self.is_approved(key)?
                     {
-                        let message = "This device requires approval from another personal device".into();
+                        let message = "This device requires approval from another user device".into();
                         send(ws, &ServerMsg::Error { message }).await?;
                         continue;
                     }
@@ -1067,8 +1067,8 @@ impl App {
                     && self
                         .own_device(account, key)
                         .is_ok_and(|d| d.user && d.caps.is_none());
-                // Its sponsor (a personal device of its account; service
-                // accounts have none) or an admin's personal device.
+                // Its sponsor (a user device of its account; service
+                // accounts have none) or an admin's user device.
                 let sponsor = owner == account
                     && !Account::is_service(owner)
                     && self.sponsor_device(account, key).is_ok();
@@ -1094,7 +1094,7 @@ impl App {
                         self.push_devices(owner);
                         self.push_to_contacts(owner);
                     }
-                    None => bail!("Only command-line devices have capabilities"),
+                    None => bail!("Only managed devices have capabilities"),
                 }
             }
             ClientMsg::TakeOver { key: target } => {
@@ -1122,7 +1122,7 @@ impl App {
                 }
             }
             ClientMsg::Remove { key: target } => {
-                // Itself, or (from a personal device) another of the
+                // Itself, or (from a user device) another of the
                 // account's, or (from a manager) one of its fleet.
                 let d = self.own_device(account, &target)?;
                 if target != key
@@ -1194,7 +1194,7 @@ impl App {
             bail!("not a key request");
         };
         let hours = *hours;
-        // A personal device (the sponsor), or a manager for its
+        // A user device (the sponsor), or a manager for its
         // fleet (service accounts' too).
         let managing = match self.sponsor_device(account, me) {
             Ok(()) if Account::is_service(account) => {
@@ -1256,7 +1256,7 @@ impl App {
     fn sponsor_device(&self, account: u64, key: &str) -> Result<()> {
         let d = self.own_device(account, key)?;
         if !(d.user && d.caps.is_none() && d.status == DeviceStatus::Approved) {
-            bail!("Only a personal device can do that");
+            bail!("Only a user device can do that");
         }
         Ok(())
     }
@@ -1271,7 +1271,7 @@ impl App {
             .and_then(|c| c.peek())
             .is_some_and(|b| b.caps.manage);
         if d.user || !manage || d.status != DeviceStatus::Approved {
-            bail!("Only a personal device or a manager can do that");
+            bail!("Only a user device or a manager can do that");
         }
         Ok(d)
     }
@@ -1339,7 +1339,7 @@ impl App {
     /// Checks capabilities `caps` that manager `me` (whose record
     /// is `d`) sets for itself: only its Accept entries for devices of its
     /// fleet change; the rest stays as its sponsor set it. On a service
-    /// account, Accept Any gives no one (it has no personal devices), so it
+    /// account, Accept Any gives no one (it has no user devices), so it
     /// may become a selection.
     fn check_own_fleet_entries(
         &self,
@@ -1413,7 +1413,7 @@ impl App {
                 Who::Person(a) if *a == owner || collaborators.contains(a) => {}
                 Who::Person(_) => bail!("Not a collaborator"),
                 Who::Device(id) if id != target && managed.contains(id) => {}
-                Who::Device(_) => bail!("Not one of this account's command-line devices"),
+                Who::Device(_) => bail!("Not one of this account's managed devices"),
             }
         }
         if caps.ssh_in.iter().any(|a| !collaborators.contains(a)) {
@@ -1616,7 +1616,7 @@ impl App {
                 // Its authority follows at once (each request reads the
                 // record); its account's devices see the change.
                 self.push_devices(account);
-                let kind = if managed { "managed" } else { "personal" };
+                let kind = if managed { "managed" } else { "user" };
                 log::info!("admin: {name} recorded as a {kind} device");
                 Ok(format!("{name} is recorded as a {kind} device"))
             }
@@ -1878,7 +1878,7 @@ impl App {
     /// The account's devices, to each of its connections: a pending
     /// device sees only itself; an app that doesn't know pending devices
     /// doesn't see them (it would take them for the account's own).
-    /// Every managed device, to the admins' personal devices.
+    /// Every managed device, to the admins' user devices.
     fn push_managed(&self) {
         let Ok(list) = self.db.managed() else {
             return;
@@ -1901,7 +1901,7 @@ impl App {
             .map(|a| a.id)
             .collect();
         for c in self.conns.locked().values() {
-            if admins.contains(&c.account) && c.personal {
+            if admins.contains(&c.account) && c.user_device {
                 let _ = c.tx.send(msg.clone());
             }
         }
@@ -1953,7 +1953,7 @@ impl App {
                     .devices(a.id)?
                     .into_iter()
                     .filter(|d| d.status == DeviceStatus::Approved)
-                    // A command-line device only if it has something for
+                    // A managed device only if it has something for
                     // this person, and only their part of it.
                     .filter_map(|d| self.db.for_person(d, account))
                     .collect();

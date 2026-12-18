@@ -27,7 +27,7 @@ export type Tab = "chats" | "people" | "devices" | "transfers" | "settings";
 export type Route =
   | { kind: "chat"; key: string }
   | { kind: "device"; id: string }
-  /** A command-line device's capabilities, a level below its page. */
+  /** A managed device's capabilities, a level below its page. */
   | { kind: "caps"; id: string }
   /** A new managed device key: its capabilities first. */
   | { kind: "newKey"; name: string; hours: number }

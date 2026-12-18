@@ -830,7 +830,7 @@ mod tests {
                     connections: 1,
                     on_relay: true,
                     role: Default::default(),
-                    kind: "personal".into(),
+                    kind: "user".into(),
                 }],
                 keys: vec![],
                 contacts: vec!["bob".into()],

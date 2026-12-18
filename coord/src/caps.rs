@@ -1,4 +1,4 @@
-//! What may be done with a command-line device (docs/CAPABILITIES.md): its
+//! What may be done with a managed device (docs/CAPABILITIES.md): its
 //! capabilities, set by its sponsor (the account it's on) or an admin,
 //! held and signed by the server. Each device checks the capabilities of
 //! the device reaching it, and its own, from the signed copy.
@@ -182,7 +182,7 @@ pub struct Caps {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accept {
-    /// The sponsor's app devices, with everything.
+    /// The sponsor's user devices, with everything.
     #[default]
     Any,
     /// These, each with its own part; no one else.
@@ -216,10 +216,10 @@ impl Entry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
-    /// A person's app devices, including ones added later (the sponsor
+    /// A person's user devices, including ones added later (the sponsor
     /// too).
     Person(u64),
-    /// One of the sponsor's command-line devices (its ID).
+    /// One of the sponsor's managed devices (its ID).
     Device(String),
 }
 
@@ -318,7 +318,7 @@ impl Caps {
     /// capabilities.
     pub fn granted(&self, sponsor: u64, caller: Caller) -> Option<Gets> {
         let gets = match &self.accept {
-            // The sponsor's app devices, with everything.
+            // The sponsor's user devices, with everything.
             Accept::Any => (caller.account == sponsor && caller.user).then(|| Gets {
                 receive: true,
                 send: true,
@@ -740,7 +740,7 @@ mod tests {
         // Everything the device has, no more.
         assert!(g.receive && !g.send && !g.browse);
         assert_eq!(g.tunnel, vec![(8080, 8080)]);
-        // Not collaborators, nor command-line devices (the sponsor's too).
+        // Not collaborators, nor managed devices (the sponsor's too).
         assert!(caps.granted(SPONSOR, app(ALICE)).is_none());
         assert!(caps.granted(SPONSOR, cli("box", SPONSOR)).is_none());
     }
@@ -808,11 +808,11 @@ mod tests {
         let g = caps.granted(SPONSOR, app(ALICE)).unwrap();
         assert!(g.browse && !g.receive);
         assert!(caps.granted(SPONSOR, app(SPONSOR)).is_none());
-        // The sponsor's command-line device: its part, within the device's.
+        // The sponsor's managed device: its part, within the device's.
         let g = caps.granted(SPONSOR, cli("inst", SPONSOR)).unwrap();
         assert!(g.receive && !g.send);
         assert_eq!(g.tunnel, vec![(8050, 8100)]);
-        // The same ID on another account's command-line device: no.
+        // The same ID on another account's managed device: no.
         assert!(caps.granted(SPONSOR, cli("inst", ALICE)).is_none());
         // Alice is sent only her part: her entry, the device cut to it, and
         // SSH Out to her devices only.
@@ -882,7 +882,7 @@ mod tests {
         // The device has no services or commands: none given.
         assert_eq!(g.services, Names::None);
         assert_eq!(g.commands, Names::None);
-        // Accept Any: the sponsor's app devices get all the device has.
+        // Accept Any: the sponsor's user devices get all the device has.
         let any = Caps {
             accept: Accept::Any,
             ..caps.clone()
@@ -905,7 +905,7 @@ mod tests {
         assert!(caps.ssh_allowed(SPONSOR, app(SPONSOR)));
         assert!(caps.ssh_allowed(SPONSOR, cli("box", SPONSOR)));
         assert!(caps.ssh_allowed(SPONSOR, app(ALICE)));
-        // Their app devices only.
+        // Their user devices only.
         assert!(!caps.ssh_allowed(SPONSOR, cli("hers", ALICE)));
         assert!(!caps.ssh_allowed(SPONSOR, app(3)));
         // A device that can't tell its sponsor: no one.

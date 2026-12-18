@@ -1,5 +1,5 @@
 //! Keyboard and mouse sharing's settings, and what the UI shows: in every
-//! build, the terminal-only one too.
+//! build, the headless one too.
 
 use std::collections::HashMap;
 

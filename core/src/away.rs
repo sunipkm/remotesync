@@ -6,7 +6,7 @@
 //! Used means input (its own, or another computer's keyboard and mouse
 //! here), something keeping the display awake (a video playing), or this
 //! computer's keyboard and mouse working another computer (see
-//! `remotesync_input::idle`). Terminal-only devices never say: there's no
+//! `remotesync_input::idle`). Headless devices never say: there's no
 //! one at them to be away.
 
 use std::sync::Arc;

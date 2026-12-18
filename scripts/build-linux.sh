@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Linux client into dist/: the desktop app as a .deb and an .rpm, and the
-# terminal-only client (remotesync-cli) as a plain binary, with checksums.
+# headless client (remotesync-cli) as a plain binary, with checksums.
 #
 #   scripts/build-linux.sh                # tests, then both
 #   scripts/build-linux.sh --cli-only     # just remotesync-cli (no GUI toolkit needed)

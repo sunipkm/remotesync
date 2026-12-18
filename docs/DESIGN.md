@@ -18,10 +18,10 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 | `remotesync-desktop` | `desktop/`   | Input sharing and the Windows console agent, installed into the engine by the desktop app.                                                                                                                                                                    |
 | `remotesync-server`  | `server/`    | Coordination server (accounts through GitHub OAuth, devices, presence, introductions, collaborations, enrollment keys) and the embedded relay. One binary, for Linux x86-64 and aarch64.                                                                      |
 | `remotesync`         | `src-tauri/` | Desktop app and command-line interface.                                                                                                                                                                                                                       |
-| `remotesync-cli`     | `cli/`       | Command-line client: the engine without a graphical interface.                                                                                                                                                                                                |
+| `remotesync-cli`     | `cli/`       | Headless client: the engine without a graphical interface.                                                                                                                                                                                                    |
 
 `net` and `coord` do not depend on `core`, so other Rust services can reuse them.
-`core` does not depend on `input` or `desktop`, so the command-line client contains no input-sharing code.
+`core` does not depend on `input` or `desktop`, so the headless client contains no input-sharing code.
 
 ## Identity
 

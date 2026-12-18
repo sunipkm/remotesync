@@ -1,5 +1,5 @@
 // Who's at their computer: a person is active if any of their online
-// devices is in use, away if they're all idle (or only terminal-only
+// devices is in use, away if they're all idle (or only headless
 // devices are on), offline if none is online; and busy, while online,
 // if they asked not to be disturbed.
 
@@ -39,7 +39,7 @@ export function presenceOf(devices: Peer[], person?: Person | null): Presence {
   return on.some((d) => !d.away && !d.cli) ? "active" : "away";
 }
 
-/** One device: active, away, or just online (terminal-only). */
+/** One device: active, away, or just online (headless). */
 export function devicePresence(p: Peer): string {
   if (!p.online) return p.asleep ? "Sleeping" : "Offline";
   return p.cli ? "Online" : p.away ? "Away" : "Active";

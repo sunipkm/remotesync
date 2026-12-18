@@ -130,7 +130,7 @@ impl Node {
     }
 
     /// Why `peer` may not open a stream here, if it may not: a device with
-    /// capabilities needs Stream In for it; a personal device takes streams
+    /// capabilities needs Stream In for it; a user device takes streams
     /// from its account's devices.
     fn stream_refusal(&self, peer: &str) -> Option<String> {
         let cfg = self.config.locked();
@@ -141,7 +141,7 @@ impl Node {
             Grant::Gets(g) if g.stream_in => None,
             Grant::Gets(_) | Grant::Refused => Some("Not allowed: Stream In".into()),
             Grant::Usual if cfg.relation(peer) == Some(Relation::Device) => None,
-            Grant::Usual => Some("Personal device access only".into()),
+            Grant::Usual => Some("Only the owner's devices have access".into()),
         }
     }
 

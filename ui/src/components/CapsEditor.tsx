@@ -1,4 +1,4 @@
-// What a command-line device may do (docs/CAPABILITIES.md): Basic toggles,
+// What a managed device may do (docs/CAPABILITIES.md): Basic toggles,
 // and Advanced for ports, Accept (who gets which) and SSH. Both edit the
 // same capabilities, so what's chosen under Basic shows under Advanced.
 
@@ -141,7 +141,7 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
   devices: { id: string; name: string }[];
   /** The sponsor and its collaborators (accounts), for Accept and SSH In. */
   people: { id: number; name: string; sponsor: boolean }[];
-  /** The sponsor's other command-line devices, for Accept. */
+  /** The sponsor's other managed devices, for Accept. */
   cliDevices: { id: string; name: string }[];
 }) {
   const [mode, setMode] = useState<"basic" | "advanced">("basic");
