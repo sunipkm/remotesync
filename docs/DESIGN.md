@@ -52,6 +52,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
      Both peers then probe each other.
    - When one router changes ports, that peer opens 256 sockets towards the other peer's address, while the other peer sends to 2048 random ports per round at its IP address.
      A match occurs in approximately 99.9% of rounds (birthday paradox).
+     The app and the daemon raise their limit on open files at startup, as the macOS default of 256 does not allow these sockets.
    - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
      A failure backs off for 5 minutes.
    - When both routers change ports, no punched path is possible.

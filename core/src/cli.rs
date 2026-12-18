@@ -1109,6 +1109,7 @@ fn run_primary(
         }
     };
 
+    crate::fsutil::raise_open_files();
     let rt = runtime()?;
     let node = Node::new(home, rt.handle().clone())?;
     if let Some(port) = port {
