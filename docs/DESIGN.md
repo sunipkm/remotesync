@@ -101,9 +101,10 @@ Local connections therefore use RemoteSync's quinn stack instead.
   Sign-in runs over the device's WebSocket.
   The server sends a nonce, which the device signs with its key (`Hello`).
   Without a valid session, the server sends a sign-in URL (`/v1/login/<state>`, which redirects to GitHub), and delivers the result over the same socket when the browser returns: a device session token, stored hashed and bound to that device key.
-  The link can be opened on any device, which allows command-line devices without a browser to sign in.
-- **Enrollment keys** are an alternative for command-line devices.
-  - A key (`rsk_<id>_<secret>`) is created on a personal device of the account.
+  The link can be opened on any device, which allows headless devices without a browser to sign in.
+- **Enrollment keys** enroll managed devices.
+  The server rejects an enrollment key from the app, which signs in only through GitHub.
+  - A key (`rsk_<id>_<secret>`) is created on a user device of the account.
     The server receives and stores only the hash of the secret.
   - Each key has a name (at least 6 characters, unique among the account's keys), is spent by the first device that signs in with it, and expires after 1 hour to 30 days or never.
   - Failed attempts are rate-limited.
@@ -176,10 +177,10 @@ It is able to block or delay traffic, but cannot read files or messages.
    Whoever controls the GitHub account or the server can therefore add a device.
    A device that appears after the first list is announced on the account's other devices (`UiEvent::NewDevice`), with an option to remove it.
 2. **Approval.**
-   A device that signs in with a GitHub device code or a token waits (`DeviceStatus::Pending`) until a personal device of the account approves it, unless it is the account's first device.
+   A device that signs in with a GitHub device code or a token waits (`DeviceStatus::Pending`) until a user device of the account approves it, unless it is the account's first device.
    A device code can be phished, and any token able to read the user's profile would suffice.
    - Until approved, the device is listed only to itself and to the devices that can approve it (marked pending), cannot use the relay or be introduced, and can only rename itself.
-   - Only personal devices (signed in through GitHub, without capabilities) can approve devices, create enrollment keys and change capabilities.
+   - Only user devices (signed in through GitHub, without capabilities) can approve devices, create enrollment keys and change capabilities.
      A managed device, such as a storage system or an instrument, cannot admit other devices.
    - Browser sign-ins and enrollment keys are approved immediately.
 3. **Collaborators** come from the server's collaborator list.

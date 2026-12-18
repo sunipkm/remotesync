@@ -1,12 +1,12 @@
 # Capabilities of Managed Devices
 
-This document is intended for developers and administrators working with command-line devices.
+This document is intended for developers and administrators working with managed devices.
 It defines the capabilities of managed devices, who sets them, how the server signs them, and how devices enforce them.
 Streams, which the Stream In capability permits, are described in [STREAMS.md](STREAMS.md).
 
 ## Overview
 
-A command-line device signed in with an enrollment key is a **managed device**.
+A device enrolled with an enrollment key is a **managed device**.
 Its **capabilities** define the operations other devices may perform on it.
 
 - The **sponsor** is the account that created the enrollment key.
@@ -17,7 +17,7 @@ Its **capabilities** define the operations other devices may perform on it.
 - **Accept** determines which callers receive which capabilities.
   **SSH In** separately determines which collaborators may connect over SSH.
 
-Devices signed in through GitHub (browser, device code or token) are **personal devices**, and capabilities do not apply to them.
+Devices signed in through GitHub (browser, device code or token), with the app or headless, are **user devices**, and capabilities do not apply to them.
 Devices signed in with an enrollment key created by the server operator (`rsadmin key create`) have no capabilities either: their role and their local settings apply.
 
 ## Capabilities
@@ -59,7 +59,7 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 
 ## Who Sets Capabilities
 
-- **The sponsor**, from any of their personal devices.
+- **The sponsor**, from any of their user devices.
   A device signed in with an enrollment key is never a sponsor, regardless of its capabilities.
 - **Server administrators** (accounts tagged by the server operator) may change the capabilities of any managed device, overriding the sponsor.
   They may also take a device over: it moves to the administrator's account, the administrator becomes its sponsor, and only capabilities valid on that account are kept.
@@ -123,19 +123,19 @@ The devices signed in with enrollment keys that a manager creates form its **fle
 
 ## Accept
 
-- **Any**: all of the sponsor's app devices, with all of the device's capabilities.
-  The sponsor's command-line devices are not included.
+- **Any**: all of the sponsor's user devices, with all of the device's capabilities.
+  The sponsor's managed devices are not included.
 - **Selection**: no caller until entries are added.
   Each entry receives a subset of the device's capabilities:
-  - **A person**, including the sponsor: that person's app devices, including devices added later.
+  - **A person**, including the sponsor: that person's user devices, including devices added later.
     Other people must be collaborators of the sponsor.
-  - **One of the sponsor's command-line devices**, by name.
+  - **One of the sponsor's managed devices**, by name.
 
   For example: the sponsor receives Receive and Browse; `instrument-1` receives Receive; a collaborator receives Send.
 - A collaborator's entry must grant at least one capability.
   A collaborator is never granted Hello alone.
-- Command-line devices reach a managed device only through entries, and only the sponsor's devices, one by one.
-  A collaborator's command-line devices never do.
+- Managed devices reach a managed device only through entries, and only the sponsor's devices, one by one.
+  A collaborator's managed devices never do.
 - The server sends each person only the entries that apply to them.
   A managed device that does not accept a person is not listed to that person.
 - Removing an entry, or ending the collaboration, closes open connections immediately.
@@ -172,7 +172,7 @@ See [PROTOCOL.md](PROTOCOL.md#device-to-server).
 
 ## User Interface
 
-- Command-line devices are shown with a terminal icon, and have no keyboard and mouse arrangement.
+- Headless devices are shown with a terminal icon, and have no keyboard and mouse arrangement.
 - A device's page opens its capabilities on a separate page.
   The sponsor may edit them there, including Accept and SSH In.
 - Server administrators see every managed device on the server under *Settings → Managed Devices*, as `name@sponsor`.

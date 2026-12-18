@@ -138,7 +138,7 @@ JSON message names below are the values of the `t` field.
 - `hello.login_with` requests sign-in with a GitHub device code or a GitHub token.
   For a device code, the server answers `login_code { url, code }`, which the user enters on GitHub, and then `logged_in`.
 - Without `login_with`, the server sends the browser link.
-- A device signed in with a device code or a token is `pending` until a personal device of the account sends `approve { key }`, except for the account's first device.
+- A device signed in with a device code or a token is `pending` until a user device of the account sends `approve { key }`, except for the account's first device.
 
 *NAT traversal*
 
@@ -162,7 +162,7 @@ JSON message names below are the values of the `t` field.
   The device restores it.
 - Fields at their default value (false, 0, empty, `null`, role `both`) are omitted in both directions.
 
-*Capabilities of command-line devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
+*Capabilities of managed devices* (`remotesync_coord::caps`; see [CAPABILITIES.md](CAPABILITIES.md))
 
 - `DeviceInfo::caps` carries a managed device's capabilities, signed by the server with the key in `ServerInfo::caps_key`, over the exact JSON text of their body.
   The signed body names the device's account, which is its sponsor.
@@ -170,8 +170,8 @@ JSON message names below are the values of the `t` field.
 - `create_key.caps` sets the capabilities granted by an enrollment key.
   A key without capabilities (from `rsadmin key create`) grants none: the device's role and settings apply.
 - `set_caps { key, caps }` sets a managed device's capabilities.
-  It is accepted from a personal device of the device's account (its sponsor), or from a server administrator.
-- `caps.accept` determines which callers receive which capabilities: `any` (the sponsor's app devices), or a `selection` of entries for people and for the sponsor's command-line devices.
+  It is accepted from a user device of the device's account (its sponsor), or from a server administrator.
+- `caps.accept` determines which callers receive which capabilities: `any` (the sponsor's user devices), or a `selection` of entries for people (their user devices) and for the sponsor's managed devices.
 - `caps.ssh_in` lists the collaborators permitted to connect over SSH, in addition to the sponsor.
 - A collaborator is sent a managed device only if an entry names them, signed again with only their part.
 - `ServerInfo::caps_handover` carries the previous signing key's signature over the current one, after the administrator replaces the key.
@@ -179,7 +179,7 @@ JSON message names below are the values of the `t` field.
 
 *Administration*
 
-- `managed { accounts }` is sent to the personal devices of server administrators: every managed device on the server, with its complete capabilities.
+- `managed { accounts }` is sent to the user devices of server administrators: every managed device on the server, with its complete capabilities.
 - `take_over { key }` moves a managed device, with its sessions, to the administrator's account.
   The device reconnects there.
   Only capabilities valid on that account are kept.

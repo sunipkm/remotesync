@@ -63,7 +63,7 @@ On a headless Linux computer:
 
 ```sh
 sudo apt install ./remotesync-cli_<version>_arm64.deb
-remotesync login https://sync.example.org --key rsk_…   # key from Devices → Add a CLI Device
+remotesync login https://sync.example.org --key rsk_…   # key from Devices → Add a Managed Device
 sudo systemctl enable --now remotesync@$USER
 ```
 
@@ -101,7 +101,7 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the complete model.
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)     | Building, code conventions, testing and releases                                          |
 | [docs/DESIGN.md](docs/DESIGN.md)               | Connectivity design                                                                       |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md)           | Protocol versioning                                                                       |
-| [docs/CAPABILITIES.md](docs/CAPABILITIES.md)   | Capabilities of managed command-line devices                                              |
+| [docs/CAPABILITIES.md](docs/CAPABILITIES.md)   | Capabilities of managed devices                                                           |
 | [docs/STREAMS.md](docs/STREAMS.md)             | Streams of records and files, and the `remotesync-stream` library                         |
 | [docs/INPUT-SHARING.md](docs/INPUT-SHARING.md) | Input sharing: the `input` and `desktop` crates                                           |
 | [docs/SERVICE.md](docs/SERVICE.md)             | The background service: per-user nodes, the Windows service and console agent, front ends |

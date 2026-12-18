@@ -47,7 +47,7 @@ The receiver accepts a stream when all of the following hold:
 
 - The receiver has a repository (`remotesync stream repository <folder>`), or hands streams over to a program ([Handing Streams Over](#handing-streams-over)).
 - If the receiver is a managed device, its Accept entry for the sender grants **Stream In** ([CAPABILITIES.md](CAPABILITIES.md#capabilities)).
-- If the receiver is a personal device, the sender is a device of the same account.
+- If the receiver is a user device, the sender is a device of the same account.
   Collaborators' devices are rejected.
 - The sender has no other connection open for a stream of the same name.
 
