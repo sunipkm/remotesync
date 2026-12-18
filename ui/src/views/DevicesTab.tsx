@@ -1,7 +1,7 @@
-// The Devices tab: this device, your other devices grouped by kind (desktop,
-// CLI signed in as you, managed), and the keys that
-// sign in CLI devices (NAS boxes, servers, instruments). A device opens its
-// page, which holds everything that can be done with it.
+// The Devices tab: this device, your other devices (signed in as you, or
+// managed: enrolled with a key), and the keys that enroll CLI devices (NAS
+// boxes, servers, instruments). A device opens its page, which holds
+// everything that can be done with it.
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
@@ -42,8 +42,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
   const meKey = a.devices.find((d) => d.isMe)?.key ?? null;
   const waiting = a.devices.filter((d) => d.pending && !d.isMe);
   const keys = a.keys.filter((k) => matches(q, k.label, k.fingerprint));
-  const apps = own.filter((p) => !isManaged(p) && !p.cli);
-  const personalCli = own.filter((p) => !isManaged(p) && p.cli);
+  const mine = own.filter((p) => !isManaged(p));
   const managed = own.filter(isManaged);
   const row = (p: Peer) => (
     <div key={p.id} className={`item ${current === p.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "device", id: p.id })}>
@@ -114,17 +113,9 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           </div>
         ))}
 
-        <div className="sect">My desktop devices · {apps.length}</div>
-        {apps.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}
-        {apps.map(row)}
-
-        {personalCli.length > 0 && (
-          <>
-            <div className="sect">My CLI devices · {personalCli.length}</div>
-            <div className="hint">Signed in as you: they can enroll and approve devices.</div>
-            {personalCli.map(row)}
-          </>
-        )}
+        <div className="sect">My devices · {mine.length}</div>
+        {mine.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}
+        {mine.map(row)}
 
         {managed.length > 0 && <div className="sect">Managed devices · {managed.length}</div>}
         {managed.map(row)}
