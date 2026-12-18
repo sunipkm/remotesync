@@ -101,8 +101,10 @@ def retry_after(output: str) -> float | None:
 
 def publish(name: str) -> None:
     for attempt in range(1, TRIES + 1):
+        # --allow-dirty: the stamped version leaves Cargo.toml changed, and
+        # release_version() has checked that nothing else is.
         r = subprocess.run(
-            ["cargo", "publish", "-p", name, "--locked"],
+            ["cargo", "publish", "-p", name, "--locked", "--allow-dirty"],
             cwd=ROOT,
             capture_output=True,
             encoding="utf-8",
