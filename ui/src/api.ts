@@ -229,6 +229,9 @@ export const api = {
   renameDesk: (id: string, name: string) => call<void>("rename_desk", { id, name }),
   /** Chooses the desk `id`, on all its devices. */
   useDesk: (id: string) => call<void>("use_desk", { id }),
+  /** Disconnects this computer from all desks, until a device of another
+   *  desk connects or a desk is chosen. */
+  disconnectDesks: () => call<void>("disconnect_desks"),
   /** Deletes the desk `id`, on all its devices. */
   deleteDesk: (id: string) => call<void>("delete_desk", { id }),
   /** Keep this screen on while another device at the desk is used. */

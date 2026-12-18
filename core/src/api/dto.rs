@@ -63,6 +63,9 @@ pub struct KeyboardMouseDto {
     pub screens: Vec<crate::kvm::Screen>,
     /// The desks this computer is in (see [`crate::kvm::DeskInfo`]).
     pub desks: Vec<crate::kvm::DeskInfo>,
+    /// Disconnected from all desks, until a device of another desk
+    /// connects or a desk is chosen.
+    pub desks_disconnected: bool,
     pub status: crate::kvm::Status,
 }
 
@@ -836,6 +839,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             keep_screens_on: !cfg.keyboard_mouse.let_screens_sleep,
             screens: node.arranged_screens(),
             desks: node.desks(),
+            desks_disconnected: node.desks_disconnected(),
             status: node.keyboard_mouse_status(),
         },
     }

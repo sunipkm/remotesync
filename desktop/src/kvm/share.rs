@@ -244,6 +244,9 @@ impl Kvm {
                             .insert(device.clone(), Instant::now() + COOL_DOWN);
                     }
                     let silent = silent || unanswered;
+                    // Not at the desk in use any more (disconnected, or
+                    // another desk chosen): no edge leads back.
+                    let parted = self.placement(device).is_none();
                     let gone = silent || !self.kvm.links.locked().contains_key(device);
                     let escaped = self
                         .kvm
@@ -258,7 +261,7 @@ impl Kvm {
                             .locked()
                             .insert(device.clone(), Instant::now() + COOL_DOWN);
                     }
-                    if gone || escaped || capture.ended() {
+                    if gone || escaped || parted || capture.ended() {
                         if !gone {
                             self.send_to(device, ToTarget::Leave);
                         }

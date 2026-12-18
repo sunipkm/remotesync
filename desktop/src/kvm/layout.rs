@@ -19,7 +19,14 @@
 //! hold the same devices (the laptop left of the desktop, or right of it).
 //! Choosing one is a change of the desk like any other, so it reaches all
 //! its devices; the desk chosen last is used wherever its devices are
-//! reachable. Devices with `remotesync.layout/2` (before names) still swap
+//! reachable.
+//!
+//! A computer can disconnect from all desks: none is in use here, whatever
+//! is reachable, until a device other than those it left connects (it was
+//! moved to another desk) or a desk is chosen. The links stay, as they tell
+//! when that happens; input from the devices it left goes back to them.
+//!
+//! Devices with `remotesync.layout/2` (before names) still swap
 //! arrangements; what they send leaves names and choices as they are.
 
 use std::sync::Arc;
@@ -34,6 +41,7 @@ use super::{
 };
 use remotesync_core::Locked;
 use remotesync_core::config::Relation;
+use remotesync_core::kvm::Disconnected;
 use remotesync_core::service::{Flow, ServiceConn};
 
 pub const SERVICE: &str = "remotesync.layout/3";
@@ -290,6 +298,27 @@ fn pick_desk(
         .map(|d| d.id.clone())
 }
 
+/// The desks that may be used after disconnecting from all of them: those
+/// with a device `reachable` that isn't one of the devices `left` then, and
+/// `current`, in use since.
+fn desks_elsewhere(
+    desks: &[Desk],
+    left: &[String],
+    reachable: impl Fn(&str) -> bool,
+    current: Option<&str>,
+) -> Vec<Desk> {
+    desks
+        .iter()
+        .filter(|d| {
+            Some(d.id.as_str()) == current
+                || d.screens
+                    .iter()
+                    .any(|s| !left.contains(&s.device) && reachable(&s.device))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Unnamed desks of the same devices are one desk (each device made its
 /// own, say, before they first swapped): the latest changed stays (then
 /// the larger ID), the same one on every device. Named desks stay: they
@@ -366,55 +395,112 @@ impl Kvm {
             .retain(|d, _| members.contains(d));
     }
 
+    /// The desks' devices that are here: answered over a direct path,
+    /// taking input or not.
+    fn devices_here(&self) -> Vec<String> {
+        let members = self.desk_members();
+        let st = self.kvm.status.locked();
+        members
+            .into_iter()
+            .filter(|d| {
+                matches!(
+                    st.links.get(d),
+                    Some(super::LinkStatus::Connected { .. } | super::LinkStatus::Refused { .. })
+                )
+            })
+            .collect()
+    }
+
     /// Picks the desk to use from what's reachable now; on a change, says
     /// so (the UI and the barriers follow).
     pub(crate) fn choose_desk(&self) {
-        // Here: answered over a direct path, taking input or not.
-        let reachable: Vec<String> = {
-            let st = self.kvm.status.locked();
-            self.desk_members()
-                .into_iter()
-                .filter(|d| {
-                    matches!(
-                        st.links.get(d),
-                        Some(
-                            super::LinkStatus::Connected { .. } | super::LinkStatus::Refused { .. }
-                        )
-                    )
-                })
-                .collect()
-        };
-        let current = self.kvm.active.locked().clone();
+        let here = self.devices_here();
+        let reachable = |d: &str| here.iter().any(|r| r == d);
         let now = now_ms();
-        let picked = {
+        {
+            // Picked and put in use under one lock: disconnecting in between
+            // would be undone.
             let mut cfg = self.node.config.locked();
-            let picked = pick_desk(
-                &cfg.keyboard_mouse.desks,
-                |d| reachable.iter().any(|r| r == d),
-                current.as_deref(),
-                now,
-            );
-            if picked != current
-                && let Some(d) = cfg
-                    .keyboard_mouse
-                    .desks
-                    .iter_mut()
-                    .find(|d| Some(&d.id) == picked.as_ref())
+            let mut active = self.kvm.active.locked();
+            let km = &mut cfg.keyboard_mouse;
+            let picked = match &km.disconnected {
+                None => pick_desk(&km.desks, reachable, active.as_deref(), now),
+                Some(left) => {
+                    let current = active.as_deref();
+                    let desks = desks_elsewhere(&km.desks, &left.devices, reachable, current);
+                    pick_desk(&desks, reachable, current, now)
+                }
+            };
+            // At another desk: a device left behind that's out of reach
+            // brings its desk back when it returns.
+            let mut changed = false;
+            if picked.is_some()
+                && let Some(left) = &mut km.disconnected
             {
-                d.used = now;
+                let before = left.devices.len();
+                left.devices.retain(|d| reachable(d));
+                changed = left.devices.len() != before;
+                if left.devices.is_empty() {
+                    km.disconnected = None;
+                    changed = true;
+                }
             }
-            picked
-        };
-        if picked == current {
-            return;
+            if picked == *active && !changed {
+                return;
+            }
+            if picked != *active {
+                match &picked {
+                    Some(id) => log::info!("keyboard and mouse: using desk {id}"),
+                    None => log::info!("keyboard and mouse: no desk in use"),
+                }
+                if let Some(d) = km.desks.iter_mut().find(|d| Some(&d.id) == picked.as_ref()) {
+                    d.used = now;
+                }
+                *active = picked;
+            }
         }
-        match &picked {
-            Some(id) => log::info!("keyboard and mouse: using desk {id}"),
-            None => log::info!("keyboard and mouse: no desk in use"),
-        }
-        *self.kvm.active.locked() = picked;
         let _ = self.node.save_config();
         self.node.notify();
+    }
+
+    /// Disconnects this computer from all desks: none is in use here until
+    /// a device of another desk connects, or a desk is chosen. The desks
+    /// stay as they are on their other devices.
+    pub fn disconnect_desks(&self) -> Result<()> {
+        let mut devices = self.devices_here();
+        {
+            let mut cfg = self.node.config.locked();
+            let mut active = self.kvm.active.locked();
+            let km = &mut cfg.keyboard_mouse;
+            if let Some(d) = km.desks.iter().find(|d| Some(&d.id) == active.as_ref()) {
+                devices.extend(d.screens.iter().map(|s| s.device.clone()));
+            }
+            devices.sort();
+            devices.dedup();
+            km.disconnected = Some(Disconnected {
+                at: now_ms(),
+                devices,
+            });
+            *active = None;
+        }
+        log::info!("keyboard and mouse: disconnected from all desks");
+        self.node.save_config()?;
+        self.node.notify();
+        Ok(())
+    }
+
+    /// Whether `device` is one this computer disconnected from, and not at
+    /// the desk in use since: its input isn't taken here.
+    pub(crate) fn disconnected_from(&self, device: &str) -> bool {
+        let left = self
+            .node
+            .config
+            .locked()
+            .keyboard_mouse
+            .disconnected
+            .as_ref()
+            .is_some_and(|l| l.devices.iter().any(|d| d == device));
+        left && !self.arranged_screens().iter().any(|s| s.device == device)
     }
 
     /// `desk` was changed here: a new version, sent to its devices.
@@ -523,6 +609,14 @@ impl Kvm {
                         chosen: if named { l.chosen } else { 0 },
                         deleted: false,
                     }),
+                }
+                // Chosen on another of its devices since this computer
+                // disconnected: used here again, as anywhere.
+                if named
+                    && km.disconnected.as_ref().is_some_and(|d| l.chosen > d.at)
+                    && km.desks.iter().any(|d| d.id == l.desk)
+                {
+                    km.disconnected = None;
                 }
                 changed.push((l.desk, l.from, l.by));
             }
@@ -763,7 +857,12 @@ impl Kvm {
             desk.chosen = now_ms();
             Ok(())
         })?;
-        *self.kvm.active.locked() = Some(id.to_string());
+        {
+            let mut cfg = self.node.config.locked();
+            cfg.keyboard_mouse.disconnected = None;
+            *self.kvm.active.locked() = Some(id.to_string());
+        }
+        self.node.save_config()?;
         self.node.notify();
         Ok(())
     }
@@ -924,6 +1023,31 @@ mod tests {
             pick_desk(&desks, |_| false, Some("home"), 10 + 1000).as_deref(),
             Some("home")
         );
+    }
+
+    #[test]
+    fn after_disconnecting_only_another_desk_is_used() {
+        // The laptop, disconnected at home with the PC asleep; the tablet
+        // goes everywhere with it.
+        let desks = [
+            desk("home", 10, &["home-pc", "tablet"]),
+            desk("home-2", 20, &["home-pc"]),
+            desk("work", 5, &["work-pc", "tablet"]),
+        ];
+        let left = ["home-pc".to_string(), "tablet".to_string()];
+        let ids = |here: &[&str], current: Option<&str>| -> Vec<String> {
+            desks_elsewhere(&desks, &left, |d| here.contains(&d), current)
+                .into_iter()
+                .map(|d| d.id)
+                .collect()
+        };
+        // Still at home, or the PC woke up: no desk.
+        assert!(ids(&["tablet"], None).is_empty());
+        assert!(ids(&["home-pc", "tablet"], None).is_empty());
+        // At work: that desk, and not home, which the tablet is in too.
+        assert_eq!(ids(&["work-pc", "tablet"], None), ["work"]);
+        // In use there, it stays while its PC is out of reach.
+        assert_eq!(ids(&["tablet"], Some("work")), ["work"]);
     }
 
     #[test]

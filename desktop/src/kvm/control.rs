@@ -230,6 +230,10 @@ impl Kvm {
             let used = desk.used;
             self.layout_edited(desk);
             if in_use {
+                // Arranged to be used: no longer disconnected.
+                if active.is_none() {
+                    km.disconnected = None;
+                }
                 *self.kvm.active.locked() = Some(id);
             } else {
                 desk.used = used;

@@ -85,7 +85,9 @@ impl Kvm {
             // Locked here (the lock screen ignores input from elsewhere),
             // or the desktop session ended: input goes back to the sharer,
             // and is sent back as it comes, until that's over.
-            let blocked = desktop.locked() || !desktop.alive();
+            // The same for a device this computer disconnected from.
+            let left = self.disconnected_from(&device);
+            let blocked = left || desktop.locked() || !desktop.alive();
             if blocked && let Some(brought) = here.take() {
                 reported = None;
                 placed = None;
@@ -94,7 +96,9 @@ impl Kvm {
                 self.set_controlled_by(None);
                 log::info!(
                     "keyboard and mouse: {}, input back to {device}",
-                    if desktop.alive() {
+                    if left {
+                        "disconnected from the desk"
+                    } else if desktop.alive() {
                         "the screen locked"
                     } else {
                         "the desktop session ended"
@@ -189,7 +193,7 @@ impl Kvm {
             };
             match m {
                 ToTarget::Enter { x, y, clipboard } => {
-                    if desktop.locked() || !desktop.alive() {
+                    if left || desktop.locked() || !desktop.alive() {
                         let msg = ToSource::TakenBack { clipboard: None };
                         if let Err(e) = write_frame(&mut wr, &msg).await {
                             break Err(e);

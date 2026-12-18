@@ -44,6 +44,7 @@ impl Kvm {
                 async move {
                     if let Some(node) = me.upgrade()
                         && node.desk_members().contains(&conn.peer_id)
+                        && !node.disconnected_from(&conn.peer_id)
                     {
                         *node.kvm.awake.heard.locked() = Some(Instant::now());
                     }
@@ -91,6 +92,9 @@ impl Kvm {
                 .map(|(d, _)| d.clone())
                 .collect();
             for device in linked {
+                if self.disconnected_from(&device) {
+                    continue;
+                }
                 let node = self.clone();
                 self.node.rt.spawn(async move {
                     if let Err(e) = node.node.open_service(&device, SERVICE, Flow::Any).await {
