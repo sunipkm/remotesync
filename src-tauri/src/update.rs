@@ -20,6 +20,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 /// The first check, a little after start (not while everything connects).
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// The longest a check may take. Without it, a request that never answers
+/// leaves the check busy, and every later check returns at once.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the Settings screen shows; sent as the `update` event on change.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -100,7 +103,7 @@ pub async fn check(app: &AppHandle) -> UpdateDto {
         s.error = None;
     });
     let node = app.state::<crate::commands::AppState>().node.clone();
-    let found = async {
+    let found = tokio::time::timeout(CHECK_TIMEOUT, async {
         app.updater_builder()
             // This build's own version (a test build's is past the release
             // it follows), not the bundle's.
@@ -111,8 +114,14 @@ pub async fn check(app: &AppHandle) -> UpdateDto {
             .build()?
             .check()
             .await
-    }
-    .await;
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(tauri_plugin_updater::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("no answer in {} seconds", CHECK_TIMEOUT.as_secs()),
+        )))
+    });
     match found {
         Ok(found) => {
             let (version, notes) = match &found {
