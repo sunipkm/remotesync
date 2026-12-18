@@ -349,13 +349,11 @@ function Desks({ shell }: { shell: Shell }) {
       <div className="sect">Desks</div>
       {desks.map((d) => (
         <div key={d.id} className="set">
-          <div className="lbl desk-name">
-            <span className="truncate">{label(d)}</span>
-            {d.active
-              ? <span className="tag">In Use</span>
-              : <button className="btn small" disabled={!d.available} title={d.available ? undefined : "Not all of its devices are reachable"}
-                  onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
-          </div>
+          <div className="lbl truncate">{label(d)}</div>
+          {d.active
+            ? <span className="desk-tag">In Use</span>
+            : <button className="btn small" disabled={!d.available} title={d.available ? undefined : "Not all of its devices are reachable"}
+                onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
           <Menu label={`More for ${label(d)}`} button={<DotsThreeIcon size={18} />} items={[
             { label: "Arrange…", onClick: () => api.openArrangeWindow(d.id).catch(shell.fail) },
             { label: "Rename…", onClick: () => setDialog({ kind: "rename", desk: d }) },
