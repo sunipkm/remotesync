@@ -351,6 +351,7 @@ async fn run() {
     assert_eq!((s.received, s.lost, s.records), (2, 1, false));
 }
 
+#[cfg(unix)]
 #[test]
 fn programs_hand_records_and_files_to_the_daemon() {
     tokio::runtime::Builder::new_multi_thread()
@@ -360,6 +361,7 @@ fn programs_hand_records_and_files_to_the_daemon() {
         .block_on(programs());
 }
 
+#[cfg(unix)]
 /// Records and files from a program, through the camera's stream socket.
 async fn programs() {
     use remotesync_stream::Stream;
@@ -494,6 +496,7 @@ async fn programs() {
     assert_eq!(std::fs::read(&x).unwrap(), b"pixels");
 }
 
+#[cfg(unix)]
 #[test]
 fn streams_are_handed_over_to_a_consumer() {
     tokio::runtime::Builder::new_multi_thread()
@@ -503,6 +506,7 @@ fn streams_are_handed_over_to_a_consumer() {
         .block_on(handover());
 }
 
+#[cfg(unix)]
 /// What the test's consumer saw.
 #[derive(Default)]
 struct Seen {
@@ -510,6 +514,7 @@ struct Seen {
     records: Vec<(u64, i64, Vec<u8>)>,
 }
 
+#[cfg(unix)]
 /// A consumer as NASd would be: takes every stream, writes each file where
 /// it says (under `root`), and confirms records as they come.
 fn consume(sock: std::path::PathBuf, root: std::path::PathBuf, seen: Arc<std::sync::Mutex<Seen>>) {
@@ -553,6 +558,7 @@ fn consume(sock: std::path::PathBuf, root: std::path::PathBuf, seen: Arc<std::sy
     }
 }
 
+#[cfg(unix)]
 async fn handover() {
     use remotesync_core::stream::{Every, Watch};
     use remotesync_stream::Stream;
