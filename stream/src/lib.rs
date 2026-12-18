@@ -7,12 +7,16 @@
 //! them: in memory, and on disk when its memory budget is exceeded or it
 //! stops. On Linux, files are handed over as memory-backed files
 //! (`memfd`), without copying them between the processes.
+//! The stream socket, and so `Stream` and `Consumer`, are available on
+//! Unix (Linux and macOS) only.
 //!
 //! ```no_run
-//! use remotesync_stream::{Stream, proto::{Boundary, Content, Format, Open}};
+//! # #[cfg(unix)] {
+//! use remotesync_stream::{Stream, proto::{Boundary, Format, Open}};
 //! let mut gps = Stream::open(&Open::records("lab-nas", "gps", Format::Jsonl, Boundary::Hour))?;
 //! gps.record(br#"{"lat":42.6,"lon":-71.3}"#)?;
 //! gps.flush()?;
+//! # }
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
