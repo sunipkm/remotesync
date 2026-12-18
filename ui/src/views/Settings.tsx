@@ -351,11 +351,10 @@ function NewDesk({ shell }: { shell: Shell }) {
  *  (on all of a desk's devices). */
 function Desks({ shell }: { shell: Shell }) {
   const desks = shell.snap.keyboardMouse.desks ?? [];
-  const [dialog, setDialog] = useState<{ kind: "save" } | { kind: "rename"; desk: Desk } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: "rename"; desk: Desk } | null>(null);
   const label = (d: Desk) => deskLabel(d, shell.snap.peers);
   const taken = (name: string, except?: string) =>
     desks.some((d) => d.id !== except && d.name.toLowerCase() === name.toLowerCase()) ? "A desk with this name exists" : null;
-  const active = desks.find((d) => d.active);
   if (!desks.length) return null;
   const remove = async (d: Desk) => {
     if (await api.confirm(`${label(d)} is deleted on all its devices.`, "Delete Desk?", "Delete")) {
@@ -381,11 +380,8 @@ function Desks({ shell }: { shell: Shell }) {
           </div>
         </div>
       ))}
-      {active && <div className="set"><button className="btn" onClick={() => setDialog({ kind: "save" })}>Save As…</button></div>}
-      {dialog?.kind === "save" && (
-        <TextDialog title="Save Desk As" label="Name" initial="" okLabel="Save" validate={(t) => taken(t)}
-          onOk={(t) => { setDialog(null); api.saveDeskAs(t).catch(shell.fail); }} onClose={() => setDialog(null)} />
-      )}
+
+
       {dialog?.kind === "rename" && (
         <TextDialog title="Rename Desk" label="Name" initial={dialog.desk.name} okLabel="Rename"
           validate={(t) => taken(t, dialog.desk.id)}
@@ -407,7 +403,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && (
         <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)}
-          actions={<NewDesk shell={shell} />} />
+          actions={<NewDesk shell={shell} />} readOnly />
       )}
       {!st.unavailable && <Desks shell={shell} />}
       <Row label="Keep screens on while I use this desk">
