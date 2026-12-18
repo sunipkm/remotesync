@@ -71,6 +71,8 @@ let messages: Record<string, Message[]> = Object.fromEntries(
 // This account ("My devices") and one collaborator.
 const people = [
   { id: "7", name: "you", devices: [BRAVO, ATLAS] },
+  // `?many`: more collaborators, without devices online.
+  ...(params.has("many") ? [{ id: "43", name: "noor", devices: [] }, { id: "44", name: "theo", devices: [] }] : []),
   { id: "42", name: "maya", devices: [MAYA, MAYA_PHONE],
     // `?maya`: busy, with a reason.
     ...(params.get("maya") !== null ? { busyUntilMs: Date.now() + 3 * 3600e3, busyReason: "In a meeting" } : {}) },
@@ -153,7 +155,8 @@ function snapshot(): Snapshot {
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false, pending: false, role: "receiver" },
         { key: "ee".repeat(32), shortId: "5C2B-9E14", name: "laptop", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: true, role: "both" },
       ],
-      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 }],
+      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 },
+        ...(params.has("many") ? [{ accountId: 43, login: "noor", devices: 1, online: 0 }, { accountId: 44, login: "theo", devices: 1, online: 0 }] : [])],
       managed: [
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", sponsor: "you", sponsorId: 7, online: true, caps: { receive: true, tunnel: [[8080, 8080]] } },
         { key: "ab".repeat(32), shortId: "5D1F-0C2A", name: "lab-nas", sponsor: "maya", sponsorId: 42, online: false, caps: { receive: true, browse: true, accept: { selection: [{ who: { person: 42 }, gets: { receive: true } }] }, ssh_in: [99] } },

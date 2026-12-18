@@ -50,10 +50,11 @@ export function CollaboratorAccess({ shell, id, online }: { shell: Shell; id: st
           </div>
         </div>
       ))}
-      {guests && others.length > 0 && (
+      {guests && (
         <div className="set">
           <div className="lbl">{guests.length ? "" : "None"}</div>
-          <button className="btn" onClick={() => setDialog({ guest: null })}>Give Access…</button>
+          <button className="btn" disabled={!others.length} title={others.length ? undefined : "All your collaborators have access"}
+            onClick={() => setDialog({ guest: null })}>Give Access…</button>
         </div>
       )}
       {dialog && (
