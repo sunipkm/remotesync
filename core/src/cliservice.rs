@@ -63,7 +63,7 @@ mod imp {
     /// Runs `args` as root: directly when root, else through sudo (which
     /// may ask for the password).
     fn as_root(args: &[&str]) -> Result<()> {
-        let root = unsafe { libc::geteuid() } == 0;
+        let root = rustix::process::geteuid().is_root();
         let mut cmd = if root {
             let mut c = Command::new(args[0]);
             c.args(&args[1..]);

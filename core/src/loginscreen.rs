@@ -54,8 +54,7 @@ pub fn owner() -> Option<Owner> {
 /// Whether this process's user owns the setting (their node uses the
 /// helper at the login screen).
 pub fn mine() -> bool {
-    // SAFETY: getuid has no failure mode.
-    let me = unsafe { libc::getuid() };
+    let me = rustix::process::getuid().as_raw();
     owner().is_some_and(|o| o.uid == me)
 }
 
@@ -106,6 +105,7 @@ pub fn runs_from_boot(user: &str) -> bool {
 
 /// An account's name, by user ID.
 fn user_name(uid: u32) -> Option<String> {
+    // libc: NSS lookup (getpwuid); rustix provides no user database access.
     // SAFETY: getpwuid returns null or a valid entry, read before any
     // other call into the password database.
     let pw = unsafe { libc::getpwuid(uid) };
@@ -144,9 +144,8 @@ fn caller() -> Result<u32> {
     bail!("run this as yourself, not as root: it asks for an administrator itself")
 }
 
-// SAFETY: geteuid has no failure mode.
 fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    rustix::process::geteuid().is_root()
 }
 
 /// Runs `remotesync login-screen <verb>` as an administrator (polkit asks).
@@ -249,7 +248,7 @@ pub struct State {
 
 /// Whether the app offers the setting to this user, and its state.
 pub fn state() -> State {
-    let me = user_name(unsafe { libc::getuid() }).unwrap_or_default();
+    let me = user_name(rustix::process::getuid().as_raw()).unwrap_or_default();
     let installed = [
         "/usr/lib/systemd/system/remotesync-login-screen.service",
         "/lib/systemd/system/remotesync-login-screen.service",

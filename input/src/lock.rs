@@ -83,8 +83,7 @@ mod imp {
             .interface("org.freedesktop.login1.Session")
             .build()?;
         let mut signals = zbus::MessageStream::for_match_rule(rule, &conn, None).await?;
-        // SAFETY: getuid can't fail.
-        let uid = unsafe { libc::getuid() };
+        let uid = rustix::process::getuid().as_raw();
         let w = watch();
         loop {
             let session = match session_state(&conn, &manager, uid).await {

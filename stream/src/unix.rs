@@ -3,33 +3,33 @@
 //! collects the descriptors that came with them.
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io::{self, IoSlice, IoSliceMut, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
-/// Room for a few descriptors' control message.
-const CMSG_ROOM: usize = 64;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags,
+};
+
+/// Room for a few descriptors' control messages, when receiving.
+const CMSG_ROOM: usize = 256;
 
 /// Descriptors received are close-on-exec: atomically where the system
 /// supports it (Linux), otherwise set right after `recvmsg`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+const RECV_FLAGS: RecvFlags = RecvFlags::CMSG_CLOEXEC;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const RECV_FLAGS: libc::c_int = 0;
+const RECV_FLAGS: RecvFlags = RecvFlags::empty();
 
 /// A memory-backed file (Linux `memfd`) holding `data`, read from its
 /// start.
 #[cfg(target_os = "linux")]
 pub fn memfd(name: &str, data: &[u8]) -> io::Result<std::fs::File> {
     use std::io::Seek;
-    let cname = std::ffi::CString::new(name.replace('\0', "_")).unwrap_or_default();
-    // SAFETY: a valid C string; the descriptor returned is ours to own.
-    let fd = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` was just created and is owned by nothing else.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let fd = rustix::fs::memfd_create(name.replace('\0', "_"), rustix::fs::MemfdFlags::CLOEXEC)?;
+    let mut file = std::fs::File::from(fd);
     file.write_all(data)?;
     file.rewind()?;
     Ok(file)
@@ -37,32 +37,20 @@ pub fn memfd(name: &str, data: &[u8]) -> io::Result<std::fs::File> {
 
 /// Sends `bytes` with `file`'s descriptor attached, then whatever of
 /// `bytes` the first call didn't take.
-pub fn send_with_fd(sock: &UnixStream, bytes: &[u8], file: &impl AsRawFd) -> io::Result<()> {
-    let fd = file.as_raw_fd();
-    let mut iov = libc::iovec {
-        iov_base: bytes.as_ptr() as *mut libc::c_void,
-        iov_len: bytes.len(),
-    };
-    let mut cmsg = [0u8; CMSG_ROOM];
-    // SAFETY: `msg` points at live buffers for the duration of the call;
-    // the control message is laid out with the CMSG macros within `cmsg`.
-    let sent = unsafe {
-        let mut msg: libc::msghdr = std::mem::zeroed();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = cmsg.as_mut_ptr() as *mut libc::c_void;
-        msg.msg_controllen = libc::CMSG_SPACE(size_of::<libc::c_int>() as u32) as _;
-        let c = libc::CMSG_FIRSTHDR(&msg);
-        (*c).cmsg_level = libc::SOL_SOCKET;
-        (*c).cmsg_type = libc::SCM_RIGHTS;
-        (*c).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as _;
-        std::ptr::write_unaligned(libc::CMSG_DATA(c) as *mut libc::c_int, fd);
-        libc::sendmsg(sock.as_raw_fd(), &msg, 0)
-    };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
+pub fn send_with_fd(sock: &UnixStream, bytes: &[u8], file: &impl AsFd) -> io::Result<()> {
+    let fds = [file.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return Err(io::Error::other("no room for the descriptor"));
     }
-    (&*sock).write_all(&bytes[sent as usize..])
+    let sent = rustix::net::sendmsg(
+        sock,
+        &[IoSlice::new(bytes)],
+        &mut control,
+        SendFlags::empty(),
+    )?;
+    (&*sock).write_all(bytes.get(sent..).unwrap_or_default())
 }
 
 /// Reads a stream socket, keeping the descriptors that arrive with its
@@ -89,46 +77,30 @@ impl FdReader {
     /// Reads more: false at the end.
     fn fill(&mut self) -> io::Result<bool> {
         let mut data = [0u8; 64 << 10];
-        let mut iov = libc::iovec {
-            iov_base: data.as_mut_ptr() as *mut libc::c_void,
-            iov_len: data.len(),
-        };
-        let mut cmsg = [0u8; CMSG_ROOM * 4];
-        // SAFETY: as in `send_with_fd`; the kernel fills `data` and `cmsg`
-        // within their lengths, and each SCM_RIGHTS descriptor received is
-        // taken into an `OwnedFd` once.
-        unsafe {
-            let mut msg: libc::msghdr = std::mem::zeroed();
-            msg.msg_iov = &mut iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = cmsg.as_mut_ptr() as *mut libc::c_void;
-            msg.msg_controllen = cmsg.len() as _;
-            let n = libc::recvmsg(self.sock.as_raw_fd(), &mut msg, RECV_FLAGS);
-            if n < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut c = libc::CMSG_FIRSTHDR(&msg);
-            while !c.is_null() {
-                if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
-                    let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize)
-                        / size_of::<libc::c_int>();
-                    let p = libc::CMSG_DATA(c) as *const libc::c_int;
-                    for i in 0..count {
-                        let fd = std::ptr::read_unaligned(p.add(i));
-                        // Without MSG_CMSG_CLOEXEC (macOS), the descriptor is
-                        // marked close-on-exec here, before anything can fork.
-                        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-                        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                        self.fds.push_back(OwnedFd::from_raw_fd(fd));
-                    }
+        let mut space = [MaybeUninit::uninit(); CMSG_ROOM];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let n = rustix::net::recvmsg(
+            &self.sock,
+            &mut [IoSliceMut::new(&mut data)],
+            &mut control,
+            RECV_FLAGS,
+        )?
+        .bytes;
+        for msg in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(fds) = msg {
+                for fd in fds {
+                    // Without MSG_CMSG_CLOEXEC (macOS), the descriptor is
+                    // marked close-on-exec here, before anything can fork.
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    let _ = rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC);
+                    self.fds.push_back(fd);
                 }
-                c = libc::CMSG_NXTHDR(&msg, c);
             }
-            if n == 0 {
-                return Ok(false);
-            }
-            self.buf.extend(&data[..n as usize]);
         }
+        if n == 0 {
+            return Ok(false);
+        }
+        self.buf.extend(data.get(..n).unwrap_or_default());
         Ok(true)
     }
 

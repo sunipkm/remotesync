@@ -146,7 +146,7 @@ fn check_now(paths: &[PathBuf], proofs: &Proofs) -> Result<()> {
 pub fn launched_by_launchd() -> bool {
     #[cfg(target_os = "macos")]
     {
-        (unsafe { libc::getppid() }) == 1
+        rustix::process::getppid() == Some(rustix::process::Pid::INIT)
     }
     #[cfg(not(target_os = "macos"))]
     {

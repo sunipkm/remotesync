@@ -14,10 +14,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 use anyhow::{Context, Result, bail};
+use rustix::ioctl::{IntegerSetter, NoArg, Opcode, Setter};
 
 use crate::Bounds;
 
@@ -49,14 +49,14 @@ const fn iow(nr: u64, size: u64) -> u64 {
     1 << 30 | size << 16 | io(nr)
 }
 
-const UI_DEV_CREATE: u64 = io(1);
-const UI_DEV_SETUP: u64 = iow(3, std::mem::size_of::<Setup>() as u64);
-const UI_ABS_SETUP: u64 = iow(4, std::mem::size_of::<AbsSetup>() as u64);
-const UI_SET_EVBIT: u64 = iow(100, 4);
-const UI_SET_KEYBIT: u64 = iow(101, 4);
-const UI_SET_RELBIT: u64 = iow(102, 4);
-const UI_SET_ABSBIT: u64 = iow(103, 4);
-const UI_SET_PROPBIT: u64 = iow(110, 4);
+const UI_DEV_CREATE: Opcode = io(1) as Opcode;
+const UI_DEV_SETUP: Opcode = iow(3, std::mem::size_of::<Setup>() as u64) as Opcode;
+const UI_ABS_SETUP: Opcode = iow(4, std::mem::size_of::<AbsSetup>() as u64) as Opcode;
+const UI_SET_EVBIT: Opcode = iow(100, 4) as Opcode;
+const UI_SET_KEYBIT: Opcode = iow(101, 4) as Opcode;
+const UI_SET_RELBIT: Opcode = iow(102, 4) as Opcode;
+const UI_SET_ABSBIT: Opcode = iow(103, 4) as Opcode;
+const UI_SET_PROPBIT: Opcode = iow(110, 4) as Opcode;
 
 #[repr(C)]
 struct Setup {
@@ -86,7 +86,8 @@ struct AbsSetup {
 
 #[repr(C)]
 struct InputEvent {
-    time: libc::timeval,
+    /// The kernel's `struct timeval` here: two longs, left zero.
+    time: [std::ffi::c_long; 2],
     kind: u16,
     code: u16,
     value: i32,
@@ -99,7 +100,7 @@ impl Device {
     fn new(name: &str, setup: impl FnOnce(&File) -> Result<()>) -> Result<Device> {
         let f = OpenOptions::new()
             .write(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
             .open("/dev/uinput")
             .context(
                 "opening /dev/uinput (RemoteSync's package allows it for whoever is signed in)",
@@ -115,10 +116,10 @@ impl Device {
         };
         let n = name.len().min(79);
         s.name[..n].copy_from_slice(&name.as_bytes()[..n]);
-        ioctl_ptr(&f, UI_DEV_SETUP, &s)?;
-        // SAFETY: a valid descriptor; no argument.
-        if unsafe { libc::ioctl(f.as_raw_fd(), UI_DEV_CREATE as _) } < 0 {
-            bail!("creating {name}: {}", std::io::Error::last_os_error());
+        ioctl_ptr::<UI_DEV_SETUP, _>(&f, s)?;
+        // SAFETY: the request takes no argument.
+        if let Err(e) = unsafe { rustix::ioctl::ioctl(&f, NoArg::<UI_DEV_CREATE>::new()) } {
+            bail!("creating {name}: {}", std::io::Error::from(e));
         }
         Ok(Device(f))
     }
@@ -128,10 +129,7 @@ impl Device {
         let mut buf = Vec::with_capacity((events.len() + 1) * std::mem::size_of::<InputEvent>());
         for &(kind, code, value) in events.iter().chain([(EV_SYN, SYN_REPORT, 0)].iter()) {
             let e = InputEvent {
-                time: libc::timeval {
-                    tv_sec: 0,
-                    tv_usec: 0,
-                },
+                time: [0, 0],
                 kind,
                 code,
                 value,
@@ -149,18 +147,18 @@ impl Device {
     }
 }
 
-fn ioctl_int(f: &File, req: u64, v: u16) -> Result<()> {
-    // SAFETY: a valid descriptor; the request takes an int by value.
-    if unsafe { libc::ioctl(f.as_raw_fd(), req as _, libc::c_int::from(v)) } < 0 {
-        bail!("uinput setup: {}", std::io::Error::last_os_error());
+fn ioctl_int<const REQ: Opcode>(f: &File, v: u16) -> Result<()> {
+    // SAFETY: the request takes an int by value.
+    if let Err(e) = unsafe { rustix::ioctl::ioctl(f, IntegerSetter::<REQ>::new_usize(v.into())) } {
+        bail!("uinput setup: {}", std::io::Error::from(e));
     }
     Ok(())
 }
 
-fn ioctl_ptr<T>(f: &File, req: u64, v: &T) -> Result<()> {
-    // SAFETY: a valid descriptor; the request reads a T of its size.
-    if unsafe { libc::ioctl(f.as_raw_fd(), req as _, v as *const T) } < 0 {
-        bail!("uinput setup: {}", std::io::Error::last_os_error());
+fn ioctl_ptr<const REQ: Opcode, T>(f: &File, v: T) -> Result<()> {
+    // SAFETY: the request reads a T of its size.
+    if let Err(e) = unsafe { rustix::ioctl::ioctl(f, Setter::<REQ, T>::new(v)) } {
+        bail!("uinput setup: {}", std::io::Error::from(e));
     }
     Ok(())
 }
@@ -178,29 +176,28 @@ pub(crate) struct Uinput {
 impl Uinput {
     pub(crate) fn new(monitor: Bounds) -> Result<Uinput> {
         let keyboard = Device::new("RemoteSync keyboard", |f| {
-            ioctl_int(f, UI_SET_EVBIT, EV_KEY)?;
+            ioctl_int::<UI_SET_EVBIT>(f, EV_KEY)?;
             for k in KEYS {
-                ioctl_int(f, UI_SET_KEYBIT, k)?;
+                ioctl_int::<UI_SET_KEYBIT>(f, k)?;
             }
             Ok(())
         })?;
         let pointer = Device::new("RemoteSync pointer", |f| {
-            ioctl_int(f, UI_SET_PROPBIT, INPUT_PROP_POINTER)?;
-            ioctl_int(f, UI_SET_EVBIT, EV_KEY)?;
+            ioctl_int::<UI_SET_PROPBIT>(f, INPUT_PROP_POINTER)?;
+            ioctl_int::<UI_SET_EVBIT>(f, EV_KEY)?;
             for b in BUTTONS {
-                ioctl_int(f, UI_SET_KEYBIT, b)?;
+                ioctl_int::<UI_SET_KEYBIT>(f, b)?;
             }
-            ioctl_int(f, UI_SET_EVBIT, EV_REL)?;
+            ioctl_int::<UI_SET_EVBIT>(f, EV_REL)?;
             for r in [REL_WHEEL, REL_HWHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES] {
-                ioctl_int(f, UI_SET_RELBIT, r)?;
+                ioctl_int::<UI_SET_RELBIT>(f, r)?;
             }
-            ioctl_int(f, UI_SET_EVBIT, EV_ABS)?;
+            ioctl_int::<UI_SET_EVBIT>(f, EV_ABS)?;
             for (code, size) in [(ABS_X, monitor.width), (ABS_Y, monitor.height)] {
-                ioctl_int(f, UI_SET_ABSBIT, code)?;
-                ioctl_ptr(
+                ioctl_int::<UI_SET_ABSBIT>(f, code)?;
+                ioctl_ptr::<UI_ABS_SETUP, _>(
                     f,
-                    UI_ABS_SETUP,
-                    &AbsSetup {
+                    AbsSetup {
                         code,
                         absinfo: AbsInfo {
                             value: 0,

@@ -308,8 +308,7 @@ mod plain {
     }
 
     fn domain() -> String {
-        // SAFETY: getuid can't fail.
-        format!("gui/{}", unsafe { libc::getuid() })
+        format!("gui/{}", rustix::process::getuid().as_raw())
     }
 
     fn xml(s: &str) -> String {

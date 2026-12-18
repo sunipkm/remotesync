@@ -242,7 +242,7 @@ fn ours(conn: &Stream) -> bool {
 fn from_me(conn: &Stream) -> bool {
     #[cfg(unix)]
     {
-        let me = unsafe { libc::geteuid() };
+        let me = rustix::process::geteuid().as_raw();
         let peer = conn.peer_creds().ok().and_then(|c| c.euid());
         if peer != Some(me) {
             log::warn!("control socket: refused a connection from user {peer:?}");
