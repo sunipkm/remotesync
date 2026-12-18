@@ -733,9 +733,6 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                 }
             }
             Cmd::Exits(exits) => {
-                if let Some(old) = capture.take() {
-                    old.close().await;
-                }
                 {
                     let mut st = shared.st();
                     st.activation = None;
@@ -746,9 +743,30 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                     s.set_exits(exits);
                     continue;
                 }
+                // One session for the run, its barriers changed in place:
+                // a new session asks the user again (GNOME asks for each).
                 if exits.is_empty() {
+                    if let Some(c) = &capture {
+                        c.pause().await;
+                    }
                     shared.st().ic = Portal::Off;
                     continue;
+                }
+                if let Some(c) = &capture {
+                    match c.set_barriers(&exits).await {
+                        Ok(()) => {
+                            shared.st().ic = Portal::On;
+                            continue;
+                        }
+                        Err(e) => {
+                            log::info!(
+                                "wayland: input capture: new barriers: {e:#}; a new session"
+                            );
+                            if let Some(old) = capture.take() {
+                                old.close().await;
+                            }
+                        }
+                    }
                 }
                 shared.st().ic = Portal::Starting;
                 match CaptureSession::start(&shared, &exits).await {
@@ -865,9 +883,77 @@ struct CaptureSession {
     proxy: InputCapture,
     session: Session<InputCapture>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The monitors, as the portal's zones give them (where an activation
+    /// puts the pointer); read again with each set of barriers.
+    regions: Arc<std::sync::Mutex<Vec<Bounds>>>,
+}
+
+/// The monitors in the portal's zones.
+fn regions_of(zones: &ic::Zones) -> Vec<Bounds> {
+    zones
+        .regions()
+        .iter()
+        .map(|r| Bounds {
+            x: r.x_offset(),
+            y: r.y_offset(),
+            width: r.width() as i32,
+            height: r.height() as i32,
+        })
+        .collect()
+}
+
+/// A barrier along each exit, numbered from 1.
+fn barriers_of(exits: &[Exit]) -> Vec<ic::Barrier> {
+    exits
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let id = NonZeroU32::new(i as u32 + 1)?;
+            Some(ic::Barrier::new(id, barrier(e)))
+        })
+        .collect()
 }
 
 impl CaptureSession {
+    /// Replaces the barriers (for the zones as they are now), and enables
+    /// the session again; the user is not asked again.
+    async fn set_barriers(&self, exits: &[Exit]) -> Result<()> {
+        let _ = self.proxy.disable(&self.session, Default::default()).await;
+        let zones = self
+            .proxy
+            .zones(&self.session, Default::default())
+            .await?
+            .response()?;
+        *self.regions.lock().unwrap_or_else(|p| p.into_inner()) = regions_of(&zones);
+        let barriers = barriers_of(exits);
+        let set = self
+            .proxy
+            .set_pointer_barriers(
+                &self.session,
+                &barriers,
+                zones.zone_set(),
+                Default::default(),
+            )
+            .await?
+            .response()?;
+        if !set.failed_barriers().is_empty() {
+            log::warn!("wayland: barriers refused: {:?}", set.failed_barriers());
+        }
+        self.proxy.enable(&self.session, Default::default()).await?;
+        log::info!(
+            "wayland: input capture barriers changed ({})",
+            barriers.len()
+        );
+        Ok(())
+    }
+
+    /// No exits for now: the session stays, disabled.
+    async fn pause(&self) {
+        if let Err(e) = self.proxy.disable(&self.session, Default::default()).await {
+            log::info!("wayland: input capture: disabling: {e}");
+        }
+    }
+
     async fn start(shared: &Arc<Shared>, exits: &[Exit]) -> Result<CaptureSession> {
         let proxy = InputCapture::new().await?;
         let (session, caps) = proxy
@@ -884,24 +970,8 @@ impl CaptureSession {
             .zones(&session, Default::default())
             .await?
             .response()?;
-        let regions: Vec<Bounds> = zones
-            .regions()
-            .iter()
-            .map(|r| Bounds {
-                x: r.x_offset(),
-                y: r.y_offset(),
-                width: r.width() as i32,
-                height: r.height() as i32,
-            })
-            .collect();
-        let barriers: Vec<ic::Barrier> = exits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| {
-                let id = NonZeroU32::new(i as u32 + 1)?;
-                Some(ic::Barrier::new(id, barrier(e)))
-            })
-            .collect();
+        let regions = Arc::new(std::sync::Mutex::new(regions_of(&zones)));
+        let barriers = barriers_of(exits);
         let set = proxy
             .set_pointer_barriers(&session, &barriers, zones.zone_set(), Default::default())
             .await?
@@ -926,6 +996,7 @@ impl CaptureSession {
         let mut ready = Vec::new();
         {
             let shared = shared.clone();
+            let regions = regions.clone();
             let (ok, subscribed) = tokio::sync::oneshot::channel::<()>();
             ready.push(subscribed);
             tasks.push(tokio::spawn(async move {
@@ -942,6 +1013,7 @@ impl CaptureSession {
                     };
                     let (x, y) = (x.round() as i32, y.round() as i32);
                     // Onto the monitor the barrier is on.
+                    let regions = regions.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     let at = regions
                         .iter()
                         .min_by_key(|r| {
@@ -1025,6 +1097,7 @@ impl CaptureSession {
             proxy,
             session,
             tasks,
+            regions,
         })
     }
 
