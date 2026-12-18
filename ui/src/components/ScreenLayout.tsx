@@ -57,8 +57,11 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   const mine = state.peers.filter((p) => !p.contact && !p.cli);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
   const groups: Screen[] = km.screens.filter((s) => mine.some((p) => p.id === s.device));
-  // Only devices here (on this network, or linked directly) join this desk.
-  const here = (p: Peer) => p.lan || ["connected", "refused"].includes(km.status.links[p.id]?.state ?? "");
+  // Only devices here join this desk: found on this network, connected
+  // over a local path (networks that block multicast hide devices from
+  // discovery), or already linked.
+  const here = (p: Peer) =>
+    p.lan || p.path === "local" || ["connected", "refused"].includes(km.status.links[p.id]?.state ?? "");
   const unplaced = mine.filter((p) => !groups.some((s) => s.device === p.id) && here(p));
 
   const box = useRef<HTMLDivElement>(null);
