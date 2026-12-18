@@ -137,7 +137,16 @@ struct Inner {
     sink: Arc<Mutex<Option<Sink>>>,
     /// The capture ended without being dropped (the agent went away).
     lost: Arc<AtomicBool>,
+    /// Linux: when the login screen was last looked for, whether it was
+    /// ever seen, and whether this desktop is still the one on the display
+    /// (see [`Desktop::alive`]).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    greeter: Mutex<(std::time::Instant, bool, bool)>,
 }
+
+/// How often [`Desktop::alive`] looks for the login screen.
+#[cfg(target_os = "linux")]
+const GREETER_EVERY: Duration = Duration::from_secs(1);
 
 /// The node's side: the console's desktop, through the agent. Connects (and
 /// connects again, after the agent went away: the console changed hands,
@@ -153,6 +162,7 @@ impl AgentDesktop {
             retry: Mutex::new(None),
             sink: Arc::new(Mutex::new(None)),
             lost: Arc::new(AtomicBool::new(false)),
+            greeter: Mutex::new((std::time::Instant::now(), false, true)),
         }))
     }
 
@@ -265,11 +275,48 @@ impl AgentDesktop {
     }
 }
 
+/// Whether the login screen's desktop is still the one on the display,
+/// from whether the login screen was seen before and is shown now: (seen,
+/// still).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn login_screen_still(seen: bool, shown: bool) -> (bool, bool) {
+    let seen = seen || shown;
+    (seen, shown || !seen)
+}
+
 fn unexpected<T>(msg: Msg) -> Result<T> {
     bail!("the console agent answered {msg:?}")
 }
 
 impl Desktop for AgentDesktop {
+    /// On Linux this desktop is the login screen's: it is gone once the
+    /// login screen, having been on the display, leaves it (someone logged
+    /// in), so the daemon starts again for that session. A login screen
+    /// never seen yet does not count as gone (a daemon started before the
+    /// greeter came, or on a text console), so that does not start the
+    /// daemon again and again. On Windows the agent follows the console:
+    /// always there.
+    fn alive(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let mut g = self.0.greeter.locked();
+            if !g.2 || g.0.elapsed() < GREETER_EVERY {
+                return g.2;
+            }
+            let shown = remotesync_core::loginscreen::greeter_active();
+            g.0 = std::time::Instant::now();
+            (g.1, g.2) = login_screen_still(g.1, shown);
+            if !g.2 {
+                log::info!("keyboard and mouse: the login screen left the display");
+            }
+            g.2
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
     fn bounds(&self) -> Result<Bounds> {
         match self.call(&Call::Bounds)? {
             Msg::Bounds(b) => Ok(b),
@@ -520,6 +567,17 @@ mod tests {
             }
         }
         fn request_access(&self) {}
+    }
+
+    #[test]
+    fn the_login_screen_desktop_ends_when_someone_logs_in() {
+        // Started before the greeter came: not gone, nothing seen yet.
+        assert_eq!(login_screen_still(false, false), (false, true));
+        // The greeter is shown, then still shown.
+        assert_eq!(login_screen_still(false, true), (true, true));
+        assert_eq!(login_screen_still(true, true), (true, true));
+        // Someone logged in: gone.
+        assert_eq!(login_screen_still(true, false), (true, false));
     }
 
     #[test]
