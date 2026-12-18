@@ -71,7 +71,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
     <>
       <div className="list-top" data-tauri-drag-region>
         <SearchBox value={q} set={setQ} placeholder="Search devices" />
-        <button className="btn round" disabled={checking} title="Refresh availability of personal devices and collaborators." aria-label="Refresh" onClick={refresh}>
+        <button className="btn round" disabled={checking} title="Refresh availability of your devices and collaborators." aria-label="Refresh" onClick={refresh}>
           {checking ? <span className="spinner" /> : <ArrowsClockwiseIcon size={16} />}
         </button>
       </div>

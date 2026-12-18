@@ -162,7 +162,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           <div className="placeholder">
             <div className="big"><PaperPlaneTiltIcon size={28} /></div>
             <h3>{own ? "Notes to yourself" : "No messages yet"}</h3>
-            {own && <div>Send yourself notes, links and files, synchronized across personal devices.</div>}
+            {own && <div>Send yourself notes, links and files, synchronized across your user devices.</div>}
           </div>
         )}
         {messages.map((m, i) => {
