@@ -173,7 +173,8 @@ pub struct DeskInfo {
     pub devices: Vec<String>,
     /// The desk in use.
     pub active: bool,
-    /// One of its devices is reachable directly now: the desk can be used.
+    /// All its devices are reachable directly now: the desk can be chosen
+    /// for use.
     pub available: bool,
     /// Its arrangement (this computer's desktop box at 0, 0).
     pub screens: Vec<Screen>,

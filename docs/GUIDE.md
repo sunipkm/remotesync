@@ -291,10 +291,12 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
 - Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
 - A named desk is a profile: several profiles may hold the same devices, for example a laptop to the left of a desktop and to its right.
-  *Settings → Keyboard and Mouse → Desks* lists the desks: *Save As…* saves the desk in use under a new name, and *Use*, *Rename…* and *Delete* apply on all devices of the desk.
-  The desk selected above the arrangement is the one shown and edited, whether it is in use or not.
+  *Settings → Keyboard and Mouse → Desks* lists the desks.
+  *Use* chooses a desk on all its devices, and is available when all its devices are reachable directly.
+  The menu of a desk holds *Arrange…*, which opens the Arrange window on that desk without choosing it, *Rename…* and *Delete*.
+  *Save As…* saves the desk in use under a new name.
   Changes to a desk not in use reach its devices once they are reachable.
-- The tray menu lists the available desks under *Desks*: those with a device reachable directly.
+- The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.
   Of the available desks, the one chosen last is in use.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.

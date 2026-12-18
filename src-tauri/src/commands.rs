@@ -411,23 +411,27 @@ pub fn set_app_icons(
 /// synchronous command (run on the main thread, which WebView2 needs to set
 /// the window up) stays blank.
 #[tauri::command]
-pub async fn open_arrange_window(app: tauri::AppHandle) -> Res<()> {
-    use tauri::Manager;
+pub async fn open_arrange_window(app: tauri::AppHandle, desk: Option<String>) -> Res<()> {
+    use tauri::{Emitter, Manager};
+    // Desk IDs are of letters, digits and dashes (see desktop/kvm/layout.rs).
+    let desk = desk.filter(|d| d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     if let Some(w) = app.get_webview_window("arrange") {
+        // Open already: it shows the desk asked for.
+        let _ = app.emit_to("arrange", "arrange-desk", desk.clone());
         let _ = w.unminimize();
         w.show().map_err(|e| e.to_string())?;
         return w.set_focus().map_err(|e| e.to_string());
     }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        "arrange",
-        tauri::WebviewUrl::App("index.html?window=arrange".into()),
-    )
-    .title("Arrange screens")
-    .inner_size(760.0, 520.0)
-    .min_inner_size(520.0, 380.0)
-    .center()
-    .build()
-    .map_err(|e| e.to_string())?;
+    let url = match &desk {
+        Some(d) => format!("index.html?window=arrange&desk={d}"),
+        None => "index.html?window=arrange".to_string(),
+    };
+    tauri::WebviewWindowBuilder::new(&app, "arrange", tauri::WebviewUrl::App(url.into()))
+        .title("Arrange Screens")
+        .inner_size(760.0, 520.0)
+        .min_inner_size(520.0, 380.0)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
