@@ -255,6 +255,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .set { display: flex; align-items: center; gap: 12px; padding: 11px 16px; min-height: 48px; }
 .set > .lbl { flex: 1; min-width: 0; }
 .set > .val { color: var(--dim); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desk-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .desk-tag { font-size: 12px; color: var(--dim); padding: 3px 10px; border-radius: 12px; background: var(--hover, rgba(127,127,127,0.12)); white-space: nowrap; }
 .set.col { flex-direction: column; align-items: stretch; gap: 8px; }
 .set.clickable { cursor: pointer; border-radius: 12px; margin: 0 8px; padding: 10px 8px; }
