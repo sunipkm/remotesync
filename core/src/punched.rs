@@ -8,7 +8,12 @@
 //! The QUIC connection over the punched socket is kept for the device's
 //! next operations (each opens a stream on it), either way round, until it
 //! drops or sits unused for [`IDLE`]. A failed attempt isn't repeated for
-//! [`BACK_OFF`]: iroh (direct or relayed) carries on meanwhile.
+//! [`BACK_OFF`]: iroh (direct or relayed) carries on meanwhile. An attempt
+//! that failed only because the account server was unreachable doesn't
+//! count; nor do attempts from before the other device's address changed,
+//! or before this one signed in again. A connection that falls back from
+//! a direct path to the relay brings a new attempt at once, and is closed
+//! once a punched path forms, so its owner connects again by it.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -41,7 +46,10 @@ struct Kept {
 pub(crate) struct State {
     /// By device ID.
     kept: Mutex<HashMap<String, Kept>>,
+    /// Failed attempts, by the other device's key.
     failed: Mutex<HashMap<String, Instant>>,
+    /// Where each device was last listed (by key), to notice it moving.
+    seen: Mutex<HashMap<String, String>>,
     /// Asks waiting for their answer, by session.
     waiting: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Offer>>>,
     reaping: std::sync::atomic::AtomicBool,
@@ -116,8 +124,18 @@ impl Node {
     /// A stream to device `id` (key `key`) on a punched path of our own:
     /// the kept connection, or a new one.
     pub(crate) async fn connect_punched(self: &Arc<Self>, id: &str, key: &str) -> Result<Stream> {
+        let conn = self.punched_connection(id, key).await?;
+        Stream::shared(&conn, conn.remote_address()).await
+    }
+
+    /// The punched connection to device `id`: the kept one, or a new one.
+    async fn punched_connection(
+        self: &Arc<Self>,
+        id: &str,
+        key: &str,
+    ) -> Result<quinn::Connection> {
         if let Some(conn) = self.kept_punched(id) {
-            return Stream::shared(&conn, conn.remote_address()).await;
+            return Ok(conn);
         }
         let attempt = self
             .punched
@@ -129,28 +147,91 @@ impl Node {
         let _one = attempt.lock().await;
         // Made meanwhile, by the attempt this one waited for.
         if let Some(conn) = self.kept_punched(id) {
-            return Stream::shared(&conn, conn.remote_address()).await;
+            return Ok(conn);
         }
         if self
             .punched
             .failed
             .locked()
-            .get(id)
+            .get(key)
             .is_some_and(|t| t.elapsed() < BACK_OFF)
         {
             bail!("no punched path lately");
         }
+        let signed_in = self.account.locked().signed_in;
         let r = self.punch_to(id, key).await;
-        if r.is_err() {
-            self.punched
-                .failed
-                .locked()
-                .insert(id.to_string(), Instant::now());
+        match &r {
+            Ok(_) => {}
+            // The account server wasn't there to pass the offers: not the
+            // path's fault, so the next operation tries again.
+            Err(e) if self.server_gone(signed_in) => log::info!(
+                "no punched path to {} for now: {e:#} (the account server was unreachable)",
+                crate::identity::short_id(id)
+            ),
+            Err(e) => {
+                log::info!(
+                    "no punched path to {}: {e:#}; through iroh for {} min",
+                    crate::identity::short_id(id),
+                    BACK_OFF.as_secs() / 60
+                );
+                self.punched
+                    .failed
+                    .locked()
+                    .insert(key.to_string(), Instant::now());
+            }
         }
         let (conn, endpoint) = r?;
-        let at = conn.remote_address();
-        self.keep_punched(id, conn.clone(), endpoint);
-        Stream::shared(&conn, at).await
+        self.keep_punched(id, key, conn.clone(), endpoint);
+        Ok(conn)
+    }
+
+    /// Whether the account server connection dropped since it was the
+    /// `signed_in`th one, or is down now.
+    fn server_gone(&self, signed_in: u64) -> bool {
+        let st = self.account.locked();
+        st.signed_in != signed_in || st.status != crate::account::Status::Online
+    }
+
+    /// Device `key` is listed at `at` (its address, or offline): a device
+    /// that moved gets new attempts at once.
+    pub(crate) fn punch_seen(&self, key: &str, at: String) {
+        let moved = {
+            let mut seen = self.punched.seen.locked();
+            let moved = seen.get(key).is_some_and(|before| *before != at);
+            seen.insert(key.to_string(), at);
+            moved
+        };
+        if moved {
+            self.punched.failed.locked().remove(key);
+        }
+    }
+
+    /// Signed in again: attempts that failed before may work now.
+    pub(crate) fn punch_signed_in(&self) {
+        self.punched.failed.locked().clear();
+    }
+
+    /// A connection to device `id` fell back from a direct path to the
+    /// relay: tries a punched path now, and if one forms, closes the
+    /// relayed connection so its owner connects again by it.
+    pub(crate) fn relayed(self: &Arc<Self>, id: String, close: Box<dyn FnOnce() + Send>) {
+        let Some(key) = self.config.locked().peer(&id).and_then(|p| p.key.clone()) else {
+            return;
+        };
+        self.punched.failed.locked().remove(&key);
+        let node = self.clone();
+        self.rt.spawn(async move {
+            match node.punched_connection(&id, &key).await {
+                Ok(_) => {
+                    log::info!(
+                        "connection to {}: moving from the relay to a punched path",
+                        crate::identity::short_id(&id)
+                    );
+                    close();
+                }
+                Err(e) => log::debug!("after the relay: {e:#}"),
+            }
+        });
     }
 
     fn kept_punched(&self, id: &str) -> Option<quinn::Connection> {
@@ -218,7 +299,10 @@ impl Node {
         let node = self.clone();
         self.rt.spawn(async move {
             if let Err(e) = node.answer_punch(&from_key, offer).await {
-                log::debug!("punch from {}: {e:#}", &from_key[..8.min(from_key.len())]);
+                log::info!(
+                    "no punched path from {}: {e:#}",
+                    from_key.get(..8).unwrap_or(&from_key)
+                );
             }
         });
     }
@@ -258,7 +342,7 @@ impl Node {
             crate::identity::short_id(&id),
             conn.remote_address()
         );
-        self.keep_punched(&id, conn, endpoint);
+        self.keep_punched(&id, from_key, conn, endpoint);
         Ok(())
     }
 
@@ -267,6 +351,7 @@ impl Node {
     fn keep_punched(
         self: &Arc<Self>,
         id: &str,
+        key: &str,
         conn: quinn::Connection,
         endpoint: quinn::Endpoint,
     ) {
@@ -278,7 +363,7 @@ impl Node {
                 used: Instant::now(),
             },
         );
-        self.punched.failed.locked().remove(id);
+        self.punched.failed.locked().remove(key);
         let node = self.clone();
         let id = id.to_string();
         self.rt.spawn(async move {
@@ -348,7 +433,7 @@ impl Node {
         match self.punch_to(id, key).await {
             Ok((conn, endpoint)) => {
                 let at = conn.remote_address();
-                self.keep_punched(id, conn, endpoint);
+                self.keep_punched(id, key, conn, endpoint);
                 step(Way::Punched, Outcome::Works, Some(ms(t)), at.to_string())
             }
             Err(e) => step(Way::Punched, Outcome::Failed, None, format!("{e:#}")),
@@ -387,5 +472,67 @@ fn within(mine: &Offer, theirs: &Offer) -> Duration {
         Duration::from_secs(8)
     } else {
         Duration::from_secs(4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node() -> (tempfile::TempDir, tokio::runtime::Runtime, Arc<Node>) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let node = Node::new(dir.path().to_path_buf(), rt.handle().clone()).unwrap();
+        (dir, rt, node)
+    }
+
+    fn backed_off(node: &Node, key: &str) -> bool {
+        node.punched.failed.locked().contains_key(key)
+    }
+
+    /// A device that moves, or this one signing in again, ends a back-off:
+    /// the attempts that failed were on another network.
+    #[test]
+    fn moving_or_signing_in_again_ends_a_back_off() {
+        let (_dir, _rt, node) = node();
+        node.punch_seen("k", "lab".into());
+        node.punched
+            .failed
+            .locked()
+            .insert("k".into(), Instant::now());
+        node.punch_seen("k", "lab".into());
+        assert!(backed_off(&node, "k"), "listed again, same place");
+        node.punch_seen("k", "hotspot".into());
+        assert!(!backed_off(&node, "k"), "moved");
+        node.punched
+            .failed
+            .locked()
+            .insert("k".into(), Instant::now());
+        node.punch_signed_in();
+        assert!(!backed_off(&node, "k"), "signed in again");
+    }
+
+    /// Whether the account server was there throughout an attempt.
+    #[test]
+    fn the_server_dropping_is_noticed() {
+        let (_dir, _rt, node) = node();
+        let signed_in = {
+            let mut st = node.account.locked();
+            st.status = crate::account::Status::Online;
+            st.signed_in = 3;
+            st.signed_in
+        };
+        assert!(!node.server_gone(signed_in));
+        node.account.locked().signed_in += 1;
+        assert!(node.server_gone(signed_in), "signed in again meanwhile");
+        let now = {
+            let mut st = node.account.locked();
+            st.status = crate::account::Status::Offline("gone".into());
+            st.signed_in
+        };
+        assert!(node.server_gone(now), "down now");
     }
 }
