@@ -356,6 +356,24 @@ async fn run() {
         sharer.desks().iter().any(|d| d.id == first && d.active)
     })
     .await;
+    // The desk not in use, edited on the sharer: it stays not in use, and
+    // the receiver gets the change (the sharer now to its right).
+    sharer
+        .place_screen_in(&right, &rid, Some((-1920, 0)))
+        .unwrap();
+    until("the receiver has the edit of the desk not in use", || {
+        receiver.desks().iter().any(|d| {
+            d.id == right
+                && d.screens
+                    .first()
+                    .is_some_and(|s| s.device == sid && (s.x, s.y) == (1920, 0))
+        })
+    })
+    .await;
+    assert!(
+        sharer.desks().iter().any(|d| d.id == first && d.active),
+        "the desk in use stays in use"
+    );
     // Renamed on the receiver, deleted on the sharer: both see both.
     receiver.rename_desk(&first, "Left").unwrap();
     until("the sharer has the new name", || {

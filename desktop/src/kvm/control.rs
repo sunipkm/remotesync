@@ -156,6 +156,17 @@ impl Kvm {
     /// desk in use, or takes it out (None). With no desk in use: the one it
     /// was last used in, or a new one.
     pub fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()> {
+        self.place(None, device, at)
+    }
+
+    /// The same in the desk `desk`, in use or not: a desk not in use stays
+    /// so (and keeps when it was last used), and its devices get the
+    /// change once reachable.
+    pub fn place_screen_in(&self, desk: &str, device: &str, at: Option<(i32, i32)>) -> Result<()> {
+        self.place(Some(desk), device, at)
+    }
+
+    fn place(&self, desk: Option<&str>, device: &str, at: Option<(i32, i32)>) -> Result<()> {
         {
             let mut cfg = self.node.config.locked();
             if cfg.relation(device) != Some(remotesync_core::config::Relation::Device) {
@@ -172,10 +183,19 @@ impl Kvm {
                     .find(|s| s.device == device && s.displays != default_displays())
                     .map(|s| s.displays.clone())
             });
-            let id = layout::desk_for(km, active.as_deref(), device, at.is_some(), self.node.id());
+            let id = match desk {
+                Some(d) if km.desks.iter().any(|x| x.id == d && !x.is_empty()) => {
+                    Some(d.to_string())
+                }
+                Some(_) => bail!("No such desk"),
+                None => {
+                    layout::desk_for(km, active.as_deref(), device, at.is_some(), self.node.id())
+                }
+            };
             let Some(id) = id else {
                 return Ok(()); // taking out what isn't arranged
             };
+            let in_use = desk.is_none() || active.as_deref() == Some(id.as_str());
             let desk = km
                 .desks
                 .iter_mut()
@@ -207,8 +227,13 @@ impl Kvm {
                     }
                 }
             }
+            let used = desk.used;
             self.layout_edited(desk);
-            *self.kvm.active.locked() = Some(id);
+            if in_use {
+                *self.kvm.active.locked() = Some(id);
+            } else {
+                desk.used = used;
+            }
         }
         self.node.save_config()?;
         self.forget_unarranged();

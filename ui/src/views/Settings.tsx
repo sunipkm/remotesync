@@ -11,7 +11,7 @@ import type { CliToolState, Desk, LoginScreenState, ServiceState, Settings, Tran
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
-import { ScreenLayout } from "../components/ScreenLayout";
+import { ScreenLayout, deskLabel } from "../components/ScreenLayout";
 import { TextDialog } from "../components/Modal";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
@@ -333,8 +333,7 @@ function Chat({ shell }: { shell: Shell }) {
 function Desks({ shell }: { shell: Shell }) {
   const desks = shell.snap.keyboardMouse.desks ?? [];
   const [dialog, setDialog] = useState<{ kind: "save" } | { kind: "rename"; desk: Desk } | null>(null);
-  const names = new Map(shell.snap.peers.map((p) => [p.id, p.name]));
-  const label = (d: Desk) => d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
+  const label = (d: Desk) => deskLabel(d, shell.snap.peers);
   const taken = (name: string, except?: string) =>
     desks.some((d) => d.id !== except && d.name.toLowerCase() === name.toLowerCase()) ? "A desk with this name exists" : null;
   const active = desks.find((d) => d.active);
