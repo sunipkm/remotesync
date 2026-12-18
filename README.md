@@ -1,5 +1,6 @@
 # RemoteSync
 
+This document is intended for users, administrators and developers evaluating RemoteSync.
 RemoteSync transfers files, synchronizes folders, provides chat and carries SSH between your computers, and exchanges files with collaborators.
 It runs on Windows, macOS and Linux.
 
@@ -39,7 +40,7 @@ Packages are published on the [releases page](https://github.com/sunipkm/remotes
 The desktop app supports self-update.
 The app and `remotesync-cli` packages are mutually exclusive: the app includes the command-line interface.
 
-## Getting started
+## Getting Started
 
 Install the application depending on your platform.
 Then open the app, enter the server address and select **Sign in with GitHub**.
@@ -82,7 +83,7 @@ No other service on the computer is reachable, except ports explicitly opened fo
 
 - All connections use TLS 1.3 with mutual authentication by device keys, including relayed connections.
   The server cannot read files, messages or keys.
-- Your devices can access the folders you share.
+- Your devices have access to the folders you share.
   Collaborators can only chat and offer files and folders that have to be explicitly accepted.
 - The server determines which devices belong to an account.
   Control of your GitHub account or of the server is sufficient to add a device to your account.
@@ -104,13 +105,14 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the complete model.
 | [docs/STREAMS.md](docs/STREAMS.md)             | Streams of records and files, and the `remotesync-stream` library                         |
 | [docs/INPUT-SHARING.md](docs/INPUT-SHARING.md) | Input sharing: the `input` and `desktop` crates                                           |
 | [docs/SERVICE.md](docs/SERVICE.md)             | The background service: per-user nodes, the Windows service and console agent, front ends |
-| [docs/proposals/](docs/proposals/)             | Designs not yet implemented                                                               |
+| [docs/proposals/](docs/proposals/)             | Proposed designs                                                                          |
 | [CONTRIBUTING.md](CONTRIBUTING.md)             | Code conventions and documentation style                                                  |
 
 ## Building
 
 RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and frontend built on React and TypeScript.
-Building requires Rust and Node.js 20 or later; on Debian-based Linux, `scripts/build-linux.sh --deps` installs the required system packages.
+Building requires Rust and Node.js 20 or later.
+On Debian-based Linux, `scripts/build-linux.sh --deps` installs the required system packages.
 
 ```sh
 npm ci
@@ -120,7 +122,7 @@ cargo test --workspace && npm test
 
 Release builds are described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-## License and credits
+## License and Credits
 
 RemoteSync is licensed under the MIT License.
 Connections across networks use [iroh](https://github.com/n0-computer/iroh) (MIT/Apache-2.0).

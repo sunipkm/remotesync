@@ -40,13 +40,14 @@ The code conventions are in [CONTRIBUTING.md](../CONTRIBUTING.md#code-convention
 ## Protocols
 
 The device-to-device and device-to-server protocols carry `MAJOR.MINOR` versions independent of release versions.
-Minor versions are additive; major versions are breaking, and peers negotiate the newest major version both support.
+Minor versions are additive.
+Major versions are breaking, and peers negotiate the newest major version both support.
 Tests pin the wire format.
 See [PROTOCOL.md](PROTOCOL.md).
 
 ## Embedding the Engine
 
-Applications can embed `remotesync-core` instead of running `remotesync-cli`, to obtain sign-in, the account's device list, all connection paths and resumable transfers:
+Applications may embed `remotesync-core` instead of running `remotesync-cli`, to obtain sign-in, the account's device list, all connection paths and resumable transfers:
 
 ```rust
 let node = Node::new(home, tokio::runtime::Handle::current())?;
@@ -88,7 +89,8 @@ Without a certificate, the app is ad-hoc signed.
 On first launch, macOS then blocks it (allowed under *System Settings → Privacy & Security → Open Anyway*) and treats each build as a different application, so Accessibility and Input Monitoring permissions must be granted again after every update.
 
 A code-signing certificate preserves permissions across builds.
-A self-signed certificate is sufficient; an Apple *Developer ID* additionally enables notarization, which removes the first-launch prompt.
+A self-signed certificate is sufficient.
+An Apple *Developer ID* additionally enables notarization, which removes the first-launch prompt.
 
 | CI secret                                     | Value                                                  |
 | --------------------------------------------- | ------------------------------------------------------ |
@@ -122,28 +124,34 @@ The applications and the server are versioned and released independently:
 | `v1.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
 | `server-v0.4.0` | `remotesync-server`                                                      | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
 
-Any application is compatible with any server of the same protocol major version; both are released together only for breaking changes.
+Any application is compatible with any server of the same protocol major version.
+Both are released together only for breaking changes.
 
 **Versions come from the tags.**
-The checked-in files (`Cargo.toml`, `server/Cargo.toml`, `src-tauri/tauri.conf.json`) say `0.0.0`; no version is edited by hand.
-Every build derives its version from `git describe` (`build-support/commit.rs`, and `scripts/build-version.sh` for builds in `cross`): at a tag, the tag's version; a build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
+The checked-in files (`Cargo.toml`, `server/Cargo.toml`, `src-tauri/tauri.conf.json`) contain `0.0.0`.
+No version is edited by hand.
+Every build derives its version from `git describe` (`build-support/commit.rs`, and `scripts/build-version.sh` for builds in `cross`).
+At a tag, the version is the tag's version.
+A build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
 Before the first tag, it is `0.0.1-dev.M+g<commit>`, M counting every commit.
 Such versions sort after the preceding release and before the next.
-The packages carry the same version; Debian packages write `~` in place of the first `-` (`0.1.2~dev.M+g<commit>`), which `dpkg` sorts before the release.
+The packages carry the same version.
+Debian packages write `~` in place of the first `-` (`0.1.2~dev.M+g<commit>`), which `dpkg` sorts before the release.
 For a release, `scripts/version.py` stamps the tag's version into the checked-in files and `Cargo.lock`, as the library crates on crates.io require it.
 
 **Updates.**
 The app checks this repository's releases one minute after startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
-Every update file is signed with the project's updater key and bound to its version; unsigned files are rejected.
+Every update file is signed with the project's updater key and bound to its version.
+Unsigned files are rejected.
 Pre-releases and server releases are never marked as GitHub's latest release, so they are not offered to applications.
 
 **Release jobs** run only for signed tags.
 They:
 
-1. verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment;
-2. verify that HEAD is exactly at the tag, and stamp its version into the source (`scripts/version.py --release`);
-3. sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`);
-4. for application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
+1. Verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment.
+2. Verify that HEAD is exactly at the tag, and stamp its version into the source (`scripts/version.py --release`).
+3. Sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`).
+4. For application tags, publish `remotesync-net`, `remotesync-coord` and `remotesync-core` to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
 
 ### Repository Setup
 
@@ -151,17 +159,19 @@ In the repository settings:
 
 - Create the environment `release` (*Environments → New environment*), limited to the tags `v*` and `server-v*`, optionally with required reviewers.
 - In that environment, define:
-  - the secret `TAURI_SIGNING_PRIVATE_KEY` (the updater key, from `npx tauri signer generate -w <file>`), and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key is encrypted;
-  - the variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and `RELEASE_GPG_FINGERPRINT`;
-  - the secret `CARGO_REGISTRY_TOKEN`, a crates.io token with the `publish-new` and `publish-update` scopes, restricted to `remotesync-*`.
+  - The secret `TAURI_SIGNING_PRIVATE_KEY` (the updater key, from `npx tauri signer generate -w <file>`), and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key is encrypted.
+  - The variables `RELEASE_GPG_KEY` (`gpg --armor --export <key ID>`) and `RELEASE_GPG_FINGERPRINT`.
+  - The secret `CARGO_REGISTRY_TOKEN`, a crates.io token with the `publish-new` and `publish-update` scopes, restricted to `remotesync-*`.
 - Add a tag ruleset (*Rules → Rulesets*) for `v*` and `server-v*` that restricts creation, update and deletion to the maintainer.
 
 Storing an offline copy of the updater key is recommended.
-If the key is lost, installed applications cannot be updated; if it is compromised, a release signed with a new key must be installed manually.
+If the key is lost, installed applications cannot be updated.
+If it is compromised, a release signed with a new key must be installed manually.
 
 ### Release Procedure
 
-Push a signed tag; the version is the tag's, and no file changes:
+Push a signed tag.
+The version is the tag's, and no file changes:
 
 ```sh
 git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "Release notes."

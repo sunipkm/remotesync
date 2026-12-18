@@ -1,8 +1,7 @@
 # Integration with NASd
 
-This document is a proposal.
+This document is a proposal intended for developers working on RemoteSync and NASd.
 RemoteSync's capabilities, managers and streams, on which it builds, are implemented ([CAPABILITIES.md](../CAPABILITIES.md), [STREAMS.md](../STREAMS.md)).
-It is intended for developers working on RemoteSync and NASd.
 It extends the capabilities of managed devices ([CAPABILITIES.md](../CAPABILITIES.md)) and builds on streams ([STREAMS.md](../STREAMS.md)).
 
 NASd is a storage server.
@@ -26,7 +25,7 @@ It would avoid one copy of each file (from the inbox into an archive volume), at
 ## The NASd System as a Device
 
 A NASd system's UI registers new devices and sets their permissions.
-Today only personal devices, signed in through GitHub, can create enrollment keys and set capabilities.
+Without the Manage capability, only personal devices, signed in through GitHub, may create enrollment keys and set capabilities.
 A personal device, however, holds its account's full authority: someone with root on the NASd system, or with administrator access to NASd's web UI, could approve devices into the account and reach every device it sponsors.
 
 The NASd system is therefore a managed device, signed in with an enrollment key, with a new capability: **Manage**.
@@ -38,18 +37,18 @@ The NASd system is therefore a managed device, signed in with an enrollment key,
 - **Manager:** a device with Manage.
 - **Fleet:** the devices enrolled with keys that the manager created.
   Fleet devices belong to the sponsor's account and are addressed like any other managed device.
-- **What a manager can do, within its fleet:**
-  - create and revoke enrollment keys;
-  - set capabilities, including Accept entries that name itself or other devices of its fleet;
-  - rename and remove devices;
-  - add entries for its fleet devices to its own Accept, within the capabilities its sponsor granted it.
-- **What it cannot do:**
-  - approve personal devices, or create keys outside its fleet;
-  - grant entries that name people, such as the sponsor's personal devices or collaborators;
-  - change devices outside its fleet, or connect to them over SSH;
-  - grant Manage.
+- **What a manager may do, within its fleet:**
+  - Create and revoke enrollment keys.
+  - Set capabilities, including Accept entries that name itself or other devices of its fleet.
+  - Rename and remove devices.
+  - Add entries for its fleet devices to its own Accept, within the capabilities its sponsor granted it.
+- **What it may not do:**
+  - Approve personal devices, or create keys outside its fleet.
+  - Grant entries that name people, such as the sponsor's personal devices or collaborators.
+  - Change devices outside its fleet, or connect to them over SSH.
+  - Grant Manage.
 - **The sponsor remains in control.**
-  The sponsor and server administrators see the fleet, can override any of its capabilities, and can take over any fleet device.
+  The sponsor and server administrators see the fleet, may override any of its capabilities, and may take over any fleet device.
   Withdrawing Manage leaves the fleet in place, under the sponsor's control.
 - **Enforcement:** the server accepts key creation, capability changes, renames and removals from a manager only within its fleet.
   The server signs capabilities with its capability signing key (CSK) as before, so fleet devices check them without knowing which device manages them.
@@ -64,7 +63,8 @@ A compromised NASd system can then affect its fleet, but not the rest of its spo
 
 ## Streams on NASd
 
-- `stream-in` is a capability of the NASd system, granted by its sponsor; the system may narrow it to individual fleet devices through its own Accept entries.
+- `stream-in` is a capability of the NASd system, granted by its sponsor.
+  The system may narrow it to individual fleet devices through its own Accept entries.
 - The stream repository is the archive's inbox, a scratch directory organized as the archived files are (`<device name>@<device ID>/<name>/…`), with the staging folder inside it.
   NASd's mover moves each file from the inbox into the open archive volume at the same relative path.
 - The division of decisions in [STREAMS.md](../STREAMS.md#who-decides-what) applies: the instrument decides each stream's layout, and NASd decides acceptance and placement.
@@ -75,15 +75,18 @@ NASd's links (`crates/nasd-link`) carry replication between a primary and a stan
 They use identity and transport code copied from FileSync: a link identity per system, pairing by a 6-digit code, pinned mutual TLS, and QUIC or TCP on port 47822.
 They move entirely to RemoteSync:
 
-- **Identity and pairing:** each system is a RemoteSync device; the link identity, the pairing code and port 47822 are removed.
+- **Identity and pairing:** each system is a RemoteSync device.
+  The link identity, the pairing code and port 47822 are removed.
 - **Permission:** each system's Accept entry names the other system, with a new capability for NASd's link service.
 - **Application streams:** a new feature of the RemoteSync daemon.
-  A local program registers a service name; the daemon connects each incoming stream for that service, from a permitted device, to the program, and states the calling device's ID.
+  A local program registers a service name.
+  The daemon connects each incoming stream for that service, from a permitted device, to the program, and states the calling device's ID.
   The program opens outgoing streams to a device and service through the control socket.
 - **Operations:** NASd's link protocol keeps its operations: a request frame, an answer, and for some operations raw bytes, such as a `zfs send` stream.
-- **Relay:** replication refuses a connection through the relay, whose bandwidth is far below what replication requires.
+- **Relay:** replication rejects a connection through the relay, whose bandwidth is far below what replication requires.
 - **Throughput, to be measured before this change:** FileSync measured about 1.1 GB/s over TCP and 260 MB/s over QUIC on a LAN, which is why NASd links default to TCP.
-  RemoteSync's local connections race QUIC against TCP; replication must reach comparable throughput on a 10 GbE pair.
+  RemoteSync's local connections race QUIC against TCP.
+  Replication must reach comparable throughput on a 10 GbE pair.
 
 Cloning from a TrueNAS system is unaffected: TrueNAS pushes with its own replication engine over SSH, which does not use NASd's links.
 TrueNAS cloning and configuration import remain supported.

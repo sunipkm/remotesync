@@ -84,7 +84,8 @@ curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 Enrollment keys are created on one of your devices (*Devices → Add a CLI Device…*, or `remotesync account key create <name> [--hours <n>]`).
 
 - Each key is valid for one device.
-  It is displayed once and is not stored; the server retains only its hash.
+  It is displayed once and is not stored.
+  The server retains only its hash.
 - A key expires after 1 hour, 1 day, 7 days or 30 days, or does not expire.
   The command line accepts up to 720 hours, and `--hours 0` for no expiry.
 - Unused keys are listed under *Devices → Keys waiting to be used*, and revoked with *Revoke* or `remotesync account key revoke <fingerprint>`.
@@ -112,12 +113,13 @@ They are set when the key is created and may later be changed by the account tha
 | Manage          | Enrolling and configuring a fleet of devices                    |
 
 **Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
-**SSH In** lists the collaborators permitted to connect over SSH; the sponsor is always permitted.
+**SSH In** lists the collaborators permitted to connect over SSH.
+The sponsor is always permitted.
 
 - Capabilities are signed by the server and verified by every device.
   When the server is unreachable, the last signed capabilities remain valid for 7 days.
 - **Import** copies the capabilities of another device.
-- Server administrators manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and can transfer a device to their account with *Take Over*.
+- Server administrators manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and may transfer a device to their account with *Take Over*.
 - Managed devices do not support chat.
 - A **manager**, a managed device with Manage such as a NASd system, creates enrollment keys for its instruments, which form its **fleet**.
   It sets their capabilities, renames and removes them, within limits that keep the fleet to itself.
@@ -126,7 +128,7 @@ The complete definition, including the Services, Topics and Commands capabilitie
 
 ### Service Accounts
 
-Machines that belong to no single person can belong to a service account, created by the server administrator.
+Machines that belong to no single person may belong to a service account, created by the server administrator.
 Its devices sign in only with keys issued by the administrator.
 See [SERVER.md](SERVER.md#service-accounts-and-keys).
 
@@ -150,11 +152,12 @@ Explicitly selected files and folders are always sent.
 *Include ignored files*, or `--include-ignored`, disables the rules for one transfer.
 
 **Destination.**
-Files sent to a device's default download folder are never overwritten; a second `photo.jpg` is saved as `photo (2).jpg`.
+Files sent to a device's default download folder are never overwritten.
+A second `photo.jpg` is saved as `photo (2).jpg`.
 Files sent to an explicit folder (`--to`) are updated in place.
 
 **Shared Folders.**
-Your devices can browse, read and write the folders you share (*Settings → Shared Folders*, or `remotesync share`).
+Your devices may browse, read and write the folders you share (*Settings → Shared Folders*, or `remotesync share`).
 The home folder is shared by default.
 
 **Collaborators** cannot access your files.
@@ -164,7 +167,8 @@ A file sent to a person is offered on all of that person's devices and delivered
 ## Streams
 
 A stream carries data from one device into files on another device: records, such as a GPS fix every second, which the receiver collects into files, or whole files, such as a camera's images.
-The sender decides the stream's layout; the receiver decides whether to accept it and stores it in its repository.
+The sender decides the stream's layout.
+The receiver decides whether to accept it and stores it in its repository.
 
 1. On the receiver, set the repository: `remotesync stream repository <folder>`.
    A managed receiver also requires Stream In, given to the sender in its Accept entry.
@@ -173,14 +177,16 @@ The sender decides the stream's layout; the receiver decides whether to accept i
 3. Check both ends with `remotesync stream status`.
 
 The sender keeps undelivered data, in memory and on disk, until the receiver acknowledges it, and delivers it after a connection loss.
-`remotesync stream room` lets a stream delete its oldest undelivered data when disk space runs low, and `remotesync stream rate` limits a stream's bandwidth.
+`remotesync stream room` permits a stream to delete its oldest undelivered data when disk space runs low.
+`remotesync stream rate` limits a stream's bandwidth.
 The complete definition is in [STREAMS.md](STREAMS.md).
 
 ## Chat
 
 Each person has one conversation: **My devices** for all your computers, and one per collaborator.
-Messages may include attachments of any type; images, video and audio are displayed inline.
-Enter sends a message; Shift+Enter inserts a line break.
+Messages may include attachments of any type.
+Images, video and audio are displayed inline.
+Enter sends a message, and Shift+Enter inserts a line break.
 
 | Status    | Meaning                                                                                             |
 | --------- | --------------------------------------------------------------------------------------------------- |
@@ -188,11 +194,12 @@ Enter sends a message; Shift+Enter inserts a line break.
 | Sent      | Recipient devices are offline; the message is delivered when one connects and this device is online |
 | Delivered | Received by at least one recipient device                                                           |
 | Read      | Opened by the recipient (read receipts can be disabled under *Settings → Chat → Read Receipts*)     |
-| Failed    | Refused by the recipient; can be retried                                                            |
+| Failed    | Rejected by the recipient; may be retried                                                           |
 
 - Conversations with collaborators are replicated to all your devices, with attachments up to 2 MB.
   Larger attachments are retrieved from another of your devices when opened.
-- Attachments from collaborators up to 10 MB are delivered directly; larger attachments are sent as offers.
+- Attachments from collaborators up to 10 MB are delivered directly.
+  Larger attachments are sent as offers.
 - Deleted messages are removed from all your devices.
   The other party's copy is not affected.
 - *Settings → Chat → Keep messages* limits retention on a device to one year, 90 days or 30 days.
@@ -213,7 +220,9 @@ remotesync tunnel status
 ```
 
 On a command-line device, your app devices may reach any port unless configured otherwise, and the device's capabilities apply in addition.
-The target device requires an SSH server: on macOS, enable *Remote Login*; on Windows, install *OpenSSH Server*.
+The target device requires an SSH server.
+On macOS, enable *Remote Login*.
+On Windows, install *OpenSSH Server*.
 
 **OpenSSH Configuration.**
 The app maintains `~/.ssh/remotesync.conf` and includes it from `~/.ssh/config` (*Settings → Remote Access → SSH Entries → Set up*, or `remotesync ssh-config`).
@@ -258,19 +267,21 @@ rss auth login | logout | status
 
 - A collaborator's device is addressed as `name@sponsor`, and as `name.sponsor.rs.internal` in SSH.
   An unqualified name refers to one of your devices.
-- The `rss` command locates the device's SSH server on whichever port it listens; `-p` is not required.
+- The `rss` command locates the device's SSH server on whichever port it listens.
+  The `-p` option is not required.
 - All ssh options are supported except `-J`, `ProxyCommand` and `ProxyJump`.
 - The `rss copy-id` command authenticates through SSH before adding the key.
   On Windows, an administrator's key is written to `administrators_authorized_keys`, as sshd requires.
 
 ## Input Sharing
 
-One computer's keyboard and mouse can control your other computers, including the clipboard.
-Under *Settings → Keyboard and Mouse*, arrange the screens to match their physical layout; moving the pointer past a screen edge transfers control to the adjacent screen.
+Input sharing permits one computer's keyboard and mouse to control your other computers, including the clipboard.
+Under *Settings → Keyboard and Mouse*, arrange the screens to match their physical layout.
+Moving the pointer past a screen edge transfers control to the adjacent screen.
 
 - The most recently used computer has control.
   <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>Super</kbd> (<kbd>⊞ Win</kbd> or <kbd>⌘</kbd>) returns control to the computer the keyboard is attached to.
-- Input sharing works only between devices of the same account on the same local network.
+- Input sharing is supported only between devices of the same account on the same local network.
   A computer accepts control only with *Settings → Remote Access → Allow control from my devices* enabled.
 - Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
@@ -284,10 +295,11 @@ Under *Settings → Keyboard and Mouse*, arrange the screens to match their phys
 | Windows       | Input reaches elevated programs only with *Keep running when logged out* (see [Background Operation](#background-operation))                                                                                |
 | Wayland       | Requires the input capture and remote desktop portals (GNOME 45 or later); sharing must be confirmed each time RemoteSync starts; a controlled Wayland computer cannot reclaim control with its local mouse |
 | Lock screens  | Windows, macOS, X11 and Wayland (through the virtual keyboard and pointer) accept the password from another computer                                                                                        |
-| Login screens | On Linux, with *Type at the login screen*, the login screen accepts the password from the other devices of the administrator who turned it on                                                               |
+| Login screens | On Linux, with *Type at the login screen*, the login screen accepts the password from the other devices of the administrator who enabled it                                                                 |
 
 Trackpad gestures are not transmitted.
-Windows processes three-finger gestures before applications receive them; set them to *Nothing* to prevent this.
+Windows processes three-finger gestures before applications receive them.
+Setting them to *Nothing* prevents this.
 
 ## Presence
 
@@ -301,29 +313,33 @@ Windows processes three-finger gestures before applications receive them; set th
 | Online   | A connected command-line device                                                                            |
 
 Collaborators see you as Active when any of your devices is active.
-*Do Not Disturb* changes only the status others see; notifications on your devices continue.
+*Do Not Disturb* changes only the status others see.
+Notifications on your devices continue.
 
 ## Background Operation
 
-| Setting                        | Location                   | Platforms      | Effect                                                                                                                                                                                     |
-| ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                                                    |
-| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                                               |
-| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer                        |
-| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                                                   |
-| Type at the login screen       | *Settings → Remote Access* | Linux          | Your other devices can type at the login screen, before anyone logs in (`remotesync login-screen on`); for an administrator whose RemoteSync runs from boot, and only they can turn it off |
+| Setting                        | Location                   | Platforms      | Effect                                                                                                                                                                                                                         |
+| ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                                                                                        |
+| Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                                                                                   |
+| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer                                                            |
+| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                                                                                       |
+| Type at the login screen       | *Settings → Remote Access* | Linux          | The other devices of the account may type at the login screen, before anyone logs in (`remotesync login-screen on`); available to an administrator whose RemoteSync runs from boot, and only that administrator may disable it |
 
 When the service runs, the app and the command line act as its front ends.
 On Windows, the service also allows input sharing to reach elevated windows and UAC prompts, and holds the device's key out of other programs' reach.
-The Windows installer offers RemoteSync for everyone on the computer, which requires an administrator, or for the current user only; *Keep running when logged out* requires the installation for everyone.
+The Windows installer offers RemoteSync for everyone on the computer, which requires an administrator, or for the current user only.
+*Keep running when logged out* requires the installation for everyone.
 The service is described in [SERVICE.md](SERVICE.md).
 
-On a headless computer, `remotesync daemon` runs without a window; `remotesync prompts`, `accept` and `reject` handle incoming offers.
+On a headless computer, `remotesync daemon` runs without a window.
+The `remotesync prompts`, `accept` and `reject` commands handle incoming offers.
 
 ## Command-Line Interface
 
 The app binary also provides the command-line interface (`remotesync --help`).
-When the app or daemon is running, commands use its connections; otherwise they run standalone.
+When the app or daemon is running, commands use its connections.
+Otherwise, they run standalone.
 
 - **The TUI** (`remotesync tui`) displays devices, transfers, offers and chats in the terminal.
 - **macOS**: *Settings → General → Command Line* installs `remotesync` on the `PATH`, with completions and manual pages.

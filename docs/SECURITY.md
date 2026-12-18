@@ -1,4 +1,6 @@
-# Security model
+# Security Model
+
+This document is intended for users and administrators assessing the security of RemoteSync.
 
 ## Architecture
 
@@ -18,15 +20,16 @@ Two components are exceptions:
   It determines which devices belong to which account and signs the capabilities of managed devices.
   It never handles unencrypted data.
 
-## Encryption and identity
+## Encryption and Identity
 
 - Each device has an Ed25519 key and a self-signed certificate derived from it.
-  The device ID is the certificate's BLAKE3 hash; the same key is the device's iroh endpoint ID.
+  The device ID is the certificate's BLAKE3 hash.
+  The same key is also the device's iroh endpoint ID.
 - All connections, on every path (local, direct, relay), use TLS 1.3 with mutual authentication.
   The relay forwards ciphertext only.
 - Each connection must present the exact certificate the account lists for that device (certificate pinning), including on the local network.
 
-## Access control
+## Access Control
 
 | Caller                 | Permitted operations                                                                      |
 | ---------------------- | ----------------------------------------------------------------------------------------- |
@@ -40,17 +43,18 @@ Two components are exceptions:
 - Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.
 - On macOS, a command that asks the running app to read or write a file must demonstrate read access to that file, so the app's access to protected folders is not extended to other programs.
 
-## Trust in the server
+## Trust in the Server
 
-The coordination server and relay are self-hosted; no third-party services are used.
+The coordination server and relay are self-hosted.
+No third-party services are used.
 The server and the user's GitHub account determine which devices belong to the user.
 
-An operator in control of the server can:
+An operator in control of the server is able to:
 
-- deny or delay service;
-- observe which devices communicate, when, and from which addresses;
-- add a device to any account;
-- change the capabilities of managed devices, which the server signs.
+- Deny or delay service.
+- Observe which devices communicate, when, and from which addresses.
+- Add a device to any account.
+- Change the capabilities of managed devices, which the server signs.
 
 The server cannot read files, messages or keys.
 
@@ -62,7 +66,7 @@ Mitigations:
 - Removing a device revokes its session and relay access immediately.
   Organization membership is rechecked every few hours.
 - Devices pin the server's capability signing key at first sign-in, and the server proves on every connection that it holds that key.
-  A device refuses a server that cannot, so control of the server's domain, or a valid certificate for it, is not sufficient to impersonate the server.
+  A device rejects a server that cannot, so control of the server's domain, or a valid certificate for it, is not sufficient to impersonate the server.
 - Managed devices accept only capabilities signed by the pinned key.
   A replacement key must be signed by the previous key.
 

@@ -6,13 +6,13 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 
 ## Layers
 
-| Layer                               | Runs as                                                       | Function                                                                            | Keys Accessed                                 | Network Access                            |
-| ----------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
-| **Supervisor** (the service)        | root or LocalSystem, one per machine                          | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
-| **Login-screen helper** (Linux)     | root, one per machine; off until an administrator turns it on | Input at the login screen for that administrator's node                             | None                                          | No; communicates only with that node      |
-| **Console agent** (Windows)         | LocalSystem, in the active console session                    | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
-| **Node** (the engine)               | The user, without elevation                                   | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
-| **Clients**: app, command line, TUI | The user, without elevation                                   | The user interface, over the node's local socket                                    | None                                          | No                                        |
+| Layer                               | Runs as                                                           | Function                                                                            | Keys Accessed                                 | Network Access                            |
+| ----------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| **Supervisor** (the service)        | root or LocalSystem, one per machine                              | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
+| **Login-screen helper** (Linux)     | root, one per machine; disabled until an administrator enables it | Input at the login screen for that administrator's node                             | None                                          | No; communicates only with that node      |
+| **Console agent** (Windows)         | LocalSystem, in the active console session                        | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
+| **Node** (the engine)               | The user, without elevation                                       | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
+| **Clients**: app, command line, TUI | The user, without elevation                                       | The user interface, over the node's local socket                                    | None                                          | No                                        |
 
 Only the node accesses the network.
 The network identity of a device is the device key in the user's RemoteSync home: it is both the TLS certificate peers verify and the iroh endpoint ID.
@@ -30,8 +30,9 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   The app runs the same engine itself when no node is running.
   The supervisor only starts, restarts and enrolls nodes.
 - On Linux and Windows, nodes start at boot, so synchronization, chat and incoming transfers work before the user logs in.
-- Each node's keys and session token stay in that user's RemoteSync home: mode `0700` on Linux; on Windows, an ACL for the user and SYSTEM.
-  An administrator can read them, as with any of the user's files.
+- Each node's keys and session token stay in that user's RemoteSync home.
+  Access to the home is restricted by mode `0700` on Linux, and by an ACL for the user and SYSTEM on Windows.
+  An administrator is able to read them, as with any of the user's files.
   On Windows with the service, the device key is held by the service instead, and the home keeps the certificate and a marker in its place.
 
 | Platform | Daemon Manager and Privilege Level                                                                                                                                                                                                   |
@@ -42,27 +43,31 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
 
 ### Linux
 
-- The package ships the template unit (`packaging/linux/remotesync@.service`); enrolling enables `remotesync@<user>`.
+- The package ships the template unit (`packaging/linux/remotesync@.service`).
+  Enrolling enables `remotesync@<user>`.
 - A node started at boot has no desktop session.
   The app, attaching as the user logs in, hands over its session's variables (`DISPLAY`, `XAUTHORITY`, the Wayland display, the session bus), and the node restarts itself with them (`exec`), for input sharing and the clipboard (`core/src/desktop.rs`).
-- Enabling: the app enables the unit and restarts; the service waits for the app to release the socket, and the app waits for the service.
+- Enabling: the app enables the unit and restarts.
+  The service waits for the app to release the socket, and the app waits for the service.
   Disabling, or the service stopping permanently: the app runs the node itself again.
 
 ### Login Screen (Linux)
 
 `core/src/loginscreen.rs`, `desktop/src/console/login.rs` and `input/src/login.rs`.
 
-- **The setting** (*Type at the login screen*, or `remotesync login-screen on|off|status`) lets one node control the login screen with input from the account's other devices, before anyone logs in.
-  It is offered to an administrator (a member of `sudo`, `wheel` or `admin`) whose node runs from boot, and is turned on and off through `pkexec`.
-  The administrator who turns it on owns it (`/etc/remotesync/login-screen.toml`); only the owner turns it off in RemoteSync, and other administrators see who owns it.
+- **The setting** (*Type at the login screen*, or `remotesync login-screen on|off|status`) permits one node to control the login screen with input from the account's other devices, before anyone logs in.
+  It is offered to an administrator (a member of `sudo`, `wheel` or `admin`) whose node runs from boot, and is enabled and disabled through `pkexec`.
+  The administrator who enables it owns it (`/etc/remotesync/login-screen.toml`).
+  Only the owner disables it in RemoteSync, and other administrators see who owns it.
   It ends when the owner's account is deleted or their node no longer runs from boot.
 - **The helper** (`remotesync login-screen helper`, the system unit `remotesync-login-screen.service`, root) listens on `/run/remotesync/login-screen.sock` and serves the console agent's protocol, so the owner's node uses it as a desktop.
   It creates a virtual keyboard and an absolute pointer (uinput) over the display that DRM shows (the one at the top left, with several), and captures nothing.
-  The unit runs without a network (`PrivateNetwork`), with Unix sockets only, a read-only system except `/etc/remotesync`, and access to `/dev/uinput` and to DRM for reading.
+  The unit runs without a network (`PrivateNetwork`), with Unix sockets only, a read-only file system except `/etc/remotesync`, and access to `/dev/uinput` and to DRM for reading.
 - **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's.
-- **Logging in**: the helper releases every key and button, removes its virtual devices and ends the connection; the owner's node takes the user's session over when the app hands it over, as after any boot.
+- **Logging in**: the helper releases every key and button, removes its virtual devices and ends the connection.
+  The owner's node takes the user's session over when the app hands it over, as after any boot.
 - The node uses the helper while the login screen is active, or before its user's session exists (`console::agent_desktop`).
-- Removing the package turns the setting off.
+- Removing the package disables the setting.
 
 ### Windows
 
@@ -76,26 +81,32 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   The installer (a custom NSIS template, `packaging/windows/installer.nsi`, derived from Tauri's) runs as the user, and starts itself again elevated with `/AllUsers` only when the user chooses the installation for everyone.
   Updates of an installation for everyone, and its uninstaller, elevate in the same way.
 - **One copy per computer.**
-  Installing for everyone removes an installation for the current user, and an installation for one user is refused beside an installation for everyone.
+  Installing for everyone removes an installation for the current user, and an installation for one user is rejected beside an installation for everyone.
   Both would share the user's RemoteSync home, and an earlier build there would make the device a new one.
-- **Enrolling** is the user's request to the service over `\\.\pipe\remotesync-console`; it requires no administrator.
+- **Enrolling** is the user's request to the service over `\\.\pipe\remotesync-console`.
+  It requires no administrator.
   The service reads the device key from the user's RemoteSync home while impersonating the user, so it reaches only what the user can.
   It stores the certificate and key under `ProgramData\RemoteSync\users\<SID>`, which only SYSTEM and administrators can read, and leaves the certificate and a marker (`identity.held`) in the user's home.
   A home with the marker never receives a new identity: without the service, RemoteSync reports that the key is held and does not start.
-  Leaving puts the key back in the user's home; uninstalling puts every enrolled user's key back.
+  Leaving puts the key back in the user's home.
+  Uninstalling puts every enrolled user's key back.
 - **Starting a node.**
   The service logs the user on with S4U through `LsaLogonUser` (MSV1_0 for local and Microsoft accounts, Kerberos for domain accounts), loads the user's profile, and creates the node with the user's token and environment.
-  The node's process and thread receive a security descriptor that grants the user only `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE`; an OWNER RIGHTS entry removes the owner's implicit right to change it.
+  The node's process and thread receive a security descriptor that grants the user only `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE`.
+  An OWNER RIGHTS entry removes the owner's implicit right to change it.
   The service writes the certificate and key to the node's standard input, which the node reads into memory (`daemon --identity-stdin`).
   It restarts a node that exits, after a delay if the node exited within 10 seconds of starting.
 - **The app as the node's window.**
-  The app attaches to the node as its window, and its own engine never connects to the account server; where the service holds the key, that engine uses an identity created in memory only.
+  The app attaches to the node as its window.
+  The app's engine never connects to the account server.
+  Where the service holds the key, that engine uses an identity created in memory only.
 - **The console agent.**
-  For a node the service started, while that node's user is on the console, the service starts the console agent in the console session (SYSTEM's token, moved to that session) and relays between them; other connections are refused.
+  For a node the service started, while that node's user is on the console, the service starts the console agent in the console session (SYSTEM's token, moved to that session) and relays between them.
+  Other connections are rejected.
   When the console changes hands, the agent ends, and the node reconnects.
   The agent serves the input layer's `Desktop` interface over its standard input and output, so the node's input sharing uses it like a local desktop.
   Injected input follows the input desktop onto UAC prompts and the lock screen.
-  Capturing local input works on the normal desktop, including administrator windows, but not on the secure desktop.
+  Capturing local input is supported on the normal desktop, including administrator windows, but not on the secure desktop.
 - **Updates.**
   The installer stops the service, which ends every node and console agent and waits for them to exit, replaces the program, and starts the service again, which starts the enrolled users' nodes.
   When the installer runs the previous installation's uninstaller, it marks the run as an update (`REMOTESYNC_REINSTALL`), and the uninstaller keeps the service, its enrolled users and the start at login.
@@ -108,7 +119,8 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   Over the control socket they are the `engine` and `subscribe` requests.
 - **In-process mode.**
   When no node is running, because the service is not enabled or the user declined it, the app runs the node itself.
-  The service is optional, so an installation for one user requires no administrator; on Windows, the service requires the installation for everyone.
+  The service is optional, so an installation for one user requires no administrator.
+  On Windows, the service requires the installation for everyone.
 - **The command line** sends each command to the running app or daemon (the `cli` request), which runs it and streams the output back.
   Relative paths are resolved against the command's working directory, and closing the command cancels the operation.
   With nothing running, the command runs standalone.
@@ -118,21 +130,24 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
 
 - **The local socket exposes full control of that user's RemoteSync**: sending files, accepting offers, tunnels, settings.
   It admits only that user, and its clients verify that they reached that user's node:
-  - Unix: a socket (`ipc.sock`) in the user's `0700` RemoteSync home, which other users cannot reach or replace; the node also checks each connection's user (peer credentials).
+  - Unix: a socket (`ipc.sock`) in the user's `0700` RemoteSync home, which other users cannot reach or replace.
+    The node also checks each connection's user (peer credentials).
   - Windows: a named pipe whose ACL admits the user's SID and SYSTEM, owned by the user's SID.
-    The pipe name is predictable, so another user could create a pipe with that name first; clients therefore verify the owner, and refuse to use or run alongside a pipe they do not own.
+    The pipe name is predictable, so another user could create a pipe with that name first.
+    Clients therefore verify the owner, and do not use or run alongside a pipe they do not own.
 - **The trust boundary is the user.**
   Any program running as the user can use the socket while the node runs.
   On Linux and macOS, and on Windows without the service, such a program can also read the user's keys from the RemoteSync home, so the socket does not extend what it can do.
   Root, administrators and SYSTEM have full access regardless.
 - **Nothing runs privileged unless required.**
   Files, tunnels, SSH entries and the account belong to the user's node, with the user's rights.
-  The supervisor parses nothing from the network; on Windows, it holds enrolled users' keys at rest and hands each only to that user's node.
+  The supervisor parses nothing from the network.
+  On Windows, it holds enrolled users' keys at rest and hands each only to that user's node.
 - **The console agent is the most sensitive component**: it can type into administrator windows and UAC prompts, which Windows keeps from a user's programs.
   It must not allow a program run by the user to approve an elevation that program requested:
-  - the service provides an agent only to a node it started, identified by process ID, and only while that node's user is on the console;
-  - the node's process cannot be opened by the user's other programs, so they cannot take it over to drive the agent;
-  - the agent listens on nothing, and nodes verify that the console pipe's server is the service.
+  - The service provides an agent only to a node it started, identified by process ID, and only while that node's user is on the console.
+  - The node's process cannot be opened by the user's other programs, so they cannot take it over to drive the agent.
+  - The agent listens on nothing, and nodes verify that the console pipe's server is the service.
 - **Protected nodes (Windows, with the service).**
   A program running as the user can neither read the device key, which the service holds, nor open the node's process to read its memory, inject code or change its permissions.
   Such a program can still use the node through the local socket while it runs, and administrators and SYSTEM retain full access.
@@ -147,10 +162,11 @@ A device without a desktop does not require these packages, and has two options:
 - **The `remotesync-cli` package** (`.deb`, for Debian 12 and later and Ubuntu 22.04 and later), which installs the program as `remotesync`, `rss`, the template unit, manual pages and completions.
   RPM-based distributions must use `install.sh --cli`.
 - **`install.sh --cli`** (`curl -fsSL https://<server>/install | sh -s -- --cli`), which installs without a package on any systemd distribution:
-  - the `remotesync-cli` binary to `/usr/local/bin/remotesync`, verified against its published SHA-256;
-  - the template unit to `/etc/systemd/system`, enabled for the user who ran it.
+  - The `remotesync-cli` binary to `/usr/local/bin/remotesync`, verified against its published SHA-256.
+  - The template unit to `/etc/systemd/system`, enabled for the user who ran it.
 
-  `install.sh --cli --uninstall` disables the unit and removes the files; the user's RemoteSync home is kept.
+  `install.sh --cli --uninstall` disables the unit and removes the files.
+  The user's RemoteSync home is kept.
   Running it again updates the installation.
 
 Both sign in afterwards with an enrollment key: `remotesync login <server> --key rsk_…`.
