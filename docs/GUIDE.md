@@ -281,7 +281,7 @@ rss auth login | logout | status
 ## Input Sharing
 
 Input sharing permits one computer's keyboard and mouse to control your other computers, including the clipboard.
-Under *Settings → Keyboard and Mouse*, arrange the screens to match their physical layout.
+Under *Settings → Keyboard and Mouse*, *Arrange…* opens the Arrange window, where the screens are arranged to match their physical layout.
 Moving the pointer past a screen edge transfers control to the adjacent screen.
 
 - The most recently used computer has control.
@@ -294,7 +294,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   *Settings → Keyboard and Mouse → Desks* lists the desks.
   *Use* chooses a desk on all its devices, and is available when all its devices are reachable directly.
   The menu of a desk holds *Arrange…*, which opens the Arrange window on that desk without choosing it, *Rename…* and *Delete*.
-  *Save As…* saves the desk in use under a new name.
+  The Arrange window holds changes until *Save* applies them to the desk; *Save As…* saves them as a new desk instead, and *Cancel* discards them.
   *New Desk…* creates an empty desk under a name and opens the Arrange window on it, where any of your devices can be placed.
   Changes to a desk not in use reach its devices once they are reachable.
 - The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.

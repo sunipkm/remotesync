@@ -50,12 +50,24 @@ export function deskLabel(d: Desk, peers: Peer[]): string {
   return d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
 }
 
-export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, popOut, actions }: {
+/** An arrangement being edited, not yet saved: its screens, and setting
+ *  them. */
+export interface Draft {
+  screens: Screen[];
+  set: (screens: Screen[]) => void;
+}
+
+export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, popOut, actions, readOnly = false, draft }: {
   snap: Snapshot;
   /** The desk shown and edited (none: the desk in use). */
   desk?: string;
   /** Buttons at the right of the row under the arrangement. */
   actions?: ReactNode;
+  /** Shown only (arranged in the Arrange window). */
+  readOnly?: boolean;
+  /** Edits go to this draft, saved by its owner; without one, each edit is
+   *  saved at once. */
+  draft?: Draft;
   fail: (e: unknown) => void;
   height?: number;
   /** Opens the arrangement in a window of its own (Arrange…, always shown;
@@ -70,7 +82,8 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
   const desks = km.desks ?? [];
   const desk = desks.find((d) => d.id === deskId) ?? desks.find((d) => d.active);
   const away = !!desk && !desk.active;
-  const groups: Screen[] = (desk ? desk.screens : km.screens).filter((s) => mine.some((p) => p.id === s.device));
+  const groups: Screen[] = (draft ? draft.screens : desk ? desk.screens : km.screens)
+    .filter((s) => mine.some((p) => p.id === s.device));
   // Only devices here join this desk: found on this network, connected
   // over a local path (networks that block multicast hide devices from
   // discovery), or already linked.
@@ -96,8 +109,8 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
     if (width < COMPACT_BELOW) setNarrow(true);
     else if (width >= COMPACT_BELOW + COMPACT_SLACK) setNarrow(false);
   }, [width]);
-  const compact = !!popOut && narrow;
-  const HEIGHT = compact ? 170 : height;
+  const compact = readOnly || (!!popOut && narrow);
+  const HEIGHT = !!popOut && narrow ? 170 : height;
   useEffect(() => { if (drag && !groups.some((s) => s.device === drag.device)) setDrag(null); }, [groups, drag]);
 
   // A group where it's drawn now (its dragged position while dragging).
@@ -133,11 +146,19 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
     const to = snapGroup(x, y, g.displays, allRects(g.device), ALIGN_PX / drag.view.scale) ?? { x: drag.x, y: drag.y };
     setDrag({ ...drag, ...to });
   };
-  /** Saves the groups that changed, and moves any left unreachable. */
+  /** Saves the groups that changed, and moves any left unreachable (into
+  *  the draft, with one). */
   const save = (now: Screen[], changed: Screen[]) => {
     const all = [...changed, ...reconnect(meDisplays, now)];
+    if (draft) {
+      draft.set(now.map((g) => all.find((s) => s.device === g.device) ?? g));
+      return;
+    }
     Promise.all(all.map((s) => api.placeScreen(s.device, { x: s.x, y: s.y }, desk?.id))).catch(fail);
   };
+  // A device's displays as a desk knows them (the placeholder if none).
+  const displaysOf = (device: string) =>
+    desks.flatMap((d) => d.screens).find((s) => s.device === device)?.displays ?? DEFAULT;
   const end = () => {
     if (!drag) return;
     const was = groups.find((g) => g.device === drag.device);
@@ -148,9 +169,19 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
     setDrag(null);
   };
 
-  const add = (p: Peer) => api.placeScreen(p.id, nextTo(DEFAULT, allRects()), desk?.id).catch(fail);
-  const remove = (device: string) =>
-    api.placeScreen(device, null, desk?.id).then(() => save(groups.filter((g) => g.device !== device), [])).catch(fail);
+  const add = (p: Peer) => {
+    if (draft) {
+      const displays = displaysOf(p.id);
+      draft.set([...groups, { device: p.id, ...nextTo(displays, allRects()), displays }]);
+      return;
+    }
+    api.placeScreen(p.id, nextTo(DEFAULT, allRects()), desk?.id).catch(fail);
+  };
+  const remove = (device: string) => {
+    const rest = groups.filter((g) => g.device !== device);
+    if (draft) return save(rest, []);
+    api.placeScreen(device, null, desk?.id).then(() => save(rest, [])).catch(fail);
+  };
 
   const linkText = (id: string) => {
     if (away) return "";
