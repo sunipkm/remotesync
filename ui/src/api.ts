@@ -203,6 +203,8 @@ export const api = {
 
   // Backend events.
   onState: (cb: (s: Snapshot) => void) => on<Snapshot>("state", cb),
+  /** The Arrange window, open already, is asked to show another desk. */
+  onArrangeDesk: (cb: (desk: string | null) => void) => on<string | null>("arrange-desk", cb),
   onSendFiles: (cb: (paths: string[]) => void) => on<string[]>("send-files", cb),
   onPickAndSend: (cb: () => void) => on<null>("pick-and-send", () => cb()),
   onNavigate: (cb: (n: { view: string; peer: string | null }) => void) => on("navigate", cb),
@@ -233,10 +235,12 @@ export const api = {
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   requestInputAccess: () => call<void>("request_input_access"),
   /** The screen arrangement in a window of its own (a browser window here). */
-  openArrangeWindow: () => {
-    if (inTauri) return call<void>("open_arrange_window");
+  /** Opens the Arrange window on the desk `desk` (none: the desk in use). */
+  openArrangeWindow: (desk?: string) => {
+    if (inTauri) return call<void>("open_arrange_window", { desk: desk ?? null });
     const q = new URLSearchParams(location.search);
     q.set("window", "arrange");
+    if (desk) q.set("desk", desk); else q.delete("desk");
     window.open(`${location.pathname}?${q}`, "arrange", "width=760,height=520");
     return Promise.resolve();
   },

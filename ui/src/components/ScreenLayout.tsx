@@ -9,7 +9,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 
 import { ArrowsOutIcon, DesktopIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Desk, Peer, Rect, Screen, Snapshot } from "../types";
-import { Seg } from "./Bits";
 import { nextTo, placed as placedRects, reconnect, snapGroup } from "../lib/screens";
 import { CONNECTION } from "../views/Transfers";
 
@@ -51,8 +50,10 @@ export function deskLabel(d: Desk, peers: Peer[]): string {
   return d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
 }
 
-export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
+export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, popOut }: {
   snap: Snapshot;
+  /** The desk shown and edited (none: the desk in use). */
+  desk?: string;
   fail: (e: unknown) => void;
   height?: number;
   /** Opens the arrangement in a window of its own (Arrange…, always shown;
@@ -63,10 +64,9 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   // Headless devices have no screen.
   const mine = state.peers.filter((p) => !p.contact && !p.cli);
   const meDisplays = km.status.displays.length ? km.status.displays : DEFAULT;
-  // The desk shown and edited: the one picked, else the one in use.
+  // The desk shown and edited: the one asked for, else the one in use.
   const desks = km.desks ?? [];
-  const [picked, setPicked] = useState<string | null>(null);
-  const desk = desks.find((d) => d.id === picked) ?? desks.find((d) => d.active);
+  const desk = desks.find((d) => d.id === deskId) ?? desks.find((d) => d.active);
   const away = !!desk && !desk.active;
   const groups: Screen[] = (desk ? desk.screens : km.screens).filter((s) => mine.some((p) => p.id === s.device));
   // Only devices here join this desk: found on this network, connected
@@ -164,12 +164,6 @@ export function ScreenLayout({ snap: state, fail, height = 260, popOut }: {
   const big = largest(meDisplays);
   return (
     <div className="screen-layout">
-      {desks.length > 1 && (
-        <div style={{ marginBottom: 10 }}>
-          <Seg label="Desk" value={desk?.id ?? ""} set={(v) => setPicked(v)}
-            options={desks.map((d) => [d.id, deskLabel(d, state.peers)] as [string, string])} />
-        </div>
-      )}
       <div className="layout-canvas" ref={box} style={{ height: HEIGHT }} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
         {meDisplays.map((d, i) => (
           <div key={`me${i}`} className="layout-screen me" style={at(d)}>

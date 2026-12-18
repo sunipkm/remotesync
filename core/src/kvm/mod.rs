@@ -144,7 +144,7 @@ impl Node {
                 name: d.name.clone(),
                 devices: d.screens.iter().map(|s| s.device.clone()).collect(),
                 active: active.as_deref() == Some(d.id.as_str()),
-                available: d.screens.iter().any(|s| here(&s.device)),
+                available: d.screens.iter().all(|s| here(&s.device)),
                 screens: d.screens.clone(),
             })
             .collect();

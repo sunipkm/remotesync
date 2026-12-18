@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -13,6 +13,7 @@ import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
 import { ScreenLayout, deskLabel } from "../components/ScreenLayout";
 import { TextDialog } from "../components/Modal";
+import { Menu } from "../components/Menu";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { PrivacySheet } from "../components/PrivacyNotice";
@@ -347,13 +348,20 @@ function Desks({ shell }: { shell: Shell }) {
     <>
       <div className="sect">Desks</div>
       {desks.map((d) => (
-        <Row key={d.id} label={label(d)} hint={d.active ? "In Use" : d.available ? "Available" : "Unavailable"}>
-          <div className="row-actions">
-            {!d.active && d.available && <button className="btn" onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
-            <button className="btn" onClick={() => setDialog({ kind: "rename", desk: d })}>Rename…</button>
-            <button className="btn" onClick={() => remove(d)}>Delete</button>
+        <div key={d.id} className="set">
+          <div className="lbl desk-name">
+            <span className="truncate">{label(d)}</span>
+            {d.active
+              ? <span className="tag">In Use</span>
+              : <button className="btn small" disabled={!d.available} title={d.available ? undefined : "Not all of its devices are reachable"}
+                  onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
           </div>
-        </Row>
+          <Menu label={`More for ${label(d)}`} button={<DotsThreeIcon size={18} />} items={[
+            { label: "Arrange…", onClick: () => api.openArrangeWindow(d.id).catch(shell.fail) },
+            { label: "Rename…", onClick: () => setDialog({ kind: "rename", desk: d }) },
+            { label: "Delete", onClick: () => { remove(d); }, danger: true },
+          ]} />
+        </div>
       ))}
       {active && <div className="set"><button className="btn" onClick={() => setDialog({ kind: "save" })}>Save As…</button></div>}
       {dialog?.kind === "save" && (
