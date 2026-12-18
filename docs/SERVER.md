@@ -130,7 +130,9 @@ The server does not host any files.
 ## Authentication and Access
 
 Users are identified by their GitHub accounts, through GitHub OAuth.
-Command-line devices may also sign in with a GitHub device code, a GitHub token, or an enrollment key created on one of the user's devices.
+Headless devices may also sign in with a GitHub device code or a GitHub token.
+An enrollment key created on one of the user's devices enrolls a managed device.
+The server rejects an enrollment key from the app.
 Devices signed in with a device code or a token require approval on an existing device of the account.
 
 Without an organization, any GitHub user may sign in.

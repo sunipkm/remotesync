@@ -6,7 +6,7 @@ Server deployment is described in [SERVER.md](SERVER.md).
 
 - [Accounts, Devices and Collaborators](#accounts-devices-and-collaborators)
 - [Connections](#connections)
-- [Command-Line Devices](#command-line-devices)
+- [Headless Devices](#headless-devices)
 - [File Transfer and Synchronization](#file-transfer-and-synchronization)
 - [Streams](#streams)
 - [Chat](#chat)
@@ -62,9 +62,11 @@ A relayed connection is upgraded to a direct connection when one becomes availab
 
 Connection establishment is described in [DESIGN.md](DESIGN.md#paths-in-order).
 
-## Command-Line Devices
+## Headless Devices
 
 The `remotesync-cli` program provides RemoteSync without a graphical interface, for servers, storage systems and instruments.
+A headless device signed in through GitHub is a user device, with the same authority as the app.
+A headless device enrolled with an enrollment key is a managed device.
 It is installed from the `remotesync-cli` package or with the server's installation script:
 
 ```sh
@@ -114,7 +116,7 @@ They are set when the key is created and may later be changed by the account tha
 | Stream In       | Streams from other devices into the device's repository         |
 | Manage          | Enrolling and configuring a fleet of devices                    |
 
-**Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's app devices) or a *Selection* of people and devices, each with a separate subset.
+**Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's user devices) or a *Selection* of people and devices, each with a separate subset.
 **SSH In** lists the collaborators permitted to connect over SSH.
 The sponsor is always permitted.
 
@@ -221,7 +223,8 @@ remotesync tunnel allow incoming 3000       # Incoming Ports
 remotesync tunnel status
 ```
 
-On a command-line device, your app devices may reach any port unless configured otherwise, and the device's capabilities apply in addition.
+On a headless device, your authorized devices (your user devices) may reach any port unless configured otherwise.
+On a managed device, its capabilities apply in addition.
 The target device requires an SSH server.
 On macOS, enable *Remote Login*.
 On Windows, install *OpenSSH Server*.
@@ -312,7 +315,7 @@ Setting them to *Nothing* prevents this.
 | Busy     | *Do Not Disturb* is on (*Settings → Account*), for up to 24 hours, with an optional reason shown to others |
 | Sleeping | Suspended; announced to your other devices before sleeping                                                 |
 | Offline  | Not connected                                                                                              |
-| Online   | A connected command-line device                                                                            |
+| Online   | A connected headless device                                                                                |
 
 Collaborators see you as Active when any of your devices is active.
 *Do Not Disturb* changes only the status others see.
