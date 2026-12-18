@@ -13,6 +13,9 @@ remotesync-core.workspace = true
 remotesync-input.workspace = true
 anyhow = "1.0.105"
 log = "0.4.35"
+# The default router's addresses: whether this computer was moved to another
+# network (in the build already, through iroh).
+netdev = { version = "0.48.1", default-features = false, features = ["gateway"] }
 postcard = { version = "1.2.0", features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }

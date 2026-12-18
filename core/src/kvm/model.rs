@@ -138,6 +138,10 @@ pub struct Disconnected {
     pub at: u64,
     /// The devices of the desk that was in use, and those reachable then.
     pub devices: Vec<String>,
+    /// The network this computer was on (see `kvm/network.rs`): moved to
+    /// another, it's no longer disconnected. None until it's known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
 }
 
 /// One arrangement: the devices used together in one place, around this

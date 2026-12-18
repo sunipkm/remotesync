@@ -51,8 +51,8 @@ export interface KeyboardMouse {
   screens: Screen[];
   /** The desks this computer is in. */
   desks: Desk[];
-  /** Disconnected from all desks, until a device of another desk connects or
-   *  a desk is chosen (absent from an older daemon). */
+  /** Disconnected from all desks, until a device of another desk connects,
+   *  the network changes or a desk is chosen (absent from an older daemon). */
   desksDisconnected?: boolean;
   status: {
     /** Why this computer can't take part at all (e.g. a Wayland session). */

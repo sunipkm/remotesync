@@ -103,6 +103,10 @@ The app, running in the user's session, hands the session's environment to the d
   A desk is then used only when a device outside that list is reachable, which indicates that the computer was moved to another desk.
   Links remain open, because they show which devices are reachable, and input from a listed device is returned to it as `TakenBack`.
   While another desk is in use, listed devices that are out of reach are removed from the list, so that returning to them connects their desk again.
+  The setting also holds the network the computer was on, identified by the hardware and IPv4 addresses of the default router (`kvm/network.rs`).
+  After one minute on another network with no listed device reachable, the disconnection ends.
+  Connecting a cable at the same desk may change the network, but leaves the listed devices reachable.
+  The disconnection remains while the router's hardware address is unknown, as on some VPNs.
   Choosing a desk, on this computer or later on another of its devices, ends the disconnection.
 - A deleted desk (`Desk::deleted`) keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.
   A named desk without devices is listed, as a new desk is before its devices are placed.

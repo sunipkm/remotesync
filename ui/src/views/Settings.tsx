@@ -365,7 +365,7 @@ function Desks({ shell }: { shell: Shell }) {
     <>
       <div className="sect">Desks</div>
       {shell.snap.keyboardMouse.desksDisconnected && (
-        <div className="hint">Disconnected until a device of another desk connects.</div>
+        <div className="hint">Disconnected until a device of another desk connects or the network changes.</div>
       )}
       {desks.map((d) => (
         <div key={d.id} className="set">
