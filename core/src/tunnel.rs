@@ -9,11 +9,12 @@
 //!   service on one side as a port on the other, either way, TCP or UDP.
 //!
 //! Off on every device until turned on there ([`TunnelSettings::allow`]),
-//! and for its own devices only; except that a terminal-only device
-//! (`remotesync-cli`, a server or NAS) lets the account's app devices in
-//! by default, to any port of its own (so `rss DEVICE` logs in to it, and
-//! forwards reach its services, from a laptop; not from another
-//! terminal-only device), until `allow` is set either way there.
+//! and for its own devices only; except that a headless device
+//! (`remotesync-cli`, a server or NAS) lets the account's authorized
+//! devices in by default (its user devices, signed in through GitHub,
+//! headless or not; not managed devices), to any port of its own (so
+//! `rss DEVICE` logs in to it, and forwards reach its services), until
+//! `allow` is set either way there.
 //! Listening there stays as `listen` allows. A device reached only connects to its own
 //! localhost, to the ports it allows (`connect`: 22 unless changed), and
 //! listens for others only on the ports it allows (`listen`: none unless
@@ -543,15 +544,16 @@ impl Node {
         });
     }
 
-    /// Whether this device is terminal-only and its tunnel setting was
-    /// never chosen: then the account's app devices may come in.
+    /// Whether this device is headless and its tunnel setting was never
+    /// chosen: then the account's authorized devices may come in.
     fn cli_default(&self) -> bool {
         self.cli.load(std::sync::atomic::Ordering::Relaxed) && !self.config.locked().tunnel.chosen
     }
 
-    /// Whether `peer` is one of the account's app devices (not
-    /// terminal-only), as the account server lists it.
-    fn is_app_device(&self, peer: &str) -> bool {
+    /// Whether `peer` is one of the account's authorized devices: a user
+    /// device (signed in through GitHub, without capabilities), headless
+    /// or not, as the account server lists it.
+    fn is_authorized_device(&self, peer: &str) -> bool {
         if self.config.locked().relation(peer) != Some(crate::config::Relation::Device) {
             return false;
         }
@@ -560,7 +562,7 @@ impl Node {
             .devices
             .iter()
             .find(|d| remotesync_coord::ids::device_id(d).is_ok_and(|id| id == peer))
-            .is_some_and(|d| !d.cli)
+            .is_some_and(|d| d.user && d.caps.is_none())
     }
 
     /// Why a tunnel from `peer` to `port` (`listen`: listening on it)
@@ -620,12 +622,12 @@ impl Node {
                 return None;
             }
         }
-        let allowed =
-            self.config.locked().tunnel.allow || (self.cli_default() && self.is_app_device(peer));
+        let allowed = self.config.locked().tunnel.allow
+            || (self.cli_default() && self.is_authorized_device(peer));
         if !allowed {
             return Some(if self.cli_default() {
                 format!(
-                    "{} only allows personal app devices by default: execute `remotesync tunnel allow on` there to allow CLI devices",
+                    "{} allows only your authorized devices by default: execute `remotesync tunnel allow on` there to allow others",
                     self.name()
                 )
             } else {
@@ -1026,7 +1028,7 @@ impl Node {
         let from = if t.allow {
             "on"
         } else if self.cli_default() {
-            "from your app devices (a terminal-only device's default)"
+            "from your authorized devices (a headless device's default)"
         } else {
             "off"
         };

@@ -373,11 +373,11 @@ async fn run() {
     }
 }
 
-/// A terminal-only device lets the account's app devices in by default
-/// (so `rss box` works from a laptop), not other terminal-only devices;
-/// once `allow` is set there, that's what counts.
+/// A headless device lets the account's authorized devices in by default
+/// (so `rss box` works from a laptop): user devices, headless or not, and
+/// not managed devices; once `allow` is set there, that's what counts.
 #[test]
-fn terminal_only_devices_let_app_devices_in() {
+fn headless_devices_let_authorized_devices_in() {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -407,7 +407,7 @@ fn terminal_only_devices_let_app_devices_in() {
             }
             // Any port of the nas, by default (no `tunnel allow PORT`).
             let echo = tcp_echo("nas:").await;
-            assert!(nas.tunnel_status().contains("from your app devices"));
+            assert!(nas.tunnel_status().contains("from your authorized devices"));
 
             let mut t = laptop.tunnel_to(&nid, echo).await.unwrap();
             t.write_all(b"hi").await.unwrap();
@@ -415,15 +415,40 @@ fn terminal_only_devices_let_app_devices_in() {
             let n = t.read(&mut buf).await.unwrap();
             assert_eq!(&buf[..n], b"nas:hi");
 
+            // A headless user device too.
+            let mut t = pi.tunnel_to(&nid, echo).await.unwrap();
+            t.write_all(b"pi").await.unwrap();
+            let n = t.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"nas:pi");
+
+            // Not a managed device: one that no Accept entry names is
+            // turned away before the default applies.
+            let pi_key = laptop
+                .account
+                .locked()
+                .devices
+                .iter()
+                .find(|d| d.name == "pi")
+                .unwrap()
+                .key
+                .clone();
+            laptop
+                .set_device_caps(&pi_key, remotesync_coord::caps::Caps::default())
+                .unwrap();
+            until("the nas knows pi is managed", || {
+                nas.account
+                    .locked()
+                    .devices
+                    .iter()
+                    .any(|d| d.name == "pi" && d.caps.is_some())
+            })
+            .await;
             let e = pi
                 .tunnel_to(&nid, echo)
                 .await
                 .map(|_| ())
                 .expect_err("refused");
-            assert!(
-                e.to_string().contains("only allows personal app devices"),
-                "{e:#}"
-            );
+            assert!(e.to_string().contains("Not allowed"), "{e:#}");
 
             // Listening there stays as allowed (none by default).
             let there = free_port();

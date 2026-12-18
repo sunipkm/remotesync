@@ -405,6 +405,8 @@ async fn service_account_roles_services_and_transfer_events() {
         (&inst, key_for("spectrometer", Role::Sender)),
         (&nas, key_for("lab-nas01", Role::Receiver)),
     ] {
+        // A key enrolls a managed device: a headless one.
+        d.node.cli.store(true, std::sync::atomic::Ordering::Relaxed);
         d.node.sign_in_with(&public, Some(k)).unwrap();
         until("signed in with a key", || {
             let st = d.node.account.locked();
@@ -627,6 +629,8 @@ async fn signs_in_with_a_code_or_a_github_token() {
     })
     .await;
     let s = device("sender-box", false);
+    // A key enrolls a managed device: a headless one.
+    s.node.cli.store(true, std::sync::atomic::Ordering::Relaxed);
     s.node
         .sign_in_how(&url, SignInHow::Key(secret.unwrap()))
         .unwrap();

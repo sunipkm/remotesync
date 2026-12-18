@@ -93,7 +93,7 @@ pub(crate) enum AccountCmd {
         device: String,
         json: Option<String>,
     },
-    /// Enrollment keys, for signing in terminal-only devices. On a manager,
+    /// Enrollment keys, which enroll managed devices. On a manager,
     /// keys for its fleet.
     Key {
         #[command(subcommand)]

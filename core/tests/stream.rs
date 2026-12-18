@@ -125,6 +125,10 @@ async fn lab() -> Lab {
         device("camera", &dirs[1]),
         device("other-box", &dirs[2]),
     );
+    // Keys enroll managed devices: headless ones.
+    for d in [&nas, &camera, &other] {
+        d.cli.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     nas.sign_in_with(&url, Some(admin_key("lab-nas-key", true)))
         .unwrap();
     other
