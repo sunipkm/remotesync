@@ -1,5 +1,5 @@
-// The Devices tab: this device, your other devices grouped by kind (apps,
-// command-line devices signed in as you, managed devices), and the keys that
+// The Devices tab: this device, your other devices grouped by kind (desktop,
+// CLI signed in as you, managed), and the keys that
 // sign in CLI devices (NAS boxes, servers, instruments). A device opens its
 // page, which holds everything that can be done with it.
 
@@ -114,14 +114,14 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           </div>
         ))}
 
-        <div className="sect">My other devices · {apps.length}</div>
+        <div className="sect">My desktop devices · {apps.length}</div>
         {apps.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}
         {apps.map(row)}
 
         {personalCli.length > 0 && (
           <>
-            <div className="sect">Command line, signed in as you · {personalCli.length}</div>
-            <div className="hint">These devices act for your account: they can enroll and approve devices. A device enrolled with Add a CLI Device… gets only the capabilities you give it.</div>
+            <div className="sect">My CLI devices · {personalCli.length}</div>
+            <div className="hint">Signed in as you: they can enroll and approve devices.</div>
             {personalCli.map(row)}
           </>
         )}
