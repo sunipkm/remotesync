@@ -38,6 +38,10 @@ Two components are exceptions:
 | Managed devices        | As permitted by their signed capabilities ([CAPABILITIES.md](CAPABILITIES.md))            |
 | Other devices          | None                                                                                      |
 
+- A collaborator's user devices may also open tunnels to a device that gives the collaborator access: to its SSH server, to the ports listed, or both ([Collaborator Access](GUIDE.md#collaborator-access)).
+  The device stores and enforces the list, which any user device of the account may change, and no managed device.
+  SSH authentication still applies.
+  Other services receive the connection from localhost, without authentication by RemoteSync.
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
 - Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.
@@ -54,6 +58,7 @@ An operator in control of the server is able to:
 - Deny or delay service.
 - Observe which devices communicate, when, and from which addresses.
 - Add a device to any account.
+  Such a device may change the collaborators' access to the account's user devices.
 - Change the capabilities of managed devices, which the server signs.
 
 The server cannot read files, messages or keys.

@@ -711,3 +711,151 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             );
         });
 }
+
+/// A user device lets a collaborator in, set from another of the account's
+/// user devices (`guests.rs`).
+#[test]
+fn a_collaborator_is_let_in_to_a_user_device() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let (_server, url) = server().await;
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+            let laptop = device("laptop", &dirs[0]);
+            let studio = device("studio", &dirs[1]);
+            let bob = device("bob-laptop", &dirs[2]);
+            for n in [&laptop, &studio] {
+                sign_in(n, &url, "1:ann").await;
+            }
+            sign_in(&bob, &url, "2:bob").await;
+            let sid = studio.id().to_string();
+            until("Ann's devices know each other", || {
+                laptop.config.locked().relation(&sid) == Some(Relation::Device)
+                    && studio.config.locked().relation(laptop.id()) == Some(Relation::Device)
+                    && studio.account.locked().devices.len() == 2
+            })
+            .await;
+            for n in [&laptop, &studio, &bob] {
+                n.start_tunnels();
+            }
+            let why = |e: anyhow::Error| format!("{e:#}");
+
+            // An older RemoteSync there (no such service yet): said so.
+            let e = why(laptop.device_guests(&sid).await.expect_err("no service"));
+            assert!(e.contains("requires an update"), "{e}");
+            for n in [&laptop, &studio, &bob] {
+                n.start_guests();
+            }
+            assert!(laptop.device_guests(&sid).await.unwrap().is_empty());
+            // Not a collaborator yet.
+            let e = why(laptop
+                .give_access(&sid, 2, true, "")
+                .await
+                .expect_err("a stranger"));
+            assert!(e.contains("Only a collaborator"), "{e}");
+
+            let befriend = || async {
+                laptop.invite_contact("bob").unwrap();
+                until("Bob is asked", || {
+                    !bob.account.locked().contacts.invites_in.is_empty()
+                })
+                .await;
+                bob.answer_invite(1, true).unwrap();
+                until("collaborators", || {
+                    studio.config.locked().relation(bob.id()) == Some(Relation::Contact)
+                        && bob.config.locked().relation(&sid) == Some(Relation::Contact)
+                })
+                .await;
+            };
+            befriend().await;
+            let echo = tcp_echo("studio:").await;
+            let other = tcp_echo("other:").await;
+            let refused = |r: anyhow::Result<()>| r.expect_err("refused").to_string();
+
+            // Ann's own switch, on for any port, is for her devices only.
+            studio
+                .tunnel_settings(&["on".into(), "any".into()], true)
+                .unwrap();
+            let e = refused(bob.tunnel_to(&sid, echo).await.map(|_| ()));
+            assert!(e.contains("Only the owner's devices"), "{e}");
+            studio.tunnel_settings(&["off".into()], true).unwrap();
+
+            // SSH alone, from the laptop: the studio's list has it.
+            let list = laptop.give_access(&sid, 2, true, "").await.unwrap();
+            assert_eq!(remotesync_core::guests::guests_text(&list), "@bob: SSH");
+            assert_eq!(studio.config.locked().tunnel.guests, list);
+            if let Err(e) = bob.tunnel_to(&sid, 22).await {
+                assert!(!e.to_string().contains("allowed"), "{e:#}");
+            }
+            let e = refused(bob.tunnel_to(&sid, echo).await.map(|_| ()));
+            assert!(e.contains("isn't allowed"), "{e}");
+
+            // A port, without SSH; the studio's own tunnels stay off.
+            laptop
+                .give_access(&sid, 2, false, &echo.to_string())
+                .await
+                .unwrap();
+            let mut open = bob.tunnel_to(&sid, echo).await.unwrap();
+            open.write_all(b"hi").await.unwrap();
+            let mut buf = [0u8; 16];
+            let n = open.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"studio:hi");
+            let e = refused(bob.tunnel_to(&sid, 22).await.map(|_| ()));
+            assert!(e.contains("SSH into"), "{e}");
+            let e = refused(bob.tunnel_to(&sid, other).await.map(|_| ()));
+            assert!(e.contains("isn't allowed"), "{e}");
+            let e = refused(laptop.tunnel_to(&sid, echo).await.map(|_| ()));
+            assert!(e.contains("doesn't allow tunnels"), "{e}");
+            // Bob can't open a port there, nor see or change who's let in.
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let rule = parse_rules(
+                &[format!("here:{other}"), "to".into(), "studio:9".into()],
+                false,
+                |_| Ok(sid.clone()),
+            )
+            .unwrap()
+            .remove(0);
+            let e = refused(bob.clone().run_forward(rule, tx).await);
+            assert!(e.contains("Listening on ports"), "{e}");
+            assert!(bob.device_guests(&sid).await.is_err());
+            assert!(bob.give_access(&sid, 2, true, "").await.is_err());
+            assert!(
+                laptop.give_access(&sid, 2, true, "any").await.is_err(),
+                "each port is named"
+            );
+
+            let closes = |mut t: remotesync_core::transport::Stream| async move {
+                let closed = tokio::time::timeout(Duration::from_secs(10), async {
+                    let mut b = [0u8; 8];
+                    while matches!(t.read(&mut b).await, Ok(n) if n > 0) {}
+                })
+                .await;
+                assert!(closed.is_ok(), "the tunnel stayed open");
+            };
+            // Taken away: the open tunnel closes.
+            assert!(laptop.remove_access(&sid, 2).await.unwrap().is_empty());
+            closes(open).await;
+
+            // The collaboration ends: the access goes, and stays gone when
+            // it begins again.
+            studio
+                .give_access(&sid, 2, false, &echo.to_string())
+                .await
+                .unwrap();
+            let open = bob.tunnel_to(&sid, echo).await.unwrap();
+            laptop.remove_contact_account(2).unwrap();
+            closes(open).await;
+            until("no one is let in", || {
+                studio.config.locked().tunnel.guests.is_empty()
+                    && bob.config.locked().relation(&sid).is_none()
+            })
+            .await;
+            befriend().await;
+            let e = refused(bob.tunnel_to(&sid, echo).await.map(|_| ()));
+            assert!(e.contains("Only the owner's devices"), "{e}");
+        });
+}

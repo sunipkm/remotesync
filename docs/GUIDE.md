@@ -25,7 +25,7 @@ The server administrator may restrict sign-in to members of a GitHub organizatio
 
 Collaborators are other accounts with which you exchange messages and files.
 A collaboration request is sent by GitHub login (*People → Add a Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
-Collaborators have no access to your files.
+Collaborators have no access to your files, and may connect to a device only where you give them [access](#collaborator-access).
 
 | Action                         | App                                     | Command line                                    |
 | ------------------------------ | --------------------------------------- | ----------------------------------------------- |
@@ -250,6 +250,33 @@ remotesync forward --lan laptop:80 to 8080      # exposed on the local network
 Forwarding through RemoteSync carries the traffic without a second layer of encryption inside SSH, supports UDP, and reaches devices behind NAT that SSH cannot reach directly.
 UDP is carried reliably and in order.
 This suits DNS and most protocols, but adds latency under packet loss.
+
+### Collaborator Access
+
+A collaborator may connect to one of your devices over SSH, to ports you enter, or both.
+No collaborator has access by default.
+
+- **User devices.**
+  *Give Access…*, on the device's page in the *Devices* tab or under *Settings → Remote Access* for this computer, sets it from any of your user devices while the device is online.
+  SSH is selected by default.
+  *SSH and Tunnels* applies to your own devices and is not required.
+- **Managed devices.**
+  SSH In and Accept, in the device's [capabilities](CAPABILITIES.md), set it.
+
+```sh
+remotesync tunnel collaborators laptop                          # list access to laptop (here: this device)
+remotesync tunnel collaborators laptop add bob                  # SSH
+remotesync tunnel collaborators laptop add bob --ports 5432     # SSH and port 5432
+remotesync tunnel collaborators laptop add bob --ports 5432 --no-ssh
+remotesync tunnel collaborators laptop remove bob
+```
+
+- The collaborator connects from their user devices, with `rss [user@]laptop@<your login>` or `rss tunnel`.
+  SSH requires an account on the device.
+- A service on a port you enter receives the collaborator's connections as local connections.
+  RemoteSync adds no authentication to it.
+- Removing the access closes the collaborator's open connections.
+  Ending the collaboration removes the access permanently.
 
 ### RemoteSync Shell (RSS)
 

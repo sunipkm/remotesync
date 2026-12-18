@@ -121,6 +121,9 @@ export interface AccountDevice {
 /** A managed device, as an admin sees it: its sponsor and whole
  *  capabilities (none if they don't check). */
 export interface ManagedDevice { key: string; shortId: string; name: string; sponsor: string; sponsorId: number; online: boolean; caps: Caps | null }
+/** A collaborator who may connect to a user device: over SSH, and to the
+ *  ports and ranges (`5432`, `8000-8100`, `udp/53`). */
+export interface Guest { account: number; login: string; ssh: boolean; ports: string[] }
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
 /** The ways of reaching a device, in the order the test tries them. */

@@ -9,7 +9,8 @@
 //!   service on one side as a port on the other, either way, TCP or UDP.
 //!
 //! Off on every device until turned on there ([`TunnelSettings::allow`]),
-//! and for its own devices only; except that a headless device
+//! and for its own devices only, and the collaborators let in to a user
+//! device (`guests.rs`); except that a headless device
 //! (`remotesync-cli`, a server or NAS) lets the account's authorized
 //! devices in by default (its user devices, signed in through GitHub,
 //! headless or not; not managed devices), to any port of its own (so
@@ -238,6 +239,9 @@ pub struct TunnelSettings {
     /// to a port of theirs (their services shown here).
     #[serde(default)]
     pub listen: Vec<PortRule>,
+    /// Collaborators let in, whatever `allow` says (see `guests.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<crate::guests::Guest>,
 }
 
 fn default_connect() -> Vec<PortRule> {
@@ -255,6 +259,7 @@ impl Default for TunnelSettings {
             chosen: false,
             connect: default_connect(),
             listen: Vec::new(),
+            guests: Vec::new(),
         }
     }
 }
@@ -291,7 +296,10 @@ pub struct State {
     rules: tokio::sync::watch::Sender<u64>,
 }
 
-async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<()> {
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
+    w: &mut W,
+    v: &T,
+) -> Result<()> {
     let bytes = postcard::to_stdvec(v)?;
     w.write_u32(bytes.len() as u32).await?;
     w.write_all(&bytes).await?;
@@ -299,7 +307,9 @@ async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> R
     Ok(())
 }
 
-async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(r: &mut R) -> Result<T> {
+pub(crate) async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>(
+    r: &mut R,
+) -> Result<T> {
     let len = r.read_u32().await? as usize;
     if len > FRAME_MAX {
         bail!("frame of {len} bytes");
@@ -553,7 +563,7 @@ impl Node {
     /// Whether `peer` is one of the account's authorized devices: a user
     /// device (signed in through GitHub, without capabilities), headless
     /// or not, as the account server lists it.
-    fn is_authorized_device(&self, peer: &str) -> bool {
+    pub(crate) fn is_authorized_device(&self, peer: &str) -> bool {
         if self.config.locked().relation(peer) != Some(crate::config::Relation::Device) {
             return false;
         }
@@ -620,6 +630,19 @@ impl Node {
             }
             if !chosen {
                 return None;
+            }
+        } else {
+            // A user device: its own devices as below, and the
+            // collaborators it lets in.
+            let cfg = self.config.locked();
+            match cfg.relation(peer) {
+                Some(crate::config::Relation::Device) => {}
+                Some(crate::config::Relation::Contact) => {
+                    return cfg.guest_refusal(peer, port, listen, ssh);
+                }
+                None => {
+                    return Some("Not associated with this account or a collaborator".into());
+                }
             }
         }
         let allowed = self.config.locked().tunnel.allow
@@ -717,10 +740,14 @@ impl Node {
                         }
                     };
                     // An ssh server on a port its settings don't name is
-                    // still SSH, for a device with capabilities: sshd
-                    // speaks first.
-                    let managed = self.config.locked().my_caps().is_some();
-                    let ssh = managed && speaks_ssh(&tcp).await;
+                    // still SSH, where that's given apart (a device with
+                    // capabilities, a collaborator): sshd speaks first.
+                    let apart = {
+                        let cfg = self.config.locked();
+                        cfg.my_caps().is_some()
+                            || cfg.relation(&device) == Some(crate::config::Relation::Contact)
+                    };
+                    let ssh = apart && speaks_ssh(&tcp).await;
                     if ssh && let Some(why) = self.refusal(&device, port, false, true) {
                         log::info!("tunnel: refused {who} port {port} (ssh): {why}");
                         write_frame(&mut s, &Answer::Refused(why)).await?;
@@ -840,7 +867,7 @@ impl Node {
             Ok(s) => s,
             Err(e) => {
                 if let Some(r) = e.downcast_ref::<crate::service::Rejected>()
-                    && r.0.starts_with("no service")
+                    && r.no_service()
                 {
                     bail!("Too old: update RemoteSync there");
                 }

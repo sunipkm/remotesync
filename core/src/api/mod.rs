@@ -615,6 +615,35 @@ fn set_tunnel_ports(node: &Arc<Node>, listen: bool, ports: String) -> Res<()> {
     node.set_tunnel_ports(listen, &ports).map_err(plain)
 }
 
+/// The collaborators let in to `device` (an ID), a user device of the
+/// account: this one, or another while it's online.
+async fn device_guests(node: &Arc<Node>, device: String) -> Res<Vec<crate::guests::Guest>> {
+    node.device_guests(&device).await.map_err(plain)
+}
+
+/// Lets the collaborator `account_id` in to `device`: over SSH, to `ports`
+/// (`5432, 8000-8100, udp/53`), or both. The list after.
+async fn give_access(
+    node: &Arc<Node>,
+    device: String,
+    account_id: u64,
+    ssh: bool,
+    ports: String,
+) -> Res<Vec<crate::guests::Guest>> {
+    node.give_access(&device, account_id, ssh, &ports)
+        .await
+        .map_err(plain)
+}
+
+/// Takes the collaborator's access to `device` away. The list after.
+async fn remove_access(
+    node: &Arc<Node>,
+    device: String,
+    account_id: u64,
+) -> Res<Vec<crate::guests::Guest>> {
+    node.remove_access(&device, account_id).await.map_err(plain)
+}
+
 /// The app's desktop session (its display variables), for a daemon to
 /// share the keyboard and mouse there: whether it restarts to take it on.
 fn desktop_session(node: &Arc<Node>, env: std::collections::BTreeMap<String, String>) -> Res<bool> {
@@ -717,6 +746,9 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);
         "set_tunnel_ports" => set_tunnel_ports(listen: bool, ports: String);
+        "device_guests" => device_guests(device: String).await;
+        "give_access" => give_access(device: String, account_id: u64, ssh: bool, ports: String).await;
+        "remove_access" => remove_access(device: String, account_id: u64).await;
         "desktop_session" => desktop_session(env: std::collections::BTreeMap<String, String>);
     }
 }

@@ -181,7 +181,7 @@ impl Kvm {
             Err(e) => {
                 let status = match e.downcast_ref::<remotesync_core::service::Rejected>() {
                     // An older RemoteSync, without keyboard and mouse sharing.
-                    Some(r) if r.0.starts_with("no service") => LinkStatus::Refused {
+                    Some(r) if r.no_service() => LinkStatus::Refused {
                         why: "Too old: update RemoteSync there".into(),
                     },
                     Some(r) => LinkStatus::Refused { why: r.0.clone() },
