@@ -10,6 +10,13 @@ use std::os::unix::net::UnixStream;
 /// Room for a few descriptors' control message.
 const CMSG_ROOM: usize = 64;
 
+/// Descriptors received are close-on-exec: atomically where the system
+/// supports it (Linux), otherwise set right after `recvmsg`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const RECV_FLAGS: libc::c_int = 0;
+
 /// A memory-backed file (Linux `memfd`) holding `data`, read from its
 /// start.
 #[cfg(target_os = "linux")]
@@ -96,7 +103,7 @@ impl FdReader {
             msg.msg_iovlen = 1;
             msg.msg_control = cmsg.as_mut_ptr() as *mut libc::c_void;
             msg.msg_controllen = cmsg.len() as _;
-            let n = libc::recvmsg(self.sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
+            let n = libc::recvmsg(self.sock.as_raw_fd(), &mut msg, RECV_FLAGS);
             if n < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -108,6 +115,10 @@ impl FdReader {
                     let p = libc::CMSG_DATA(c) as *const libc::c_int;
                     for i in 0..count {
                         let fd = std::ptr::read_unaligned(p.add(i));
+                        // Without MSG_CMSG_CLOEXEC (macOS), the descriptor is
+                        // marked close-on-exec here, before anything can fork.
+                        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                         self.fds.push_back(OwnedFd::from_raw_fd(fd));
                     }
                 }
