@@ -383,6 +383,26 @@ async fn run() {
             .any(|d| d.id == first && d.name == "Left")
     })
     .await;
+    // A new desk: empty and not in use, listed by its name; a device
+    // placed in it, it reaches that device.
+    let fresh = sharer.new_desk("Fresh").unwrap();
+    assert!(
+        sharer
+            .desks()
+            .iter()
+            .any(|d| d.id == fresh && d.devices.is_empty() && !d.active && !d.available)
+    );
+    sharer
+        .place_screen_in(&fresh, &rid, Some((0, 800)))
+        .unwrap();
+    until("the receiver has the new desk", || {
+        receiver
+            .desks()
+            .iter()
+            .any(|d| d.id == fresh && d.name == "Fresh" && !d.active)
+    })
+    .await;
+    sharer.delete_desk(&fresh).unwrap();
     sharer.delete_desk(&right).unwrap();
     until("the receiver drops the deleted desk", || {
         receiver.desks().iter().all(|d| d.id != right)

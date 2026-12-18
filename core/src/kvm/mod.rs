@@ -41,6 +41,8 @@ pub trait Sharing: Send + Sync + 'static {
     /// Saves the desk in use as a new desk named `name`, and uses it; its
     /// ID.
     fn save_desk_as(&self, name: &str) -> Result<String>;
+    /// Creates an empty desk named `name`, not in use; its ID.
+    fn new_desk(&self, name: &str) -> Result<String>;
     fn rename_desk(&self, id: &str, name: &str) -> Result<()>;
     /// Chooses the desk `id`, on all its devices.
     fn use_desk(&self, id: &str) -> Result<()>;
@@ -138,13 +140,13 @@ impl Node {
             .keyboard_mouse
             .desks
             .iter()
-            .filter(|d| !d.is_empty())
+            .filter(|d| d.is_listed())
             .map(|d| DeskInfo {
                 id: d.id.clone(),
                 name: d.name.clone(),
                 devices: d.screens.iter().map(|s| s.device.clone()).collect(),
                 active: active.as_deref() == Some(d.id.as_str()),
-                available: d.screens.iter().all(|s| here(&s.device)),
+                available: !d.screens.is_empty() && d.screens.iter().all(|s| here(&s.device)),
                 screens: d.screens.clone(),
             })
             .collect();
@@ -159,6 +161,10 @@ impl Node {
 
     pub fn save_desk_as(&self, name: &str) -> Result<String> {
         self.with_sharing(|s| s.save_desk_as(name))
+    }
+
+    pub fn new_desk(&self, name: &str) -> Result<String> {
+        self.with_sharing(|s| s.new_desk(name))
     }
 
     pub fn rename_desk(&self, id: &str, name: &str) -> Result<()> {

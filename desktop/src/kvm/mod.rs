@@ -110,6 +110,9 @@ impl Sharing for Kvm {
     fn save_desk_as(&self, name: &str) -> Result<String> {
         Kvm::save_desk_as(self, name)
     }
+    fn new_desk(&self, name: &str) -> Result<String> {
+        Kvm::new_desk(self, name)
+    }
     fn rename_desk(&self, id: &str, name: &str) -> Result<()> {
         Kvm::rename_desk(self, id, name)
     }

@@ -184,7 +184,7 @@ impl Kvm {
                     .map(|s| s.displays.clone())
             });
             let id = match desk {
-                Some(d) if km.desks.iter().any(|x| x.id == d && !x.is_empty()) => {
+                Some(d) if km.desks.iter().any(|x| x.id == d && x.is_listed()) => {
                     Some(d.to_string())
                 }
                 Some(_) => bail!("No such desk"),

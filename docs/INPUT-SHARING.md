@@ -98,7 +98,8 @@ The app, running in the user's session, hands the session's environment to the d
   Of either, the one chosen last (`Desk::chosen`) is used, then the one with the most devices reached, then the one used last.
   Choosing a desk is a change of the desk, so the choice reaches all its devices.
   With no desk reachable, the desk last arranged remains in use for a while, and arranging a device that belongs to no desk starts a new one.
-- A deleted desk keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.
+- A deleted desk (`Desk::deleted`) keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.
+  A named desk without devices is listed, as a new desk is before its devices are placed.
 - A desk not in use is edited with `place_screen` and the desk's ID.
   The desk remains not in use, and keeps the time it was last used.
 - Each device is a rectangle the size of its screen, placed flush against the others.

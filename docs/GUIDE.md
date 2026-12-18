@@ -295,6 +295,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   *Use* chooses a desk on all its devices, and is available when all its devices are reachable directly.
   The menu of a desk holds *Arrange…*, which opens the Arrange window on that desk without choosing it, *Rename…* and *Delete*.
   *Save As…* saves the desk in use under a new name.
+  *New Desk…* creates an empty desk under a name and opens the Arrange window on it, where any of your devices can be placed.
   Changes to a desk not in use reach its devices once they are reachable.
 - The tray menu lists the available desks under *Desks*: those whose devices are all reachable directly.
   Of the available desks, the one chosen last is in use.
