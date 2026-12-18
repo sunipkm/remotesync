@@ -1,7 +1,8 @@
 """Publish the library crates to crates.io, safely re-runnable.
 
-Crates go in dependency order (from ``cargo metadata``): remotesync-net, then
-remotesync-coord, then remotesync-core. The binaries (server, CLI, app) have
+Crates go in dependency order (from ``cargo metadata``): remotesync-net,
+remotesync-coord, remotesync-stream, remotesync-core, remotesync-input and
+remotesync-desktop. The binaries (server, CLI, app) have
 ``publish = false`` and are skipped. A crate whose version is already on
 crates.io is skipped, so a release whose publishing stopped part-way is finished
 by running this again. ``cargo publish`` waits until each crate is available
