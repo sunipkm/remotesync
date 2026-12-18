@@ -126,6 +126,9 @@ function snapshot(): Snapshot {
       naturalScrollingTrackpad: km.naturalTrackpad,
       keepScreensOn: km.keepScreensOn,
       screens: km.screens,
+      desks: km.screens.length || km.desks.length > 1
+        ? km.desks.map((d) => ({ ...d, devices: km.screens.map((s) => s.device), available: d.available }))
+        : [],
       status: {
         unavailable: null, canInject: true, canCapture: !params.has("noaccess"),
         // A wide display and a portrait one to its right.
@@ -195,8 +198,13 @@ let speedCancelled = false;
 let tunnelAllow = false;
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
-const km: { allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean; screens: { device: string; x: number; y: number; displays: MockRect[] }[] } = {
+const km: {
+  allowControl: boolean; naturalMouse: boolean; naturalTrackpad: boolean; keepScreensOn: boolean;
+  screens: { device: string; x: number; y: number; displays: MockRect[] }[];
+  desks: { id: string; name: string; active: boolean; available: boolean }[];
+} = {
   allowControl: false, naturalMouse: false, naturalTrackpad: true, keepScreensOn: true,
+  desks: [{ id: "desk-1", name: "", active: true, available: true }, { id: "desk-2", name: "Office", active: false, available: false }],
   screens: params.has("km") ? [{ device: BRAVO, x: -1512, y: 300, displays: [{ x: 0, y: 0, width: 1512, height: 982 }] }] : [],
 };
 
@@ -331,6 +339,28 @@ export const mock = {
         if (x === null || y === null) km.screens = km.screens.filter((s) => s.device !== device);
         else if (s) { s.x = x; s.y = y; }
         else km.screens.push({ device, x, y, displays: [{ x: 0, y: 0, width: 1920, height: 1080 }] });
+        push();
+        return undefined as T;
+      }
+      case "save_desk_as": {
+        const name = String(args.name).trim();
+        if (km.desks.some((d) => d.name.toLowerCase() === name.toLowerCase())) throw new Error(`A desk named ${name} exists`);
+        const id = `desk-${Date.now()}`;
+        km.desks.forEach((d) => { d.active = false; });
+        km.desks.push({ id, name, active: true, available: true });
+        push();
+        return id as T;
+      }
+      case "rename_desk": {
+        const d = km.desks.find((d) => d.id === args.id);
+        if (d) d.name = String(args.name).trim();
+        push();
+        return undefined as T;
+      }
+      case "use_desk": km.desks.forEach((d) => { d.active = d.id === args.id; }); push(); return undefined as T;
+      case "delete_desk": {
+        km.desks = km.desks.filter((d) => d.id !== args.id);
+        if (!km.desks.some((d) => d.active) && km.desks[0]) km.desks[0].active = true;
         push();
         return undefined as T;
       }

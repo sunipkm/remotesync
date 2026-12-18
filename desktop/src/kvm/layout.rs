@@ -10,15 +10,22 @@
 //! height). Each device keeps its own view ([`Desk::screens`], itself at
 //! 0, 0) and the desk's version: when it was last changed (Unix
 //! milliseconds) and on which device. Devices swap their shared desks over
-//! `remotesync.layout/2` when one changes and every minute; the latest
+//! `remotesync.layout/3` when one changes and every minute; the latest
 //! change wins, everywhere. A desk goes only to its own devices (and those
 //! just taken out of it). Monitors aren't part of the deal: each device's
 //! come from that device.
+//!
+//! A desk may have a name: named desks are profiles, several of which may
+//! hold the same devices (the laptop left of the desktop, or right of it).
+//! Choosing one is a change of the desk like any other, so it reaches all
+//! its devices; the desk chosen last is used wherever its devices are
+//! reachable. Devices with `remotesync.layout/2` (before names) still swap
+//! arrangements; what they send leaves names and choices as they are.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -29,7 +36,11 @@ use remotesync_core::Locked;
 use remotesync_core::config::Relation;
 use remotesync_core::service::{Flow, ServiceConn};
 
-pub const SERVICE: &str = "remotesync.layout/2";
+pub const SERVICE: &str = "remotesync.layout/3";
+/// The service of devices from before names (see the module).
+pub const SERVICE_V2: &str = "remotesync.layout/2";
+/// The longest name of a desk, in characters.
+const NAME_MAX: usize = 40;
 /// How often desks are swapped with their devices, besides on change.
 const EVERY: Duration = Duration::from_secs(60);
 /// An exchange that takes longer than this is given up.
@@ -56,6 +67,72 @@ struct Layout {
     /// Devices taken out of it.
     pub left: Vec<String>,
     pub places: Vec<Place>,
+    /// Its name ([`Desk::name`]) and when it was last chosen
+    /// ([`Desk::chosen`]).
+    pub name: String,
+    pub chosen: u64,
+}
+
+/// [`Layout`] as `remotesync.layout/2` carries it, before names (its
+/// fields and their order are fixed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Layout2 {
+    pub desk: String,
+    pub version: u64,
+    pub by: String,
+    pub from: String,
+    pub left: Vec<String>,
+    pub places: Vec<Place>,
+}
+
+impl From<Layout> for Layout2 {
+    fn from(l: Layout) -> Layout2 {
+        Layout2 {
+            desk: l.desk,
+            version: l.version,
+            by: l.by,
+            from: l.from,
+            left: l.left,
+            places: l.places,
+        }
+    }
+}
+
+impl From<Layout2> for Layout {
+    fn from(l: Layout2) -> Layout {
+        Layout {
+            desk: l.desk,
+            version: l.version,
+            by: l.by,
+            from: l.from,
+            left: l.left,
+            places: l.places,
+            name: String::new(),
+            chosen: 0,
+        }
+    }
+}
+
+/// `name`, trimmed, if it may name a desk of `desks` (other than
+/// `except`): not empty, at most [`NAME_MAX`] characters, and not another
+/// desk's name (in any case).
+fn desk_name(desks: &[Desk], name: &str, except: Option<&str>) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("A name is required");
+    }
+    if name.chars().count() > NAME_MAX {
+        bail!("A name has at most {NAME_MAX} characters");
+    }
+    let taken = desks.iter().any(|d| {
+        !d.is_empty()
+            && Some(d.id.as_str()) != except
+            && d.name.to_lowercase() == name.to_lowercase()
+    });
+    if taken {
+        bail!("A desk named {name} exists");
+    }
+    Ok(name.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +204,8 @@ pub(crate) fn migrate(km: &mut KeyboardMouse, me: &str) -> bool {
         left: Vec::new(),
         used: now_ms(),
         screens: std::mem::take(&mut km.screens),
+        name: String::new(),
+        chosen: 0,
     });
     km.layout_version = 0;
     true
@@ -167,13 +246,16 @@ pub(crate) fn desk_for(
         left: Vec::new(),
         used: now_ms(),
         screens: Vec::new(),
+        name: String::new(),
+        chosen: 0,
     });
     Some(id)
 }
 
-/// The desk to use: the one with the most devices `reachable` directly
-/// (then the one used last); with none reachable, `current` while it was
-/// used in the last [`GRACE_MS`], else none.
+/// The desk to use, of those with devices `reachable` directly: the one
+/// chosen last, then the one with the most such devices, then the one used
+/// last; with none reachable, `current` while it was used in the last
+/// [`GRACE_MS`], else none.
 fn pick_desk(
     desks: &[Desk],
     reachable: impl Fn(&str) -> bool,
@@ -184,11 +266,11 @@ fn pick_desk(
         .iter()
         .map(|d| {
             let n = d.screens.iter().filter(|s| reachable(&s.device)).count();
-            (n, d.used, d)
+            (n, d)
         })
-        .filter(|(n, _, _)| *n > 0)
-        .max_by_key(|(n, used, _)| (*n, *used));
-    if let Some((_, _, d)) = best {
+        .filter(|(n, _)| *n > 0)
+        .max_by_key(|(n, d)| (d.chosen, *n, d.used));
+    if let Some((_, d)) = best {
         return Some(d.id.clone());
     }
     current
@@ -197,9 +279,10 @@ fn pick_desk(
         .map(|d| d.id.clone())
 }
 
-/// Desks of the same devices are one desk (each device made its own, say,
-/// before they first swapped): the latest changed stays (then the larger
-/// ID), the same one on every device. True if any went.
+/// Unnamed desks of the same devices are one desk (each device made its
+/// own, say, before they first swapped): the latest changed stays (then
+/// the larger ID), the same one on every device. Named desks stay: they
+/// are profiles of the same devices. True if any went.
 fn merge_duplicates(desks: &mut Vec<Desk>, me: &str) -> bool {
     fn members<'a>(d: &'a Desk, me: &'a str) -> Vec<&'a str> {
         let mut m: Vec<&str> = d.screens.iter().map(|s| s.device.as_str()).collect();
@@ -209,11 +292,12 @@ fn merge_duplicates(desks: &mut Vec<Desk>, me: &str) -> bool {
     }
     let mut drop = Vec::new();
     for (i, a) in desks.iter().enumerate() {
-        if a.screens.is_empty() {
+        if a.screens.is_empty() || !a.name.is_empty() {
             continue;
         }
         let beaten = desks.iter().enumerate().any(|(j, b)| {
             j != i
+                && b.name.is_empty()
                 && members(a, me) == members(b, me)
                 && (b.version, b.by.as_str(), b.id.as_str())
                     > (a.version, a.by.as_str(), a.id.as_str())
@@ -370,14 +454,18 @@ impl Kvm {
                     from: me.clone(),
                     left: d.left.clone(),
                     places,
+                    name: d.name.clone(),
+                    chosen: d.chosen,
                 }
             })
             .collect()
     }
 
     /// Takes each of `theirs` that's newer than this device's copy (or new
-    /// here); drops desks this device was taken out of.
-    fn adopt_layouts(&self, theirs: Vec<Layout>) {
+    /// here); drops desks this device was taken out of. `named`: they came
+    /// with their names and choices (`remotesync.layout/3`); otherwise
+    /// those stay as they are here.
+    fn adopt_layouts(&self, theirs: Vec<Layout>, named: bool) {
         let mut changed = Vec::new();
         {
             let mut cfg = self.node.config.locked();
@@ -408,6 +496,10 @@ impl Kvm {
                         d.version = l.version;
                         d.by = l.by.clone();
                         d.left = l.left.clone();
+                        if named {
+                            d.name = l.name.clone();
+                            d.chosen = l.chosen;
+                        }
                     }
                     (None, Some(screens)) => km.desks.push(Desk {
                         id: l.desk.clone(),
@@ -416,6 +508,8 @@ impl Kvm {
                         left: l.left.clone(),
                         used: 0,
                         screens,
+                        name: if named { l.name.clone() } else { String::new() },
+                        chosen: if named { l.chosen } else { 0 },
                     }),
                 }
                 changed.push((l.desk, l.from, l.by));
@@ -482,30 +576,171 @@ impl Kvm {
         }
     }
 
-    /// One exchange, asking: ours, then theirs.
+    /// One exchange, asking: ours, then theirs; over
+    /// `remotesync.layout/2` with a device from before names.
     async fn exchange_layout(self: &Arc<Self>, device: &str) -> Result<()> {
-        let mut s = self.node.open_service(device, SERVICE, Flow::Both).await?;
-        write_frame(&mut s, &self.layouts_for(device)).await?;
-        let theirs: Vec<Layout> = read_frame(&mut s).await?;
-        s.finish().await;
+        let (theirs, named) = match self.node.open_service(device, SERVICE, Flow::Both).await {
+            Ok(mut s) => {
+                write_frame(&mut s, &self.layouts_for(device)).await?;
+                let theirs: Vec<Layout> = read_frame(&mut s).await?;
+                s.finish().await;
+                (theirs, true)
+            }
+            Err(e)
+                if e.downcast_ref::<remotesync_core::service::Rejected>()
+                    .is_some_and(|r| r.0.starts_with("no service")) =>
+            {
+                let mut s = self
+                    .node
+                    .open_service(device, SERVICE_V2, Flow::Both)
+                    .await?;
+                let ours: Vec<Layout2> = self
+                    .layouts_for(device)
+                    .into_iter()
+                    .map(Layout2::from)
+                    .collect();
+                write_frame(&mut s, &ours).await?;
+                let theirs: Vec<Layout2> = read_frame(&mut s).await?;
+                s.finish().await;
+                (theirs.into_iter().map(Layout::from).collect(), false)
+            }
+            Err(e) => return Err(e),
+        };
         if theirs.iter().any(|l| l.from != device) {
             bail!("a desk from another device on {device}'s link");
         }
-        self.adopt_layouts(theirs);
+        self.adopt_layouts(theirs, named);
         Ok(())
     }
 
-    /// One exchange, asked: theirs, then ours.
-    pub(crate) async fn answer_layout(self: Arc<Self>, conn: ServiceConn) -> Result<()> {
+    /// One exchange, asked: theirs, then ours; `named`: over
+    /// `remotesync.layout/3`, else `remotesync.layout/2`.
+    pub(crate) async fn answer_layout(
+        self: Arc<Self>,
+        conn: ServiceConn,
+        named: bool,
+    ) -> Result<()> {
         let device = conn.peer_id.clone();
         let mut s = conn.stream;
-        let theirs: Vec<Layout> = read_frame(&mut s).await?;
-        write_frame(&mut s, &self.layouts_for(&device)).await?;
+        let theirs: Vec<Layout> = if named {
+            let theirs: Vec<Layout> = read_frame(&mut s).await?;
+            write_frame(&mut s, &self.layouts_for(&device)).await?;
+            theirs
+        } else {
+            let theirs: Vec<Layout2> = read_frame(&mut s).await?;
+            let ours: Vec<Layout2> = self
+                .layouts_for(&device)
+                .into_iter()
+                .map(Layout2::from)
+                .collect();
+            write_frame(&mut s, &ours).await?;
+            theirs.into_iter().map(Layout::from).collect()
+        };
         s.finish().await;
         if theirs.iter().any(|l| l.from != device) {
             bail!("a desk from another device on {device}'s link");
         }
-        self.adopt_layouts(theirs);
+        self.adopt_layouts(theirs, named);
+        Ok(())
+    }
+
+    /// The desk in use.
+    pub fn active_desk(&self) -> Option<String> {
+        self.kvm.active.locked().clone()
+    }
+
+    /// Saves the desk in use as a new desk named `name`, which becomes the
+    /// one in use (chosen): its ID.
+    pub fn save_desk_as(&self, name: &str) -> Result<String> {
+        let id = {
+            let mut cfg = self.node.config.locked();
+            let active = self.kvm.active.locked().clone();
+            let km = &mut cfg.keyboard_mouse;
+            let name = desk_name(&km.desks, name, None)?;
+            let from = active
+                .and_then(|a| km.desks.iter().find(|d| d.id == a && !d.is_empty()))
+                .map(|d| d.screens.clone())
+                .ok_or_else(|| anyhow!("No desk is in use"))?;
+            let now = now_ms();
+            let mut desk = Desk {
+                id: new_desk_id(self.node.id()),
+                version: 0,
+                by: String::new(),
+                left: Vec::new(),
+                used: now,
+                screens: from,
+                name,
+                chosen: now,
+            };
+            self.layout_edited(&mut desk);
+            let id = desk.id.clone();
+            km.desks.push(desk);
+            *self.kvm.active.locked() = Some(id.clone());
+            id
+        };
+        self.node.save_config()?;
+        self.node.notify();
+        Ok(id)
+    }
+
+    /// Runs `f` on the desk `id` (not deleted), then sends the change.
+    fn edit_desk(&self, id: &str, f: impl FnOnce(&mut Desk, &[Desk]) -> Result<()>) -> Result<()> {
+        {
+            let mut cfg = self.node.config.locked();
+            let desks = cfg.keyboard_mouse.desks.clone();
+            let desk = cfg
+                .keyboard_mouse
+                .desks
+                .iter_mut()
+                .find(|d| d.id == id && !d.is_empty())
+                .ok_or_else(|| anyhow!("No such desk"))?;
+            f(desk, &desks)?;
+            self.layout_edited(desk);
+        }
+        self.node.save_config()?;
+        self.node.notify();
+        Ok(())
+    }
+
+    pub fn rename_desk(&self, id: &str, name: &str) -> Result<()> {
+        self.edit_desk(id, |desk, desks| {
+            desk.name = desk_name(desks, name, Some(id))?;
+            Ok(())
+        })
+    }
+
+    /// Chooses the desk `id`: in use here now, and, as the latest choice,
+    /// on its other devices once they have it.
+    pub fn use_desk(&self, id: &str) -> Result<()> {
+        self.edit_desk(id, |desk, _| {
+            desk.chosen = now_ms();
+            Ok(())
+        })?;
+        *self.kvm.active.locked() = Some(id.to_string());
+        self.node.notify();
+        Ok(())
+    }
+
+    /// Deletes the desk `id`: its devices are taken out of it (so the
+    /// deletion reaches them), and another desk is chosen for use.
+    pub fn delete_desk(&self, id: &str) -> Result<()> {
+        self.edit_desk(id, |desk, _| {
+            for s in std::mem::take(&mut desk.screens) {
+                if !desk.left.contains(&s.device) {
+                    desk.left.push(s.device);
+                }
+            }
+            Ok(())
+        })?;
+        {
+            let mut active = self.kvm.active.locked();
+            if active.as_deref() == Some(id) {
+                *active = None;
+            }
+        }
+        self.forget_unarranged();
+        self.choose_desk();
+        self.node.notify();
         Ok(())
     }
 }
@@ -549,6 +784,8 @@ mod tests {
             left: vec![],
             used,
             screens: devices.iter().map(|d| screen(d)).collect(),
+            name: String::new(),
+            chosen: 0,
         }
     }
 
@@ -567,6 +804,8 @@ mod tests {
                 place("mac", -1800, 271, vec![r(0, 0, 1800, 1169)]),
                 place("pi", 0, -1080, vec![]),
             ],
+            name: String::new(),
+            chosen: 0,
         };
         let known = [Screen {
             device: "pi".into(),
@@ -686,6 +925,130 @@ mod tests {
         assert_eq!(desks.len(), 1);
         assert_eq!(desks[0].id, "linux-1");
         assert!(!merge_duplicates(&mut vec![other], "linux"));
+    }
+
+    #[test]
+    fn the_desk_chosen_last_is_used_where_its_devices_are() {
+        // Two profiles of the same devices at home, and one at work.
+        let mut left = desk("left", 10, &["laptop", "mac"]);
+        left.name = "Laptop Left".into();
+        left.chosen = 100;
+        let mut right = desk("right", 20, &["laptop", "mac"]);
+        right.name = "Laptop Right".into();
+        right.chosen = 200;
+        let mut work = desk("work", 30, &["work-pc"]);
+        work.chosen = 300;
+        let desks = [left.clone(), right.clone(), work.clone()];
+        let now = 1_000_000_000;
+        let at_home = |d: &str| d == "laptop" || d == "mac";
+        // At home, the one chosen last (not the work desk, chosen later
+        // but out of reach).
+        assert_eq!(
+            pick_desk(&desks, at_home, None, now).as_deref(),
+            Some("right")
+        );
+        // Chosen again: the other.
+        left.chosen = 400;
+        let desks = [left, right, work];
+        assert_eq!(
+            pick_desk(&desks, at_home, None, now).as_deref(),
+            Some("left")
+        );
+        // A choice wins over a desk with more devices in reach.
+        let mut small = desk("small", 1, &["mac"]);
+        small.chosen = 5;
+        let big = desk("big", 50, &["mac", "laptop"]);
+        assert_eq!(
+            pick_desk(&[small, big], at_home, None, now).as_deref(),
+            Some("small")
+        );
+    }
+
+    #[test]
+    fn named_desks_of_the_same_devices_stay_apart() {
+        let mut a = desk("a", 1, &["mac"]);
+        a.name = "Left".into();
+        let mut b = desk("b", 2, &["mac"]);
+        b.name = "Right".into();
+        b.version = 9;
+        let c = desk("c", 3, &["mac"]);
+        let mut desks = vec![a, b, c];
+        assert!(
+            !merge_duplicates(&mut desks, "linux"),
+            "an unnamed one and named ones: kept"
+        );
+        assert_eq!(desks.len(), 3);
+    }
+
+    #[test]
+    fn desk_names() {
+        let mut home = desk("home", 1, &["mac"]);
+        home.name = "Home".into();
+        let mut gone = desk("gone", 1, &[]);
+        gone.name = "Old".into();
+        let desks = [home, gone];
+        assert_eq!(desk_name(&desks, "  Office  ", None).unwrap(), "Office");
+        assert!(desk_name(&desks, "   ", None).is_err());
+        assert!(desk_name(&desks, &"x".repeat(41), None).is_err());
+        assert!(
+            desk_name(&desks, "home", None).is_err(),
+            "taken, in any case"
+        );
+        assert!(
+            desk_name(&desks, "HOME", Some("home")).is_ok(),
+            "its own name"
+        );
+        assert!(
+            desk_name(&desks, "Old", None).is_ok(),
+            "a deleted desk's name is free"
+        );
+    }
+
+    #[test]
+    fn devices_from_before_names_read_and_send_the_old_layout() {
+        let l = Layout {
+            desk: "d".into(),
+            version: 7,
+            by: "mac".into(),
+            from: "mac".into(),
+            left: vec!["pi".into()],
+            places: vec![place("mac", 0, 0, vec![r(0, 0, 1800, 1169)])],
+            name: "Home".into(),
+            chosen: 42,
+        };
+        // What a device from before names sends: the same fields, in the
+        // same order, without names.
+        #[derive(Serialize)]
+        struct Old<'a> {
+            desk: &'a str,
+            version: u64,
+            by: &'a str,
+            from: &'a str,
+            left: Vec<&'a str>,
+            places: Vec<Place>,
+        }
+        let old = postcard::to_stdvec(&vec![Old {
+            desk: "d",
+            version: 7,
+            by: "mac",
+            from: "mac",
+            left: vec!["pi"],
+            places: l.places.clone(),
+        }])
+        .unwrap();
+        let v2: Vec<Layout2> = postcard::from_bytes(&old).unwrap();
+        assert_eq!(v2, vec![Layout2::from(l.clone())]);
+        assert_eq!(
+            postcard::to_stdvec(&v2).unwrap(),
+            old,
+            "sent as it reads them"
+        );
+        let back = Layout::from(v2[0].clone());
+        assert_eq!((back.name.as_str(), back.chosen), ("", 0));
+        // Names and choices go over the new service.
+        let v3: Vec<Layout> =
+            postcard::from_bytes(&postcard::to_stdvec(&vec![l.clone()]).unwrap()).unwrap();
+        assert_eq!(v3, vec![l]);
     }
 
     #[test]

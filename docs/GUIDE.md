@@ -290,6 +290,10 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   A computer accepts control only with *Settings → Remote Access → Allow control from my devices* enabled.
 - Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
+- A named desk is a profile: several profiles may hold the same devices, for example a laptop to the left of a desktop and to its right.
+  *Settings → Keyboard and Mouse → Desks* lists the desks: *Save As…* saves the desk in use under a new name, and *Use*, *Rename…* and *Delete* apply on all devices of the desk.
+- The tray menu lists the available desks under *Desks*: those with a device reachable directly.
+  Of the available desks, the one chosen last is in use.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
 - Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).

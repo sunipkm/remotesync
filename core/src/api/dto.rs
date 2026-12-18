@@ -61,6 +61,8 @@ pub struct KeyboardMouseDto {
     /// The arranged devices: their screens' top-left corners (this
     /// computer's screen at 0, 0) and sizes.
     pub screens: Vec<crate::kvm::Screen>,
+    /// The desks this computer is in (see [`crate::kvm::DeskInfo`]).
+    pub desks: Vec<crate::kvm::DeskInfo>,
     pub status: crate::kvm::Status,
 }
 
@@ -833,6 +835,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             natural_scrolling_trackpad: cfg.keyboard_mouse.natural_scrolling_trackpad,
             keep_screens_on: !cfg.keyboard_mouse.let_screens_sleep,
             screens: node.arranged_screens(),
+            desks: node.desks(),
             status: node.keyboard_mouse_status(),
         },
     }

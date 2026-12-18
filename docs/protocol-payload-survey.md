@@ -176,6 +176,7 @@ Each one is sent when a stream opens.
 | Now                      | Proposed |
 | ------------------------ | -------- |
 | remotesync.input/1       |          |
+| remotesync.layout/3      |          |
 | remotesync.layout/2      |          |
 | remotesync.tunnel/1      |          |
 | remotesync.rename/1      |          |

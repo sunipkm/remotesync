@@ -219,6 +219,13 @@ export const api = {
   setTunnelAllow: (allow: boolean) => call<void>("set_tunnel_allow", { allow }),
   /** Sets the listening ports here (or, `listen`, the incoming ones): "none", "any", or "22, 5432, 8000-8100". */
   setTunnelPorts: (listen: boolean, ports: string) => call<void>("set_tunnel_ports", { listen, ports }),
+  /** Saves the desk in use as a new desk named `name`, and uses it: its ID. */
+  saveDeskAs: (name: string) => call<string>("save_desk_as", { name }),
+  renameDesk: (id: string, name: string) => call<void>("rename_desk", { id, name }),
+  /** Chooses the desk `id`, on all its devices. */
+  useDesk: (id: string) => call<void>("use_desk", { id }),
+  /** Deletes the desk `id`, on all its devices. */
+  deleteDesk: (id: string) => call<void>("delete_desk", { id }),
   /** Keep this screen on while another device at the desk is used. */
   setKeepScreensOn: (on: boolean) => call<void>("set_keep_screens_on", { on }),
   setKeyboardMouse: (allowControl: boolean, naturalMouse: boolean, naturalTrackpad: boolean) =>

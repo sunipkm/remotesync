@@ -7,11 +7,12 @@ import {
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { CliToolState, LoginScreenState, ServiceState, Settings, Transport } from "../types";
+import type { CliToolState, Desk, LoginScreenState, ServiceState, Settings, Transport } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { Seg, Switch } from "../components/Bits";
 import { ScreenLayout } from "../components/ScreenLayout";
+import { TextDialog } from "../components/Modal";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { PrivacySheet } from "../components/PrivacyNotice";
@@ -327,6 +328,49 @@ function Chat({ shell }: { shell: Shell }) {
   );
 }
 
+/** The desks: each one's state, and choosing, naming and deleting them
+ *  (on all of a desk's devices). */
+function Desks({ shell }: { shell: Shell }) {
+  const desks = shell.snap.keyboardMouse.desks ?? [];
+  const [dialog, setDialog] = useState<{ kind: "save" } | { kind: "rename"; desk: Desk } | null>(null);
+  const names = new Map(shell.snap.peers.map((p) => [p.id, p.name]));
+  const label = (d: Desk) => d.name || d.devices.map((id) => names.get(id) ?? id).join(", ");
+  const taken = (name: string, except?: string) =>
+    desks.some((d) => d.id !== except && d.name.toLowerCase() === name.toLowerCase()) ? "A desk with this name exists" : null;
+  const active = desks.find((d) => d.active);
+  if (!desks.length) return null;
+  const remove = async (d: Desk) => {
+    if (await api.confirm(`${label(d)} is deleted on all its devices.`, "Delete Desk?", "Delete")) {
+      api.deleteDesk(d.id).catch(shell.fail);
+    }
+  };
+  return (
+    <>
+      <div className="sect">Desks</div>
+      {desks.map((d) => (
+        <Row key={d.id} label={label(d)} hint={d.active ? "In Use" : d.available ? "Available" : "Unavailable"}>
+          <div className="row-actions">
+            {!d.active && d.available && <button className="btn" onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
+            <button className="btn" onClick={() => setDialog({ kind: "rename", desk: d })}>Rename…</button>
+            <button className="btn" onClick={() => remove(d)}>Delete</button>
+          </div>
+        </Row>
+      ))}
+      {active && <div className="set"><button className="btn" onClick={() => setDialog({ kind: "save" })}>Save As…</button></div>}
+      {dialog?.kind === "save" && (
+        <TextDialog title="Save Desk As" label="Name" initial="" okLabel="Save" validate={(t) => taken(t)}
+          onOk={(t) => { setDialog(null); api.saveDeskAs(t).catch(shell.fail); }} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === "rename" && (
+        <TextDialog title="Rename Desk" label="Name" initial={dialog.desk.name} okLabel="Rename"
+          validate={(t) => taken(t, dialog.desk.id)}
+          onOk={(t) => { const id = dialog.desk.id; setDialog(null); api.renameDesk(id, t).catch(shell.fail); }}
+          onClose={() => setDialog(null)} />
+      )}
+    </>
+  );
+}
+
 /** Keyboard and mouse sharing: whether others may use this computer, and
  *  how scrolling goes to them. Where each device is: on its own page. */
 function KeyboardMouse({ shell }: { shell: Shell }) {
@@ -337,6 +381,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
     <Page shell={shell} title="Keyboard and Mouse">
       {st.unavailable && <div className="hint">{st.unavailable}</div>}
       {!st.unavailable && <ScreenLayout snap={shell.snap} fail={shell.fail} popOut={() => api.openArrangeWindow().catch(shell.fail)} />}
+      {!st.unavailable && <Desks shell={shell} />}
       <Row label="Keep screens on while I use this desk">
         <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while I use this desk" />
       </Row>

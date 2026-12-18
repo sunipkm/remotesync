@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
+use crate::Locked;
 use crate::node::Node;
 
 mod model;
@@ -33,6 +34,16 @@ pub trait Sharing: Send + Sync + 'static {
     fn arranged_screens(&self) -> Vec<Screen>;
     fn request_access(&self);
     fn place_screen(&self, device: &str, at: Option<(i32, i32)>) -> Result<()>;
+    /// The desk in use, if any.
+    fn active_desk(&self) -> Option<String>;
+    /// Saves the desk in use as a new desk named `name`, and uses it; its
+    /// ID.
+    fn save_desk_as(&self, name: &str) -> Result<String>;
+    fn rename_desk(&self, id: &str, name: &str) -> Result<()>;
+    /// Chooses the desk `id`, on all its devices.
+    fn use_desk(&self, id: &str) -> Result<()>;
+    /// Deletes the desk `id`, on all its devices.
+    fn delete_desk(&self, id: &str) -> Result<()>;
     fn set_keep_screens_on(&self, on: bool) -> Result<()>;
     fn set_options(
         &self,
@@ -100,6 +111,58 @@ impl Node {
 
     pub fn set_keep_screens_on(&self, on: bool) -> Result<()> {
         self.with_sharing(|s| s.set_keep_screens_on(on))
+    }
+
+    /// The desks this computer is in (deleted ones left out), by name.
+    pub fn desks(&self) -> Vec<DeskInfo> {
+        let active = self.sharing().and_then(|s| s.active_desk());
+        // Reachable directly: linked, taking input or not (as the desk in
+        // use is chosen).
+        let links = self.keyboard_mouse_status().links;
+        let here = |d: &str| {
+            matches!(
+                links.get(d),
+                Some(LinkStatus::Connected { .. } | LinkStatus::Refused { .. })
+            )
+        };
+        let mut out: Vec<DeskInfo> = self
+            .config
+            .locked()
+            .keyboard_mouse
+            .desks
+            .iter()
+            .filter(|d| !d.is_empty())
+            .map(|d| DeskInfo {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                devices: d.screens.iter().map(|s| s.device.clone()).collect(),
+                active: active.as_deref() == Some(d.id.as_str()),
+                available: d.screens.iter().any(|s| here(&s.device)),
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.id.cmp(&b.id))
+        });
+        out
+    }
+
+    pub fn save_desk_as(&self, name: &str) -> Result<String> {
+        self.with_sharing(|s| s.save_desk_as(name))
+    }
+
+    pub fn rename_desk(&self, id: &str, name: &str) -> Result<()> {
+        self.with_sharing(|s| s.rename_desk(id, name))
+    }
+
+    pub fn use_desk(&self, id: &str) -> Result<()> {
+        self.with_sharing(|s| s.use_desk(id))
+    }
+
+    pub fn delete_desk(&self, id: &str) -> Result<()> {
+        self.with_sharing(|s| s.delete_desk(id))
     }
 
     pub fn set_keyboard_mouse_options(

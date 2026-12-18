@@ -144,6 +144,37 @@ pub struct Desk {
     pub used: u64,
     #[serde(default)]
     pub screens: Vec<Screen>,
+    /// Its name; empty for a desk that was never named. Named desks are
+    /// profiles: several may hold the same devices.
+    #[serde(default)]
+    pub name: String,
+    /// When it was last chosen as the one to use (Unix milliseconds; 0:
+    /// never), on any of its devices: the latest choice wins wherever its
+    /// devices are reachable.
+    #[serde(default)]
+    pub chosen: u64,
+}
+
+impl Desk {
+    /// A desk deleted (or emptied): kept only so the change reaches the
+    /// devices taken out of it.
+    pub fn is_empty(&self) -> bool {
+        self.screens.is_empty()
+    }
+}
+
+/// A desk, as the UI lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeskInfo {
+    pub id: String,
+    pub name: String,
+    /// Its devices besides this computer.
+    pub devices: Vec<String>,
+    /// The desk in use.
+    pub active: bool,
+    /// One of its devices is reachable directly now: the desk can be used.
+    pub available: bool,
 }
 
 /// An arranged device.

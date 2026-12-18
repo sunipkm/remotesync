@@ -90,13 +90,20 @@ The app, running in the user's session, hands the session's environment to the d
 
 - A **desk** is one arrangement of devices, for one place where they are used together.
   A laptop may belong to a desk at work and a desk at home.
-- The desk in use is the one whose devices this computer reaches directly.
-  With none, the desk last arranged remains in use for a while, and arranging a device that belongs to no desk starts a new one.
+- A desk may have a name (`Desk::name`).
+  Named desks are profiles: several may hold the same devices, and are never merged.
+  Unnamed desks of the same devices, as two devices create before their first exchange, are merged into the one changed last.
+- The desk in use is chosen from the desks with a device this computer reaches directly: the one chosen last (`Desk::chosen`), then the one with the most devices reached, then the one used last.
+  Choosing a desk is a change of the desk, so the choice reaches all its devices.
+  With no desk reachable, the desk last arranged remains in use for a while, and arranging a device that belongs to no desk starts a new one.
+- A deleted desk keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.
 - Each device is a rectangle the size of its screen, placed flush against the others.
   The pointer crosses wherever two rectangles touch, at the same point.
 - Each device stores its view of the desk (`Desk::screens`, with itself at 0, 0) and the desk's version: the time of the last change (Unix milliseconds) and the device that made it.
-- Devices exchange their desks over the `remotesync.layout/2` service when one changes and every 60 seconds.
+- Devices exchange their desks over the `remotesync.layout/3` service when one changes and every 60 seconds.
   The latest change wins on every device.
+  A device that does not offer `remotesync.layout/3` is reached over `remotesync.layout/2`, which carries desks without their names and choices.
+  A desk received over `remotesync.layout/2` leaves the name and the choice of the receiver's copy unchanged.
   A desk is sent only to its devices, and to devices just removed from it.
 - Monitors are not part of the shared desk: each device reports its monitors.
   A computer with several monitors moves as one piece, and the pointer leaves through any monitor edge with nothing of the same computer beyond it.

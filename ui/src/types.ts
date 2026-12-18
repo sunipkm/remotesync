@@ -24,6 +24,20 @@ export interface Snapshot {
 /** A neighbour's link: `path` as transfers report it (QUIC, TCP, direct). */
 export type KmLink = { state: "offline" } | { state: "connected"; path: string } | { state: "relayOnly" } | { state: "notLocal" } | { state: "refused"; why: string };
 
+/** A desk: devices used together in one place. Named desks are profiles,
+ *  several of which may hold the same devices. */
+export interface Desk {
+  id: string;
+  /** Empty for a desk that was never named. */
+  name: string;
+  /** Its devices besides this computer. */
+  devices: string[];
+  /** The desk in use. */
+  active: boolean;
+  /** One of its devices is reachable directly now. */
+  available: boolean;
+}
+
 /** Keyboard and mouse sharing: settings and what's going on. */
 export interface KeyboardMouse {
   allowControl: boolean;
@@ -33,6 +47,8 @@ export interface KeyboardMouse {
   keepScreensOn?: boolean;
   /** The arranged devices (this computer's desktop box is at 0, 0). */
   screens: Screen[];
+  /** The desks this computer is in. */
+  desks: Desk[];
   status: {
     /** Why this computer can't take part at all (e.g. a Wayland session). */
     unavailable: string | null;

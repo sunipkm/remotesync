@@ -529,6 +529,25 @@ fn place_screen(node: &Arc<Node>, device: String, x: Option<i32>, y: Option<i32>
     node.place_screen(&device, x.zip(y)).map_err(plain)
 }
 
+/// Saves the desk in use as a new desk named `name`, and uses it: its ID.
+fn save_desk_as(node: &Arc<Node>, name: String) -> Res<String> {
+    node.save_desk_as(&name).map_err(plain)
+}
+
+fn rename_desk(node: &Arc<Node>, id: String, name: String) -> Res<()> {
+    node.rename_desk(&id, &name).map_err(plain)
+}
+
+/// Chooses the desk `id`, on all its devices.
+fn use_desk(node: &Arc<Node>, id: String) -> Res<()> {
+    node.use_desk(&id).map_err(plain)
+}
+
+/// Deletes the desk `id`, on all its devices.
+fn delete_desk(node: &Arc<Node>, id: String) -> Res<()> {
+    node.delete_desk(&id).map_err(plain)
+}
+
 /// Keep this screen on while another device at the desk is used.
 fn set_keep_screens_on(node: &Arc<Node>, on: bool) -> Res<()> {
     node.set_keep_screens_on(on).map_err(plain)
@@ -665,6 +684,10 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "account_revoke_key" => account_revoke_key(id: String);
         "account_clear_new_key" => account_clear_new_key();
         "place_screen" => place_screen(device: String, x: Option<i32>, y: Option<i32>);
+        "save_desk_as" => save_desk_as(name: String);
+        "rename_desk" => rename_desk(id: String, name: String);
+        "use_desk" => use_desk(id: String);
+        "delete_desk" => delete_desk(id: String);
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
         "request_input_access" => request_input_access();
