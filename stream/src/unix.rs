@@ -24,14 +24,19 @@ const RECV_FLAGS: RecvFlags = RecvFlags::CMSG_CLOEXEC;
 const RECV_FLAGS: RecvFlags = RecvFlags::empty();
 
 /// A memory-backed file (Linux `memfd`) holding `data`, read from its
-/// start.
+/// start. It is sealed, so programs that receive it share its memory (see
+/// [`crate::shared`]).
 #[cfg(target_os = "linux")]
 pub fn memfd(name: &str, data: &[u8]) -> io::Result<std::fs::File> {
     use std::io::Seek;
-    let fd = rustix::fs::memfd_create(name.replace('\0', "_"), rustix::fs::MemfdFlags::CLOEXEC)?;
+    let fd = rustix::fs::memfd_create(
+        name.replace('\0', "_"),
+        rustix::fs::MemfdFlags::CLOEXEC | rustix::fs::MemfdFlags::ALLOW_SEALING,
+    )?;
     let mut file = std::fs::File::from(fd);
     file.write_all(data)?;
     file.rewind()?;
+    crate::shared::seal(&file)?;
     Ok(file)
 }
 

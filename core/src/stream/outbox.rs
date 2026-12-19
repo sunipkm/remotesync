@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use bytes::Bytes;
 use remotesync_stream::proto::{Content, Open};
 
 use super::Clock;
@@ -41,18 +42,30 @@ pub struct Rec {
 /// A file's contents in memory.
 #[derive(Debug, Clone)]
 pub enum FileData {
-    /// A memory-backed file a program handed over.
+    /// A file a program handed over, which may still change: it is read.
     Fd(Arc<File>),
-    Bytes(Arc<Vec<u8>>),
+    /// Memory that does not change: the program's, shared, or a copy.
+    Bytes(Bytes),
 }
 
 impl FileData {
-    /// Its bytes from `offset`, `len` of them.
-    pub fn read_at(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+    /// The contents of a file that a program handed over: its memory, if
+    /// the file is sealed.
+    pub fn of(file: File) -> Result<FileData> {
+        #[cfg(target_os = "linux")]
+        if let Some(m) = remotesync_stream::shared::Shared::map(&file)? {
+            return Ok(FileData::Bytes(Bytes::from_owner(m)));
+        }
+        Ok(FileData::Fd(Arc::new(file)))
+    }
+
+    /// Its bytes from `offset`, `len` of them, or fewer at its end. Shared
+    /// memory is not copied.
+    pub fn read_at(&self, offset: u64, len: usize) -> Result<Bytes> {
         match self {
             FileData::Bytes(b) => {
-                let start = (offset as usize).min(b.len());
-                Ok(b[start..(start + len).min(b.len())].to_vec())
+                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(b.len());
+                Ok(b.slice(start..start.saturating_add(len).min(b.len())))
             }
             FileData::Fd(f) => {
                 #[cfg(unix)]
@@ -61,18 +74,18 @@ impl FileData {
                 use std::os::windows::fs::FileExt;
                 let mut out = vec![0; len];
                 let mut got = 0;
-                while got < len {
+                while let Some(rest) = out.get_mut(got..).filter(|r| !r.is_empty()) {
                     #[cfg(unix)]
-                    let n = f.read_at(&mut out[got..], offset + got as u64)?;
+                    let n = f.read_at(rest, offset + got as u64)?;
                     #[cfg(windows)]
-                    let n = f.seek_read(&mut out[got..], offset + got as u64)?;
+                    let n = f.seek_read(rest, offset + got as u64)?;
                     if n == 0 {
                         break;
                     }
                     got += n;
                 }
                 out.truncate(got);
-                Ok(out)
+                Ok(out.into())
             }
         }
     }
@@ -771,7 +784,7 @@ mod tests {
                 1_700_000_000_000,
                 Clock::Network,
                 3,
-                FileData::Bytes(Arc::new(b"abc".to_vec())),
+                FileData::Bytes(Bytes::from_static(b"abc")),
             )
             .unwrap();
         }
@@ -784,7 +797,7 @@ mod tests {
         );
         assert_eq!(ob.files().len(), 1);
         assert_eq!(
-            FileData::Bytes(Arc::new(b"abc".to_vec())).hash(3).unwrap(),
+            FileData::Bytes(Bytes::from_static(b"abc")).hash(3).unwrap(),
             blake3::hash(b"abc").to_hex().to_string()
         );
     }

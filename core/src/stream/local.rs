@@ -155,14 +155,14 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
                     let fd = r
                         .take_fd()
                         .ok_or_else(|| anyhow!("{path}: no file descriptor"))?;
-                    FileData::Fd(Arc::new(std::fs::File::from(fd)))
+                    FileData::of(std::fs::File::from(fd))?
                 } else {
                     if len > proto::INLINE_MAX {
                         bail!("{path}: {len} bytes; hand it over as a file descriptor");
                     }
                     let mut data = vec![0; len as usize];
                     r.read_exact(&mut data)?;
-                    FileData::Bytes(Arc::new(data))
+                    FileData::Bytes(data.into())
                 };
                 ob.push_file(path, time_ms.unwrap_or_else(now), clock_now(), len, data)?;
             }

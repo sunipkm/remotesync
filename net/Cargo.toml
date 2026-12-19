@@ -14,6 +14,7 @@ description = "RemoteSync transport: device identity, tuned QUIC/TCP for LAN and
 name = "remotesync_net"
 
 [dependencies]
+bytes = "1.11"
 anyhow = "1.0.105"
 blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

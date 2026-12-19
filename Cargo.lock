@@ -6173,6 +6173,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "blake3",
+ "bytes",
  "chrono",
  "clap",
  "clap_complete",
@@ -6280,6 +6281,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "bytes",
  "chrono",
  "ed25519-dalek 2.2.0",
  "iroh",
