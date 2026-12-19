@@ -374,9 +374,10 @@ impl Node {
                         if chunk.is_empty() {
                             bail!("{} shrank while being sent", f.rel);
                         }
-                        s.write_all(&chunk).await?;
-                        at += chunk.len() as u64;
-                        pace.after(chunk.len() as u64).await;
+                        let n = chunk.len() as u64;
+                        s.write_bytes(chunk).await?;
+                        at += n;
+                        pace.after(n).await;
                     }
                     s.flush().await?;
                     wire::read::<_, Down>(&mut s).await?

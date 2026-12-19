@@ -23,6 +23,7 @@ tui = ["dep:ratatui", "dep:crossterm"]
 macos-managed-agent = []
 
 [dependencies]
+bytes = "1.11"
 ratatui = { version = "0.30", optional = true }
 crossterm = { version = "0.29", optional = true }
 anyhow = "1.0.105"

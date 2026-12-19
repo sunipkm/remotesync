@@ -23,6 +23,8 @@
 pub mod proto;
 #[cfg(feature = "writer")]
 pub mod records;
+#[cfg(target_os = "linux")]
+pub mod shared;
 #[cfg(unix)]
 pub mod unix;
 
@@ -155,7 +157,8 @@ impl Stream {
 
     /// Hands over an open file (for example a `memfd` the program wrote
     /// an image into) without copying it; the daemon reads it from its
-    /// start.
+    /// start. If it is a memory file sealed with [`shared::seal`], the
+    /// daemon sends it from the same memory.
     pub fn file_fd(
         &mut self,
         path: &str,

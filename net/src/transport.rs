@@ -24,6 +24,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
+use bytes::Bytes;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
@@ -328,6 +329,18 @@ impl Stream {
         match &self.inner {
             Inner::Iroh { conn, .. } => iroh_path(conn).1,
             _ => reach_of(Some(self.peer_addr)),
+        }
+    }
+
+    /// Writes all of `data`. On QUIC, the connection keeps a reference to
+    /// the memory until the peer has it, instead of copying it.
+    pub async fn write_bytes(&mut self, data: Bytes) -> io::Result<()> {
+        match &mut self.inner {
+            Inner::Tcp(s) => s.write_all(&data).await,
+            Inner::Quic { send, .. } | Inner::Shared { send, .. } => {
+                send.write_chunk(data).await.map_err(io::Error::other)
+            }
+            Inner::Iroh { send, .. } => send.write_chunk(data).await.map_err(io::Error::other),
         }
     }
 
