@@ -185,6 +185,13 @@ pub(crate) enum StreamCmd {
         #[arg(long, default_value_t = 5)]
         settle: u64,
     },
+    /// Send the files of `folder` to `device` once, as the stream `name`,
+    /// and keep them. It returns when the device has every file.
+    Upload {
+        device: String,
+        name: String,
+        folder: PathBuf,
+    },
     /// Stop sending the stream `name` (its files stay).
     Unwatch { name: String },
     /// Send each line of standard input as a record of the stream `name`
@@ -1479,6 +1486,9 @@ async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
                 ..
             }
             | Cmd::Forward { .. }
+            | Cmd::Stream {
+                cmd: Some(StreamCmd::Upload { .. }),
+            }
     );
     if needs_discovery && let Err(e) = discovery::start(&node, None) {
         log::warn!("mDNS unavailable: {e:#}");
@@ -1570,6 +1580,7 @@ fn in_session(cmd: &Cmd) -> bool {
                             | StreamCmd::Rate { .. }
                             | StreamCmd::Watch { .. }
                             | StreamCmd::Unwatch { .. }
+                            | StreamCmd::Upload { .. }
                     ),
             }
             | Cmd::Tunnel { cmd: Some(_), .. }
@@ -2055,6 +2066,14 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             }
             node.save_config()?;
         }
+        Cmd::Stream {
+            cmd:
+                Some(StreamCmd::Upload {
+                    device,
+                    name,
+                    folder,
+                }),
+        } => crate::stream::upload(node, &device, &name, folder).await?,
         Cmd::Stream { cmd } => crate::stream::cli(node, cmd.unwrap_or(StreamCmd::Status))?,
         Cmd::Gui
         | Cmd::Send { .. }

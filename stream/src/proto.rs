@@ -34,6 +34,9 @@ pub const RECORD_MAX: u32 = 64 << 20;
 /// file descriptor.
 pub const INLINE_MAX: u64 = 64 << 20;
 
+/// Largest file handed over to a consumer in memory.
+pub const MEMORY_MAX: u64 = 256 << 20;
+
 /// A message as sent: its length, then its JSON.
 pub fn frame<T: Serialize>(msg: &T) -> std::io::Result<Vec<u8>> {
     let json = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
@@ -246,6 +249,10 @@ pub enum Reply {
     /// The program is the consumer of incoming streams now.
     Consuming {
         protocol: u32,
+        /// The daemon hands files over in memory, if asked
+        /// ([`Taken::Memory`]).
+        #[serde(default)]
+        memory: bool,
     },
 }
 
@@ -291,6 +298,11 @@ pub enum Incoming {
     /// The file of the last `WriteTo` is complete, matches its hash and is
     /// on disk. The consumer answers `Placed` or `Fail`.
     Written { sid: u64 },
+    /// The file of the last `Memory` is complete and matches its hash. It
+    /// travels with this message as a sealed memory file (see
+    /// `remotesync_stream::shared`). The consumer answers `Placed` or
+    /// `Fail`.
+    Memory { sid: u64 },
     /// The data written for the last `WriteTo` is not the offered file:
     /// the consumer discards it.
     Discard { sid: u64 },
@@ -333,10 +345,15 @@ pub enum Taken {
     /// For an offer: write the file from byte `offset` into the file
     /// descriptor that travels with this message.
     WriteTo { sid: u64, offset: u64 },
+    /// For an offer: hand the file over in memory (`Incoming::Memory`), for
+    /// a consumer that also passes it on to other programs. Files of at
+    /// most [`MEMORY_MAX`] bytes, and only if `Consuming` said `memory`. A
+    /// transfer that is interrupted starts again.
+    Memory { sid: u64 },
     /// For an offer, or after `Written`: not taken; `retry`: a failure that
     /// may pass (the sender tries again later).
     Fail { sid: u64, why: String, retry: bool },
-    /// After `Written`: the file is in place.
+    /// After `Written` or `Memory`: the file is in place.
     Placed { sid: u64 },
     /// Records up to `through` are on disk.
     Through { sid: u64, through: u64 },

@@ -36,10 +36,13 @@ pub(super) struct Answer {
     file: Option<std::fs::File>,
 }
 
+/// What is written to the consumer, with the file that travels with it.
+type Frame = (Vec<u8>, Option<std::fs::File>);
+
 /// The connection to the consumer.
 pub(super) struct Link {
     /// To the thread writing to the consumer.
-    out: std::sync::mpsc::Sender<Vec<u8>>,
+    out: std::sync::mpsc::Sender<Frame>,
     /// Each stream's answers, by `sid`.
     sessions: Mutex<HashMap<u64, mpsc::UnboundedSender<Answer>>>,
     next: AtomicU64,
@@ -70,6 +73,10 @@ impl Link {
     fn send(&self, msg: &Incoming, data: &[u8]) -> Result<()> {
         let mut frame = proto::frame(msg)?;
         frame.extend_from_slice(data);
+        self.send_frame((frame, None))
+    }
+
+    fn send_frame(&self, frame: Frame) -> Result<()> {
         self.out
             .send(frame)
             .map_err(|_| anyhow!("the program taking incoming streams went away"))
@@ -81,7 +88,7 @@ impl Link {
 pub(super) fn serve_consumer(node: &Weak<Node>, mut r: FdReader) -> Result<()> {
     let home = node.upgrade().context("stopping")?.home.clone();
     let writer = r.socket().try_clone()?;
-    let (out, frames) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (out, frames) = std::sync::mpsc::channel::<Frame>();
     let link = Arc::new(Link {
         out,
         sessions: Mutex::new(HashMap::new()),
@@ -105,6 +112,7 @@ pub(super) fn serve_consumer(node: &Weak<Node>, mut r: FdReader) -> Result<()> {
         r.socket(),
         &Reply::Consuming {
             protocol: proto::PROTOCOL,
+            memory: cfg!(target_os = "linux"),
         },
     )?;
     log::info!("stream socket: a program takes incoming streams");
@@ -119,9 +127,13 @@ pub(super) fn serve_consumer(node: &Weak<Node>, mut r: FdReader) -> Result<()> {
     result
 }
 
-fn write_frames(mut sock: UnixStream, frames: std::sync::mpsc::Receiver<Vec<u8>>) {
-    while let Ok(frame) = frames.recv() {
-        if sock.write_all(&frame).is_err() {
+fn write_frames(mut sock: UnixStream, frames: std::sync::mpsc::Receiver<Frame>) {
+    while let Ok((frame, file)) = frames.recv() {
+        let sent = match file {
+            Some(f) => remotesync_stream::unix::send_with_fd(&sock, &frame, &f),
+            None => sock.write_all(&frame),
+        };
+        if sent.is_err() {
             return;
         }
     }
@@ -140,6 +152,7 @@ fn read_answers(link: &Link, r: &mut FdReader) -> Result<()> {
             | Taken::Refuse { sid, .. }
             | Taken::Have { sid }
             | Taken::WriteTo { sid, .. }
+            | Taken::Memory { sid }
             | Taken::Fail { sid, .. }
             | Taken::Placed { sid }
             | Taken::Through { sid, .. } => *sid,
@@ -211,6 +224,18 @@ impl Session {
         );
         self.link.end(self.sid);
     }
+}
+
+/// The consumer's answer once it has a whole file.
+async fn placed(session: &mut Session, offer: &wire::Offer) -> Result<Down> {
+    Ok(match answer(&mut session.rx).await?.taken {
+        Taken::Placed { .. } => {
+            log::info!("stream: {} handed over", offer.path);
+            Down::Ack
+        }
+        Taken::Fail { why, retry, .. } => Down::Fail { why, retry },
+        other => bail!("unexpected {other:?}"),
+    })
 }
 
 impl Node {
@@ -298,6 +323,10 @@ impl Node {
             (Taken::Have { .. }, _) => return Ok(Down::Have),
             (Taken::Fail { why, retry, .. }, _) => return Ok(fail(why, retry)),
             (Taken::WriteTo { offset, .. }, Some(f)) if offset <= offer.size => (offset, f),
+            #[cfg(target_os = "linux")]
+            (Taken::Memory { .. }, _) if offer.size <= proto::MEMORY_MAX => {
+                return self.handover_memory(s, session, offer, &hash).await;
+            }
             (Taken::WriteTo { .. }, _) => {
                 session
                     .link
@@ -353,14 +382,37 @@ impl Node {
         session
             .link
             .send(&Incoming::Written { sid: session.sid }, &[])?;
-        Ok(match answer(&mut session.rx).await?.taken {
-            Taken::Placed { .. } => {
-                log::info!("stream: {} handed over", offer.path);
-                Down::Ack
-            }
-            Taken::Fail { why, retry, .. } => fail(why, retry),
-            other => bail!("unexpected {other:?}"),
-        })
+        placed(session, offer).await
+    }
+
+    /// Receives a file into memory, in place, and hands the memory over.
+    #[cfg(target_os = "linux")]
+    async fn handover_memory(
+        &self,
+        s: &mut remotesync_net::transport::Stream,
+        session: &mut Session,
+        offer: &wire::Offer,
+        hash: &str,
+    ) -> Result<Down> {
+        let mut memory =
+            remotesync_stream::shared::Writable::new(&offer.path, usize::try_from(offer.size)?)?;
+        wire::write(s, &Down::From { offset: 0 }).await?;
+        let mut hasher = blake3::Hasher::new();
+        for part in memory.chunks_mut(1 << 20) {
+            s.read_exact(part)
+                .await
+                .with_context(|| format!("connection lost within {} bytes", offer.size))?;
+            hasher.update(part);
+        }
+        if hasher.finalize().to_hex().as_str() != hash {
+            return Ok(Down::Fail {
+                why: "its content doesn't match its hash".into(),
+                retry: true,
+            });
+        }
+        let frame = proto::frame(&Incoming::Memory { sid: session.sid })?;
+        session.link.send_frame((frame, Some(memory.finish()?)))?;
+        placed(session, offer).await
     }
 
     /// A stream of records, handed over: each batch goes to the consumer as

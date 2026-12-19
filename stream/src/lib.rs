@@ -196,6 +196,7 @@ impl Stream {
 pub struct Consumer {
     reader: unix::FdReader,
     answers: Answers,
+    memory: bool,
 }
 
 /// Sends a consumer's answers; cloned to answer from other threads.
@@ -212,6 +213,8 @@ pub struct Answers {
 pub struct Delivery {
     pub msg: proto::Incoming,
     pub records: Vec<(i64, Vec<u8>)>,
+    /// The sealed memory file that travels with `Incoming::Memory`.
+    pub file: Option<std::fs::File>,
 }
 
 #[cfg(unix)]
@@ -232,11 +235,20 @@ impl Consumer {
             protocol: proto::PROTOCOL,
         })?)?;
         match reader.message::<Reply>()? {
-            Some(Reply::Consuming { .. }) => Ok(Consumer { reader, answers }),
+            Some(Reply::Consuming { memory, .. }) => Ok(Consumer {
+                reader,
+                answers,
+                memory,
+            }),
             Some(Reply::Refused { why } | Reply::Error { why }) => Err(other(why)),
             Some(_) => Err(other("unexpected reply")),
             None => Err(other("the daemon closed the connection")),
         }
+    }
+
+    /// Whether the daemon hands files over in memory (`Taken::Memory`).
+    pub fn memory(&self) -> bool {
+        self.memory
     }
 
     /// Where answers go (to send them from another thread).
@@ -262,7 +274,14 @@ impl Consumer {
             }
             _ => Vec::new(),
         };
-        Ok(Some(Delivery { msg, records }))
+        let file = match &msg {
+            proto::Incoming::Memory { .. } => {
+                let fd = self.reader.take_fd();
+                Some(fd.ok_or_else(|| other("a file without its memory"))?.into())
+            }
+            _ => None,
+        };
+        Ok(Some(Delivery { msg, records, file }))
     }
 }
 
