@@ -155,7 +155,11 @@ impl Node {
                     body += &format!(" · {} failed", s.files_failed);
                 }
                 t.set(TransferState::Done(s));
-                self.push_ui_event(UiEvent::TransferFinished { title, body });
+                let place = match t.direction {
+                    Direction::Incoming => t.place.locked().clone(),
+                    Direction::Outgoing => None,
+                };
+                self.push_ui_event(UiEvent::TransferFinished { title, body, place });
             }
             Err(e) => {
                 // The full cause chain: the UI shows only a summary.
@@ -174,6 +178,7 @@ impl Node {
                     self.push_ui_event(UiEvent::TransferFinished {
                         title: format!("{} stopped", t.label),
                         body: msg,
+                        place: None,
                     });
                 }
             }

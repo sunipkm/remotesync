@@ -44,6 +44,11 @@ function line(t: Transfer): [string, string] {
   return [`${who} · ${t.message ?? "Stopped"}`, "danger"];
 }
 
+/** A double click: the transfer's item, in the file manager. */
+function showInFolder(shell: Shell, t: Transfer) {
+  if (t.canShow) api.showTransfer(t.id).catch(shell.fail);
+}
+
 export function TransfersList({ shell, current }: { shell: Shell; current: number | null }) {
   const { snap } = shell;
   const [q, setQ] = useState("");
@@ -59,7 +64,8 @@ export function TransfersList({ shell, current }: { shell: Shell; current: numbe
     const [text, cls] = line(t);
     const Icon = t.direction === "outgoing" ? ArrowUpRightIcon : ArrowDownLeftIcon;
     return (
-      <div key={t.id} className={`item ${current === t.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "transfer", id: t.id })}>
+      <div key={t.id} className={`item ${current === t.id ? "sel" : ""}`} onClick={() => shell.open({ kind: "transfer", id: t.id })}
+        onDoubleClick={() => showInFolder(shell, t)}>
         <div className="devicon"><Icon size={18} /></div>
         <div className="body">
           <div className="l1" style={{ justifyContent: "space-between" }}>
@@ -69,7 +75,7 @@ export function TransfersList({ shell, current }: { shell: Shell; current: numbe
           <div className={`l2 ${cls}`}>{text}</div>
           {isActive(t) && <div className="bar"><div style={{ width: `${(t.state === "running" ? t.fraction : 0) * 100}%` }} /></div>}
         </div>
-        <div className="acts-r" onClick={(e) => e.stopPropagation()}>
+        <div className="acts-r" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
           {t.canResume && <button className="btn small" onClick={() => { api.resume(t.id).catch(shell.fail); }}>Resume</button>}
           {t.state === "done" && !(t.summary?.filesFailed) && <CheckIcon size={16} color="var(--ok)" aria-label="Done" />}
         </div>
@@ -147,7 +153,8 @@ export function TransferPage({ shell, id }: { shell: Shell; id: number }) {
   return (
     <div className="main-col">
       <div className="pane-head" data-tauri-drag-region>{back}<h2 className="truncate">{t.label}</h2></div>
-      <div className="info-scroll">
+      {/* Not on its text (a double click selects a word) or buttons. */}
+      <div className="info-scroll" onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest(".selectable, button")) showInFolder(shell, t); }}>
         {t.state === "running" && <div style={{ padding: "12px 16px 0" }}><div className="bar" style={{ height: 6 }}><div style={{ width: `${t.fraction * 100}%` }} /></div></div>}
         <div style={{ paddingTop: 6 }}>
           {rows.map(([k, v]) => <div key={k} className="set"><div className="lbl">{k}</div><div className="val selectable">{v}</div></div>)}

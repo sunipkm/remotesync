@@ -688,6 +688,13 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 ));
             }
         }
+        // The window stays as it is, unless there's nothing to show.
+        UiEvent::Reveal(place) => {
+            if let Err(e) = commands::reveal(&place) {
+                node.log(format!("Couldn't show {}: {e}", place.display()));
+                handle_ui_event(app, node, UiEvent::OpenTransfers);
+            }
+        }
         UiEvent::OpenTransfers => {
             show_window(app);
             let _ = app.emit(
@@ -754,10 +761,11 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 crate::update::restart(app, node);
             }
         }
-        UiEvent::TransferFinished { title, body } => {
+        UiEvent::TransferFinished { title, body, place } => {
             // In front, the Transfers view and its badge say it all.
             if !in_front(app) {
-                alert(app, node, &title, &body, Action::Transfers, None);
+                let action = place.map_or(Action::Transfers, Action::Reveal);
+                alert(app, node, &title, &body, action, None);
             }
         }
     }

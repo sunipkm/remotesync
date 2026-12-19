@@ -61,18 +61,21 @@ pub async fn engine(state: State<'_, AppState>, cmd: String, args: Option<Value>
     state.engine.call(&cmd, args.unwrap_or(Value::Null)).await
 }
 
-/// Shows a transfer's item in the file manager (selected in its folder);
-/// if the item is gone (moved, discarded), opens the folder it was in.
+/// Shows a transfer's item in the file manager (see [`reveal`]).
 #[tauri::command]
 pub async fn show_transfer(state: State<'_, AppState>, id: u64) -> Res<()> {
-    let place = PathBuf::from(
-        state
-            .engine
-            .text("transfer_place", json!({ "id": id }))
-            .await?,
-    );
+    let place = state
+        .engine
+        .text("transfer_place", json!({ "id": id }))
+        .await?;
+    reveal(std::path::Path::new(&place))
+}
+
+/// Shows `place` in the file manager, selected in its folder; if it's gone
+/// (moved, discarded), opens the folder it was in.
+pub fn reveal(place: &std::path::Path) -> Res<()> {
     if place.exists() {
-        return tauri_plugin_opener::reveal_item_in_dir(&place).map_err(|e| e.to_string());
+        return tauri_plugin_opener::reveal_item_in_dir(place).map_err(|e| e.to_string());
     }
     match place.parent().filter(|d| d.is_dir()) {
         Some(dir) => tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string()),

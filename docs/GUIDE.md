@@ -335,6 +335,8 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   When the computer has been on another network for one minute, with none of the devices it disconnected from reachable, the disconnection ends, and returning to the desk connects to it.
   *Use* connects to a desk again, also when it is chosen on another of the desk's devices.
   The other devices continue to use the desk, and a pointer moved from them to the disconnected computer returns.
+- The arrangement shows each display at its physical size, independent of its resolution and scaling.
+  If a display of a computer does not report its size, that computer's displays are sized by their scaling.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
 - Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).
@@ -412,3 +414,4 @@ Otherwise, they run standalone.
 **Notifications.**
 Messages, offers, new devices, requests and completed transfers produce native notifications when the window is not in the foreground.
 Selecting a notification opens the corresponding item.
+The notification of a completed download shows the file in its folder, as a double-click on a transfer in the *Transfers* tab does.

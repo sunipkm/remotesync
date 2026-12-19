@@ -40,6 +40,8 @@ pub enum Action {
     Show,
     Chat(String),
     Transfers,
+    /// This file or folder, in its folder.
+    Reveal(PathBuf),
 }
 
 impl Action {
@@ -56,6 +58,16 @@ impl Action {
             Action::Transfers => {
                 m.insert("action".into(), "transfers".into());
             }
+            Action::Reveal(place) => match place.to_str() {
+                Some(p) => {
+                    m.insert("action".into(), "reveal".into());
+                    m.insert("place".into(), p.into());
+                }
+                // A name that isn't text: the transfer shows it.
+                None => {
+                    m.insert("action".into(), "transfers".into());
+                }
+            },
         }
         m
     }
@@ -67,6 +79,10 @@ impl Action {
                 None => Action::Show,
             },
             Some("transfers") => Action::Transfers,
+            Some("reveal") => match m.get("place") {
+                Some(p) => Action::Reveal(p.into()),
+                None => Action::Transfers,
+            },
             _ => Action::Show,
         }
     }
@@ -106,6 +122,7 @@ pub fn init(node: &Arc<Node>) -> Option<PermissionFuture> {
                 Action::Show => UiEvent::Show,
                 Action::Chat(peer) => UiEvent::OpenChat(peer),
                 Action::Transfers => UiEvent::OpenTransfers,
+                Action::Reveal(place) => UiEvent::Reveal(place),
             };
             n.push_ui_event(ev);
         }),
@@ -208,5 +225,24 @@ fn register_aumid(icon: Option<&std::path::Path>) {
     })();
     if let Err(e) = res {
         log::warn!("registering AppUserModelID: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a click does survives the trip through the notification.
+    #[test]
+    fn a_click_goes_where_it_was_sent() {
+        let back = |a: Action| format!("{:?}", Action::decode(&a.encode()));
+        for a in [
+            Action::Show,
+            Action::Chat("peer".into()),
+            Action::Transfers,
+            Action::Reveal("/home/a/Downloads/One & two.pdf".into()),
+        ] {
+            assert_eq!(back(a.clone()), format!("{a:?}"));
+        }
     }
 }

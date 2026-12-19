@@ -220,7 +220,13 @@ pub enum UiEvent {
     TransferFinished {
         title: String,
         body: String,
+        /// What was received here, to show when the notification is
+        /// clicked.
+        #[serde(default)]
+        place: Option<PathBuf>,
     },
+    /// A received item's notification was clicked: show it in its folder.
+    Reveal(PathBuf),
     /// The user's service started while this app runs RemoteSync itself:
     /// restart as the service's window.
     HandOver,

@@ -413,6 +413,7 @@ export const mock = {
           : [...rest, { account: accountId, login, ssh, ports: ports.split(",").map((x) => x.trim()).filter(Boolean) }];
         return guests[device] as T;
       }
+      case "show_transfer": console.info(`show_transfer ${args.id}`); return undefined as T;
       case "set_tunnel_allow": tunnelAllow = args.allow as boolean; push(); return undefined as T;
       case "set_tunnel_ports": {
         const list = args.listen ? tunnelListen : tunnelConnect;
