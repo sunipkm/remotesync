@@ -159,6 +159,10 @@ fn open(socket: &std::path::Path, request: &Request) -> io::Result<(FdReader, Wr
     let mut r = FdReader::new(sock);
     match r.message::<Reply>()? {
         Some(Reply::Bus { .. }) => Ok((r, writer)),
+        // An earlier daemon does not know the request.
+        Some(Reply::Error { why }) if why.contains("unknown variant") => Err(other(
+            "RemoteSync on this device does not support live topics: update it",
+        )),
         Some(Reply::Refused { why } | Reply::Error { why }) => Err(other(why)),
         Some(_) => Err(other("unexpected reply")),
         None => Err(other("the daemon closed the connection")),
