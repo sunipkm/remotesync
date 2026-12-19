@@ -21,10 +21,19 @@ import socket
 import struct
 import sys
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 MAX_FRAME = 64 << 10
 PROTOCOL = 1  # the local protocol's version (remotesync_stream::proto::PROTOCOL)
 RECORD_MAX = 64 << 20
 INLINE_MAX = 64 << 20
+# Linux: no more changes of the seals, the size or the data (fcntl has these
+# names from Python 3.8 only where the C library does).
+F_ADD_SEALS = 1033
+SEALS = 0x1 | 0x2 | 0x4 | 0x8
 
 
 def socket_path():
@@ -124,12 +133,15 @@ class Stream:
         if time_ms is not None:
             msg["time_ms"] = int(time_ms)
         if hasattr(os, "memfd_create"):
-            fd = os.memfd_create(path.replace("/", "_"))
+            fd = os.memfd_create(path.replace("/", "_"), os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             try:
                 view = memoryview(data)
                 while view:
                     view = view[os.write(fd, view):]
                 os.lseek(fd, 0, os.SEEK_SET)
+                # Nobody changes it any more: the daemon sends it from this
+                # memory.
+                fcntl.fcntl(fd, F_ADD_SEALS, SEALS)
                 msg["fd"] = True
                 self._send(msg, fd=fd)
             finally:
