@@ -738,3 +738,223 @@ async fn handover() {
     })
     .await;
 }
+
+#[cfg(unix)]
+#[test]
+fn a_device_is_followed_and_commanded_within_its_capabilities() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(bus());
+}
+
+#[cfg(unix)]
+async fn bus() {
+    use remotesync_coord::caps::{Accept, Caps, Entry, Gets, Names, Who};
+    use remotesync_coord::proto::Role;
+    use remotesync_stream::bus::{Asked, Client, Offer, Provider, Published, Update};
+    use serde_json::json;
+    use std::sync::mpsc;
+    let lab = lab().await;
+    let sock = |i: usize| {
+        let f = remotesync_stream::proto::SOCKET_FILE;
+        lab.dirs[i].path().join(f)
+    };
+    until("the sockets", || (0..3).all(|i| sock(i).exists())).await;
+    // The manager may follow camera/ and temp/, and command the camera only.
+    let only = |n: &[&str]| Names::Only(n.iter().map(|s| s.to_string()).collect());
+    let gets = Gets {
+        topics: only(&["camera/", "temp/"]),
+        commands: only(&["camera/"]),
+        ..Gets::default()
+    };
+    let key = lab.camera.account.locked().me.as_ref().unwrap().key.clone();
+    let caps = |gets: Gets| Caps {
+        topics: Names::Any,
+        commands: Names::Any,
+        accept: Accept::Selection(vec![Entry::new(Who::Device(lab.nid.clone()), gets)]),
+        ..Caps::preset(Role::Sender)
+    };
+    lab.nas.set_device_caps(&key, caps(gets.clone())).unwrap();
+    until("the camera has its capabilities", || {
+        let cfg = lab.camera.config.locked();
+        cfg.my_caps().is_some_and(|c| c.topics == Names::Any)
+    })
+    .await;
+
+    // A program on the NAS, before there is one on the camera.
+    let (tx, updates) = mpsc::channel();
+    let client = {
+        let (s, id) = (sock(0), lab.cid.clone());
+        tokio::task::spawn_blocking(move || Client::open_at(&s, &id, &[""], 100))
+    };
+    let mut client = client.await.unwrap().unwrap();
+    let caller = client.caller();
+    std::thread::spawn(move || {
+        while let Ok(Some(u)) = client.receive() {
+            if tx.send(u).is_err() {
+                return;
+            }
+        }
+    });
+    let seen = std::cell::RefCell::new(Vec::<Update>::new());
+    // Waits for an update, and keeps the others.
+    let next = async |what: &str, f: &dyn Fn(&Update) -> bool| {
+        let mut found = None;
+        until(what, || {
+            seen.borrow_mut().extend(updates.try_iter());
+            let mut s = seen.borrow_mut();
+            found = s.iter().position(f).map(|at| s.remove(at));
+            found.is_some()
+        })
+        .await;
+        found.unwrap()
+    };
+    let state = |c: bool, p: bool| move |u: &Update| matches!(u, Update::State { connected, provider, .. } if (*connected, *provider) == (c, p));
+    next("connected, without a provider", &state(true, false)).await;
+    let id = caller.call("camera/start", json!({}), "admin").unwrap();
+    let answer = |id: u64| move |u: &Update| matches!(u, Update::Result { id: i, .. } if *i == id);
+    let r = next("an answer without a provider", &answer(id)).await;
+    assert!(matches!(&r, Update::Result { result: Err(e), .. } if e.contains("No program offers")));
+
+    // The provider: it is told what is wanted, and sends that.
+    let (asked, asks) = mpsc::channel();
+    let s = sock(1);
+    let provider = tokio::task::spawn_blocking(move || Provider::open_at(&s)).await;
+    let mut provider = provider.unwrap().unwrap();
+    let offer: Offer = provider.offer();
+    let o = offer.clone();
+    std::thread::spawn(move || {
+        while let Ok(Some(a)) = provider.receive() {
+            if let Asked::Call {
+                id,
+                command,
+                args,
+                by,
+                device,
+            } = &a
+            {
+                let r = match command.as_str() {
+                    "camera/start" => Ok(json!({ "args": args, "by": by, "device": device })),
+                    "camera/slow" => continue,
+                    // As a program that exits, with the slow call open.
+                    "camera/end" => return,
+                    _ => Err("no such command".into()),
+                };
+                o.answer(*id, r).unwrap();
+            }
+            let _ = asked.send(a);
+        }
+    });
+    let mut wanted = None;
+    until("the topics wanted", || {
+        wanted = asks.try_iter().last().or(wanted.take());
+        wanted.is_some()
+    })
+    .await;
+    assert_eq!(
+        wanted,
+        Some(Asked::Wanted(vec!["camera/".into(), "temp/".into()]))
+    );
+    next("the provider is there", &state(true, true)).await;
+    let v = |topic: &str, n: i64, data: usize| Published {
+        topic: topic.into(),
+        time_ms: n,
+        value: n.to_string().into_bytes(),
+        data: vec![7; data],
+    };
+    // Far more than it is to receive: the latest arrives, and few others.
+    for n in 1..=2000 {
+        offer.value(&v("temp/a", n, 0)).unwrap();
+    }
+    offer.value(&v("gps/fix", 1, 0)).unwrap();
+    offer.value(&v("camera/frame", 1, 2_000_000)).unwrap();
+    let is = |p: Published| move |u: &Update| matches!(u, Update::Value(x) if *x == p);
+    next("the latest temperature", &is(v("temp/a", 2000, 0))).await;
+    next("an image", &is(v("camera/frame", 1, 2_000_000))).await;
+    {
+        let s = seen.borrow();
+        let of = |t: &str| {
+            s.iter()
+                .filter(|u| matches!(u, Update::Value(v) if v.topic == t))
+                .count()
+        };
+        assert!(of("temp/a") < 100, "{} values", of("temp/a"));
+        assert_eq!(of("gps/fix"), 0, "a topic that is not given");
+    }
+
+    // Commands: run as the caller, rejected, or not allowed.
+    let call = |c: &str| caller.call(c, json!({ "n": 1 }), "admin").unwrap();
+    let result = |u: Update| match u {
+        Update::Result { result, .. } => result,
+        u => panic!("{u:?}"),
+    };
+    let r = result(next("a result", &answer(call("camera/start"))).await);
+    assert_eq!(
+        r,
+        Ok(json!({ "args": { "n": 1 }, "by": "admin", "device": "lab-nas" }))
+    );
+    let r = result(next("a rejection", &answer(call("camera/other"))).await);
+    assert_eq!(r, Err("no such command".into()));
+    let r = result(next("not allowed", &answer(call("temp/set"))).await);
+    assert_eq!(r, Err("Not allowed: temp/set".into()));
+
+    // Commands reach the provider in the order they were called.
+    asks.try_iter().for_each(drop);
+    for n in 0..200 {
+        caller.call("camera/other", json!(n), "admin").unwrap();
+    }
+    let mut order = Vec::new();
+    until("200 commands", || {
+        order.extend(asks.try_iter().filter_map(|a| match a {
+            Asked::Call { args, .. } => args.as_i64(),
+            Asked::Wanted(_) => None,
+        }));
+        order.len() == 200
+    })
+    .await;
+    assert_eq!(order, (0..200).collect::<Vec<_>>());
+
+    // The provider ends: a call in progress is answered, and topics stop.
+    let slow = call("camera/slow");
+    drop(offer);
+    call("camera/end");
+    let r = result(next("the interrupted call", &answer(slow)).await);
+    assert_eq!(r, Err("The program offering commands went away".into()));
+    next("no provider", &state(true, false)).await;
+
+    // The capability is withdrawn: what is not given is not sent, and the
+    // reason is stated.
+    lab.nas
+        .set_device_caps(&key, caps(Gets::default()))
+        .unwrap();
+    let u = next("the capability is gone", &state(false, false)).await;
+    drop(u);
+    until("the reason is stated", || {
+        seen.borrow_mut().extend(updates.try_iter());
+        seen.borrow().iter().any(
+            |u| matches!(u, Update::State { why: Some(w), .. } if w.contains("Not allowed: Topics")),
+        )
+    })
+    .await;
+
+    // A device whose entry does not name the caller.
+    let (s, id) = (sock(0), lab.other.id().to_string());
+    let mut c = tokio::task::spawn_blocking(move || Client::open_at(&s, &id, &[""], 100))
+        .await
+        .unwrap();
+    if let Ok(c) = &mut c {
+        let u = c.receive().unwrap();
+        assert!(
+            matches!(
+                u,
+                Some(Update::State {
+                    connected: false,
+                    ..
+                })
+            ),
+            "{u:?}"
+        );
+    }
+}

@@ -9,6 +9,8 @@ pub mod account;
 mod account_cli;
 pub mod api;
 pub mod autostart;
+#[cfg(unix)]
+pub mod bus;
 pub mod chat;
 pub mod cli;
 pub mod cli_tool;

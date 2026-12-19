@@ -20,6 +20,8 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+#[cfg(unix)]
+pub mod bus;
 pub mod proto;
 #[cfg(feature = "writer")]
 pub mod records;
@@ -86,7 +88,9 @@ impl Stream {
                 Ok(s)
             }
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Flushed | Reply::Consuming { .. } => Err(other("unexpected reply")),
+            Reply::Flushed | Reply::Consuming { .. } | Reply::Bus { .. } => {
+                Err(other("unexpected reply"))
+            }
         }
     }
 
@@ -183,7 +187,9 @@ impl Stream {
         match self.reply()? {
             Reply::Flushed => Ok(()),
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Opened { .. } | Reply::Consuming { .. } => Err(other("unexpected reply")),
+            Reply::Opened { .. } | Reply::Consuming { .. } | Reply::Bus { .. } => {
+                Err(other("unexpected reply"))
+            }
         }
     }
 }

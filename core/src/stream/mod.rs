@@ -13,7 +13,7 @@
 #[cfg(unix)]
 mod handover;
 #[cfg(unix)]
-mod local;
+pub(crate) mod local;
 pub mod outbox;
 pub mod receive;
 pub use remotesync_stream::records;
@@ -214,6 +214,8 @@ impl Node {
         self.start_stream_senders();
         #[cfg(unix)]
         self.start_stream_socket();
+        #[cfg(unix)]
+        self.start_bus();
     }
 }
 
