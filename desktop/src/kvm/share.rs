@@ -133,14 +133,14 @@ impl Kvm {
                     }
                     _ => continue,
                 };
-                let Some((b, mine)) = local_displays(desktop.as_ref()) else {
+                let Some(screens) = self.screens(desktop.as_ref()) else {
                     continue;
                 };
                 let Some(origin) = self.placement(&device) else {
                     continue;
                 };
                 let at = (origin.0 + x, origin.1 + y);
-                let all = self.arrangement(&mine);
+                let all = self.arrangement(&screens.rects);
                 // The display it's pushing out of.
                 let Some(from) = all
                     .iter()
@@ -174,7 +174,7 @@ impl Kvm {
                     }
                 );
                 if next == ME {
-                    come_back(&desktop, &mut now, (b.x + ex, b.y + ey));
+                    come_back(&desktop, &mut now, screens.to_desktop((ex, ey)));
                     armed = false;
                     self.set_controlling(None);
                 } else {
@@ -199,14 +199,14 @@ impl Kvm {
             // them).
             if last_exits.elapsed() >= EXITS_EVERY {
                 last_exits = Instant::now();
-                if let Some((b, mine)) = local_displays(desktop.as_ref()) {
+                if let Some(screens) = self.screens(desktop.as_ref()) {
                     let others: Vec<Rect> = self
-                        .arrangement(&mine)
+                        .arrangement(&screens.rects)
                         .into_iter()
                         .filter(|(k, _)| *k != ME)
                         .map(|(_, r)| r)
                         .collect();
-                    desktop.set_exits(&exits(b, &mine, &others));
+                    desktop.set_exits(&exits(&screens, &others));
                 }
             }
             match &now {
@@ -284,7 +284,9 @@ impl Kvm {
                     self.kvm
                         .escape
                         .store(false, std::sync::atomic::Ordering::Relaxed);
-                    armed = !near_outer_edge(desktop.as_ref());
+                    armed = !self
+                        .screens(desktop.as_ref())
+                        .is_some_and(|s| near_outer_edge(desktop.as_ref(), &s));
                 }
                 Where::Here => {
                     if let Some(w) = self.try_leave(&desktop, &target, &mut warned) {
@@ -313,13 +315,18 @@ impl Kvm {
                 cfg.keyboard_mouse.natural_scrolling_trackpad,
             )
         };
-        let (b, mine) = local_displays(desktop.as_ref())?;
+        let screens = self.screens(desktop.as_ref())?;
+        let (b, mine) = (screens.b, &screens.pixels);
         let (px, py) = desktop.pointer().ok()?;
         let local = (px - b.x, py - b.y);
         // The display the pointer is on, and the edges of it the pointer is
         // at with none of this computer's displays beyond.
-        let on = *mine.iter().find(|d| d.contains(local))?;
-        let all = self.arrangement(&mine);
+        let (on, placed) = mine
+            .iter()
+            .zip(&screens.rects)
+            .find(|(d, _)| d.contains(local))
+            .map(|(d, r)| (*d, *r))?;
+        let all = self.arrangement(&screens.rects);
         let others: Vec<(String, Rect)> = all
             .into_iter()
             .filter(|(k, _)| *k != ME && self.reachable(k))
@@ -327,7 +334,9 @@ impl Kvm {
         let (edge, (device, entry)) = EDGES
             .iter()
             .filter(|e| e.holds(&on, local) && !mine.iter().any(|d| d.contains(e.beyond(local))))
-            .find_map(|&e| crossing(&on, e, local, &others).map(|c| (e, c)))?;
+            .find_map(|&e| {
+                crossing(&placed, e, screens.to_units(local), &others).map(|c| (e, c))
+            })?;
         // Just inside the edge it leaves by, on the same display.
         let home = {
             let out = edge.beyond(local);

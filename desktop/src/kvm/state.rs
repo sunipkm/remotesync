@@ -24,6 +24,8 @@ pub(crate) struct Link {
 #[derive(Default)]
 pub struct State {
     pub(crate) desktop: OnceLock<std::result::Result<Arc<dyn Desktop>, String>>,
+    /// This computer's displays as arranged, and when they were measured.
+    pub(crate) screens: Mutex<Option<(Instant, Arc<Screens>)>>,
     pub(crate) links: Mutex<HashMap<String, Link>>,
     /// Devices a link is being made to (one attempt at a time each: a
     /// slow one finishing after a newer one must not undo it).

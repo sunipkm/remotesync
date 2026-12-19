@@ -20,7 +20,9 @@ use remotesync_core::config::Relation;
 use remotesync_core::kvm::LinkStatus;
 use remotesync_core::node::Node;
 use remotesync_desktop::kvm::Kvm;
-use remotesync_input::{Access, Bounds, Capture, Desktop, Event, around, confine, open_x11};
+use remotesync_input::{
+    Access, Bounds, Capture, Desktop, Event, Measured, around, confine, open_x11,
+};
 use remotesync_server::{App, auth, config, db::Db};
 
 const SHARER: &str = ":97";
@@ -44,6 +46,8 @@ const RIGHT: Bounds = Bounds {
 struct Monitors {
     inner: Box<dyn Desktop>,
     displays: Vec<Bounds>,
+    /// What each says its size is; none: unknown.
+    mm: Vec<(u32, u32)>,
 }
 
 impl Desktop for Monitors {
@@ -52,6 +56,18 @@ impl Desktop for Monitors {
     }
     fn displays(&self) -> anyhow::Result<Vec<Bounds>> {
         Ok(self.displays.clone())
+    }
+    fn measured(&self) -> anyhow::Result<Vec<Measured>> {
+        let mut m: Vec<Measured> = self
+            .displays
+            .iter()
+            .copied()
+            .map(Measured::unknown)
+            .collect();
+        for (m, mm) in m.iter_mut().zip(&self.mm) {
+            m.mm = Some(*mm);
+        }
+        Ok(m)
     }
     fn pointer(&self) -> anyhow::Result<(i32, i32)> {
         self.inner.pointer()
@@ -210,6 +226,21 @@ async fn sign_in(node: &Arc<Node>, server: &str, who: &str) {
 #[test]
 #[ignore = "needs Xvfb: cargo test -p remotesync-desktop --test kvm -- --ignored"]
 fn pointer_crosses_to_the_other_device_and_back() {
+    on_two_displays(run());
+}
+
+/// The receiver's monitors are the same physical size, one with twice the
+/// pixels: they're arranged so, and the pointer crosses at the same height.
+#[test]
+#[ignore = "needs Xvfb: cargo test -p remotesync-desktop --test kvm -- --ignored"]
+fn monitors_are_arranged_by_their_physical_size() {
+    on_two_displays(run_by_size());
+}
+
+/// Runs a test with both virtual displays, one test at a time.
+fn on_two_displays(test: impl Future<Output = ()>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _sharer_x = Xvfb::start(SHARER, "1280x800x24");
     let _receiver_x = Xvfb::start(RECEIVER, "1920x1080x24");
     // The clipboard follows $DISPLAY: keep it off the user's own desktop.
@@ -220,7 +251,7 @@ fn pointer_crosses_to_the_other_device_and_back() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(run());
+        .block_on(test);
 }
 
 async fn run() {
@@ -238,6 +269,7 @@ async fn run() {
     let monitors = Monitors {
         inner: open_x11(RECEIVER).unwrap(),
         displays: vec![LEFT, RIGHT],
+        mm: vec![],
     };
     assert!(
         Kvm::of(&receiver)
@@ -644,4 +676,86 @@ async fn run() {
         (1280 - 100..1280 - 10).contains(&bx),
         "back just inside the right edge: x {bx}"
     );
+}
+
+async fn run_by_size() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_server, url) = server().await;
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let sharer = device("sharer", &da);
+    let receiver = device("receiver", &db);
+    let size = (169, 143); // 639 by 540 units
+    let monitors = Monitors {
+        inner: open_x11(RECEIVER).unwrap(),
+        displays: vec![
+            Bounds {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 1080,
+            },
+            Bounds {
+                x: 1280,
+                y: 0,
+                width: 640,
+                height: 540,
+            },
+        ],
+        mm: vec![size, size],
+    };
+    let sharers = Kvm::of(&sharer).unwrap();
+    assert!(sharers.use_input_desktop(Arc::from(open_x11(SHARER).unwrap())));
+    let receivers = Kvm::of(&receiver).unwrap();
+    assert!(receivers.use_input_desktop(Arc::new(monitors)));
+    sign_in(&sharer, &url, "1:ann").await;
+    sign_in(&receiver, &url, "1:ann").await;
+    let rid = receiver.id().to_string();
+    until("the two know each other", || {
+        sharer.config.locked().relation(&rid) == Some(Relation::Device)
+            && receiver.config.locked().relation(sharer.id()) == Some(Relation::Device)
+    })
+    .await;
+    receiver
+        .set_keyboard_mouse_options(true, false, false)
+        .unwrap();
+    sharer.place_screen(&rid, Some((1280, 0))).unwrap();
+    receiver.start_keyboard_mouse();
+    sharer.start_keyboard_mouse();
+    until(
+        "the receiver's monitors, the same size side by side",
+        || {
+            let arranged = sharer.arranged_screens();
+            let d: Vec<_> = arranged[0]
+                .displays
+                .iter()
+                .map(|d| (d.x, d.y, d.width, d.height))
+                .collect();
+            d == [(0, 0, 639, 540), (639, 0, 639, 540)]
+        },
+    )
+    .await;
+
+    let mouse = open_x11(SHARER).unwrap();
+    let screen = open_x11(RECEIVER).unwrap();
+    let on_receiver = || sharer.keyboard_mouse_status().controlling.is_some();
+    let step = |dx: i32, dy: i32| {
+        mouse.inject(&Event::Motion { dx, dy }).unwrap();
+        tokio::time::sleep(Duration::from_millis(300))
+    };
+    // Over at 300 units down: 600 pixels down the dense monitor.
+    mouse.warp(600, 300).unwrap();
+    step(5000, 0).await;
+    until("input on the receiver", || {
+        on_receiver() && receiver.keyboard_mouse_status().controlled_by.is_some()
+    })
+    .await;
+    let (x, y) = screen.pointer().unwrap();
+    assert!(x <= 4 && (y - 600).abs() <= 2, "entered at {x}, {y}");
+    // Up 200 pixels there, and back: 100 units up here.
+    step(0, -200).await;
+    step(-600, 0).await;
+    until("input back on the sharer", || !on_receiver()).await;
+    let (x, y) = mouse.pointer().unwrap();
+    assert!(x >= 1270 && (y - 200).abs() <= 2, "back at {x}, {y}");
 }

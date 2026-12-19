@@ -11,7 +11,7 @@ pub use login::run_login_helper;
 
 pub use agent::*;
 
-use remotesync_input::{Access, Bounds, Event, Exit};
+use remotesync_input::{Access, Bounds, Event, Exit, Measured};
 use serde::{Deserialize, Serialize};
 
 pub use remotesync_core::console::{VERSION, read_frame, write_frame};
@@ -68,6 +68,8 @@ pub enum Call {
     },
     /// To the service: stop, and give the key back to the user's home.
     Leave,
+    /// The displays with their physical sizes.
+    Measured,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ pub enum Msg {
     /// Captured input, not an answer.
     Event(Event),
     Idle(Option<bool>),
+    Measured(Vec<Measured>),
 }
 
 /// `remotesync agent`: the console's desktop, for the service's line on
@@ -118,6 +121,7 @@ mod tests {
             Call::HoldNode { user: user() },
             Call::Enroll { home: user() },
             Call::Leave,
+            Call::Measured,
         ];
         for c in ours {
             let bytes = postcard::to_stdvec(&c).unwrap();

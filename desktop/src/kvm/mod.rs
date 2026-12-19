@@ -35,6 +35,7 @@ mod layout;
 mod links;
 mod network;
 mod receive;
+mod screens;
 mod share;
 mod state;
 mod wire;
@@ -47,7 +48,7 @@ use anyhow::Result;
 pub use remotesync_core::kvm::*;
 use remotesync_core::node::Node;
 
-use {geometry::*, share::*, state::*, wire::*};
+use {geometry::*, screens::*, share::*, state::*, wire::*};
 
 /// One node's keyboard and mouse sharing (see [`Sharing`]).
 pub struct Kvm {

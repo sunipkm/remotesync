@@ -57,13 +57,7 @@ impl Kvm {
             .said
             .locked()
             .insert(device.to_string(), displays.clone());
-        let mine = self
-            .kvm
-            .desktop()
-            .ok()
-            .and_then(|d| local_displays(d.as_ref()))
-            .map(|l| l.1)
-            .unwrap_or_default();
+        let mine = self.my_rects();
         let changed = {
             let mut cfg = self.node.config.locked();
             let mut changed = false;
