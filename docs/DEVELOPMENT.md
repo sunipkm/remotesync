@@ -121,8 +121,8 @@ The applications and the server are versioned and released independently:
 
 | Tag             | Releases                                                                 | Tag pattern                           |
 | --------------- | ------------------------------------------------------------------------ | ------------------------------------- |
-| `v1.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
-| `server-v0.4.0` | `remotesync-server`                                                      | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
+| `v0.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
+| `server-v0.2.0` | `remotesync-server`                                                      | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
 
 Any application is compatible with any server of the same protocol major version.
 Both are released together only for breaking changes.
@@ -174,11 +174,11 @@ Push a signed tag.
 The version is the tag's, and no file changes:
 
 ```sh
-git tag -s v1.2.0 -m "RemoteSync 1.2.0" -m "Release notes."
-git push origin v1.2.0
+git tag -s v0.2.0 -m "RemoteSync 0.2.0" -m "Release notes."
+git push origin v0.2.0
 
-git tag -s server-v0.4.0 -m "RemoteSync server 0.4.0" -m "Release notes."
-git push origin server-v0.4.0
+git tag -s server-v0.2.0 -m "RemoteSync server 0.2.0" -m "Release notes."
+git push origin server-v0.2.0
 ```
 
 The tag message becomes the release notes, displayed in the app beside *Update and Restart* and by `remotesync-server update`.
