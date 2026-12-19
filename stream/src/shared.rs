@@ -106,6 +106,85 @@ impl std::fmt::Debug for Shared {
     }
 }
 
+/// A new memory file, mapped to be written in place, and then sealed.
+pub struct Writable {
+    file: File,
+    at: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping belongs to this value alone, like a `Box<[u8]>`: the
+// file's descriptor is not given out before the mapping is gone.
+unsafe impl Send for Writable {}
+// SAFETY: as above; a shared reference only reads.
+unsafe impl Sync for Writable {}
+
+impl Writable {
+    /// Memory of `len` bytes, all zero.
+    pub fn new(name: &str, len: usize) -> io::Result<Writable> {
+        use rustix::fs::MemfdFlags;
+        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        let file = File::from(rustix::fs::memfd_create(name.replace('\0', "_"), flags)?);
+        file.set_len(u64::try_from(len).map_err(io::Error::other)?)?;
+        if len == 0 {
+            return Ok(Writable {
+                file,
+                at: NonNull::dangling(),
+                len,
+            });
+        }
+        // SAFETY: a new mapping at an address that the kernel chooses, of a
+        // file just created with this size, which nothing else has open.
+        let at = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                len,
+                ProtFlags::READ | ProtFlags::WRITE,
+                MapFlags::SHARED,
+                &file,
+                0,
+            )?
+        };
+        let at = NonNull::new(at.cast::<u8>()).ok_or_else(|| io::Error::other("mapped at null"))?;
+        Ok(Writable { file, at, len })
+    }
+
+    /// Ends the writing: the file, sealed.
+    pub fn finish(self) -> io::Result<File> {
+        let file = self.file.try_clone()?;
+        // The kernel refuses the seal while a writable mapping exists.
+        drop(self);
+        seal(&file)?;
+        Ok(file)
+    }
+}
+
+impl Deref for Writable {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: valid for `len` bytes until `drop`; nothing else holds
+        // the file, so its size and data change only through this value.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl std::ops::DerefMut for Writable {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `deref`, and `&mut self` makes the access unique.
+        unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            // SAFETY: the mapping `new` created, unmapped once; no
+            // reference to it outlives `self`.
+            let _ = unsafe { rustix::mm::munmap(self.at.as_ptr().cast(), self.len) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +211,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn memory_is_written_in_place_then_shared() {
+        for len in [0, 1, 100_000] {
+            let mut w = Writable::new("w", len).unwrap();
+            assert!(w.len() == len && w.iter().all(|b| *b == 0));
+            w.fill(7);
+            let f = w.finish().unwrap();
+            let s = Shared::map(&f).unwrap().unwrap();
+            assert!(s.len() == len && s.iter().all(|b| *b == 7));
+            assert!(len == 0 || f.write_at(b"z", 0).is_err());
+        }
     }
 
     #[test]

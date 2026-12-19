@@ -21,6 +21,38 @@ use crate::node::Node;
 use crate::service::Flow;
 use remotesync_stream::proto::Open;
 
+/// The receiver does not take the stream, or a file of it.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Where the files of a session come from, which decides what happens once
+/// the receiver has one.
+#[derive(Clone, Copy)]
+enum From<'a> {
+    /// A watched folder: it is deleted, or moved.
+    Folder,
+    /// A program's outbox: it is released.
+    Outbox(&'a Arc<Outbox>),
+    /// An upload: it stays, and is noted here.
+    Upload(&'a Mutex<Uploaded>),
+}
+
+/// What an upload has done.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Uploaded {
+    /// The files that the receiver has, and their bytes.
+    pub files: HashSet<String>,
+    pub bytes: u64,
+}
+
 /// Most files offered in one session; the rest wait for the next.
 const BATCH: usize = 1000;
 /// The longest wait between attempts.
@@ -271,7 +303,7 @@ impl Node {
                 continue;
             }
             let result = self
-                .deliver_stream(&w, files, &mut hashes, &mut skipped, None)
+                .deliver_stream(&w, files, &mut hashes, &mut skipped, From::Folder)
                 .await;
             update(&self.home, &w.name, |s| {
                 s.connected = false;
@@ -297,7 +329,7 @@ impl Node {
         files: Vec<Waiting>,
         hashes: &mut HashMap<PathBuf, (u64, i64, String)>,
         skipped: &mut HashSet<(PathBuf, u64, i64)>,
-        ob: Option<&Arc<Outbox>>,
+        from: From<'_>,
     ) -> Result<()> {
         let mut s = self.open_service(&w.device, SERVICE, Flow::Any).await?;
         wire::write(
@@ -310,16 +342,19 @@ impl Node {
         .await?;
         match wire::read::<_, Down>(&mut s).await? {
             Down::Opened { .. } => {}
-            Down::Refused { why } => bail!("refused: {why}"),
+            Down::Refused { why } => return Err(Refused(why).into()),
             other => bail!("unexpected {other:?}"),
         }
-        update(&self.home, &w.name, |s| {
-            s.connected = true;
-            s.last_error = None;
-        });
+        let uploading = matches!(from, From::Upload(_));
+        if !uploading {
+            update(&self.home, &w.name, |s| {
+                s.connected = true;
+                s.last_error = None;
+            });
+        }
         // Files deleted to make room, which the receiver hasn't heard of.
         let (lists, total) = super::room::unreported(&self.home, &w.name, 200);
-        if !lists.is_empty() {
+        if !uploading && !lists.is_empty() {
             for files in lists {
                 wire::write(&mut s, &Up::Lost { files }).await?;
             }
@@ -408,8 +443,14 @@ impl Node {
             match reply {
                 Down::Have | Down::Ack => {
                     hashes.remove(&f.abs);
-                    match (&f.mem, ob) {
-                        (Some(item), Some(ob)) => ob.remove_file(item.id),
+                    match (&f.mem, from) {
+                        (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
+                        (_, From::Upload(u)) => {
+                            let mut u = u.locked();
+                            u.files.insert(f.rel.clone());
+                            u.bytes += f.size;
+                            continue;
+                        }
                         _ => self.sent(w, &f)?,
                     }
                     update(&self.home, &w.name, |s| {
@@ -419,10 +460,13 @@ impl Node {
                         s.backlog_bytes = s.backlog_bytes.saturating_sub(f.size);
                     });
                 }
+                Down::Fail { why, retry: false } if uploading => {
+                    return Err(Refused(format!("{}: {why}", f.rel)).into());
+                }
                 Down::Fail { why, retry: false } => {
                     log::warn!("stream {}: {} refused: {why}", w.name, f.rel);
-                    match (&f.mem, ob) {
-                        (Some(item), Some(ob)) => ob.remove_file(item.id),
+                    match (&f.mem, from) {
+                        (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
                         _ => {
                             skipped.insert((f.abs.clone(), f.size, f.mtime_ms));
                         }
@@ -435,6 +479,69 @@ impl Node {
         wire::write(&mut s, &Up::Done).await?;
         s.finish().await;
         Ok(())
+    }
+
+    /// Sends the files of `w`'s folder once, and keeps them: every file is
+    /// confirmed by the receiver when this returns. It goes on after a lost
+    /// connection, and ends when the receiver refuses the stream or a file.
+    /// `progress` is told what has been done, of how many files and bytes.
+    pub async fn upload(
+        &self,
+        w: &Watch,
+        mut progress: impl FnMut(&Uploaded, u64, u64),
+    ) -> Result<Uploaded> {
+        let files = {
+            let w = w.clone();
+            tokio::task::spawn_blocking(move || scan(&w)).await?
+        };
+        if files.is_empty() {
+            bail!("{} has no files", w.folder.display());
+        }
+        let bytes = files.iter().map(|f| f.size).sum();
+        let count = files.len() as u64;
+        let done = Mutex::new(Uploaded::default());
+        let (mut hashes, mut skipped) = (HashMap::new(), HashSet::new());
+        let mut backoff = 1;
+        loop {
+            let before = done.locked().files.len();
+            let left: Vec<Waiting> = {
+                let u = done.locked();
+                let all = files.iter().filter(|f| !u.files.contains(&f.rel));
+                all.cloned().collect()
+            };
+            if left.is_empty() {
+                return Ok(done.locked().clone());
+            }
+            let mut session = std::pin::pin!(self.deliver_stream(
+                w,
+                left,
+                &mut hashes,
+                &mut skipped,
+                From::Upload(&done)
+            ));
+            let result = loop {
+                tokio::select! {
+                    r = &mut session => break r,
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {
+                        progress(&done.locked().clone(), count, bytes);
+                    }
+                }
+            };
+            progress(&done.locked().clone(), count, bytes);
+            match result {
+                // A file that changed since it was listed is never offered.
+                Ok(()) if done.locked().files.len() == before => {
+                    bail!("files in {} are changing", w.folder.display());
+                }
+                Ok(()) => backoff = 1,
+                Err(e) if e.is::<Refused>() => return Err(e),
+                Err(e) => {
+                    log::info!("upload {}: {e:#}; again in {backoff} s", w.name);
+                    tokio::time::sleep(Duration::from_secs(backoff)).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                }
+            }
+        }
     }
 
     /// The receiver has `f`: deleted, or moved to the folder of sent files.
@@ -580,7 +687,7 @@ impl Node {
                         tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
                     continue;
                 }
-                self.deliver_stream(&w, files, &mut hashes, &mut skipped, Some(&ob))
+                self.deliver_stream(&w, files, &mut hashes, &mut skipped, From::Outbox(&ob))
                     .await
             };
             update(&self.home, &name, |s| {

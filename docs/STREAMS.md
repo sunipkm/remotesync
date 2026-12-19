@@ -121,6 +121,10 @@ The consumer places the data itself; NASd, for example, writes whole files direc
   The consumer answers that it has the file, that it rejects the file, or with an open file, passed as a file descriptor, and the byte from which to write.
   RemoteSync writes the data from the network directly into that file, checks its BLAKE3 hash, writes it to disk, and reports it written.
   RemoteSync acknowledges the file to the sender only after the consumer reports it placed.
+  For a file of at most 256 MiB, the consumer may instead ask for the file in memory (Linux).
+  RemoteSync then receives the file into a sealed memory file, checks its hash, and passes its file descriptor to the consumer.
+  Any number of programs read that memory without copying it, and none is able to change it.
+  A transfer in memory that is interrupted starts again.
 - **Records:** RemoteSync hands each batch to the consumer as it arrives, with the records' numbers and times (the sender's when its clock is known, else the time of arrival).
   The consumer reports the number of the last record on disk, and RemoteSync acknowledges up to it to the sender.
   When the stream opens, the consumer states the last record it has, and the sender resumes after it.
@@ -168,7 +172,10 @@ The outbox keeps data in memory, and writes it to disk only when necessary, whic
 
 - **Hand-off without copying (Linux):** a program writes a file into a memory-backed file (`memfd`) and passes its file descriptor to the RemoteSync daemon over the stream socket (`SCM_RIGHTS`).
   The data is not copied between the processes.
-  The daemon sends it from memory, and releases it when the receiver acknowledges it.
+  The library seals the file, after which no program is able to change it.
+  The daemon maps a sealed file, and its hash, its encryption and a spill to disk read the memory that the program wrote.
+  It releases the memory when the receiver acknowledges the file.
+  A program that passes its own memory file seals it with `shared::seal`; a file that is not sealed is read through a buffer.
   On other systems, the file's data is sent over the stream socket.
 - **Memory budget:** each stream has a memory budget, which the program requests as a number of items, a size, or both, whichever is reached first (64 MiB by default).
   The device's owner limits the size a stream may hold (`remotesync stream memory <MiB>`, 512 MiB by default), and the program is told the budget granted.
@@ -280,8 +287,9 @@ The library and the daemon communicate over the stream socket, a Unix-domain soc
   An addition that older programs can ignore (a new field with a default) keeps the version; any other change increases it.
 - A file sent without a file descriptor is at most 64 MiB.
 - A consumer sends `consume` instead of `open`, and receives `consuming`.
-  The daemon then sends it `Incoming` messages for each stream (`opened`, `offer`, `written`, `discard`, `records`, `dropped`, `lost`, `closed`), each naming the stream by a number, `sid`.
-  The consumer answers with `Taken` messages (`accept`, `refuse`, `have`, `write_to` with a file descriptor, `fail`, `placed`, `through`).
+  The daemon then sends it `Incoming` messages for each stream (`opened`, `offer`, `written`, `memory` with a file descriptor, `discard`, `records`, `dropped`, `lost`, `closed`), each naming the stream by a number, `sid`.
+  The consumer answers with `Taken` messages (`accept`, `refuse`, `have`, `write_to` with a file descriptor, `memory`, `fail`, `placed`, `through`).
+  `consuming` states whether the daemon passes files in memory.
 
 The types are in `stream/src/proto.rs`.
 
@@ -306,6 +314,7 @@ Streams use the device-to-device service `remotesync.stream/1` ([PROTOCOL.md](PR
 | `remotesync stream repository <folder>`, `--off`              | Accepts streams into the folder, or rejects them                                   |
 | `remotesync stream staging <folder>`                          | Writes open files in this folder (default: `.staging` in the repository)           |
 | `remotesync stream watch <device> <name> <folder>`            | Sends the folder's complete files as the stream `name`                             |
+| `remotesync stream upload <device> <name> <folder>`           | Sends the folder's files once, and keeps them                                      |
 | `remotesync stream unwatch <name>`                            | Stops sending the watched folder; its files remain                                 |
 | `remotesync stream send <device> <name>`                      | Sends each line of standard input as a record                                      |
 | `remotesync stream room <name> <MiB> [--priority N]`, `--off` | Makes room for the stream below that much free space ([Making Room](#making-room)) |
@@ -314,5 +323,7 @@ Streams use the device-to-device service `remotesync.stream/1` ([PROTOCOL.md](PR
 | `remotesync stream memory <MiB>`                              | Limits the memory each program stream may hold                                     |
 
 - `watch` takes `--every day|hour|none` (the folders the receiver groups files in), `--sent <folder>` (keeps sent files there instead of deleting them), `--settle <seconds>`, and `--gps-clock`.
+- `upload` returns once the device has every file.
+  It continues after a lost connection, and ends with the reason when the device rejects the stream or a file.
 - `send` takes `--format jsonl|raw|binary`, `--every hour|day|records:N|bytes:N|each`, `--pack`, and `--gps-clock`.
 - Every command except `send` runs in the user's running RemoteSync when there is one; `send` requires the daemon, through the stream socket.

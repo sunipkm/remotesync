@@ -528,8 +528,31 @@ fn consume(sock: std::path::PathBuf, root: std::path::PathBuf, seen: Arc<std::sy
     let mut offered: std::collections::HashMap<u64, String> = Default::default();
     while let Ok(Some(d)) = c.receive() {
         match d.msg {
+            // As NASd does for a stream that no profile lists.
+            Incoming::Opened { sid, name, .. } if name == "unknown" => answers
+                .send(&Taken::Refuse {
+                    sid,
+                    why: "No profile lists it".into(),
+                    retry: true,
+                })
+                .unwrap(),
             Incoming::Opened { sid, .. } => {
                 answers.send(&Taken::Accept { sid, last: None }).unwrap()
+            }
+            // Some files are asked for in memory, where that exists.
+            #[cfg(target_os = "linux")]
+            Incoming::Offer { sid, rel, .. } if rel.ends_with(".mem") => {
+                assert!(c.memory());
+                offered.insert(sid, rel);
+                answers.send(&Taken::Memory { sid }).unwrap();
+            }
+            #[cfg(target_os = "linux")]
+            Incoming::Memory { sid } => {
+                let m = remotesync_stream::shared::Shared::map(&d.file.unwrap());
+                let m = m.unwrap().expect("sealed");
+                let rel = offered.remove(&sid).unwrap();
+                seen.lock().unwrap().files.push((rel, m.to_vec()));
+                answers.send(&Taken::Placed { sid }).unwrap();
             }
             Incoming::Offer { sid, rel, .. } => {
                 let tmp = root.join(".incoming").join(&rel);
@@ -623,6 +646,60 @@ async fn handover() {
             format!("camera@{short}/camera/20261217/a.fits"),
             b"pixels".to_vec()
         )]
+    );
+
+    // A folder uploaded once: every file arrives, on disk or in memory,
+    // and stays here.
+    let dark = lab.dirs[1].path().join("calibration");
+    std::fs::create_dir_all(dark.join("20261219-dark")).unwrap();
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i / 7) as u8).collect();
+    let names = ["20261219-dark/1.fits", "20261219-dark/2.mem", "empty.mem"];
+    for (n, data) in names.iter().zip([&b"one"[..], &big, b""]) {
+        std::fs::write(dark.join(n), data).unwrap();
+    }
+    let upload = |name: &str| Watch {
+        device: lab.nid.clone(),
+        name: name.into(),
+        folder: dark.clone(),
+        every: Every::None,
+        sent: None,
+        gps_clock: false,
+        settle_seconds: 0,
+    };
+    let mut told = (0, 0);
+    let w = upload("hms.calibration");
+    let up = lab.camera.upload(&w, |u, files, bytes| {
+        told = (files, bytes);
+        assert!(u.bytes <= bytes);
+    });
+    let done = tokio::time::timeout(Duration::from_secs(30), up)
+        .await
+        .expect("the upload ends")
+        .unwrap();
+    assert_eq!(
+        (done.files.len(), done.bytes, told),
+        (3, 5_000_003, (3, 5_000_003))
+    );
+    {
+        let mut s = seen.lock().unwrap();
+        for (n, data) in names.iter().zip([&b"one"[..], &big, b""]) {
+            let rel = format!("camera@{short}/hms.calibration/{n}");
+            let at = s.files.iter().position(|(r, _)| *r == rel).expect(n);
+            assert!(s.files.remove(at).1 == data, "{n}");
+            assert!(dark.join(n).exists());
+        }
+    }
+    // A stream that is not taken ends the upload with the reason, at once.
+    let w = upload("unknown");
+    let e = tokio::time::timeout(Duration::from_secs(10), lab.camera.upload(&w, |_, _, _| {}))
+        .await
+        .expect("the refusal ends it")
+        .unwrap_err();
+    assert_eq!(e.to_string(), "refused: No profile lists it");
+    assert!(
+        !remotesync_core::stream::send::status(&lab.camera)
+            .iter()
+            .any(|s| s.name == "unknown" || s.name == "hms.calibration")
     );
 
     // Records from a program on the camera, confirmed by the consumer.

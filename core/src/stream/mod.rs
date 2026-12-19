@@ -217,6 +217,51 @@ impl Node {
     }
 }
 
+/// `remotesync stream upload`: sends a folder's files once, and keeps them.
+pub(crate) async fn upload(node: &Node, device: &str, name: &str, folder: PathBuf) -> Result<()> {
+    use crate::Locked;
+    use crate::term::{errln, outln};
+    check_name(name)?;
+    let id = node
+        .config
+        .locked()
+        .find_device(device)
+        .ok_or_else(|| anyhow::anyhow!("no device {device:?}"))?;
+    let folder = crate::term::absolute(folder)?;
+    if !folder.is_dir() {
+        bail!("{} isn't a folder", folder.display());
+    }
+    let w = Watch {
+        device: id,
+        name: name.to_string(),
+        folder,
+        every: Every::None,
+        sent: None,
+        gps_clock: false,
+        settle_seconds: 0,
+    };
+    let mut told = std::time::Instant::now();
+    let done = node
+        .upload(&w, |u, files, bytes| {
+            if told.elapsed().as_secs() >= 5 {
+                told = std::time::Instant::now();
+                errln!(
+                    "{} of {files} files, {} of {} MB",
+                    u.files.len(),
+                    u.bytes / 1_000_000,
+                    bytes / 1_000_000
+                );
+            }
+        })
+        .await?;
+    outln!(
+        "{} files, {:.1} MB: {device} has them all",
+        done.files.len(),
+        done.bytes as f64 / 1e6
+    );
+    Ok(())
+}
+
 /// `remotesync stream`.
 pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
     use crate::Locked;
@@ -337,6 +382,7 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             pack,
             gps_clock,
         } => return send_stdin(&device, &name, &format, &every, pack, gps_clock),
+        StreamCmd::Upload { .. } => bail!("an upload is not a setting"),
         StreamCmd::Unwatch { name } => {
             let mut cfg = node.config.locked();
             let before = cfg.streams.watches.len();
