@@ -43,6 +43,7 @@ pub fn serve(
             _ if !greeted => break Err(anyhow!("no hello")),
             Call::Bounds => answer(desktop.bounds(), Msg::Bounds),
             Call::Displays => answer(desktop.displays(), Msg::Displays),
+            Call::Measured => answer(desktop.measured(), Msg::Measured),
             Call::Pointer => answer(desktop.pointer(), Msg::Point),
             Call::Warp { x, y } => answer(desktop.warp(x, y), |()| Msg::Done),
             Call::Inject(e) => answer(desktop.inject(&e), Msg::Point),
@@ -327,6 +328,17 @@ impl Desktop for AgentDesktop {
     fn displays(&self) -> Result<Vec<Bounds>> {
         match self.call(&Call::Displays)? {
             Msg::Displays(d) => Ok(d),
+            m => unexpected(m),
+        }
+    }
+
+    /// Windows only, where the agent is this program: the login screen's
+    /// helper (Linux) has one display, and may still be an older version,
+    /// which would end at a call it doesn't know.
+    #[cfg(windows)]
+    fn measured(&self) -> Result<Vec<remotesync_input::Measured>> {
+        match self.call(&Call::Measured)? {
+            Msg::Measured(d) => Ok(d),
             m => unexpected(m),
         }
     }

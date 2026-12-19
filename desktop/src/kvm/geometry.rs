@@ -1,7 +1,7 @@
 //! Where screens touch: their edges, where the pointer crosses, and where
 //! it can leave this computer.
 
-use remotesync_input::{Bounds, Desktop, Exit, Side};
+use remotesync_input::{Desktop, Exit, Side};
 
 use super::*;
 
@@ -42,20 +42,14 @@ pub(crate) fn crossing<K: Clone>(
     })
 }
 
-/// A computer's displays relative to the box around them, and that box.
-/// Where the pointer can leave this computer: each stretch of one of
-/// `mine`'s edges that one of `others` touches (arrangement coordinates,
-/// this computer's desktop box at 0, 0), in desktop coordinates (`b`: the
-/// desktop box).
-pub(crate) fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
+/// Where the pointer can leave this computer: each stretch of one of its
+/// displays' edges (`mine`) that one of `others` touches (arrangement
+/// coordinates, this computer's box at 0, 0), in desktop coordinates.
+pub(crate) fn exits(mine: &Screens, others: &[Rect]) -> Vec<Exit> {
     let mut out = Vec::new();
-    for r in mine {
-        let display = Bounds {
-            x: b.x + r.x,
-            y: b.y + r.y,
-            width: r.width,
-            height: r.height,
-        };
+    for (&display, r) in mine.pairs() {
+        let down = |v| line(v, (r.y, r.height), (display.y, display.height));
+        let across = |v| line(v, (r.x, r.width), (display.x, display.width));
         for d in others {
             // Overlap along an edge: (side, first, last), arrangement
             // coordinates.
@@ -66,34 +60,39 @@ pub(crate) fn exits(b: Bounds, mine: &[Rect], others: &[Rect]) -> Vec<Exit> {
                     (d.x - (r.x + r.width)).abs() <= TOUCH,
                     Side::Right,
                     vertical,
-                    b.y,
+                    true,
                 ),
                 (
                     (d.x + d.width - r.x).abs() <= TOUCH,
                     Side::Left,
                     vertical,
-                    b.y,
+                    true,
                 ),
                 (
                     (d.y - (r.y + r.height)).abs() <= TOUCH,
                     Side::Bottom,
                     horizontal,
-                    b.x,
+                    false,
                 ),
                 (
                     (d.y + d.height - r.y).abs() <= TOUCH,
                     Side::Top,
                     horizontal,
-                    b.x,
+                    false,
                 ),
             ];
-            for (touching, side, (from, to), offset) in sides {
+            for (touching, side, (from, to), upright) in sides {
                 if touching && from <= to {
+                    let (from, to) = if upright {
+                        (down(from), down(to))
+                    } else {
+                        (across(from), across(to))
+                    };
                     let e = Exit {
                         display,
                         side,
-                        from: from + offset,
-                        to: to + offset,
+                        from,
+                        to,
                     };
                     if !out.contains(&e) {
                         out.push(e);
@@ -157,10 +156,11 @@ pub(crate) fn keep_touching(
 /// Whether the pointer is within [`REARM`] of an edge of a display with
 /// none of this computer's beyond (where it could leave). Unknown
 /// (Wayland, away from the barriers): no.
-pub(crate) fn near_outer_edge(desktop: &dyn Desktop) -> bool {
-    let (Some((b, mine)), Ok((px, py))) = (local_displays(desktop), desktop.pointer()) else {
+pub(crate) fn near_outer_edge(desktop: &dyn Desktop, screens: &Screens) -> bool {
+    let Ok((px, py)) = desktop.pointer() else {
         return false;
     };
+    let (b, mine) = (screens.b, &screens.pixels);
     let (x, y) = (px - b.x, py - b.y);
     let Some(on) = mine.iter().find(|d| d.contains((x, y))) else {
         return false;
@@ -177,24 +177,10 @@ pub(crate) fn near_outer_edge(desktop: &dyn Desktop) -> bool {
     })
 }
 
-pub(crate) fn local_displays(desktop: &dyn Desktop) -> Option<(Bounds, Vec<Rect>)> {
-    let displays = desktop.displays().ok()?;
-    let b = remotesync_input::around(&displays)?;
-    let local = displays
-        .iter()
-        .map(|d| Rect {
-            x: d.x - b.x,
-            y: d.y - b.y,
-            width: d.width,
-            height: d.height,
-        })
-        .collect();
-    Some((b, local))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use remotesync_input::Bounds;
 
     fn r(x: i32, y: i32, width: i32, height: i32) -> Rect {
         Rect {
@@ -223,15 +209,17 @@ mod tests {
     fn exits_where_screens_touch() {
         // Two monitors side by side (the desktop box at -1920, 0), and a
         // device to the right of the second, lower down and shorter.
-        let b = Bounds {
-            x: -1920,
-            y: 0,
-            width: 3840,
-            height: 1080,
-        };
-        let mine = [r(0, 0, 1920, 1080), r(1920, 0, 1920, 1080)];
+        let mine = [(-1920, 0), (0, 0)].map(|(x, y)| {
+            remotesync_input::Measured::unknown(Bounds {
+                x,
+                y,
+                width: 1920,
+                height: 1080,
+            })
+        });
+        let mine = Screens::new(&mine).unwrap();
         let others = [r(3840, 500, 1280, 800)];
-        let e = exits(b, &mine, &others);
+        let e = exits(&mine, &others);
         assert_eq!(
             e,
             vec![Exit {
@@ -247,14 +235,14 @@ mod tests {
             }]
         );
         // Below the first monitor, overlapping it partly.
-        let e = exits(b, &mine, &[r(-300, 1080, 1000, 700)]);
+        let e = exits(&mine, &[r(-300, 1080, 1000, 700)]);
         assert_eq!(e.len(), 1);
         assert_eq!(
             (e[0].side, e[0].from, e[0].to),
             (Side::Bottom, -1920, -1221)
         );
         // Not touching: nothing.
-        assert!(exits(b, &mine, &[r(5000, 0, 100, 100)]).is_empty());
+        assert!(exits(&mine, &[r(5000, 0, 100, 100)]).is_empty());
     }
 
     #[test]

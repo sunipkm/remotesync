@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod awake;
+pub mod edid;
 pub mod idle;
 pub mod keymap;
 pub mod lock;
@@ -157,6 +158,27 @@ pub struct Exit {
     pub to: i32,
 }
 
+/// A display, with what tells how large it looks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub bounds: Bounds,
+    /// Its picture's width and height in millimetres, as the display says.
+    pub mm: Option<(u32, u32)>,
+    /// How much the system enlarges what's on it, where pointer coordinates
+    /// don't account for it (Windows: 1.5 at 150%; elsewhere 1).
+    pub scale: f64,
+}
+
+impl Measured {
+    pub fn unknown(bounds: Bounds) -> Measured {
+        Measured {
+            bounds,
+            mm: None,
+            scale: 1.0,
+        }
+    }
+}
+
 /// What this computer lets RemoteSync do with input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
@@ -174,6 +196,15 @@ pub trait Desktop: Send + Sync {
     fn bounds(&self) -> anyhow::Result<Bounds>;
     /// Each display (monitor), in pointer coordinates.
     fn displays(&self) -> anyhow::Result<Vec<Bounds>>;
+    /// The same displays in the same order, with their physical sizes where
+    /// the system knows them.
+    fn measured(&self) -> anyhow::Result<Vec<Measured>> {
+        Ok(self
+            .displays()?
+            .into_iter()
+            .map(Measured::unknown)
+            .collect())
+    }
     fn pointer(&self) -> anyhow::Result<(i32, i32)>;
     /// Moves the pointer without a motion event.
     fn warp(&self, x: i32, y: i32) -> anyhow::Result<()>;

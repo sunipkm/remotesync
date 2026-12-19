@@ -15,11 +15,16 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows_sys::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -31,21 +36,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SW_SHOW, SW_SHOWNOACTIVATE, SetCursor,
-    SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowsHookExW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
+    DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorInfo, GetCursorPos,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG,
+    MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SW_SHOW,
+    SW_SHOWNOACTIVATE, SetCursor, SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
 
-use crate::{Access, Bounds, Button, Capture, Desktop, Event, confine, keymap};
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, confine, keymap};
 
 // evdev codes of keys handled by virtual key (their scan codes are odd).
 const EVDEV_NUMLOCK: u16 = 69;
@@ -245,16 +250,81 @@ fn cursor() -> Result<(i32, i32)> {
     Ok((p.x, p.y))
 }
 
-unsafe extern "system" fn monitor(_: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> i32 {
-    let list = unsafe { &mut *(data as *mut Vec<Bounds>) };
+unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> i32 {
+    let list = unsafe { &mut *(data as *mut Vec<(HMONITOR, Bounds)>) };
     let r = unsafe { &*r };
-    list.push(Bounds {
+    let bounds = Bounds {
         x: r.left,
         y: r.top,
         width: r.right - r.left,
         height: r.bottom - r.top,
-    });
+    };
+    list.push((m, bounds));
     1
+}
+
+/// The monitors, in physical pixels.
+fn monitors() -> Vec<(HMONITOR, Bounds)> {
+    let mut list: Vec<(HMONITOR, Bounds)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(monitor),
+            &mut list as *mut Vec<(HMONITOR, Bounds)> as LPARAM,
+        )
+    };
+    list
+}
+
+/// The scaling chosen for a monitor: 1.5 at 150%.
+fn scale(m: HMONITOR) -> f64 {
+    let (mut x, mut y) = (0u32, 0u32);
+    let r = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    if r == 0 && x > 0 {
+        f64::from(x) / 96.0
+    } else {
+        1.0
+    }
+}
+
+/// A monitor's size in millimetres, from the EDID Windows keeps for it.
+fn size_mm(m: HMONITOR) -> Option<(u32, u32)> {
+    let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let info_ptr = (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>();
+    if unsafe { GetMonitorInfoW(m, info_ptr) } == 0 {
+        return None;
+    }
+    let mut device: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+    device.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+    let name = info.szDevice.as_ptr();
+    if unsafe { EnumDisplayDevicesW(name, 0, &mut device, EDD_GET_DEVICE_INTERFACE_NAME) } == 0 {
+        return None;
+    }
+    let id = String::from_utf16_lossy(
+        device
+            .DeviceID
+            .split(|c| *c == 0)
+            .next()
+            .unwrap_or_default(),
+    );
+    let key = wide(&crate::edid::registry_key(&id)?);
+    let value = wide("EDID");
+    let mut edid = vec![0u8; 1024];
+    let mut len = edid.len() as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            edid.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    (r == 0).then(|| crate::edid::size_mm(edid.get(..len as usize)?))?
 }
 
 fn button_flags(b: Button, down: bool) -> (MOUSE_EVENT_FLAGS, i32) {
@@ -291,19 +361,26 @@ impl Desktop for WindowsDesktop {
     }
 
     fn displays(&self) -> Result<Vec<Bounds>> {
-        let mut list: Vec<Bounds> = Vec::new();
-        unsafe {
-            EnumDisplayMonitors(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                Some(monitor),
-                &mut list as *mut Vec<Bounds> as LPARAM,
-            )
-        };
+        let list: Vec<Bounds> = monitors().into_iter().map(|(_, b)| b).collect();
         if list.is_empty() {
             return Ok(vec![virtual_screen()]);
         }
         Ok(list)
+    }
+
+    fn measured(&self) -> Result<Vec<Measured>> {
+        let list = monitors();
+        if list.is_empty() {
+            return Ok(vec![Measured::unknown(virtual_screen())]);
+        }
+        Ok(list
+            .into_iter()
+            .map(|(m, bounds)| Measured {
+                bounds,
+                mm: size_mm(m),
+                scale: scale(m),
+            })
+            .collect())
     }
 
     fn pointer(&self) -> Result<(i32, i32)> {

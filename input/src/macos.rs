@@ -31,7 +31,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 use foreign_types::ForeignType;
 
-use crate::{Access, Bounds, Button, Capture, Desktop, Event, around, confine, keymap};
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, around, confine, keymap};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -263,29 +263,47 @@ fn other_number(b: Button) -> i64 {
     }
 }
 
+/// The displays in use.
+fn active() -> Result<Vec<CGDisplay>> {
+    let ids = CGDisplay::active_displays().map_err(|e| anyhow!("listing displays: {e}"))?;
+    Ok(ids.into_iter().map(CGDisplay::new).collect())
+}
+
+fn points(d: &CGDisplay) -> Bounds {
+    let b = d.bounds();
+    Bounds {
+        x: b.origin.x as i32,
+        y: b.origin.y as i32,
+        width: b.size.width as i32,
+        height: b.size.height as i32,
+    }
+}
+
 impl Desktop for MacDesktop {
     fn bounds(&self) -> Result<Bounds> {
         around(&self.displays()?).ok_or_else(|| anyhow!("no displays"))
     }
 
     fn displays(&self) -> Result<Vec<Bounds>> {
-        let ids = CGDisplay::active_displays().map_err(|e| anyhow!("listing displays: {e}"))?;
-        let displays: Vec<Bounds> = ids
-            .into_iter()
-            .map(|id| {
-                let b = CGDisplay::new(id).bounds();
-                Bounds {
-                    x: b.origin.x as i32,
-                    y: b.origin.y as i32,
-                    width: b.size.width as i32,
-                    height: b.size.height as i32,
-                }
-            })
-            .collect();
+        let displays: Vec<Bounds> = active()?.iter().map(points).collect();
         if displays.is_empty() {
             bail!("no displays");
         }
         Ok(displays)
+    }
+
+    fn measured(&self) -> Result<Vec<Measured>> {
+        Ok(active()?
+            .iter()
+            .map(|d| {
+                let mm = d.screen_size();
+                Measured {
+                    bounds: points(d),
+                    mm: Some((mm.width.round() as u32, mm.height.round() as u32)),
+                    scale: 1.0,
+                }
+            })
+            .collect())
     }
 
     fn pointer(&self) -> Result<(i32, i32)> {

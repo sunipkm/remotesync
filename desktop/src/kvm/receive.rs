@@ -46,8 +46,9 @@ impl Kvm {
         let Ok(desktop) = desktop else {
             return Ok(());
         };
-        let displays = local_displays(desktop.as_ref())
-            .map(|l| l.1)
+        let displays = self
+            .screens(desktop.as_ref())
+            .map(|s| s.rects.clone())
             .unwrap_or_default();
         write_frame(&mut wr, &ToSource::Ready { displays }).await?;
 
@@ -209,23 +210,15 @@ impl Kvm {
                         crate::console::set_clipboard_text(text);
                     }
                     let d = desktop.clone();
+                    let node = self.clone();
                     let at = tokio::task::spawn_blocking(move || {
                         // A display gone dark wakes (macOS doesn't for
                         // posted input).
                         crate::console::user_active();
-                        if let Ok(displays) = d.displays()
-                            && let Some(b) = remotesync_input::around(&displays)
-                        {
-                            // Onto a display, the nearest to the point.
-                            let to = (b.x + x, b.y + y);
-                            let near = displays.iter().min_by_key(|d| {
-                                let (cx, cy) = d.clamp(to.0, to.1);
-                                (cx - to.0).abs() + (cy - to.1).abs()
-                            });
-                            if let Some(n) = near {
-                                let (x, y) = n.clamp(to.0, to.1);
-                                let _ = d.warp(x, y);
-                            }
+                        // Onto a display, the nearest to the point.
+                        if let Some(s) = node.screens(d.as_ref()) {
+                            let (x, y) = s.to_desktop((x, y));
+                            let _ = d.warp(x, y);
                         }
                         d.pointer().ok()
                     })
@@ -247,8 +240,9 @@ impl Kvm {
                         keys_typed += 1;
                     }
                     let d = desktop.clone();
-                    let (pos, layout) = match tokio::task::spawn_blocking(move || {
-                        (d.inject(&e), local_displays(d.as_ref()))
+                    let node = self.clone();
+                    let (pos, screens) = match tokio::task::spawn_blocking(move || {
+                        (d.inject(&e), node.screens(d.as_ref()))
                     })
                     .await
                     {
@@ -263,10 +257,11 @@ impl Kvm {
                         (Err(_), Some(pl)) => pl.1 = Instant::now(),
                         (Err(_), None) => {}
                     }
-                    let (Event::Motion { dx, dy }, Ok(pos), Some((b, mine))) = (e, pos, layout)
+                    let (Event::Motion { dx, dy }, Ok(pos), Some(screens)) = (e, pos, screens)
                     else {
                         continue;
                     };
+                    let (b, mine) = (screens.b, &screens.pixels);
                     let local = (pos.0 - b.x, pos.1 - b.y);
                     let Some(on) = mine.iter().find(|d| d.contains(local)).copied() else {
                         // Its edges can't be found from there: input would
@@ -292,10 +287,11 @@ impl Kvm {
                             let brought = here.clone().flatten();
                             let clipboard =
                                 clipboard_to_send().filter(|t| Some(t) != brought.as_ref());
+                            let (x, y) = screens.to_units(local);
                             let m = ToSource::AtEdge {
                                 edge,
-                                x: local.0,
-                                y: local.1,
+                                x,
+                                y,
                                 clipboard,
                             };
                             if let Err(e) = write_frame(&mut wr, &m).await {

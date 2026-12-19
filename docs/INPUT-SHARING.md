@@ -121,6 +121,12 @@ The app, running in the user's session, hands the session's environment to the d
   A desk received over `remotesync.layout/2` leaves the name and the choice of the receiver's copy unchanged.
   A desk is sent only to its devices, and to devices just removed from it.
 - Monitors are not part of the shared desk: each device reports its monitors.
+- The arrangement uses units of 1/96 inch (`kvm/screens.rs`), so displays of the same physical size are equal in it.
+  `Desktop::measured` supplies the physical sizes: the EDID on Windows, Quartz on macOS and RandR on X11.
+  If one display of a device reports no plausible size, as on Wayland, all its displays are sized by their scaling.
+  Displays that touch on the desktop touch in the arrangement.
+  Pointer motion remains in desktop coordinates.
+  Each device converts positions between the two, display by display, so the messages between devices carry units only.
   A computer with several monitors moves as one piece, and the pointer leaves through any monitor edge with nothing of the same computer beyond it.
 
 ## Control Handoff

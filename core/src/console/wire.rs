@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use stand_in::{Access, Bounds, Event, Exit};
+use stand_in::{Access, Bounds, Event, Exit, Measured};
 
 /// The input types, here: no values at all.
 mod stand_in {
@@ -23,6 +23,7 @@ mod stand_in {
     pub type Bounds = Never;
     pub type Event = Never;
     pub type Exit = Never;
+    pub type Measured = Never;
 }
 
 /// This protocol's version: the agent and the node must speak the same.
@@ -82,6 +83,8 @@ pub enum Call {
     },
     /// To the service: stop, and give the key back to the user's home.
     Leave,
+    /// The displays with their physical sizes.
+    Measured,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -98,6 +101,7 @@ pub enum Msg {
     /// Captured input, not an answer.
     Event(Event),
     Idle(Option<bool>),
+    Measured(Vec<Measured>),
 }
 
 pub fn write_frame<T: Serialize>(w: &mut impl Write, v: &T) -> Result<()> {

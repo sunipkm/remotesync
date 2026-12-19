@@ -36,10 +36,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Desk, KeyboardMouse, Kvm, Rect, Screen, default_displays, local_displays, read_frame,
-    write_frame,
-};
+use super::{Desk, KeyboardMouse, Kvm, Rect, Screen, default_displays, read_frame, write_frame};
 use remotesync_core::Locked;
 use remotesync_core::config::Relation;
 use remotesync_core::kvm::Disconnected;
@@ -516,13 +513,7 @@ impl Kvm {
 
     /// The desks to send `peer`: those it's in, or was just taken out of.
     fn layouts_for(&self, peer: &str) -> Vec<Layout> {
-        let mine = self
-            .kvm
-            .desktop()
-            .ok()
-            .and_then(|d| local_displays(d.as_ref()))
-            .map(|l| l.1)
-            .unwrap_or_default();
+        let mine = self.my_rects();
         let me = self.node.id().to_string();
         self.node
             .config

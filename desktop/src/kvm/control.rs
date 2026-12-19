@@ -75,7 +75,10 @@ impl Kvm {
                     let a = d.access();
                     st.can_inject = a.inject;
                     st.can_capture = a.capture;
-                    st.displays = local_displays(d.as_ref()).map(|l| l.1).unwrap_or_default();
+                    st.displays = self
+                        .screens(d.as_ref())
+                        .map(|s| s.rects.clone())
+                        .unwrap_or_default();
                 }
                 Err(e) => st.unavailable = Some(e),
             }
@@ -138,8 +141,8 @@ impl Kvm {
             let a = d.access();
             st.can_inject = a.inject;
             st.can_capture = a.capture;
-            if let Some((_, displays)) = local_displays(d.as_ref()) {
-                st.displays = displays;
+            if let Some(s) = self.screens(d.as_ref()) {
+                st.displays = s.rects.clone();
             }
         }
         st

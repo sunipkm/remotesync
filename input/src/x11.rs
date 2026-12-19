@@ -21,7 +21,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-use crate::{Access, Bounds, Button, Capture, Desktop, Event, confine, keymap};
+use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, confine, keymap};
 
 /// X11 keycodes are evdev codes plus 8.
 const KEYCODE_OFFSET: u16 = 8;
@@ -103,6 +103,10 @@ impl Desktop for X11Desktop {
     }
 
     fn displays(&self) -> Result<Vec<Bounds>> {
+        Ok(self.measured()?.iter().map(|m| m.bounds).collect())
+    }
+
+    fn measured(&self) -> Result<Vec<Measured>> {
         // RandR's monitors; the whole root window without them.
         let monitors = self
             .conn
@@ -112,15 +116,19 @@ impl Desktop for X11Desktop {
             .map(|r| r.monitors)
             .unwrap_or_default();
         if monitors.is_empty() {
-            return Ok(vec![self.bounds()?]);
+            return Ok(vec![Measured::unknown(self.bounds()?)]);
         }
         Ok(monitors
             .iter()
-            .map(|m| Bounds {
-                x: m.x as i32,
-                y: m.y as i32,
-                width: m.width as i32,
-                height: m.height as i32,
+            .map(|m| Measured {
+                bounds: Bounds {
+                    x: m.x as i32,
+                    y: m.y as i32,
+                    width: m.width as i32,
+                    height: m.height as i32,
+                },
+                mm: Some((m.width_in_millimeters, m.height_in_millimeters)),
+                scale: 1.0,
             })
             .collect())
     }
