@@ -294,7 +294,7 @@ jobs:
         run: |
           # Only -preN is a pre-release (server-v tags contain a dash too).
           if [[ "$GITHUB_REF_NAME" =~ -pre[0-9]+$ ]]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
-      # A pre-release (v1.2.0-pre1) is never GitHub's "latest", so its
+      # A pre-release (v0.2.0-pre1) is never GitHub's "latest", so its
       # latest.json reaches no one's updater.
       - uses: softprops/action-gh-release@v2
         with:
