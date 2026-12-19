@@ -32,8 +32,8 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 | SSH Out         | `ssh_out`   | SSH from the device to other devices: *None*, *Any*, or a *Selection* of devices                     |
 | Stream In       | `stream_in` | Streams from other devices into the device's stream repository ([STREAMS.md](STREAMS.md#acceptance)) |
 | Services        | `services`  | Opening the listed application services on the device                                                |
-| Topics          | `topics`    | Subscribing to the listed topics of the device's message bus                                         |
-| Commands        | `commands`  | Calling the listed commands of the device's message bus                                              |
+| Topics          | `topics`    | Following the listed [live topics](BUS.md) of the device                                             |
+| Commands        | `commands`  | Calling the listed [commands](BUS.md) of the device                                                  |
 | Manage          | `manage`    | Enrolling and configuring a fleet of devices ([Managers and Fleets](#managers-and-fleets))           |
 
 - **Hello** is the minimum an accepted caller receives: the greeting, the reachability check and the connection and speed tests.

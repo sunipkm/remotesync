@@ -73,6 +73,21 @@ pub enum Request {
         #[serde(default)]
         protocol: u32,
     },
+    /// This program offers live topics and commands to other devices (see
+    /// `remotesync_stream::bus`).
+    Provide {
+        #[serde(default)]
+        protocol: u32,
+    },
+    /// This program follows the topics of `device`, and calls its commands
+    /// (see `remotesync_stream::bus`).
+    Follow {
+        #[serde(default)]
+        protocol: u32,
+        device: String,
+        topics: Vec<String>,
+        every_ms: u64,
+    },
 }
 
 /// What a program opens.
@@ -245,6 +260,10 @@ pub enum Reply {
     Flushed,
     Error {
         why: String,
+    },
+    /// The answer to `Provide` and `Follow`.
+    Bus {
+        protocol: u32,
     },
     /// The program is the consumer of incoming streams now.
     Consuming {
