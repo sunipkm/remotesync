@@ -101,6 +101,14 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
             }
             return crate::bus::serve_client(node, r, &device, topics, every_ms);
         }
+        Some(Request::Caller { protocol, from }) => {
+            if let Some(why) = version_refusal(protocol) {
+                return answer(r.socket(), &Reply::Refused { why });
+            }
+            let node = node.upgrade().ok_or_else(|| anyhow!("stopping"))?;
+            let caller = node.tunnel_caller(from);
+            return answer(r.socket(), &Reply::Caller { caller });
+        }
         _ => bail!("a stream's opening first"),
     };
     if let Some(why) = version_refusal(open.protocol) {
@@ -187,7 +195,8 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
             Request::Open(_)
             | Request::Consume { .. }
             | Request::Provide { .. }
-            | Request::Follow { .. } => bail!("one stream per connection"),
+            | Request::Follow { .. }
+            | Request::Caller { .. } => bail!("one stream per connection"),
         }
     }
     Ok(())

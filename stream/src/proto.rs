@@ -88,6 +88,27 @@ pub enum Request {
         topics: Vec<String>,
         every_ms: u64,
     },
+    /// Who is behind a connection that this program accepted: `from` is the
+    /// connection's other end, as the program sees it. The daemon answers
+    /// [`Reply::Caller`] and closes the connection.
+    Caller {
+        #[serde(default)]
+        protocol: u32,
+        from: std::net::SocketAddr,
+    },
+}
+
+/// A device that reaches a port of this device through RemoteSync, as the
+/// daemon verified it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caller {
+    /// The device's ID and name.
+    pub device: String,
+    pub device_name: String,
+    /// The GitHub login of the person the device belongs to; none for a
+    /// managed device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// What a program opens.
@@ -264,6 +285,12 @@ pub enum Reply {
     /// The answer to `Provide` and `Follow`.
     Bus {
         protocol: u32,
+    },
+    /// The answer to `Caller`; none: the connection did not come through
+    /// RemoteSync, but from a program on this device.
+    Caller {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<Caller>,
     },
     /// The program is the consumer of incoming streams now.
     Consuming {

@@ -291,6 +291,11 @@ The library and the daemon communicate over the stream socket, a Unix-domain soc
   The consumer answers with `Taken` messages (`accept`, `refuse`, `have`, `write_to` with a file descriptor, `memory`, `fail`, `placed`, `through`).
   `consuming` states whether the daemon passes files in memory.
 
+- A program that serves a port of this device sends `caller` with the other end of a connection that it accepted.
+  The daemon answers `caller` with the device behind the connection, and the GitHub login of its person, if the connection came through RemoteSync ([Port Forwarding](GUIDE.md#ssh-and-tunnels)).
+  Without them, the connection is from a program on this device.
+  The library function is `remotesync_stream::caller`.
+
 The types are in `stream/src/proto.rs`.
 
 ## Protocol

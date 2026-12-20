@@ -55,6 +55,39 @@ pub fn socket_path() -> PathBuf {
     home.join(proto::SOCKET_FILE)
 }
 
+/// Who is behind a connection that this program accepted on this device's
+/// localhost, for example a web server: `from` is the connection's other
+/// end. None: it did not come through RemoteSync. Ask while the connection
+/// is open.
+#[cfg(unix)]
+pub fn caller(from: std::net::SocketAddr) -> io::Result<Option<proto::Caller>> {
+    caller_at(&socket_path(), from)
+}
+
+/// The same from the daemon listening at `socket`.
+#[cfg(unix)]
+pub fn caller_at(
+    socket: &std::path::Path,
+    from: std::net::SocketAddr,
+) -> io::Result<Option<proto::Caller>> {
+    let sock = std::os::unix::net::UnixStream::connect(socket)?;
+    let wait = Some(std::time::Duration::from_secs(2));
+    sock.set_read_timeout(wait)?;
+    sock.set_write_timeout(wait)?;
+    let protocol = proto::PROTOCOL;
+    (&sock).write_all(&proto::frame(&Request::Caller { protocol, from })?)?;
+    match unix::FdReader::new(sock).message::<Reply>()? {
+        Some(Reply::Caller { caller }) => Ok(caller),
+        // An earlier daemon does not know the request.
+        Some(Reply::Error { why }) if why.contains("unknown variant") => Err(other(
+            "RemoteSync on this device does not state who connects: update it",
+        )),
+        Some(Reply::Refused { why } | Reply::Error { why }) => Err(other(why)),
+        Some(_) => Err(other("unexpected reply")),
+        None => Err(other("the daemon closed the connection")),
+    }
+}
+
 #[cfg(unix)]
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -88,7 +121,7 @@ impl Stream {
                 Ok(s)
             }
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Flushed | Reply::Consuming { .. } | Reply::Bus { .. } => {
+            Reply::Flushed | Reply::Consuming { .. } | Reply::Bus { .. } | Reply::Caller { .. } => {
                 Err(other("unexpected reply"))
             }
         }
@@ -187,9 +220,10 @@ impl Stream {
         match self.reply()? {
             Reply::Flushed => Ok(()),
             Reply::Refused { why } | Reply::Error { why } => Err(other(why)),
-            Reply::Opened { .. } | Reply::Consuming { .. } | Reply::Bus { .. } => {
-                Err(other("unexpected reply"))
-            }
+            Reply::Opened { .. }
+            | Reply::Consuming { .. }
+            | Reply::Bus { .. }
+            | Reply::Caller { .. } => Err(other("unexpected reply")),
         }
     }
 }
