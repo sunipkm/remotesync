@@ -996,11 +996,26 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         {
             Ok(())
         }
-        Some(cmd) => {
+        Some(mut cmd) => {
+            // `account caps <device> -`: the standard input is this
+            // process's, so it is read here, wherever the command runs.
+            let mut stdin_text = None;
+            if let Cmd::Account {
+                cmd:
+                    Some(AccountCmd::Caps {
+                        json: Some(json), ..
+                    }),
+            } = &mut cmd
+                && json.as_str() == "-"
+            {
+                let text = std::io::read_to_string(std::io::stdin())?;
+                json.clone_from(&text);
+                stdin_text = Some(text);
+            }
             // Through the running app or daemon when there is one: its live
             // connections, and no second instance of this device.
             if in_session(&cmd)
-                && let Some(code) = crate::term::run_in_session(&home)
+                && let Some(code) = crate::term::run_in_session(&home, stdin_text)
             {
                 std::process::exit(code);
             }
