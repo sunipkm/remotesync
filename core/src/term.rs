@@ -125,14 +125,20 @@ pub(crate) static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::
 /// Runs this CLI invocation in the user's running RemoteSync (the app or
 /// the daemon), which has the live connections: its exit code, or `None`
 /// if there's none to run it (or it can't: an older version), to run it
-/// here instead.
-pub fn run_in_session(home: &Path) -> Option<i32> {
-    let args: Vec<String> = match ARGS.get() {
+/// here instead. `stdin_text`, when given, is what this process read from
+/// its standard input, and takes the place of the last argument `-`.
+pub fn run_in_session(home: &Path, stdin_text: Option<String>) -> Option<i32> {
+    let mut args: Vec<String> = match ARGS.get() {
         Some(a) => a.clone(),
         None => std::env::args_os()
             .map(|a| a.into_string().ok())
             .collect::<Option<_>>()?,
     };
+    if let Some(text) = stdin_text
+        && let Some(dash) = args.iter_mut().rev().find(|a| *a == "-")
+    {
+        *dash = text;
+    }
     let cwd = std::env::current_dir().ok()?;
     let r = in_session(home, args, cwd, |line| match line {
         CliLine::Out(t) => {
