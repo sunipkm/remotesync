@@ -134,6 +134,39 @@ async fn tcp_echo(tag: &'static str) -> u16 {
     port
 }
 
+/// A TCP service on localhost that answers each connection with who is
+/// behind it, as the daemon with this home states it.
+#[cfg(unix)]
+async fn tcp_whois(home: std::path::PathBuf) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let socket = home.join(remotesync_stream::proto::SOCKET_FILE);
+    tokio::spawn(async move {
+        while let Ok((mut s, from)) = l.accept().await {
+            let socket = socket.clone();
+            let ask = move || remotesync_stream::caller_at(&socket, from).unwrap();
+            let who = tokio::task::spawn_blocking(ask).await.unwrap();
+            let text = who.map_or("here".into(), |c| {
+                format!(
+                    "{} on {}",
+                    c.person.unwrap_or("nobody".into()),
+                    c.device_name
+                )
+            });
+            s.write_all(text.as_bytes()).await.unwrap();
+        }
+    });
+    port
+}
+
+/// Everything that a connection brings until it closes.
+#[cfg(unix)]
+async fn all(mut s: impl tokio::io::AsyncRead + Unpin) -> String {
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
 /// A UDP service on localhost answering each datagram with `tag` and it.
 async fn udp_echo(tag: &'static str) -> u16 {
     let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -231,6 +264,19 @@ async fn run() {
     let mut buf = [0u8; 64];
     let n = t.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b"box:hello");
+
+    // A service learns who is behind a connection; one from a program here
+    // is told apart.
+    #[cfg(unix)]
+    {
+        box_.start_streams();
+        let whois = tcp_whois(box_.home.clone()).await;
+        box_.tunnel_settings(&[whois.to_string()], true).unwrap();
+        let t = laptop.tunnel_to(&bid, whois).await.unwrap();
+        assert_eq!(all(t).await, "ann on laptop");
+        let t = TcpStream::connect(("127.0.0.1", whois)).await.unwrap();
+        assert_eq!(all(t).await, "here");
+    }
 
     // The same through the running app's control socket (what
     // `remotesync tunnel` uses when the app or daemon is running): the
@@ -793,6 +839,19 @@ fn a_collaborator_is_let_in_to_a_user_device() {
             }
             let e = refused(bob.tunnel_to(&sid, echo).await.map(|_| ()));
             assert!(e.contains("isn't allowed"), "{e}");
+
+            // The person is named, and not only the device.
+            #[cfg(unix)]
+            {
+                studio.start_streams();
+                let whois = tcp_whois(studio.home.clone()).await;
+                laptop
+                    .give_access(&sid, 2, false, &whois.to_string())
+                    .await
+                    .unwrap();
+                let t = bob.tunnel_to(&sid, whois).await.unwrap();
+                assert_eq!(all(t).await, "bob on bob-laptop");
+            }
 
             // A port, without SSH; the studio's own tunnels stay off.
             laptop

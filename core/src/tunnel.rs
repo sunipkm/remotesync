@@ -40,13 +40,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
 use crate::Locked;
 use crate::node::Node;
 use crate::service::{Flow, ServiceConn, Who};
 use remotesync_net::transport::Stream;
+use remotesync_stream::proto::Caller;
 
 pub const SERVICE: &str = "remotesync.tunnel/1";
 /// A UDP flow nobody has used for this long ends.
@@ -282,6 +283,17 @@ enum Answer {
     Refused(String),
 }
 
+type Callers = Arc<std::sync::Mutex<HashMap<SocketAddr, Caller>>>;
+
+/// A connection in [`State::callers`], until it ends.
+struct Known(Callers, SocketAddr);
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        self.0.locked().remove(&self.1);
+    }
+}
+
 /// Runtime state, on the node.
 #[derive(Default)]
 pub struct State {
@@ -291,6 +303,9 @@ pub struct State {
     next: AtomicU64,
     /// This process keeps the ssh entries (the app or daemon).
     keeps_ssh: std::sync::atomic::AtomicBool,
+    /// Who is behind each TCP connection to a port of this device that is
+    /// open for a tunnel, by this process's end of it.
+    callers: Callers,
     /// Bumped when who may tunnel here may have changed (capabilities,
     /// collaborators): open tunnels check again (see `until_refused`).
     rules: tokio::sync::watch::Sender<u64>,
@@ -503,6 +518,52 @@ impl Node {
     /// Who may tunnel here may have changed: open tunnels check again.
     pub(crate) fn tunnel_rules_changed(&self) {
         self.tunnel.rules.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Who is behind a connection from `from` to a port of this device; none:
+    /// it is not a tunnel's. The service may see an IPv4 address as IPv6.
+    pub fn tunnel_caller(&self, from: SocketAddr) -> Option<Caller> {
+        let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+        self.tunnel.callers.locked().get(&from).cloned()
+    }
+
+    /// [`connect_local`] for `device`, which [`Node::tunnel_caller`] states
+    /// until the result's second part is dropped. It does so before the
+    /// service accepts the connection: one that asks immediately would
+    /// otherwise take it for one of this device.
+    async fn connect_for(&self, device: &str, name: &str, port: u16) -> Result<(TcpStream, Known)> {
+        let caller = Caller {
+            device: device.into(),
+            device_name: name.into(),
+            person: self.config.locked().person_behind(device),
+        };
+        let mut last = None;
+        for to in localhost(port) {
+            let socket = if to.is_ipv4() {
+                TcpSocket::new_v4()
+            } else {
+                TcpSocket::new_v6()
+            }?;
+            // This system may have no IPv6.
+            let from = socket
+                .bind(SocketAddr::new(to.ip(), 0))
+                .and_then(|()| socket.local_addr());
+            let from = match from {
+                Ok(a) => a,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            let callers = self.tunnel.callers.clone();
+            callers.locked().insert(from, caller.clone());
+            let known = Known(callers, from);
+            match socket.connect(to).await {
+                Ok(s) => return Ok((s, known)),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.map_or_else(|| anyhow!("no address"), Into::into))
     }
 
     /// Returns once the rules no longer allow `device`'s tunnel to `port`
@@ -732,7 +793,7 @@ impl Node {
                         _ = self.until_refused(&device, port, false, true) => {}
                     }
                 } else {
-                    let tcp = match connect_local(port.number).await {
+                    let (tcp, _known) = match self.connect_for(&device, &who, port.number).await {
                         Ok(t) => t,
                         Err(_) => {
                             let why = format!("Nothing is listening on port {port} there");
@@ -845,7 +906,7 @@ impl Node {
                     write_frame(&mut s, &Answer::Ok).await?;
                     udp_flow(s, socket).await;
                 } else {
-                    let tcp = match connect_local(port.number).await {
+                    let (tcp, _known) = match self.connect_for(&device, &who, port.number).await {
                         Ok(t) => t,
                         Err(_) => {
                             let why = format!("Nothing is listening on port {port} here");

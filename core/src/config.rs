@@ -520,6 +520,18 @@ impl Config {
             .find(|p| p.devices.iter().any(|d| d == device))
     }
 
+    /// The GitHub login of the person who uses `device`; none for a managed
+    /// device, which nobody signs in on.
+    pub fn person_behind(&self, device: &str) -> Option<String> {
+        if !self.caller(device)?.user {
+            return None;
+        }
+        if self.is_own_device(device) {
+            return self.account.as_ref()?.login.clone();
+        }
+        self.person_of(device).map(|p| p.name.clone())
+    }
+
     pub fn share(&self, name: &str) -> Option<&Share> {
         self.shares.iter().find(|s| s.name == name)
     }
