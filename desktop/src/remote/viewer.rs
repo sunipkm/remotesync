@@ -60,14 +60,13 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
     let Connection { mut reader, send } = conn;
     let hello_control = hello.control;
     send(&wire::frame(&hello)?)?;
-    let (width, height, input, platform) = match wire::read::<ToViewer>(&mut reader)? {
+    let (width, height, input) = match wire::read::<ToViewer>(&mut reader)? {
         ToViewer::Granted {
             width,
             height,
             input,
-            platform,
             ..
-        } => (width, height, input, platform),
+        } => (width, height, input),
         ToViewer::Refused(why) => bail!("{why}"),
         ToViewer::Ended(why) => bail!("{why}"),
         ToViewer::Frame { .. } | ToViewer::Route { .. } => {
@@ -84,7 +83,6 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
         size: (width, height),
         input,
         asked_control: hello_control,
-        command_is_control: platform != "macos",
         send,
         window: None,
         layer: None,
@@ -132,8 +130,6 @@ struct App {
     /// Control was asked for (if `input` is false, the host couldn't take
     /// input).
     asked_control: bool,
-    /// The Mac's Command key goes as Control (the host isn't a Mac).
-    command_is_control: bool,
     send: Sender,
     window: Option<Window>,
     layer: Option<Retained<AVSampleBufferDisplayLayer>>,
@@ -317,19 +313,12 @@ impl App {
         let Some(code) = key.to_scancode() else {
             return;
         };
-        let Some(mut usage) = u16::try_from(code)
+        let Some(usage) = u16::try_from(code)
             .ok()
             .and_then(remotesync_input::keymap::from_mac)
         else {
             return;
         };
-        if self.command_is_control {
-            usage = match usage {
-                0xE3 => 0xE0, // left Command → left Control
-                0xE7 => 0xE4, // right Command → right Control
-                u => u,
-            };
-        }
         self.tell(&ToHost::Input(remotesync_input::Event::Key { usage, down }));
     }
 }

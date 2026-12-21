@@ -373,7 +373,7 @@ On the computer's page under *Devices*, *View Screen* opens the window.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
   *View Screen* warns before starting such a session, and the window shows the time remaining.
-- On a Mac, the Command key acts as Control on the other computer.
+- Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
 
 Currently, Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
 On Linux, the H.264 encoder is provided by `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-plugins-ugly` (x264).
