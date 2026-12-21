@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanFalse,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanFalse,
     kCFBooleanTrue,
 };
 use objc2_core_media::{
@@ -25,17 +25,26 @@ use objc2_core_video::{
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
-    kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_ExpectedFrameRate,
-    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
-    kVTCompressionPropertyKey_YCbCrMatrix, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_High_AutoLevel,
+    kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_DataRateLimits,
+    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
 };
 
 use super::capture::Picture;
 
-/// Frames between keyframes when nothing asks for one sooner.
-const KEYFRAME_EVERY_SECONDS: u32 = 4;
+/// Frames between keyframes when nothing asks for one sooner: none in
+/// practice. The connection is reliable, so the viewer needs one only where
+/// frames were dropped (and it's asked for then), and each is a burst.
+const KEYFRAME_EVERY: u32 = 1_000_000;
+
+/// The most sent in [`LIMIT_SECONDS`], against the target bitrate. Without
+/// a limit, VideoToolbox makes keyframes of a Retina screen that take the
+/// network longer than several frames' time (865 KB at 20 Mbit/s on an M6;
+/// 331 KB with this one, the other frames hardly smaller).
+const LIMIT: f64 = 1.5;
+const LIMIT_SECONDS: f64 = 0.1;
 
 /// One encoded frame.
 pub struct Encoded {
@@ -105,12 +114,18 @@ impl Encoder {
             name: "VideoToolbox",
         };
         let number = |v: u32| CFNumber::new_i64(i64::from(v));
+        let most = f64::from(kbps) * 1000.0 / 8.0 * LIMIT * LIMIT_SECONDS;
+        let limit = CFArray::from_retained_objects(&[
+            CFNumber::new_i64(most as i64),
+            CFNumber::new_f64(LIMIT_SECONDS),
+        ]);
         // SAFETY: the keys and values are the frameworks' own constants, or
-        // numbers where numbers are asked for.
+        // numbers where numbers are asked for (bytes and seconds, for the
+        // limit).
         unsafe {
             let yes = kCFBooleanTrue.context("no true")?;
             let no = kCFBooleanFalse.context("no false")?;
-            let settings: [(&CFString, &CFType); 9] = [
+            let settings: [(&CFString, &CFType); 10] = [
                 (kVTCompressionPropertyKey_RealTime, yes),
                 (kVTCompressionPropertyKey_AllowFrameReordering, no),
                 (
@@ -121,10 +136,11 @@ impl Encoder {
                     kVTCompressionPropertyKey_AverageBitRate,
                     &number(kbps.saturating_mul(1000)),
                 ),
+                (kVTCompressionPropertyKey_DataRateLimits, limit.as_opaque()),
                 (kVTCompressionPropertyKey_ExpectedFrameRate, &number(fps)),
                 (
                     kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                    &number(fps * KEYFRAME_EVERY_SECONDS),
+                    &number(KEYFRAME_EVERY),
                 ),
                 (
                     kVTCompressionPropertyKey_ColorPrimaries,

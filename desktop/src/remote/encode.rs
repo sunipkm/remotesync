@@ -9,8 +9,11 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
-/// Frames between keyframes when nothing asks for one sooner.
-const KEYFRAME_EVERY_SECONDS: u32 = 4;
+/// Frames between keyframes when nothing asks for one sooner. As far apart
+/// as VA-API's encoder allows: the connection is reliable, so the viewer
+/// needs one only where frames were dropped (and it's asked for then), and
+/// each is a burst.
+const KEYFRAME_EVERY: u32 = 1024;
 
 /// One encoded frame.
 pub struct Encoded {
@@ -37,7 +40,7 @@ impl Encoder {
         let (iw, ih) = input;
         let (ow, oh) = output;
         let fps = fps.clamp(1, 60);
-        let gop = fps * KEYFRAME_EVERY_SECONDS;
+        let gop = KEYFRAME_EVERY;
         let src = format!(
             "appsrc name=src is-live=true format=time do-timestamp=true \
              caps=video/x-raw,format=BGRx,width={iw},height={ih},framerate={fps}/1 \

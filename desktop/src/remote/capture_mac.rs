@@ -3,7 +3,7 @@
 //! memory, from the capture to the encoder.
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use objc2_core_foundation::CFRetained;
@@ -32,7 +32,21 @@ pub struct Picture(pub CFRetained<CVImageBuffer>);
 unsafe impl Send for Picture {}
 
 /// The newest picture, and a way to wait for the first.
-type Newest = Arc<(Mutex<Option<Picture>>, Condvar)>;
+type Newest = Arc<(Mutex<Given>, Condvar)>;
+
+/// What macOS gave.
+#[derive(Default)]
+struct Given {
+    newest: Option<Picture>,
+    /// How many since the last look, when the last came, and the longest
+    /// time between two.
+    count: u32,
+    last: Option<Instant>,
+    longest: Duration,
+}
+
+/// Grabs between two lines about them in the log (30 seconds).
+const REPORT_EVERY: u32 = 900;
 
 /// Wakes the display, if it sleeps: macOS captures nothing from it then.
 pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any + Send>>> {
@@ -105,7 +119,14 @@ impl Capture {
                 // SAFETY: a valid sample, for the call.
                 if let Some(picture) = unsafe { sample.image_buffer() } {
                     let (newest, first) = &*to;
-                    *newest.lock().unwrap_or_else(|e| e.into_inner()) = Some(Picture(picture));
+                    let mut given = newest.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if let Some(last) = given.last.replace(now) {
+                        given.longest = given.longest.max(now - last);
+                    }
+                    given.count += 1;
+                    given.newest = Some(Picture(picture));
+                    drop(given);
                     first.notify_all();
                 }
             },
@@ -115,9 +136,9 @@ impl Capture {
             let (newest, first) = &*newest;
             let waiting = newest.lock().unwrap_or_else(|e| e.into_inner());
             let (now, _) = first
-                .wait_timeout_while(waiting, Duration::from_secs(5), |p| p.is_none())
+                .wait_timeout_while(waiting, Duration::from_secs(5), |g| g.newest.is_none())
                 .unwrap_or_else(|e| e.into_inner());
-            if now.is_none() {
+            if now.newest.is_none() {
                 bail!("this Mac's screen gives no picture (it may be asleep)");
             }
         }
@@ -168,8 +189,17 @@ impl Capture {
                 bail!("the display changed");
             }
         }
-        let newest = self.newest.0.lock().unwrap_or_else(|e| e.into_inner());
-        newest.clone().context("no picture")
+        let mut given = self.newest.0.lock().unwrap_or_else(|e| e.into_inner());
+        if self.grabs.is_multiple_of(REPORT_EVERY) {
+            log::info!(
+                "desktop: macOS gave {} new pictures for the last {REPORT_EVERY} frames, \
+                 at most {} ms apart",
+                given.count,
+                given.longest.as_millis()
+            );
+            (given.count, given.longest) = (0, Duration::ZERO);
+        }
+        given.newest.clone().context("no picture")
     }
 }
 

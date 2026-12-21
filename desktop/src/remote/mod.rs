@@ -38,6 +38,7 @@ mod playback;
 #[cfg_attr(target_os = "macos", path = "screen_mac.rs")]
 #[cfg_attr(windows, path = "screen_win.rs")]
 mod screen;
+mod timing;
 mod viewer;
 
 use std::sync::Arc;
@@ -178,6 +179,7 @@ pub fn main_if_view() -> Option<i32> {
             },
         );
     }
+    remotesync_core::cli::log_to(&home, "remotesync-viewer.log");
     match run_viewer(&home, &device, &title, !view_only) {
         Ok(()) => Some(0),
         Err(e) => {
