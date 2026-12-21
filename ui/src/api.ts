@@ -119,6 +119,8 @@ export const api = {
   messages: (peer: string) => call<Message[]>("chat_messages", { peer }),
   sendText: (peer: string, text: string) => call<void>("chat_send_text", { peer, text }),
   sendAttachments: (peer: string, paths: string[]) => call<number>("chat_send_files", { peer, paths }),
+  /** Pasted media, which has no file of its own: `data` is its bytes in base64. */
+  sendPasted: (peer: string, name: string, data: string) => call<void>("chat_send_pasted", { peer, name, data }),
   retry: (peer: string, id: string) => call<void>("chat_retry", { peer, id }),
   deleteMessage: (peer: string, id: string) => call<void>("chat_delete", { peer, id }),
   deleteChat: (peer: string) => call<void>("chat_delete_chat", { peer }),

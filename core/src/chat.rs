@@ -120,6 +120,9 @@ impl Message {
 /// photos show inline); larger ones wait until the user accepts them.
 pub const CONTACT_AUTO_ACCEPT: u64 = 10 * 1024 * 1024;
 
+/// The most a pasted item may hold (it passes through memory whole).
+pub const PASTE_MAX: u64 = 64 * 1024 * 1024;
+
 /// Attachments up to this size travel with a message copied to the
 /// account's other devices; larger ones are fetched when first opened.
 pub const COPY_MEDIA_MAX: u64 = 2 * 1024 * 1024;

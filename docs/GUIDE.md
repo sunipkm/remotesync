@@ -191,6 +191,8 @@ The complete definition is in [STREAMS.md](STREAMS.md).
 
 Each person has one conversation: **My devices** for all your computers, and one per collaborator.
 Messages may include attachments of any type.
+Media pasted into the message box, such as a screenshot, an image copied from a page or copied files, is sent as attachments of up to 64 MB each.
+A pasted image is named after the time it was pasted.
 Images, video and audio are displayed inline.
 Enter sends a message, and Shift+Enter inserts a line break.
 

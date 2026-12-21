@@ -283,6 +283,21 @@ fn chat_send_files(node: &Arc<Node>, peer: String, paths: Vec<String>) -> Res<us
     Ok(node.chat_send_files(&devices, paths.into_iter().map(PathBuf::from).collect()))
 }
 
+/// Sends pasted media (`data`: its bytes in base64) as an attachment.
+fn chat_send_pasted(node: &Arc<Node>, peer: String, name: String, data: String) -> Res<()> {
+    use base64::Engine;
+    // Base64 takes 4 characters for every 3 bytes.
+    if data.len() as u64 / 4 * 3 > crate::chat::PASTE_MAX {
+        return Err("too large to paste: attach the file instead".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| format!("pasted data: {e}"))?;
+    let devices = devices_of(node, &peer);
+    node.chat_send_pasted(&devices, &name, &bytes)
+        .map_err(plain)
+}
+
 /// Retries the copies that weren't delivered.
 fn chat_retry(node: &Arc<Node>, peer: String, id: String) -> Res<()> {
     for device in devices_of(node, &peer) {
@@ -705,6 +720,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "chat_messages" => chat_messages(peer: String);
         "chat_send_text" => chat_send_text(peer: String, text: String);
         "chat_send_files" => chat_send_files(peer: String, paths: Vec<String>);
+        "chat_send_pasted" => chat_send_pasted(peer: String, name: String, data: String);
         "chat_retry" => chat_retry(peer: String, id: String);
         "chat_delete" => chat_delete(peer: String, id: String);
         "chat_delete_chat" => chat_delete_chat(peer: String);
