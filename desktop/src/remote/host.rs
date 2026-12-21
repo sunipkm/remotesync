@@ -18,9 +18,10 @@ use remotesync_core::service::{Flow, ServiceConn, Who};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-use super::capture::{Capture, Rect};
-use super::encode::{Encoded, Encoder, fit};
+use super::capture::Capture;
+use super::encode::{Encoded, Encoder};
 use super::wire::{self, Codec, Hello, ToHost, ToViewer};
+use super::{Rect, fit};
 
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
@@ -99,7 +100,8 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         .await
         .context("no hello from the viewer")??;
     let refuse = |why: String| wire::frame(&ToViewer::Refused(why));
-    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland") {
+    if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+    {
         wr.write_all(&refuse(
             "this computer's screen can't be shared yet (Wayland)".into(),
         )?)
@@ -337,17 +339,29 @@ struct Pipeline {
 impl Pipeline {
     fn start(limits: (u32, u32, u32, u32)) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
         let (max_width, max_height, fps, kbps) = limits;
-        let capture = Capture::open()?;
-        let rect = capture.rect();
-        let size = fit(rect.width, rect.height, max_width, max_height);
-        let encoder = Arc::new(Encoder::start((rect.width, rect.height), size, fps, kbps)?);
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel(QUEUE);
 
-        let (enc, halt) = (encoder.clone(), stop.clone());
+        // Capture is opened on its thread (Windows' objects stay on the
+        // thread that made them), which says the monitor's size, then gets
+        // the encoder for it.
+        let (opened, monitor) = std::sync::mpsc::channel::<Result<Rect>>();
+        let (give, encoder_for) = std::sync::mpsc::channel::<Arc<Encoder>>();
+        let halt = stop.clone();
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
+                let mut capture = match Capture::open() {
+                    Ok(c) => {
+                        let _ = opened.send(Ok(c.rect()));
+                        c
+                    }
+                    Err(e) => {
+                        let _ = opened.send(Err(e));
+                        return;
+                    }
+                };
+                let Ok(enc) = encoder_for.recv() else { return };
                 let every = Duration::from_secs(1) / fps;
                 let mut next = Instant::now();
                 while !halt.load(Ordering::Relaxed) {
@@ -367,6 +381,16 @@ impl Pipeline {
                     }
                 }
             })?;
+        let rect = monitor.recv().context("capture stopped")??;
+        let size = fit(rect.width, rect.height, max_width, max_height);
+        let encoder = match Encoder::start((rect.width, rect.height), size, fps, kbps) {
+            Ok(e) => Arc::new(e),
+            Err(e) => {
+                stop.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+        };
+        let _ = give.send(encoder.clone());
 
         let (enc, halt) = (encoder.clone(), stop.clone());
         std::thread::Builder::new()

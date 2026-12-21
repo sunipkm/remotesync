@@ -29,23 +29,6 @@ pub struct Encoder {
     pub name: &'static str,
 }
 
-/// The output size for an input of `width`×`height` within `max`: the
-/// input's aspect kept, never enlarged, even dimensions (4:2:0 needs them).
-pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
-    let scale = f64::min(
-        1.0,
-        f64::min(
-            f64::from(max_width.max(2)) / f64::from(width.max(1)),
-            f64::from(max_height.max(2)) / f64::from(height.max(1)),
-        ),
-    );
-    let even = |v: f64| ((v as u32) & !1).max(2);
-    (
-        even(f64::from(width) * scale),
-        even(f64::from(height) * scale),
-    )
-}
-
 impl Encoder {
     /// Starts an encoder for BGRx pictures of `input` size, scaled to
     /// `output`.
@@ -195,14 +178,6 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pictures_are_fitted_keeping_their_shape() {
-        assert_eq!(fit(3440, 1440, 1920, 1080), (1920, 802));
-        assert_eq!(fit(1920, 1080, 1920, 1080), (1920, 1080));
-        assert_eq!(fit(1280, 720, 1920, 1080), (1280, 720), "never enlarged");
-        assert_eq!(fit(2560, 1600, 1920, 1080), (1728, 1080));
-    }
 
     /// Needs GStreamer with an H.264 encoder.
     #[test]
