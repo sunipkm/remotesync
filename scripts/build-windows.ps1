@@ -39,6 +39,10 @@ function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed" } }
 Need cargo "Install Rust from https://rustup.rs (MSVC toolchain)."
 Need npm "Install Node.js 20+ from https://nodejs.org."
 
+Step "Virtual display driver"
+# Carried by the installer (src-tauri/tauri.windows.conf.json).
+& (Join-Path $PSScriptRoot 'fetch-display-driver.ps1')
+
 Step "Frontend"
 npm ci --no-audit --no-fund; Check "npm ci"
 # The app crate embeds the built frontend, so build it before any cargo step.

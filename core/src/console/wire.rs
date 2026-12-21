@@ -85,6 +85,13 @@ pub enum Call {
     Leave,
     /// The displays with their physical sizes.
     Measured,
+    /// To the service, from a process of the console's user (remote
+    /// desktop on a computer with no display turned on): a virtual display
+    /// of this size, for as long as this connection stays open.
+    VirtualDisplay {
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

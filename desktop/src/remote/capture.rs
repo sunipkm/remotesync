@@ -14,6 +14,12 @@ use x11rb::rust_connection::RustConnection;
 
 use super::{Cursor, Rect, draw_cursor};
 
+/// A display for capture, made if the computer has none turned on: never
+/// needed here (X has a screen while it runs).
+pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any + Send>>> {
+    Ok(None)
+}
+
 /// One monitor, captured.
 pub struct Capture {
     conn: RustConnection,

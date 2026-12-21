@@ -592,6 +592,21 @@ fn sample(format: &CMFormatDescription, nals: &[&[u8]]) -> Result<CFRetained<CMS
     Ok(sample)
 }
 
+/// The main screen's size in logical pixels (points), for a host that
+/// makes a virtual display; (0, 0) if unknown.
+pub fn screen_size() -> (u32, u32) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return (0, 0);
+    };
+    match objc2_app_kit::NSScreen::mainScreen(mtm) {
+        Some(screen) => {
+            let size = screen.frame().size;
+            (size.width.max(0.0) as u32, size.height.max(0.0) as u32)
+        }
+        None => (0, 0),
+    }
+}
+
 /// Says `message` in a dialog (the viewer has no terminal when the app
 /// starts it).
 pub fn alert(title: &str, message: &str) {

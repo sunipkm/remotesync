@@ -96,6 +96,12 @@ jobs:
       - name: Build the bundled terminal client (Windows)
         if: runner.os == 'Windows'
         run: cargo build --release --locked -p remotesync-cli
+      # The installer carries the virtual display driver too
+      # (scripts/fetch-display-driver.ps1).
+      - name: Fetch the virtual display driver (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/fetch-display-driver.ps1
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # No #[non_exhaustive]: it forces catch-all arms that hide new

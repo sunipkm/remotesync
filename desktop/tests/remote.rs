@@ -186,6 +186,7 @@ async fn run() {
         kbps: 4000,
         control: true,
         audio: vec![wire::AudioCodec::Opus],
+        display: (0, 0),
     };
     wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
     let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
