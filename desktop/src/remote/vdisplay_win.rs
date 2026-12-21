@@ -23,13 +23,12 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Security::Cryptography::{
-    CERT_INFO, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_FLAG_ALL,
+    CERT_CONTEXT, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_FLAG_ALL,
     CERT_QUERY_CONTENT_TYPE, CERT_QUERY_FORMAT_FLAG_ALL, CERT_QUERY_OBJECT_FILE,
     CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE,
-    CMSG_SIGNER_CERT_INFO_PARAM, CTL_CONTEXT, CertAddCertificateContextToStore, CertCloseStore,
-    CertFreeCTLContext, CertFreeCertificateContext, CertGetSubjectCertificateFromStore,
-    CertOpenStore, CryptMsgClose, CryptMsgGetParam, CryptQueryObject, HCERTSTORE,
-    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    CTL_CONTEXT, CertAddCertificateContextToStore, CertCloseStore, CertFreeCTLContext,
+    CertFreeCertificateContext, CertOpenStore, CryptMsgClose, CryptMsgGetAndVerifySigner,
+    CryptQueryObject, HCERTSTORE,
 };
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -64,7 +63,13 @@ pub fn install(folder: &Path) -> Result<String> {
     }
     let step = |what: &str| eprintln!("virtual display: {what}");
     step("trusting the driver's publisher");
-    trust_publisher(&folder.join("MttVDD.cat")).context("trusting the driver's publisher")?;
+    // Not trusted, Windows asks whoever installs to confirm the publisher
+    // instead: worth going on.
+    if let Err(e) = trust_publisher(&folder.join("MttVDD.cat")) {
+        step(&format!(
+            "its publisher isn't trusted ({e:#}): Windows asks instead"
+        ));
+    }
     step("writing its settings");
     std::fs::create_dir_all(settings_dir())?;
     write_settings(1920, 1080)?;
@@ -453,27 +458,19 @@ fn trust_publisher(catalog: &Path) -> Result<()> {
             (true, None) => (std::ptr::null(), store),
         };
         let done = (|| -> Result<()> {
-            if signed.is_null() || certs.is_invalid() {
+            if signed.is_null() {
                 bail!("the catalog isn't signed (content type {})", kind.0);
             }
-            let mut len = 0u32;
-            CryptMsgGetParam(signed, CMSG_SIGNER_CERT_INFO_PARAM, 0, None, &mut len)?;
-            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-            CryptMsgGetParam(
-                signed,
-                CMSG_SIGNER_CERT_INFO_PARAM,
-                0,
-                Some(buf.as_mut_ptr().cast()),
-                &mut len,
-            )?;
-            let info: *const CERT_INFO = buf.as_ptr().cast();
-            let signer = CertGetSubjectCertificateFromStore(
-                certs,
-                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-                info,
-            );
+            // The signer, found among the catalog's certificates however
+            // the signature names it (issuer and serial, or key ID), and
+            // its signature checked.
+            let mut signer: *mut CERT_CONTEXT = std::ptr::null_mut();
+            let stores = [certs];
+            let stores = (!certs.is_invalid()).then_some(&stores[..]);
+            CryptMsgGetAndVerifySigner(signed, stores, 0, Some(&mut signer), None)
+                .context("the catalog's signature")?;
             if signer.is_null() {
-                bail!("the catalog's signer isn't in it");
+                bail!("the catalog has no signer");
             }
             let name = HSTRING::from("TrustedPublisher");
             let trusted = CertOpenStore(
