@@ -125,6 +125,9 @@ pub fn main_if_view() -> Option<i32> {
 fn virtual_display_command(args: &[String]) -> i32 {
     #[cfg(windows)]
     {
+        // A GUI program in release builds: its output goes to the terminal
+        // it was started from (or the installer's log).
+        remotesync_core::cli::attach_console();
         let arg = |i: usize| args.get(i).map(String::as_str);
         let number = |i: usize| arg(i).and_then(|v| v.parse::<u32>().ok());
         let done = match (arg(0), arg(1)) {
