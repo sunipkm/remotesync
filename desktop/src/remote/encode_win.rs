@@ -14,6 +14,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
@@ -31,6 +39,10 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
+};
+use windows::Win32::Media::MediaFoundation::{
+    IMF2DBuffer, IMFDXGIDeviceManager, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
+    MFT_ENUM_ADAPTER_LUID, MFT_MESSAGE_SET_D3D_MANAGER,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
@@ -203,6 +215,116 @@ struct Mft {
     duration: i64,
     /// Frames out so far.
     produced: u64,
+    /// A hardware encoder's Direct3D device: pictures go to it as textures.
+    gpu: Option<Gpu>,
+}
+
+/// A Direct3D 11 device on a hardware encoder's adapter, handed to it
+/// through a DXGI device manager (AMD's encoder takes one picture from
+/// memory and then waits without it).
+struct Gpu {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    manager: IMFDXGIDeviceManager,
+}
+
+impl Gpu {
+    /// A device on the adapter `activate` names (else the default one).
+    fn for_encoder(activate: &IMFActivate) -> Result<Gpu> {
+        // SAFETY: DXGI and Direct3D calls; out-pointers to locals.
+        unsafe {
+            let luid = activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
+            let mut adapter: Option<IDXGIAdapter1> = None;
+            if let Some(luid) = luid {
+                let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+                for i in 0.. {
+                    let Ok(a) = factory.EnumAdapters1(i) else {
+                        break;
+                    };
+                    let l = a.GetDesc1()?.AdapterLuid;
+                    if (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart) == luid {
+                        adapter = Some(a);
+                        break;
+                    }
+                }
+            }
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                adapter.as_deref(),
+                if adapter.is_some() {
+                    D3D_DRIVER_TYPE_UNKNOWN
+                } else {
+                    D3D_DRIVER_TYPE_HARDWARE
+                },
+                Default::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .context("Direct3D for the encoder")?;
+            let device = device.context("no Direct3D device")?;
+            let context = context.context("no Direct3D context")?;
+            // The encoder uses it from its own threads.
+            let _ = device
+                .cast::<ID3D11Multithread>()?
+                .SetMultithreadProtected(true);
+            let mut token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager = manager.context("no DXGI device manager")?;
+            manager.ResetDevice(&device, token)?;
+            Ok(Gpu {
+                device,
+                context,
+                manager,
+            })
+        }
+    }
+
+    /// An NV12 picture as a texture, in a buffer for a sample.
+    fn upload(
+        &self,
+        nv12: &[u8],
+        (w, h): (u32, u32),
+    ) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaBuffer> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        if nv12.len() < (w as usize) * (h as usize) * 3 / 2 {
+            bail!("a short picture");
+        }
+        // SAFETY: a new texture of the picture's size, filled from a
+        // buffer that holds both of NV12's planes (pitch `w`).
+        unsafe {
+            let mut texture: Option<ID3D11Texture2D> = None;
+            self.device
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+                .context("an NV12 texture")?;
+            let texture = texture.context("no NV12 texture")?;
+            self.context
+                .UpdateSubresource(&texture, 0, None, nv12.as_ptr().cast(), w, 0);
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)?;
+            let len = buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?;
+            buffer.SetCurrentLength(len)?;
+            Ok(buffer)
+        }
+    }
 }
 
 impl Mft {
@@ -268,6 +390,15 @@ impl Mft {
             } else {
                 None
             };
+            // Before the media types: pictures as textures of its device.
+            let gpu = if hardware {
+                let g = Gpu::for_encoder(activate)?;
+                transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, g.manager.as_raw() as usize)?;
+                Some(g)
+            } else {
+                None
+            };
             let out_type = MFCreateMediaType()?;
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
@@ -319,6 +450,7 @@ impl Mft {
                 time: 0,
                 duration: 10_000_000 / i64::from(fps),
                 produced: 0,
+                gpu,
             };
             m.output_changed()?;
             Ok(m)
@@ -451,13 +583,19 @@ impl Mft {
         // between Lock and Unlock.
         unsafe {
             let sample = MFCreateSample()?;
-            let len = u32::try_from(nv12.len())?;
-            let buffer = MFCreateMemoryBuffer(len)?;
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None)?;
-            std::ptr::copy_nonoverlapping(nv12.as_ptr(), data, nv12.len());
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(len)?;
+            let buffer = match &self.gpu {
+                Some(g) => g.upload(&nv12, self.output)?,
+                None => {
+                    let len = u32::try_from(nv12.len())?;
+                    let buffer = MFCreateMemoryBuffer(len)?;
+                    let mut data = std::ptr::null_mut();
+                    buffer.Lock(&mut data, None, None)?;
+                    std::ptr::copy_nonoverlapping(nv12.as_ptr(), data, nv12.len());
+                    buffer.Unlock()?;
+                    buffer.SetCurrentLength(len)?;
+                    buffer
+                }
+            };
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(self.time)?;
             sample.SetSampleDuration(self.duration)?;
