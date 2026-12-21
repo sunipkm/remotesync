@@ -156,6 +156,14 @@ impl Drop for Capture {
     }
 }
 
+/// The primary monitor's size (the first's, if none is).
+pub fn primary_size() -> Option<(u32, u32)> {
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let all = monitors(&conn, conn.setup().roots.get(screen)?.root).ok()?;
+    let (_, r) = all.get(pick(&all, None).ok()?)?;
+    Some((r.width, r.height))
+}
+
 /// The active monitors (RandR 1.5), each with its place on the root
 /// window; the whole screen as one if RandR lists none.
 fn monitors(conn: &RustConnection, root: Window) -> Result<Vec<(Monitor, Rect)>> {
