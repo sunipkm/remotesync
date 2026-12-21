@@ -19,7 +19,9 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 $version = '26.12.3'
 $sha256 = '9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066'
 $url = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/$version/VirtualDisplayDriver-x64.Driver.Only.zip"
-$out = 'target\display'
+# Absolute: .NET's file calls resolve relative paths against the process's
+# directory, not PowerShell's location.
+$out = Join-Path (Get-Location).Path 'target\display'
 $stamp = Join-Path $out 'version.txt'
 
 if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $version)) {
