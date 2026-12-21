@@ -1,0 +1,170 @@
+//! The remote desktop's messages, on the one reliable stream of a session
+//! (see docs/proposals/remotesync/remote-desktop.md, "Protocol"): each a
+//! 4-byte big-endian length, then the message in postcard.
+//!
+//! 1. The viewer sends [`Hello`]: what it decodes, and its limits.
+//! 2. The host answers [`ToViewer::Granted`] or [`ToViewer::Refused`].
+//! 3. The host sends [`ToViewer::Frame`]s; the viewer sends input and
+//!    requests ([`ToHost`]).
+
+use serde::{Deserialize, Serialize};
+
+/// How long a session may run through the relay, in all: the relay is
+/// shared, and a screen is far more than it is for.
+pub const RELAY_SECONDS: u32 = 5 * 60;
+
+/// The largest message either side accepts (a keyframe at 10 Mbit/s is far
+/// smaller).
+pub const MESSAGE_MAX: usize = 16 * 1024 * 1024;
+
+/// A video codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Codec {
+    /// H.264, as an Annex B byte stream: one access unit per frame, the
+    /// sequence and picture parameter sets before each keyframe, no
+    /// B-frames.
+    H264,
+}
+
+/// The viewer's opening message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// What the viewer decodes, preferred first.
+    pub codecs: Vec<Codec>,
+    /// The largest picture it wants, in pixels; 0: the screen's own size.
+    pub max_width: u32,
+    pub max_height: u32,
+    /// Frames per second, at most.
+    pub fps: u32,
+    /// The target bitrate, in kbit/s.
+    pub kbps: u32,
+    /// It wants to send input (the host may still refuse it).
+    pub control: bool,
+}
+
+/// From the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToViewer {
+    /// The session is on: the picture's size, and whether input is taken.
+    Granted {
+        codec: Codec,
+        width: u32,
+        height: u32,
+        input: bool,
+        /// The host's system (`linux`, `windows`, `macos`): the viewer maps
+        /// its keys for it (the Mac's Command key as Control elsewhere).
+        platform: String,
+    },
+    /// No session: why, for the user.
+    Refused(String),
+    /// The session's path: through the relay, with `seconds_left` before
+    /// the host ends it (see [`RELAY_SECONDS`]), or direct again (None).
+    Route { seconds_left: Option<u32> },
+    /// One encoded frame. `micros`: when it was captured, on the host's
+    /// clock from the session's start.
+    Frame {
+        micros: u64,
+        keyframe: bool,
+        data: Vec<u8>,
+    },
+    /// The host ended the session: why.
+    Ended(String),
+}
+
+/// From the viewer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ToHost {
+    /// The pointer is here: a fraction of the picture's width and height
+    /// (0 to 1, from the top left).
+    Pointer { x: f32, y: f32 },
+    /// A button, the wheel or a key (pointer motion comes as
+    /// [`ToHost::Pointer`]).
+    Input(remotesync_input::Event),
+    /// Let go of every key and button pressed through this session (the
+    /// viewer's window lost focus).
+    ReleaseAll,
+    /// Send a keyframe (the viewer lost its decoder's state).
+    Keyframe,
+    /// The viewer is done.
+    End,
+}
+
+/// The message as sent: its length, then its bytes.
+pub fn frame<T: Serialize>(msg: &T) -> anyhow::Result<Vec<u8>> {
+    let body = postcard::to_stdvec(msg)?;
+    let len = u32::try_from(body.len())?;
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// A message's length, from its 4-byte prefix; an error above
+/// [`MESSAGE_MAX`].
+pub fn length(prefix: [u8; 4]) -> std::io::Result<usize> {
+    let len = u32::from_be_bytes(prefix) as usize;
+    if len > MESSAGE_MAX {
+        return Err(std::io::Error::other(format!("message of {len} bytes")));
+    }
+    Ok(len)
+}
+
+/// Reads one message (blocking).
+pub fn read<T: for<'a> Deserialize<'a>>(r: &mut impl std::io::Read) -> anyhow::Result<T> {
+    let mut prefix = [0u8; 4];
+    r.read_exact(&mut prefix)?;
+    let mut body = vec![0u8; length(prefix)?];
+    r.read_exact(&mut body)?;
+    Ok(postcard::from_bytes(&body)?)
+}
+
+/// Reads one message from an async stream.
+pub async fn read_async<T: for<'a> Deserialize<'a>>(
+    r: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> anyhow::Result<T> {
+    use tokio::io::AsyncReadExt;
+    let mut prefix = [0u8; 4];
+    r.read_exact(&mut prefix).await?;
+    let mut body = vec![0u8; length(prefix)?];
+    r.read_exact(&mut body).await?;
+    Ok(postcard::from_bytes(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_survive_the_trip() {
+        let hello = Hello {
+            codecs: vec![Codec::H264],
+            max_width: 1920,
+            max_height: 1080,
+            fps: 30,
+            kbps: 5000,
+            control: true,
+        };
+        let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
+        assert_eq!(back, hello);
+        let f = ToViewer::Frame {
+            micros: 33_333,
+            keyframe: true,
+            data: vec![0, 0, 0, 1, 0x67],
+        };
+        let back: ToViewer = read(&mut frame(&f).unwrap().as_slice()).unwrap();
+        assert_eq!(back, f);
+        let k = ToHost::Input(remotesync_input::Event::Key {
+            usage: 0x04,
+            down: true,
+        });
+        let back: ToHost = read(&mut frame(&k).unwrap().as_slice()).unwrap();
+        assert_eq!(back, k);
+    }
+
+    #[test]
+    fn an_oversized_message_is_refused() {
+        let mut bytes = (MESSAGE_MAX as u32 + 1).to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0; 8]);
+        assert!(read::<ToHost>(&mut bytes.as_slice()).is_err());
+    }
+}

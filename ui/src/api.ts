@@ -12,6 +12,7 @@ export const isWindows = /Win/.test(navigator.platform);
  *  app or by the user's RemoteSync daemon (`engine`). */
 export const APP_COMMANDS = new Set([
   "ui_ready",
+  "view_screen",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -137,6 +138,8 @@ export const api = {
   /** Gets an attachment copied from another of your devices, from one that has it. */
   fetchCopy: (peer: string, id: string) => call<void>("chat_fetch_copy", { peer, id }),
 
+  /** Remote desktop: the viewer's window for `device` (its ID), titled `name`. */
+  viewScreen: (device: string, name: string) => call<void>("view_screen", { device, name }),
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),

@@ -241,3 +241,124 @@ impl Node {
         Ok(())
     }
 }
+
+/// A service spoken by another process on this computer (the remote
+/// desktop viewer, a window of its own): it can't reach devices itself,
+/// so the running app or daemon opens the service and relays its stream
+/// over the control socket, as `remotesync tunnel` does.
+pub mod relay {
+    use std::io::Read;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use anyhow::{Result, anyhow};
+
+    use super::Flow;
+    use crate::node::Node;
+    use crate::tunnel::relay::{Conn, pipe, read_chunk, write_chunk};
+
+    /// The running instance's side of [`crate::ipc::IpcRequest::Service`]:
+    /// opens `service` on `device` (a name or ID), answers, then relays
+    /// until either side ends.
+    pub fn serve(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, service: String) {
+        let answer = |ok: bool, message: String| {
+            let line =
+                serde_json::to_string(&crate::ipc::IpcResponse { ok, message }).unwrap_or_default();
+            let mut bytes = line.into_bytes();
+            bytes.push(b'\n');
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                match conn.write_some(rest) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+                }
+            }
+            let _ = conn.flush_out();
+        };
+        let Some(id) = node.find_device(&device) else {
+            answer(false, format!("no device matches {device:?}"));
+            return;
+        };
+        let rt = node.rt.clone();
+        match rt.block_on(node.open_service(&id, &service, Flow::Any)) {
+            Ok(stream) => {
+                answer(true, "ok".into());
+                pipe(&rt, conn, stream);
+            }
+            Err(e) => answer(false, format!("{e:#}")),
+        }
+    }
+
+    /// A service's stream with a device, through the running RemoteSync.
+    pub struct Link {
+        conn: Arc<interprocess::local_socket::Stream>,
+    }
+
+    impl Link {
+        /// Opens `service` on `device`. Fails when no app or daemon runs,
+        /// the device isn't reached, or it refuses (a
+        /// [`super::Rejected`]'s words are in the message).
+        pub fn open(home: &Path, device: &str, service: &str) -> Result<Link> {
+            let mut conn =
+                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
+            crate::tunnel::client::ask(
+                &mut conn,
+                &crate::ipc::IpcRequest::Service {
+                    device: device.into(),
+                    service: service.into(),
+                },
+            )?;
+            Ok(Link {
+                conn: Arc::new(conn),
+            })
+        }
+
+        /// Sends bytes to the device.
+        pub fn send(&self, data: &[u8]) -> std::io::Result<()> {
+            let mut c = &*self.conn;
+            write_chunk(&mut c, data)
+        }
+
+        /// Ends the stream (the device reads its end).
+        pub fn close(&self) {
+            let _ = self.send(&[]);
+        }
+
+        /// What the device sends, as a byte stream: one reader at a time,
+        /// on any thread.
+        pub fn reader(&self) -> LinkReader {
+            LinkReader {
+                conn: self.conn.clone(),
+                chunk: Vec::new(),
+                at: 0,
+            }
+        }
+    }
+
+    /// See [`Link::reader`].
+    pub struct LinkReader {
+        conn: Arc<interprocess::local_socket::Stream>,
+        chunk: Vec<u8>,
+        at: usize,
+    }
+
+    impl Read for LinkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at >= self.chunk.len() {
+                let mut c = &*self.conn;
+                self.chunk = read_chunk(&mut c)?;
+                self.at = 0;
+                if self.chunk.is_empty() {
+                    return Ok(0);
+                }
+            }
+            let rest = self.chunk.get(self.at..).unwrap_or_default();
+            let n = rest.len().min(buf.len());
+            if let (Some(to), Some(from)) = (buf.get_mut(..n), rest.get(..n)) {
+                to.copy_from_slice(from);
+            }
+            self.at += n;
+            Ok(n)
+        }
+    }
+}

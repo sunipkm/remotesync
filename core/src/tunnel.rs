@@ -1559,6 +1559,11 @@ pub mod relay {
         if answer(true, "ok".into()).is_err() {
             return;
         }
+        pipe(&rt, conn, stream);
+    }
+
+    /// Relays chunks between `conn` and `stream` until either side ends.
+    pub fn pipe(rt: &tokio::runtime::Handle, conn: Arc<dyn Conn>, stream: Stream) {
         let (mut rd, mut wr) = tokio::io::split(stream);
         let up = {
             let conn = conn.clone();
@@ -1672,7 +1677,7 @@ pub mod client {
 
     /// Sends `req` and reads the one-line answer (byte by byte: what
     /// follows is the relay's).
-    fn ask<C: Read + Write>(conn: &mut C, req: &crate::ipc::IpcRequest) -> Result<()> {
+    pub(crate) fn ask<C: Read + Write>(conn: &mut C, req: &crate::ipc::IpcRequest) -> Result<()> {
         let mut line = serde_json::to_string(req)?;
         line.push('\n');
         conn.write_all(line.as_bytes())?;

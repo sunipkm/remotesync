@@ -10,6 +10,9 @@ mod media;
 mod update;
 
 fn main() {
+    if let Some(code) = remotesync_desktop::remote::main_if_view() {
+        std::process::exit(code);
+    }
     remotesync_desktop::install();
     remotesync_core::cli::main(Box::new(app::run), env!("REMOTESYNC_BUILD"));
 }

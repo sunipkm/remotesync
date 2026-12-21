@@ -1,12 +1,13 @@
 //! RemoteSync's desktop features, for the app (the headless client
 //! doesn't have them): keyboard and mouse sharing across a desk
-//! ([`kvm`]), keeping screens on while the desk is used, idle time for
+//! ([`kvm`]), remote desktop ([`remote`]), keeping screens on while the desk is used, idle time for
 //! Away, and Windows' console agent ([`console`]). Built on
 //! `remotesync-input`, the platform layer; plugged into the engine with
 //! [`install`] (see `remotesync_core::desktop::Part`).
 
 pub mod console;
 pub mod kvm;
+pub mod remote;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,9 @@ struct Desktop;
 
 impl Part for Desktop {
     fn sharing(&self, node: &Arc<Node>) -> Arc<dyn Sharing> {
+        // Every new node comes here once: the screen is shared from here
+        // too.
+        remote::share(node);
         kvm::Kvm::new(node)
     }
 

@@ -326,6 +326,7 @@ export const mock = {
       case "paths_info": return (args.paths as string[]).map((p) => !/\.[a-z0-9]+$/i.test(p)) as T;
       case "chat_send_files": return 0 as T;
       case "chat_send_pasted": return undefined as T;
+      case "view_screen": return undefined as T;
       case "sync_now": return [2, 3] as T;
       case "list_local": {
         const path = (args.path as string | null) ?? "/Users/you";

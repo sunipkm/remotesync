@@ -1,0 +1,406 @@
+//! The host's side of a session, on Linux with X11: the primary monitor,
+//! captured ([`super::capture`]), encoded ([`super::encode`]) and sent;
+//! the viewer's input injected where allowed.
+//!
+//! Latency on a reliable stream: encoded frames wait in a short queue for
+//! the connection. When it's full, frames are dropped until the next
+//! keyframe (one is asked for at once), so the viewer never decodes a frame
+//! whose reference it didn't get, and a slow link shows a lower frame rate
+//! instead of a growing delay.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use remotesync_core::Locked;
+use remotesync_core::node::Node;
+use remotesync_core::service::{Flow, ServiceConn, Who};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+
+use super::capture::{Capture, Rect};
+use super::encode::{Encoded, Encoder, fit};
+use super::wire::{self, Codec, Hello, ToHost, ToViewer};
+
+/// Encoded frames waiting for the connection, at most.
+const QUEUE: usize = 4;
+
+/// Registers the service: the account's own devices may view this screen,
+/// and control it where *Allow control from my devices* is on (as for
+/// keyboard and mouse sharing). Grants for collaborators come later.
+pub fn serve(node: &Arc<Node>) {
+    let weak = Arc::downgrade(node);
+    node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
+        let allow_control = weak
+            .upgrade()
+            .is_some_and(|n| n.config.locked().keyboard_mouse.allow_control);
+        async move {
+            let peer = conn.peer_name.clone();
+            match session(conn, allow_control).await {
+                Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
+                Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
+            }
+        }
+    });
+}
+
+async fn session(conn: ServiceConn, allow_control: bool) -> Result<()> {
+    let peer = conn.peer_name.clone();
+    let path = conn.stream.probe();
+    let (mut rd, mut wr) = tokio::io::split(conn.stream);
+    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
+        .await
+        .context("no hello from the viewer")??;
+    let refuse = |why: String| wire::frame(&ToViewer::Refused(why));
+    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland") {
+        wr.write_all(&refuse(
+            "this computer's screen can't be shared yet (Wayland)".into(),
+        )?)
+        .await?;
+        return Ok(());
+    }
+    if !hello.codecs.contains(&Codec::H264) {
+        wr.write_all(&refuse("no codec in common".into())?).await?;
+        return Ok(());
+    }
+    // 0: the screen's own size.
+    let limits = (
+        if hello.max_width == 0 {
+            u32::MAX
+        } else {
+            hello.max_width.max(320)
+        },
+        if hello.max_height == 0 {
+            u32::MAX
+        } else {
+            hello.max_height.max(240)
+        },
+        hello.fps.clamp(1, 60),
+        hello.kbps.clamp(500, 50_000),
+    );
+    let started = tokio::task::spawn_blocking(move || Pipeline::start(limits)).await?;
+    let (pipeline, mut frames) = match started {
+        Ok(p) => p,
+        Err(e) => {
+            wr.write_all(&refuse(format!("{e:#}"))?).await?;
+            return Err(e);
+        }
+    };
+    let input = if hello.control && allow_control {
+        tokio::task::spawn_blocking(remotesync_input::open)
+            .await?
+            .map_err(|e| log::warn!("desktop: no input for {peer}: {e:#}"))
+            .ok()
+    } else {
+        None
+    };
+    let (width, height) = pipeline.size;
+    wr.write_all(&wire::frame(&ToViewer::Granted {
+        codec: Codec::H264,
+        width,
+        height,
+        input: input.is_some(),
+        platform: std::env::consts::OS.into(),
+    })?)
+    .await?;
+    log::info!(
+        "desktop: {peer} is viewing this screen ({}, {width}×{height})",
+        pipeline.encoder.name
+    );
+
+    let rect = pipeline.rect;
+    let encoder = pipeline.encoder.clone();
+    let from_viewer = async {
+        loop {
+            match wire::read_async::<ToHost>(&mut rd).await {
+                Ok(ToHost::End) | Err(_) => break,
+                Ok(ToHost::Keyframe) => encoder.keyframe(),
+                Ok(msg) => {
+                    if let Some(d) = &input {
+                        apply(&**d, rect, msg);
+                    }
+                }
+            }
+        }
+    };
+    let to_viewer = async {
+        // Time spent on the relay, in all; checked every second.
+        let mut relay = RelayClock::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                f = frames.recv() => {
+                    let Some(f) = f else { break };
+                    let msg = ToViewer::Frame {
+                        micros: f.micros,
+                        keyframe: f.keyframe,
+                        data: f.data,
+                    };
+                    wr.write_all(&wire::frame(&msg)?).await?;
+                }
+                _ = tick.tick() => {
+                    let relayed = path.kind() == remotesync_core::transport::Kind::Relay;
+                    match relay.update(relayed, Instant::now()) {
+                        Some(RouteNews::Left(seconds_left)) => {
+                            wr.write_all(&wire::frame(&ToViewer::Route { seconds_left })?).await?;
+                        }
+                        Some(RouteNews::TimeUp) => {
+                            let why = format!(
+                                "Sessions through the relay end after {} minutes",
+                                wire::RELAY_SECONDS / 60
+                            );
+                            wr.write_all(&wire::frame(&ToViewer::Ended(why.clone()))?).await?;
+                            log::info!("desktop: {peer}: {why}");
+                            break;
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        anyhow::Ok(())
+    };
+    let result = tokio::select! {
+        () = from_viewer => Ok(()),
+        r = to_viewer => r,
+    };
+    pipeline.stop();
+    if let Some(d) = &input {
+        d.release_all();
+    }
+    result
+}
+
+/// Time a session spent on the relay, against [`wire::RELAY_SECONDS`].
+#[derive(Default)]
+struct RelayClock {
+    /// Before the current stretch on the relay.
+    used: Duration,
+    /// Since when the current stretch has run.
+    since: Option<Instant>,
+    /// What the viewer was last told (seconds left), to tell it again only
+    /// when that changes by the minute, or the path changes.
+    told: Option<Option<u32>>,
+}
+
+/// What the viewer needs to know.
+#[derive(Debug, PartialEq, Eq)]
+enum RouteNews {
+    /// Through the relay with this much time left, or direct (None).
+    Left(Option<u32>),
+    TimeUp,
+}
+
+impl RelayClock {
+    fn update(&mut self, relayed: bool, now: Instant) -> Option<RouteNews> {
+        match (relayed, self.since) {
+            (true, None) => self.since = Some(now),
+            (false, Some(since)) => {
+                self.used += now.saturating_duration_since(since);
+                self.since = None;
+            }
+            _ => {}
+        }
+        let used = self.used
+            + self
+                .since
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+        let limit = Duration::from_secs(u64::from(wire::RELAY_SECONDS));
+        if relayed && used >= limit {
+            return Some(RouteNews::TimeUp);
+        }
+        let left = relayed.then(|| (limit - used).as_secs() as u32);
+        // Told again on a change of path, and once a minute on the relay
+        // (the viewer counts down by itself in between).
+        let news = match (self.told, left) {
+            (None, None) => None,
+            (Some(None), None) => None,
+            (Some(Some(was)), Some(now)) if was.div_ceil(60) == now.div_ceil(60) => None,
+            _ => Some(RouteNews::Left(left)),
+        };
+        if news.is_some() {
+            self.told = Some(left);
+        }
+        news
+    }
+}
+
+/// The viewer's input, on this screen.
+fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
+    let done = match msg {
+        ToHost::Pointer { x, y } => {
+            let at = |frac: f32, origin: i32, size: u32| {
+                origin + (frac.clamp(0.0, 1.0) * size.saturating_sub(1) as f32).round() as i32
+            };
+            desktop.warp(at(x, rect.x, rect.width), at(y, rect.y, rect.height))
+        }
+        // Motion arrives as positions.
+        ToHost::Input(remotesync_input::Event::Motion { .. }) => Ok(()),
+        ToHost::Input(e) => desktop.inject(&e).map(|_| ()),
+        ToHost::ReleaseAll => {
+            desktop.release_all();
+            Ok(())
+        }
+        ToHost::Keyframe | ToHost::End => Ok(()),
+    };
+    if let Err(e) = done {
+        log::debug!("desktop: input: {e:#}");
+    }
+}
+
+/// Capture and encoding, on threads of their own, until stopped.
+struct Pipeline {
+    stop: Arc<AtomicBool>,
+    encoder: Arc<Encoder>,
+    rect: Rect,
+    size: (u32, u32),
+}
+
+impl Pipeline {
+    fn start(limits: (u32, u32, u32, u32)) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
+        let (max_width, max_height, fps, kbps) = limits;
+        let capture = Capture::open()?;
+        let rect = capture.rect();
+        let size = fit(rect.width, rect.height, max_width, max_height);
+        let encoder = Arc::new(Encoder::start((rect.width, rect.height), size, fps, kbps)?);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel(QUEUE);
+
+        let (enc, halt) = (encoder.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("desktop-capture".into())
+            .spawn(move || {
+                let every = Duration::from_secs(1) / fps;
+                let mut next = Instant::now();
+                while !halt.load(Ordering::Relaxed) {
+                    let mut picture = Vec::new();
+                    let done = capture.grab(&mut picture).and_then(|()| enc.push(picture));
+                    if let Err(e) = done {
+                        log::warn!("desktop: capture: {e:#}");
+                        halt.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    next += every;
+                    let now = Instant::now();
+                    match next.checked_duration_since(now) {
+                        Some(wait) => std::thread::sleep(wait),
+                        // Behind: skip what was missed rather than catch up.
+                        None => next = now,
+                    }
+                }
+            })?;
+
+        let (enc, halt) = (encoder.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("desktop-encode".into())
+            .spawn(move || {
+                let mut dropping = false;
+                while !halt.load(Ordering::Relaxed) {
+                    let frame = match enc.next(Duration::from_millis(100)) {
+                        Ok(Some(f)) => f,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            log::warn!("desktop: {e:#}");
+                            halt.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    };
+                    if dropping && !frame.keyframe {
+                        continue;
+                    }
+                    let keyframe = frame.keyframe;
+                    match tx.try_send(frame) {
+                        Ok(()) => dropping = false,
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            if keyframe || !dropping {
+                                enc.keyframe();
+                            }
+                            dropping = true;
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
+                }
+                // The receiver ends with the session.
+                drop(tx);
+            })?;
+
+        Ok((
+            Pipeline {
+                stop,
+                encoder,
+                rect,
+                size,
+            },
+            rx,
+        ))
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_time_adds_up_across_stretches_and_ends_the_session() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut c = RelayClock::default();
+        assert_eq!(c.update(false, at(0)), None, "direct: nothing to say");
+        assert_eq!(c.update(true, at(10)), Some(RouteNews::Left(Some(300))));
+        assert_eq!(c.update(true, at(30)), None, "same minute");
+        assert_eq!(c.update(true, at(70)), Some(RouteNews::Left(Some(240))));
+        assert_eq!(
+            c.update(false, at(100)),
+            Some(RouteNews::Left(None)),
+            "direct again"
+        );
+        // 90 s used; 210 s more on the relay end it.
+        assert_eq!(c.update(true, at(200)), Some(RouteNews::Left(Some(210))));
+        assert_eq!(c.update(true, at(409)), Some(RouteNews::Left(Some(1))));
+        assert_eq!(c.update(true, at(410)), Some(RouteNews::TimeUp));
+    }
+
+    /// The real screen of `$DISPLAY`, captured and encoded for two seconds
+    /// into `$REMOTESYNC_TEST_H264` (check it with ffprobe).
+    #[test]
+    #[ignore]
+    fn the_screen_is_captured_and_encoded() {
+        let out = std::env::var("REMOTESYNC_TEST_H264").unwrap();
+        let (pipeline, mut frames) = Pipeline::start((1920, 1080, 30, 5000)).unwrap();
+        let started = Instant::now();
+        let mut stream = Vec::new();
+        let mut count = 0;
+        while started.elapsed() < Duration::from_secs(2) {
+            match frames.try_recv() {
+                Ok(f) => {
+                    if count == 0 {
+                        assert!(f.keyframe, "the first frame is a keyframe");
+                    }
+                    stream.extend_from_slice(&f.data);
+                    count += 1;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        pipeline.stop();
+        std::fs::write(&out, &stream).unwrap();
+        println!(
+            "{count} frames, {} bytes, {:?}, {}",
+            stream.len(),
+            pipeline.size,
+            pipeline.encoder.name
+        );
+        assert!(count >= 45, "{count} frames in two seconds");
+    }
+}

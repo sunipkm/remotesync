@@ -53,6 +53,14 @@ pub enum IpcRequest {
         device: String,
         port: u16,
     },
+    /// A program of its own (the remote desktop viewer) speaking a service
+    /// with `device` (a name or ID) through this RemoteSync: after the
+    /// answer, the connection carries the service's stream (see
+    /// `service::relay`).
+    Service {
+        device: String,
+        service: String,
+    },
     /// `remotesync forward`: runs `rules` until the connection closes.
     Forward {
         rules: Vec<crate::tunnel::Rule>,
@@ -291,6 +299,16 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                         );
                         continue;
                     }
+                    Ok(IpcRequest::Service { device, service }) => {
+                        let node = node.clone();
+                        let conn = reader.into_inner();
+                        let _ = std::thread::Builder::new()
+                            .name("ipc-service".into())
+                            .spawn(move || {
+                                crate::service::relay::serve(node, Arc::new(conn), device, service)
+                            });
+                        continue;
+                    }
                     Ok(IpcRequest::Forward { rules }) => {
                         let node = node.clone();
                         let conn = reader.into_inner();
@@ -498,6 +516,7 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
             IpcResponse { ok: true, message }
         }
         IpcRequest::Tunnel { .. }
+        | IpcRequest::Service { .. }
         | IpcRequest::Forward { .. }
         | IpcRequest::Hello
         | IpcRequest::Build

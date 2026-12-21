@@ -4,8 +4,8 @@
 // everything that can be done with it.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
-import { api } from "../api";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, MonitorIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { api, isMac } from "../api";
 import type { Shell } from "../App";
 import type { Caps, Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
@@ -168,6 +168,21 @@ export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
   return <DevicePageFor shell={shell} p={p} />;
 }
 
+/** Remote desktop: one of your own devices with a screen (not managed, not
+ *  headless), from where there's a viewer (macOS for now). */
+const canViewScreen = (p: Peer) => isMac && !p.contact && !p.caps && !p.cli;
+
+/** Opens the viewer's window. Through the relay, the session is short:
+ *  the user is told first. */
+async function viewScreen(shell: Shell, p: Peer) {
+  if (p.path === "relay" && !await api.confirm(
+    `${p.name} is reached only through the relay, which is slow, and the session ends after 5 minutes.`,
+    "View screen through the relay?",
+    "View Screen",
+  )) return;
+  api.viewScreen(p.id, p.name).catch(shell.fail);
+}
+
 function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
   const test = useConnTest(shell, p);
   const [renaming, setRenaming] = useState(false);
@@ -192,6 +207,9 @@ function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
           <div className="pill-acts">
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
             <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
+            {canViewScreen(p) && (
+              <button className="pill-act" disabled={!p.online} onClick={() => { viewScreen(shell, p); }}><MonitorIcon size={18} />View Screen</button>
+            )}
             <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>
               {test.running ? <span className="spinner" /> : <PulseIcon size={18} />}{test.left > 0 && !test.running ? `${test.left} s` : "Test"}
             </button>
