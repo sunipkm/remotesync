@@ -167,8 +167,6 @@ async fn run() {
     let (_server, url) = server().await;
     let (dh, dv) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let host = device("host", &dh);
-    // Input as for keyboard and mouse sharing: allowed here.
-    host.config.locked().keyboard_mouse.allow_control = true;
     let viewer = device("viewer", &dv);
     sign_in(&host, &url, "1:ann").await;
     sign_in(&viewer, &url, "1:ann").await;
