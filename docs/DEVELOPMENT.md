@@ -130,9 +130,13 @@ Both are released together only for breaking changes.
 **Versions come from the tags.**
 The checked-in files (`Cargo.toml`, `server/Cargo.toml`, `src-tauri/tauri.conf.json`) contain `0.0.0`.
 No version is edited by hand.
-Every build derives its version from `git describe` (`build-support/commit.rs`, and `scripts/build-version.sh` for builds in `cross`).
+Every build derives its version from the tags (`build-support/commit.rs`, and `scripts/build-version.sh` for builds in `cross`).
+The release is the highest tag behind the build's commit.
 At a tag, the version is the tag's version.
 A build M commits after `v0.1.1` is `0.1.2-dev.M+g<commit>`, with `.dirty` appended for uncommitted changes.
+M counts only the commits that changed RemoteSync's files.
+In the development repository, release tags are named `remotesync/<tag>` and point to the commits that `git subtree split` creates for the public repository, which are not in the development repository's history.
+Such a tag stands for the newest commit whose `remotesync/` folder holds exactly the tagged files, so a commit has the same version in both repositories.
 Before the first tag, it is `0.0.1-dev.M+g<commit>`, M counting every commit.
 Such versions sort after the preceding release and before the next.
 The packages carry the same version.

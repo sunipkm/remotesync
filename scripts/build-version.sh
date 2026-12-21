@@ -17,19 +17,47 @@ dirty=""
 commit=$sha; [ -n "$dirty" ] && commit="$sha-dirty"
 
 version=""
-# In the monorepo, release tags carry the project's folder: remotesync/v0.2.0.
-if described=$(git describe --tags --long --match "${prefix}[0-9]*" --match "remotesync/${prefix}[0-9]*" HEAD 2>/dev/null); then
-  count=${described%-g*}; count=${count##*-}
-  tag=${described%-*-g*}; tag=${tag#remotesync/}; tag=${tag#"$prefix"}
-  if [[ $tag =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-pre([0-9]+))?$ ]]; then
-    maj=${BASH_REMATCH[1]} min=${BASH_REMATCH[2]} pat=${BASH_REMATCH[3]} pre=${BASH_REMATCH[5]}
-    if [ "$count" = 0 ]; then
-      version=$tag; [ -n "$dirty" ] && version="$tag+g$sha$dirty"
-    elif [ -n "$pre" ]; then
-      version="$maj.$min.$pat-pre$((pre + 1)).dev.$count+g$sha$dirty"
-    else
-      version="$maj.$min.$((pat + 1))-dev.$count+g$sha$dirty"
+# The highest release tag behind HEAD, and the commits since it that changed
+# RemoteSync's folder. In the monorepo, release tags are remotesync/<tag> on
+# the commits `git subtree split` made for the public repository: such a tag
+# stands for the newest monorepo commit whose remotesync/ folder holds
+# exactly the tagged files.
+folder=$(git rev-parse --show-prefix); folder=${folder%/}
+path=":/$folder"
+trees=""   # "<commit> <folder's tree>" for each commit that changed it, newest first
+best="" best_key="" best_src=""
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  v=${t#remotesync/}; v=${v#"$prefix"}
+  [[ $v =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-pre([0-9]+))?$ ]] || continue
+  pre=${BASH_REMATCH[5]:-999999999}
+  key=$(printf '%010d%010d%010d%010d' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "$pre")
+  [ -z "$best_key" ] || [[ $key > $best_key ]] || continue
+  at=$(git rev-parse "$t^{commit}" 2>/dev/null) || continue
+  src=""
+  if git merge-base --is-ancestor "$at" HEAD 2>/dev/null; then
+    src=$at
+  elif [ -n "$folder" ]; then
+    tree=$(git rev-parse "$t^{tree}" 2>/dev/null) || continue
+    if [ -z "$trees" ]; then
+      commits=$(git rev-list HEAD -- "$path")
+      trees=$(paste -d' ' <(echo "$commits") <(sed "s|\$|:$folder|" <<<"$commits" | git cat-file --batch-check='%(objectname)'))
     fi
+    src=$(awk -v t="$tree" '$2 == t { print $1; exit }' <<<"$trees")
+  fi
+  [ -n "$src" ] || continue
+  best=$v best_key=$key best_src=$src
+done < <(git tag -l "${prefix}[0-9]*" "remotesync/${prefix}[0-9]*")
+if [ -n "$best" ]; then
+  count=$(git rev-list --count "$best_src..HEAD" -- "$path")
+  [[ $best =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-pre([0-9]+))?$ ]]
+  maj=${BASH_REMATCH[1]} min=${BASH_REMATCH[2]} pat=${BASH_REMATCH[3]} pre=${BASH_REMATCH[5]}
+  if [ "$count" = 0 ]; then
+    version=$best; [ -n "$dirty" ] && version="$best+g$sha$dirty"
+  elif [ -n "$pre" ]; then
+    version="$maj.$min.$pat-pre$((pre + 1)).dev.$count+g$sha$dirty"
+  else
+    version="$maj.$min.$((pat + 1))-dev.$count+g$sha$dirty"
   fi
 fi
 if [ -z "$version" ]; then
