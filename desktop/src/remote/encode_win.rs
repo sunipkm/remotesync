@@ -43,6 +43,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFDXGIDeviceManager, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
     MFT_ENUM_ADAPTER_LUID, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_SET_D3D_MANAGER,
+    MFT_TRANSFORM_CLSID_Attribute,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
@@ -177,9 +178,20 @@ fn record_dud(key: &str) {
     }
 }
 
-/// A hardware encoder's key in [`duds_file`]: its adapter and name.
-fn dud_key(luid: u64, name: &str) -> String {
-    format!("{luid:016x} {name}")
+/// A hardware encoder's key in [`duds_file`]: its adapter and its class
+/// (several encoders may share a name and an adapter).
+fn dud_key(activate: &IMFActivate) -> String {
+    // SAFETY: attributes of the encoder's activation object.
+    let (luid, class) = unsafe {
+        (
+            activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).unwrap_or(0),
+            activate
+                .GetGUID(&MFT_TRANSFORM_CLSID_Attribute)
+                .map(|g| format!("{g:?}"))
+                .unwrap_or_default(),
+        )
+    };
+    format!("{luid:016x} {class}")
 }
 
 /// `remotesync encoder-test`: each kind of encoder (hardware, software) on
@@ -189,7 +201,16 @@ pub fn self_test() -> String {
     let hardware = encoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
         .map(|l| l.len())
         .unwrap_or(0);
-    report.push_str(&format!("{hardware} hardware H.264 encoder(s)\n"));
+    report.push_str(&format!("{hardware} hardware H.264 encoder(s):\n"));
+    if let Ok(list) = encoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER) {
+        for (i, a) in list.iter().enumerate() {
+            report.push_str(&format!(
+                "  #{i} {}: {}\n",
+                friendly_name(a).unwrap_or_default(),
+                dud_key(a)
+            ));
+        }
+    }
     let mut trials: Vec<(String, Vec<(&str, String)>)> = Vec::new();
     for i in 0..hardware {
         for hints in ["1", "0"] {
@@ -465,20 +486,20 @@ impl Mft {
                     let name = friendly_name(&a).unwrap_or_default();
                     (i, luid, name, a)
                 })
-                .filter(|(i, luid, n, _)| match pick {
+                .filter(|(i, _, _, a)| match pick {
                     Some(p) => !hardware || *i == p,
-                    None => !hardware || !silent.contains(&dud_key(*luid, n)),
+                    None => !hardware || !silent.contains(&dud_key(a)),
                 })
                 .collect();
             // The captured monitor's adapter first.
             listed.sort_by_key(|(_, luid, ..)| *luid != preferred || preferred == 0);
-            for (_, luid, friendly, activate) in listed {
+            for (_, _, friendly, activate) in listed {
                 let label = if friendly.is_empty() {
                     name.to_string()
                 } else {
                     format!("{name}: {friendly}")
                 };
-                let key = hardware.then(|| dud_key(luid, &friendly));
+                let key = hardware.then(|| dud_key(&activate));
                 match Mft::configure(&activate, flags, label.clone(), input, output, fps, kbps) {
                     Ok(mut m) => {
                         m.key = key;
