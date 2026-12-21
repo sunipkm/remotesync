@@ -42,6 +42,8 @@ Two components are exceptions:
   The device stores and enforces the list, which any user device of the account may change, and no managed device.
   SSH authentication still applies.
   Other services receive the connection from localhost, without authentication by RemoteSync.
+- A collaborator receives from the server only what reaching you requires: each of your user devices' key, certificate, address and presence.
+  Names, systems and times last seen go only to collaborators the device lets in, and a managed device is listed only to collaborators its capabilities name.
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
 - Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.

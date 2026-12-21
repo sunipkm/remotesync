@@ -70,7 +70,7 @@ enum RssCmd {
         #[arg(short, long)]
         all: bool,
     },
-    /// Your devices, and whether each is reachable.
+    /// Your devices, and collaborators' that let you in over SSH or tunnels, with whether each is reachable.
     List,
     /// Speed and latency to a device (idle, and while transferring).
     Speedtest {
@@ -240,7 +240,7 @@ fn run(rss: Rss) -> Result<i32> {
             );
             Ok(2)
         }
-        Some(RssCmd::List) => remotesync(vec!["devices".into()]),
+        Some(RssCmd::List) => remotesync(vec!["devices".into(), "--ssh".into()]),
         Some(RssCmd::Speedtest { device, mb }) => remotesync(vec![
             "speedtest".into(),
             device,

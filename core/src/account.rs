@@ -587,6 +587,7 @@ impl Node {
                     st.info = Some(info.clone());
                 }
                 self.log(format!("Signed in as @{}", account.login));
+                self.publish_guests();
                 self.punch_signed_in();
                 self.ensure_remote(&info).await?;
             }
@@ -958,6 +959,7 @@ impl Node {
                             p.role = d.role;
                             p.caps = d.caps.clone();
                             p.user = d.user;
+                            p.access = d.access.clone();
                         }
                         None => cfg.peers.push(Peer {
                             id,
@@ -968,6 +970,7 @@ impl Node {
                             role: d.role,
                             caps: d.caps.clone(),
                             user: d.user,
+                            access: d.access.clone(),
                             ..Default::default()
                         }),
                     }

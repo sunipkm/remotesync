@@ -195,11 +195,42 @@ impl Node {
         if let Some(said) = said {
             // Open tunnels check again, even if saving fails.
             self.tunnel_rules_changed();
+            self.publish_guests();
             self.save_config()?;
             self.log(format!("{said} (set on {by})"));
             self.notify();
         }
         Ok(guests)
+    }
+
+    /// Tells the account server whom this user device lets in, so that
+    /// each of them sees it, with what they may reach (protocol 1.5).
+    /// Nothing on a managed device, or when not signed in.
+    pub(crate) fn publish_guests(&self) {
+        let guests = {
+            let cfg = self.config.locked();
+            if cfg.my_caps().is_some() {
+                return;
+            }
+            cfg.tunnel
+                .guests
+                .iter()
+                .map(|g| remotesync_coord::proto::Guest {
+                    account: g.account,
+                    access: remotesync_coord::proto::Access {
+                        ssh: g.ssh,
+                        ports: if g.ports.is_empty() {
+                            String::new()
+                        } else {
+                            port_list_text(&g.ports)
+                        },
+                    },
+                })
+                .collect()
+        };
+        if let Err(e) = self.send_server(remotesync_coord::proto::ClientMsg::Guests { guests }) {
+            log::debug!("telling the server whom this device lets in: {e:#}");
+        }
     }
 
     /// Asks `device` (an ID, this one's too).

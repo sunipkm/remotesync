@@ -141,6 +141,10 @@ struct DeviceRec {
     /// with a key that device created.
     #[serde(default)]
     manager: Option<String>,
+    /// The collaborators a user device lets in, as it states them
+    /// (protocol 1.5): shown to each of them, their part only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guests: Vec<remotesync_coord::proto::Guest>,
 }
 
 impl DeviceRec {
@@ -303,6 +307,31 @@ fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> 
         caps,
         user: d.is_user(),
         manager: d.manager.clone(),
+        access: None,
+    }
+}
+
+/// A user device as a collaborator it does not let in sees it: what chat
+/// and file offers need to reach it, and whether its person is there. Not
+/// its name, its system or when it was last seen.
+fn unnamed(d: DeviceInfo) -> DeviceInfo {
+    DeviceInfo {
+        key: d.key,
+        cert: d.cert,
+        name: String::new(),
+        platform: String::new(),
+        cli: false,
+        asleep: false,
+        away: d.away,
+        status: d.status,
+        online: d.online,
+        addr: d.addr,
+        last_seen_ms: 0,
+        role: Default::default(),
+        caps: None,
+        user: d.user,
+        manager: None,
+        access: None,
     }
 }
 
@@ -531,10 +560,24 @@ impl Db {
     /// Device `d` as collaborator `person` sees it: a device with
     /// capabilities only if it has something for them, signed again with
     /// only their part (no one else's entries). `None`: not shown to them.
+    /// A user device is shown whole only if it lets them in, with what it
+    /// gives them; otherwise only what chat and offers need to reach it.
     pub fn for_person(&self, mut d: DeviceInfo, person: u64) -> Option<DeviceInfo> {
         use ed25519_dalek::Signer;
         let Some(signed) = &d.caps else {
-            return Some(d);
+            let access = self
+                .read::<DeviceRec>(DEVICES, &d.key)
+                .ok()
+                .flatten()
+                .and_then(|r| r.guests.into_iter().find(|g| g.account == person))
+                .map(|g| g.access);
+            return Some(match access {
+                Some(access) => DeviceInfo {
+                    access: Some(access),
+                    ..d
+                },
+                None => unnamed(d),
+            });
         };
         let body = signed.peek()?;
         if !body.caps.mentions(person) {
@@ -978,6 +1021,7 @@ impl Db {
                 caps_ms: now_ms(),
                 user: Some(gives.is_none()),
                 manager: gives.as_ref().and_then(|g| g.manager.clone()),
+                guests: Vec::new(),
                 caps: gives.and_then(|g| g.caps),
             };
             put(&mut t, key, &d)?;
@@ -1104,6 +1148,11 @@ impl Db {
             let mut t = w.open_table(DEVICES)?;
             let mut changed = false;
             for (key, mut d) in all::<DeviceRec>(&t)? {
+                if d.account == owner && d.guests.iter().any(|g| g.account == person) {
+                    d.guests.retain(|g| g.account != person);
+                    put(&mut t, &key, &d)?;
+                    changed = true;
+                }
                 let Some(c) = d.caps.as_mut().filter(|_| d.account == owner) else {
                     continue;
                 };
@@ -1119,6 +1168,45 @@ impl Db {
                 }
             }
             Ok(changed)
+        })
+    }
+
+    /// Records the collaborators user device `key` lets in (protocol 1.5),
+    /// keeping only `contacts` (its account's collaborators): whether the
+    /// list changed. A managed device has capabilities for this instead.
+    pub fn set_guests(
+        &self,
+        key: &str,
+        mut guests: Vec<remotesync_coord::proto::Guest>,
+        contacts: &[u64],
+    ) -> Result<bool> {
+        use remotesync_coord::proto::{GUEST_PORTS_MAX, GUESTS_MAX};
+        if guests.len() > GUESTS_MAX
+            || guests
+                .iter()
+                .any(|g| g.access.ports.len() > GUEST_PORTS_MAX)
+        {
+            bail!("too many collaborators or ports");
+        }
+        guests.retain(|g| {
+            contacts.contains(&g.account) && (g.access.ssh || !g.access.ports.is_empty())
+        });
+        guests.sort_by_key(|g| g.account);
+        guests.dedup_by_key(|g| g.account);
+        self.write(|w| {
+            let mut t = w.open_table(DEVICES)?;
+            let Some(mut d) = get::<DeviceRec>(&t, key)? else {
+                return Ok(false);
+            };
+            if !d.is_user() {
+                bail!("a managed device's capabilities say whom it lets in");
+            }
+            if d.guests == guests {
+                return Ok(false);
+            }
+            d.guests = guests;
+            put(&mut t, key, &d)?;
+            Ok(true)
         })
     }
 

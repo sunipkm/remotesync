@@ -190,9 +190,27 @@ impl View {
     }
 
     /// Devices in the order shown: this account's, then each collaborator's.
+    /// A collaborator's devices that let this one in nowhere have no name
+    /// here: one row, the most reachable of them, stands for their person.
     fn devices(&self) -> Vec<&PeerView> {
         let mut own: Vec<&PeerView> = self.peers.iter().filter(|p| !p.contact).collect();
-        let mut others: Vec<&PeerView> = self.peers.iter().filter(|p| p.contact).collect();
+        let mut others: Vec<&PeerView> = self
+            .peers
+            .iter()
+            .filter(|p| p.contact && !p.name.is_empty())
+            .collect();
+        let mut unnamed: Vec<&PeerView> = self
+            .peers
+            .iter()
+            .filter(|p| p.contact && p.name.is_empty())
+            .collect();
+        unnamed.sort_by_key(|p| (!p.lan, !p.online));
+        let mut people = std::collections::HashSet::new();
+        others.extend(
+            unnamed
+                .into_iter()
+                .filter(|p| people.insert(p.person.clone())),
+        );
         own.sort_by_key(|p| p.name.to_lowercase());
         others.sort_by_key(|p| (p.person.clone(), p.name.to_lowercase()));
         own.extend(others);
@@ -725,7 +743,14 @@ impl Ui {
                 if let Some(p) = devices.get(self.dev) {
                     self.input = Some(Input {
                         what: For::Send(p.id.clone()),
-                        label: format!("Send to {}: a file or folder here", p.name),
+                        label: format!(
+                            "Send to {}: a file or folder here",
+                            match (&p.person, p.name.is_empty()) {
+                                (Some(id), true) =>
+                                    format!("@{}", self.view.person_name(id).unwrap_or("?")),
+                                _ => p.name.clone(),
+                            }
+                        ),
                         text: String::new(),
                     });
                 }
@@ -1195,9 +1220,14 @@ fn draw_devices(f: &mut Frame, area: Rect, ui: &Ui) {
             } else {
                 ("offline", DIM)
             };
+            let (name, short_id) = if p.name.is_empty() {
+                ("their devices".to_string(), String::new())
+            } else {
+                (p.name.clone(), p.short_id.clone())
+            };
             Row::new(vec![
-                Cell::from(p.name.clone()),
-                Cell::from(p.short_id.clone()).style(Style::new().fg(DIM)),
+                Cell::from(name),
+                Cell::from(short_id).style(Style::new().fg(DIM)),
                 Cell::from(whose),
                 Cell::from(state).style(Style::new().fg(color)),
             ])

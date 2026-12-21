@@ -450,16 +450,27 @@ impl Node {
             .map(|p| p.name.clone())
             .unwrap_or_else(|| identity::short_id(id));
         match (cfg.relation(id), cfg.person_of(id)) {
+            // A collaborator's device the server leaves unnamed: its person.
+            (Some(Relation::Contact), Some(p)) if name.is_empty() => format!("@{}", p.name),
             (Some(Relation::Contact), Some(p)) => format!("{name} (@{})", p.name),
             _ => name,
         }
     }
 
     /// A display name for a device ID: its name on the account, else mDNS.
+    /// A collaborator's device that the server leaves unnamed (it lets
+    /// this one in nowhere) is shown as its person.
     pub fn device_name(&self, id: &str) -> Option<String> {
-        if let Some(p) = self.config.locked().peer(id) {
+        let cfg = self.config.locked();
+        if let Some(p) = cfg.peer(id) {
+            if p.name.is_empty()
+                && let Some(person) = cfg.person_of(id)
+            {
+                return Some(format!("@{}", person.name));
+            }
             return Some(p.name.clone());
         }
+        drop(cfg);
         self.discovered.locked().get(id).map(|d| d.name.clone())
     }
 

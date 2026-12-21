@@ -26,6 +26,8 @@ The server administrator may restrict sign-in to members of a GitHub organizatio
 Collaborators are other accounts with which you exchange messages and files.
 A collaboration request is sent by GitHub login (*People → Add a Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
 Collaborators have no access to your files, and may connect to a device only where you give them [access](#collaborator-access).
+Collaborators see you, not your devices.
+A device's name and system reach a collaborator only where the device gives them access.
 
 | Action                         | App                                     | Command line                                    |
 | ------------------------------ | --------------------------------------- | ----------------------------------------------- |
@@ -277,6 +279,8 @@ remotesync tunnel collaborators laptop remove bob
   RemoteSync adds no authentication to it.
 - Removing the access closes the collaborator's open connections.
   Ending the collaboration removes the access permanently.
+- A device with access appears by name in the collaborator's `rss list` and SSH entries, with what it gives them.
+  A user device tells the account server whom it lets in, so the server shows it to them.
 
 ### RemoteSync Shell (RSS)
 
@@ -285,7 +289,7 @@ It is equivalent to `remotesync rss`.
 It requires no SSH configuration.
 
 ```sh
-rss list                                  # list devices
+rss list                                  # your devices, and collaborators' that let you in
 rss laptop                                # SSH with your keys and options
 rss me@laptop -N -L 8080:localhost:80     # SSH forwarding: port 8080 here to laptop's port 80
 rss cp ./photos laptop:Home/Pictures      # copy; --mirror removes extra files
@@ -299,6 +303,8 @@ rss auth login | logout | status
 
 - A collaborator's device is addressed as `name@sponsor`, and as `name.sponsor.rs.internal` in SSH.
   An unqualified name refers to one of your devices.
+- `rss list` shows your devices, and a collaborator's device only where it lets you in over SSH or to ports.
+  `remotesync devices` shows each collaborator, with the devices that give you anything.
 - The `rss` command locates the device's SSH server on whichever port it listens.
   The `-p` option is not required.
 - All ssh options are supported except `-J`, `ProxyCommand` and `ProxyJump`.

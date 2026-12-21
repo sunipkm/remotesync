@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 4),
+    current: Version::new(1, 5),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -195,7 +195,39 @@ pub struct DeviceInfo {
     /// [`crate::caps::Caps::manage`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<String>,
+    /// What this user device lets the collaborator who receives the list
+    /// do there, as the device states it (protocol 1.5; see
+    /// [`ClientMsg::Guests`]). Set only in [`Contacts`], for that
+    /// collaborator's part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
 }
+
+/// What a user device lets one collaborator reach there (protocol 1.5).
+/// The device keeps and enforces it; the server only shows it to that
+/// collaborator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// Its SSH server.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ssh: bool,
+    /// Other ports, as text (`5432, 8000-8100`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ports: String,
+}
+
+/// One collaborator a user device lets in (protocol 1.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guest {
+    pub account: u64,
+    #[serde(flatten)]
+    pub access: Access,
+}
+
+/// The most collaborators a device states in [`ClientMsg::Guests`], and
+/// the longest text of ports for one.
+pub const GUESTS_MAX: usize = 256;
+pub const GUEST_PORTS_MAX: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {
@@ -418,6 +450,13 @@ pub enum ClientMsg {
         key: String,
         caps: crate::caps::Caps,
     },
+    /// The collaborators this user device lets in, all of them, each with
+    /// what it reaches (protocol 1.5): sent after signing in and whenever
+    /// the list changes. The server shows each collaborator the device,
+    /// with its name and their part, and only their part.
+    Guests {
+        guests: Vec<Guest>,
+    },
     /// A message this side doesn't know (from a newer version): ignored.
     /// Keep it last; new messages go above it.
     #[serde(other)]
@@ -625,6 +664,7 @@ mod tests {
             caps: None,
             user: false,
             manager: None,
+            access: None,
         }
     }
 
@@ -681,9 +721,9 @@ mod tests {
             }
         );
         let info: ServerInfo =
-            serde_json::from_str(r#"{"protocol":"1.4","protocol_min_major":1,"relay_url":null}"#)
+            serde_json::from_str(r#"{"protocol":"1.5","protocol_min_major":1,"relay_url":null}"#)
                 .unwrap();
-        assert_eq!(info.protocol, Version::new(1, 4));
+        assert_eq!(info.protocol, Version::new(1, 5));
         assert_eq!(
             PROTOCOL.agree(Window {
                 current: info.protocol,

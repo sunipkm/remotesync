@@ -77,6 +77,10 @@ pub struct Peer {
     /// server lists it): one of their own devices, not a managed one.
     #[serde(default)]
     pub user: bool,
+    /// What a collaborator's user device says it lets this device's person
+    /// reach there (protocol 1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<remotesync_coord::proto::Access>,
 }
 
 /// What a device may do here, by this device's Accept.
@@ -486,8 +490,11 @@ impl Config {
         let alias = names::alias(name);
         let own =
             sponsor.is_none_or(|s| mine.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(s)));
+        // A collaborator's device that lets this one in nowhere has no
+        // name here (the server withholds it).
         let by_name = self.peers.iter().find(|p| {
-            names::alias(&p.name) == alias
+            !p.name.is_empty()
+                && names::alias(&p.name) == alias
                 && if own {
                     p.relation == Relation::Device
                 } else {
@@ -514,6 +521,47 @@ impl Config {
     }
 
     /// The person a device belongs to.
+    /// What this device's person may reach over SSH or tunnels on the
+    /// collaborator's device `id`: on a managed device, what its
+    /// capabilities give them (SSH In, listening ports in their Accept
+    /// entry); on a user device, what it says it lets them reach. `None`:
+    /// nothing, or not a collaborator's device.
+    pub fn collaborator_access(&self, id: &str) -> Option<remotesync_coord::proto::Access> {
+        let p = self.peer(id).filter(|p| p.relation == Relation::Contact)?;
+        let me = self.account.as_ref().and_then(|a| a.id)?;
+        let access = match self.caps_of(id) {
+            Some(caps) => {
+                let ports = caps
+                    .granted(
+                        p.account,
+                        caps::Caller {
+                            id: "",
+                            account: me,
+                            user: self.my_caps().is_none(),
+                        },
+                    )
+                    .map(|g| g.tunnel)
+                    .unwrap_or_default();
+                remotesync_coord::proto::Access {
+                    ssh: caps.ssh_in.contains(&me),
+                    ports: ports
+                        .iter()
+                        .map(|(a, b)| {
+                            if a == b {
+                                a.to_string()
+                            } else {
+                                format!("{a}-{b}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                }
+            }
+            None => p.access.clone()?,
+        };
+        (access.ssh || !access.ports.is_empty()).then_some(access)
+    }
+
     pub fn person_of(&self, device: &str) -> Option<&Person> {
         self.people
             .iter()
@@ -598,6 +646,47 @@ mod relation_tests {
         assert!(cfg.may_send_to("lab").is_ok());
         assert!(cfg.may_send_to("inst").is_err());
         assert!(cfg.may_take_from("lab").is_err());
+    }
+
+    #[test]
+    fn a_collaborators_device_is_reached_only_where_it_lets_one_in() {
+        let text = r#"
+            name = "studio"
+            port = 47831
+            download_dir = "/tmp"
+            [account]
+            server = "https://s"
+            login = "ann"
+            id = 7
+            [[peers]]
+            id = "cc33cc33"
+            name = "bob-desktop"
+            relation = "contact"
+            account = 9
+            user = true
+            access = { ssh = true, ports = "5432" }
+            [[peers]]
+            id = "dd44dd44"
+            name = ""
+            relation = "contact"
+            account = 9
+            user = true
+            [[people]]
+            id = "9"
+            name = "bob"
+            devices = ["cc33cc33", "dd44dd44"]
+        "#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        let a = cfg.collaborator_access("cc33cc33").unwrap();
+        assert!(a.ssh && a.ports == "5432");
+        assert_eq!(cfg.collaborator_access("dd44dd44"), None);
+        assert_eq!(
+            cfg.find_device("bob-desktop@bob").as_deref(),
+            Some("cc33cc33")
+        );
+        // Unnamed: no name, not even an empty one, reaches it.
+        assert_eq!(cfg.find_device("@bob"), None);
+        assert_eq!(cfg.find_device("-@bob"), None);
     }
 
     #[test]
