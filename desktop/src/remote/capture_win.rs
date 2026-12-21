@@ -80,7 +80,10 @@ impl Capture {
                     }
                 }
             }
-            let (adapter, output) = primary.or(first).context("no monitor")?;
+            let (adapter, output) = primary.or(first).context(
+                "this computer has no display turned on (Windows lists none): \
+                 turn a monitor on, or attach a display emulator plug",
+            )?;
             let desc = output.GetDesc()?;
             let r = desc.DesktopCoordinates;
             let rect = Rect {
