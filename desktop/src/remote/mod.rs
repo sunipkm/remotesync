@@ -53,6 +53,13 @@ pub fn share(node: &Arc<Node>) {
     let _ = node;
 }
 
+/// `remotesync agent` asked for a remote desktop session: hosts it on the
+/// agent's line (see `host::serve_in_agent`).
+#[cfg(windows)]
+pub fn host_in_agent(peer: String) -> anyhow::Result<()> {
+    host::serve_in_agent(peer)
+}
+
 /// A rectangle of the desktop, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {

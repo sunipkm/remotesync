@@ -211,6 +211,14 @@ pub fn follow_input_desktop() {
     FOLLOW.store(true, Ordering::Relaxed);
 }
 
+/// Moves the calling thread onto the desktop that has the input now (see
+/// [`follow_input_desktop`]): for the console agent's screen capture,
+/// which duplicates whichever desktop is shown. Does nothing unless
+/// following was asked for.
+pub fn attach_to_input_desktop() {
+    on_input_desktop();
+}
+
 /// In the console agent: moves this thread onto the desktop that has the
 /// input now (the default one, or the secure desktop of a UAC prompt or the
 /// lock screen), so SendInput and the pointer reach it. The threads doing

@@ -18,19 +18,21 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(2);
 
 /// The agent's side: answers the node's calls on `desktop` until the node
-/// goes away, then gives back anything held or captured.
+/// goes away, then gives back anything held or captured. Some(peer): the
+/// node asked for a remote desktop session instead, for the viewer `peer`
+/// (answered; the line is the session's from here on).
 pub fn serve(
     desktop: &dyn Desktop,
     mut r: impl Read,
     w: impl Write + Send + 'static,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let w = Arc::new(Mutex::new(w));
     let mut capture: Option<Box<dyn Capture>> = None;
     let mut greeted = false;
     let result = loop {
         let call: Call = match read_frame(&mut r) {
             Ok(c) => c,
-            Err(_) => break Ok(()), // the node went away
+            Err(_) => break Ok(None), // the node went away
         };
         let msg = match call {
             Call::Hello { version } if version == VERSION => {
@@ -97,12 +99,18 @@ pub fn serve(
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
             }
-            Call::StartNode { .. } | Call::HoldNode { .. } | Call::Enroll { .. } | Call::Leave => {
-                Msg::Failed("that's for the service".into())
+            Call::Screen { peer } => {
+                let _ = write_frame(&mut *w.locked(), &Msg::Done);
+                break Ok(Some(peer));
             }
+            Call::StartNode { .. }
+            | Call::HoldNode { .. }
+            | Call::Enroll { .. }
+            | Call::Leave
+            | Call::VirtualDisplay { .. } => Msg::Failed("that's for the service".into()),
         };
         if write_frame(&mut *w.locked(), &msg).is_err() {
-            break Ok(());
+            break Ok(None);
         }
     };
     drop(capture);
