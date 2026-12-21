@@ -197,6 +197,8 @@ fn dud_key(activate: &IMFActivate) -> String {
 /// `remotesync encoder-test`: each kind of encoder (hardware, software) on
 /// five seconds of moving pictures, and what came out.
 pub fn self_test() -> String {
+    // SAFETY: COM for this thread, for the encoders' listing.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut report = String::new();
     let hardware = encoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
         .map(|l| l.len())
@@ -243,17 +245,17 @@ pub fn self_test() -> String {
         }
     }
     let mut trials: Vec<(String, Vec<(&str, String)>)> = Vec::new();
+    // Each encoder with a device on each adapter but Microsoft's software
+    // one (the last).
+    let adapters = adapter_count().saturating_sub(1);
     for i in 0..hardware {
-        for hints in ["1", "0"] {
+        for j in 0..adapters {
             trials.push((
-                format!(
-                    "hardware #{i}, settings {}",
-                    if hints == "1" { "on" } else { "off" }
-                ),
+                format!("encoder #{i} on adapter {j}"),
                 vec![
                     ("REMOTESYNC_ENCODER", "hardware".into()),
                     ("REMOTESYNC_ENCODER_INDEX", i.to_string()),
-                    ("REMOTESYNC_ENCODER_HINTS", hints.into()),
+                    ("REMOTESYNC_ENCODER_ADAPTER", j.to_string()),
                 ],
             ));
         }
@@ -276,6 +278,16 @@ pub fn self_test() -> String {
         }
     }
     report
+}
+
+/// How many adapters DXGI lists.
+fn adapter_count() -> usize {
+    // SAFETY: DXGI enumeration; nothing kept.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .map(|f| (0..).take_while(|&i| f.EnumAdapters1(i).is_ok()).count())
+            .unwrap_or(0)
+    }
 }
 
 /// Four seconds of moving pictures through the encoder the environment
@@ -381,7 +393,15 @@ impl Gpu {
         unsafe {
             let luid = activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
             let mut adapter: Option<IDXGIAdapter1> = None;
-            if let Some(luid) = luid {
+            // `REMOTESYNC_ENCODER_ADAPTER`: DXGI's adapter of that index
+            // (for tests).
+            if let Some(j) = std::env::var("REMOTESYNC_ENCODER_ADAPTER")
+                .ok()
+                .and_then(|j| j.parse::<u32>().ok())
+            {
+                let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+                adapter = Some(factory.EnumAdapters1(j)?);
+            } else if let Some(luid) = luid {
                 let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
                 for i in 0.. {
                     let Ok(a) = factory.EnumAdapters1(i) else {
