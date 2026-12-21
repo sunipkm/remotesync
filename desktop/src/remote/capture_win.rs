@@ -151,6 +151,14 @@ impl Capture {
             let index = pick(&listed, index)?;
             let list = listed.into_iter().map(|(m, ())| m).collect();
             let (_, adapter, output) = all.into_iter().nth(index).context("no such monitor")?;
+            // Its adapter's hardware encoders are tried first.
+            if let Ok(d) = adapter.GetDesc1() {
+                let l = d.AdapterLuid;
+                super::encode::PREFERRED_ADAPTER.store(
+                    (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             let desc = output.GetDesc()?;
             let r = desc.DesktopCoordinates;
             let rect = Rect {

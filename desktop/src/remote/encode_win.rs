@@ -9,7 +9,7 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -128,9 +128,39 @@ impl Encoder {
     }
 }
 
-/// A hardware encoder started but gave nothing, this run: the software one
-/// is used from then on.
-static HARDWARE_FAILED: AtomicBool = AtomicBool::new(false);
+/// The adapter (LUID) whose monitor is captured: its hardware encoders are
+/// tried first (set by the capture, which opens before the encoder).
+pub static PREFERRED_ADAPTER: AtomicU64 = AtomicU64::new(0);
+
+/// Where hardware encoders that started and gave nothing are recorded
+/// (their adapter and name, a line each), so they aren't tried again: a
+/// computer may list several (ignifly-win lists three AMD ones, the first
+/// of which takes one picture and stops).
+fn duds_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("remotesync-silent-encoders.txt")
+}
+
+fn duds() -> Vec<String> {
+    std::fs::read_to_string(duds_file())
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn record_dud(key: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(duds_file())
+    {
+        let _ = writeln!(f, "{key}");
+    }
+}
+
+/// A hardware encoder's key in [`duds_file`]: its adapter and name.
+fn dud_key(luid: u64, name: &str) -> String {
+    format!("{luid:016x} {name}")
+}
 
 /// `remotesync encoder-test`: each kind of encoder (hardware, software) on
 /// five seconds of moving pictures, and what came out.
@@ -161,7 +191,6 @@ pub fn self_test() -> String {
         vec![("REMOTESYNC_ENCODER", "software".into())],
     ));
     for (label, vars) in trials {
-        HARDWARE_FAILED.store(false, Ordering::Relaxed);
         for (k, v) in &vars {
             // SAFETY: set before the encoder's thread starts, read there.
             unsafe { std::env::set_var(k, v) };
@@ -258,6 +287,8 @@ struct Mft {
     produced: u64,
     /// A hardware encoder's Direct3D device: pictures go to it as textures.
     gpu: Option<Gpu>,
+    /// A hardware encoder's key, to record it if it gives nothing.
+    key: Option<String>,
 }
 
 /// A Direct3D 11 device on a hardware encoder's adapter, handed to it
@@ -390,28 +421,45 @@ impl Mft {
         let only = std::env::var("REMOTESYNC_ENCODER").unwrap_or_default();
         for (flags, name) in kinds {
             let hardware = flags.0 & MFT_ENUM_FLAG_HARDWARE.0 != 0;
-            // A hardware encoder that gave nothing this run isn't tried
-            // again; `REMOTESYNC_ENCODER` picks one kind (for tests).
-            if (hardware && HARDWARE_FAILED.load(Ordering::Relaxed))
-                || (only == "software" && hardware)
-                || (only == "hardware" && !hardware)
-            {
+            // `REMOTESYNC_ENCODER` picks one kind, `REMOTESYNC_ENCODER_INDEX`
+            // one hardware encoder (for tests).
+            if (only == "software" && hardware) || (only == "hardware" && !hardware) {
                 continue;
             }
             let pick = std::env::var("REMOTESYNC_ENCODER_INDEX")
                 .ok()
                 .and_then(|i| i.parse::<usize>().ok());
-            for (i, activate) in encoders(flags)?.into_iter().enumerate() {
-                if hardware && pick.is_some_and(|p| p != i) {
-                    continue;
-                }
-                let name = match friendly_name(&activate) {
-                    Some(n) => format!("{name}: {n}"),
-                    None => name.to_string(),
+            let silent = duds();
+            let preferred = PREFERRED_ADAPTER.load(Ordering::Relaxed);
+            let mut listed: Vec<(usize, u64, String, IMFActivate)> = encoders(flags)?
+                .into_iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    // SAFETY: an attribute of the encoder's activation object.
+                    let luid = unsafe { a.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.unwrap_or(0);
+                    let name = friendly_name(&a).unwrap_or_default();
+                    (i, luid, name, a)
+                })
+                .filter(|(i, luid, n, _)| match pick {
+                    Some(p) => !hardware || *i == p,
+                    None => !hardware || !silent.contains(&dud_key(*luid, n)),
+                })
+                .collect();
+            // The captured monitor's adapter first.
+            listed.sort_by_key(|(_, luid, ..)| *luid != preferred || preferred == 0);
+            for (_, luid, friendly, activate) in listed {
+                let label = if friendly.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name}: {friendly}")
                 };
-                match Mft::configure(&activate, flags, name.clone(), input, output, fps, kbps) {
-                    Ok(m) => return Ok(m),
-                    Err(e) => failures.push(format!("{name}: {e:#}")),
+                let key = hardware.then(|| dud_key(luid, &friendly));
+                match Mft::configure(&activate, flags, label.clone(), input, output, fps, kbps) {
+                    Ok(mut m) => {
+                        m.key = key;
+                        return Ok(m);
+                    }
+                    Err(e) => failures.push(format!("{label}: {e:#}")),
                 }
             }
         }
@@ -505,6 +553,7 @@ impl Mft {
                 duration: 10_000_000 / i64::from(fps),
                 produced: 0,
                 gpu,
+                key: None,
             };
             m.output_changed()?;
             Ok(m)
@@ -565,13 +614,16 @@ impl Mft {
         // Any other event (an error's), for the failure's message.
         let mut other: Option<String> = None;
         loop {
-            // Nothing out of it after a while: the hardware encoder doesn't
-            // work here (the session starts again with the software one).
+            // Nothing out of it after a while: this hardware encoder doesn't
+            // work here. It's recorded, and the session starts again with
+            // the next one (in the end, the software one).
             if self.produced == 0 && started.elapsed() > Duration::from_secs(3) {
-                HARDWARE_FAILED.store(true, Ordering::Relaxed);
+                if let Some(key) = &self.key {
+                    record_dud(key);
+                }
                 bail!(
                     "{} gave nothing in 3 s ({asked} input requests, {ready} output events, \
-                     {given} pictures given{}): using the software encoder",
+                     {given} pictures given{}): trying the next encoder",
                     self.name,
                     other
                         .as_deref()
