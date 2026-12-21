@@ -303,6 +303,14 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 14px 14px; flex: none; }
 .composer textarea { flex: 1; max-height: 140px; border-radius: 12px; min-height: 40px; }
 .composer .send { width: 40px; height: 40px; border-radius: 12px; }
+.pasted { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px 0; flex: none; }
+.pasted-item { position: relative; display: flex; align-items: center; gap: 10px; height: 72px; max-width: 240px; padding: 0 36px 0 12px;
+  border-radius: 12px; background: var(--raised); }
+.pasted-item.media { width: 72px; padding: 0; overflow: hidden; }
+.pasted-item.media img { width: 100%; height: 100%; object-fit: cover; }
+.pasted-item .remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; }
+.pasted-item.media .remove { background: #000000a0; color: #fff; }
+.pasted-item .fic { width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }
 
 /* ── transfers ─────────────────────────────────────────── */
 .bar { height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; margin-top: 6px; }

@@ -3,7 +3,7 @@
 import { type ClipboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon, CheckIcon, ChecksIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, FolderSimpleIcon, ImageIcon,
-  InfoIcon, MusicNotesIcon, PaperPlaneRightIcon, PaperPlaneTiltIcon, PaperclipIcon,
+  InfoIcon, MusicNotesIcon, PaperPlaneRightIcon, PaperPlaneTiltIcon, PaperclipIcon, XIcon,
 } from "@phosphor-icons/react";
 import { api } from "../api";
 import { errorText, type Shell } from "../App";
@@ -30,6 +30,11 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [text, setText] = useState("");
+  // Pasted media, waiting in the message box until Send.
+  const [pending, setPending] = useState<Pending[]>([]);
+  const pendingRef = useRef<Pending[]>([]);
+  pendingRef.current = pending;
+  useEffect(() => () => pendingRef.current.forEach(unpreview), []);
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -67,10 +72,27 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
 
   const send = () => {
     const t = text.trim();
-    if (!t) return;
-    api.sendText(peer, t).catch((e) => { shell.fail(e); setText(t); });
+    const items = pending;
+    if (!t && !items.length) return;
     setText("");
+    setPending([]);
     stick.current = true;
+    // The attachments first, then the text: in that order in the chat.
+    void (async () => {
+      for (const p of items) {
+        try {
+          await api.sendPasted(peer, p.name, await base64(p.file));
+        } catch (e) {
+          shell.fail(e);
+        }
+        unpreview(p);
+      }
+      if (t) api.sendText(peer, t).catch((e) => { shell.fail(e); setText(t); });
+    })();
+  };
+  const unstage = (p: Pending) => {
+    unpreview(p);
+    setPending((all) => all.filter((x) => x !== p));
   };
   const attach = async () => {
     try {
@@ -83,26 +105,22 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
     }
   };
   // Media on the clipboard (a screenshot, an image copied from a page, or
-  // copied files) is sent as attachments; text is pasted as usual.
+  // copied files) waits in the message box, to be sent with Send; text is
+  // pasted as usual.
   const paste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData.files);
     if (!files.length) return;
     e.preventDefault();
-    void (async () => {
-      for (const f of files) {
-        const name = pastedName(f);
-        if (f.size > PASTE_MAX) {
-          shell.toast(`${name} is too large to paste: attach it instead`, false);
-          continue;
-        }
-        try {
-          await api.sendPasted(peer, name, await base64(f));
-          stick.current = true;
-        } catch (err) {
-          shell.fail(err);
-        }
+    const staged: Pending[] = [];
+    for (const f of files) {
+      const name = pastedName(f);
+      if (f.size > PASTE_MAX) {
+        shell.toast(`${name} is too large to paste: attach it instead`, false);
+        continue;
       }
-    })();
+      staged.push({ id: nextPending++, file: f, name, preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null });
+    }
+    if (staged.length) setPending((all) => [...all, ...staged]);
   };
   const deleteOne = async (m: Message) => {
     const ok = await api.confirm(
@@ -233,6 +251,22 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           );
         })}
       </div>
+      {pending.length > 0 && (
+        <div className="pasted">
+          {pending.map((p) => (
+            <div key={p.id} className={p.preview ? "pasted-item media" : "pasted-item"} title={p.name}>
+              {p.preview ? <img src={p.preview} alt={p.name} /> : <>
+                <span className="fic"><FileTextIcon size={18} /></span>
+                <div className="vstack" style={{ gap: 2, minWidth: 0 }}>
+                  <span className="truncate" style={{ fontWeight: 500 }}>{p.name}</span>
+                  <span className="faint">{bytes(p.file.size)}</span>
+                </div>
+              </>}
+              <button className="btn round remove" title="Remove" aria-label={`Remove ${p.name}`} onClick={() => unstage(p)}><XIcon size={14} /></button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="composer">
         <button className="btn round" title="Attach files" aria-label="Attach files" onClick={attach} style={{ height: 40, width: 40 }}><PaperclipIcon size={18} /></button>
         <textarea
@@ -245,7 +279,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           onPaste={paste}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
         />
-        <button className="btn primary send" title="Send (Enter)" aria-label="Send" disabled={!text.trim()} onClick={send}><PaperPlaneRightIcon size={17} /></button>
+        <button className="btn primary send" title="Send (Enter)" aria-label="Send" disabled={!text.trim() && !pending.length} onClick={send}><PaperPlaneRightIcon size={17} /></button>
       </div>
       {menu && <ContextMenu at={menu.at} items={menu.items} close={() => setMenu(null)} />}
       {lightbox && <div className="lightbox" onClick={() => setLightbox(null)}><img src={lightbox} alt="" /></div>}
@@ -258,6 +292,14 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
 const RUN_GAP_MS = 2 * 60e3;
 function sameRun(a: Message, b: Message): boolean {
   return a.outgoing === b.outgoing && (a.outgoing || a.device === b.device) && b.ts - a.ts <= RUN_GAP_MS;
+}
+
+/** A pasted item waiting in the message box; `preview`: an image's
+ *  object URL, released with `unpreview`. */
+type Pending = { id: number; file: File; name: string; preview: string | null };
+let nextPending = 0;
+function unpreview(p: Pending) {
+  if (p.preview) URL.revokeObjectURL(p.preview);
 }
 
 /** The most a pasted item may hold (`PASTE_MAX` in the engine). */
