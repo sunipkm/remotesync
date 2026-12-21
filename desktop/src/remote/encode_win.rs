@@ -121,7 +121,7 @@ impl Encoder {
 static HARDWARE_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// `remotesync encoder-test`: each kind of encoder (hardware, software) on
-/// three seconds of moving pictures, and what came out.
+/// five seconds of moving pictures, and what came out.
 pub fn self_test() -> String {
     let mut report = String::new();
     for kind in ["hardware", "software"] {
@@ -132,7 +132,7 @@ pub fn self_test() -> String {
             Ok(enc) => {
                 let (mut frames, mut keys, mut first) = (0, 0, String::new());
                 let mut failed = None;
-                for i in 0..90u32 {
+                for i in 0..150u32 {
                     let shade = (i * 3) as u8;
                     let _ = enc.push(vec![shade; 640 * 360 * 4]);
                     std::thread::sleep(Duration::from_millis(33));
