@@ -427,6 +427,72 @@ impl Node {
         skipped
     }
 
+    /// Sends pasted media (an image, or a file the clipboard held) as an
+    /// attachment. It has no file of its own, so it is saved with the
+    /// conversation's attachments, once for each device (a hard link where
+    /// the file system allows it): it is there until delivered, and goes
+    /// when the message is deleted.
+    pub fn chat_send_pasted(
+        self: &Arc<Self>,
+        peers: &[String],
+        name: &str,
+        data: &[u8],
+    ) -> Result<()> {
+        if data.len() as u64 > chat::PASTE_MAX {
+            bail!("too large to paste: attach the file instead");
+        }
+        if peers.is_empty() {
+            bail!("no device to send to");
+        }
+        let name = safe_attachment_name(name);
+        let mut paths: Vec<(String, PathBuf)> = Vec::new();
+        let saved = peers.iter().try_for_each(|peer| -> Result<()> {
+            let dir = self.chat.locked().media_dir(peer);
+            std::fs::create_dir_all(&dir).context("creating the attachments folder")?;
+            let path = dir.join(fsutil::unique_child(&dir, &name));
+            match paths.first() {
+                None => std::fs::write(&path, data).context("saving the pasted file")?,
+                Some((_, first)) => {
+                    if std::fs::hard_link(first, &path).is_err() {
+                        std::fs::copy(first, &path).context("saving the pasted file")?;
+                    }
+                }
+            }
+            paths.push((peer.clone(), path));
+            Ok(())
+        });
+        if let Err(e) = saved {
+            // Nothing is sent: the copies already saved go too.
+            for (_, p) in &paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(e);
+        }
+        let msg = chat::Message {
+            id: chat::new_id(),
+            ts: chat::now_ms(),
+            outgoing: true,
+            body: chat::Body::File {
+                kind: chat::FileKind::of(&name),
+                name,
+                size: data.len() as u64,
+            },
+            status: chat::Status::Sending,
+            path: None,
+            receipt: false,
+        };
+        for (peer, path) in paths {
+            self.chat_queue(
+                &peer,
+                chat::Message {
+                    path: Some(path),
+                    ..msg.clone()
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn chat_queue(self: &Arc<Self>, peer: &str, msg: chat::Message) {
         if let Err(e) = self.chat.locked().add(peer, msg.clone()) {
             log::warn!("chat: {e:#}");

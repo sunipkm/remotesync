@@ -300,6 +300,51 @@ async fn devices_collaborators_offers_chat_copies_and_removal() {
     })
     .await;
 
+    // ── Pasted media is kept with the chat until its message goes ──
+    a.node
+        .chat_send_pasted(&dan_devices, "image.png", &[9u8; 1000])
+        .unwrap();
+    let pasted = |node: &Arc<Node>| -> Vec<(String, std::path::PathBuf)> {
+        let mut store = node.chat.locked();
+        dan_devices
+            .iter()
+            .filter_map(|d| {
+                store
+                    .messages(d)
+                    .iter()
+                    .find(
+                        |m| matches!(&m.body, chat::Body::File { name, .. } if name == "image.png"),
+                    )
+                    .and_then(|m| Some((m.id.clone(), m.path.clone()?)))
+            })
+            .collect()
+    };
+    let kept = pasted(&a.node);
+    assert_eq!(
+        kept.len(),
+        dan_devices.len(),
+        "one copy for each of Dan's devices"
+    );
+    for (_, p) in &kept {
+        assert_eq!(std::fs::metadata(p).unwrap().len(), 1000);
+    }
+    until("Dan's laptop has the pasted image", || {
+        let mut store = d1.node.chat.locked();
+        store.messages(a.node.id()).iter().any(|m| {
+            matches!(&m.body, chat::Body::File { name, .. } if name == "image.png")
+                && m.path
+                    .as_ref()
+                    .is_some_and(|p| std::fs::metadata(p).is_ok_and(|md| md.len() == 1000))
+        })
+    })
+    .await;
+    a.node
+        .chat_delete_message(&dan_devices, &kept[0].0)
+        .unwrap();
+    for (_, p) in &kept {
+        assert!(!p.exists(), "{} deleted with its message", p.display());
+    }
+
     // ── A device signed in later catches up on the history ──
     let e = device("ann-tablet", true);
     sign_in(&e, &server, "1:ann").await;

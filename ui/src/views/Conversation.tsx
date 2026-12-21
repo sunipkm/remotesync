@@ -1,6 +1,6 @@
 // One conversation: a person (all their devices), My devices, or a device.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon, CheckIcon, ChecksIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, FolderSimpleIcon, ImageIcon,
   InfoIcon, MusicNotesIcon, PaperPlaneRightIcon, PaperPlaneTiltIcon, PaperclipIcon,
@@ -81,6 +81,28 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
     } catch (e) {
       shell.fail(e);
     }
+  };
+  // Media on the clipboard (a screenshot, an image copied from a page, or
+  // copied files) is sent as attachments; text is pasted as usual.
+  const paste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length) return;
+    e.preventDefault();
+    void (async () => {
+      for (const f of files) {
+        const name = pastedName(f);
+        if (f.size > PASTE_MAX) {
+          shell.toast(`${name} is too large to paste: attach it instead`, false);
+          continue;
+        }
+        try {
+          await api.sendPasted(peer, name, await base64(f));
+          stick.current = true;
+        } catch (err) {
+          shell.fail(err);
+        }
+      }
+    })();
   };
   const deleteOne = async (m: Message) => {
     const ok = await api.confirm(
@@ -220,6 +242,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           placeholder={own ? "Message your devices" : `Message ${convo.name}`}
           aria-label="Message"
           onChange={(e) => setText(e.target.value)}
+          onPaste={paste}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
         />
         <button className="btn primary send" title="Send (Enter)" aria-label="Send" disabled={!text.trim()} onClick={send}><PaperPlaneRightIcon size={17} /></button>
@@ -235,6 +258,37 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
 const RUN_GAP_MS = 2 * 60e3;
 function sameRun(a: Message, b: Message): boolean {
   return a.outgoing === b.outgoing && (a.outgoing || a.device === b.device) && b.ts - a.ts <= RUN_GAP_MS;
+}
+
+/** The most a pasted item may hold (`PASTE_MAX` in the engine). */
+const PASTE_MAX = 64 * 1024 * 1024;
+
+/** A file's bytes in base64. */
+function base64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const url = String(r.result);
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    r.onerror = () => reject(r.error ?? new Error(`Couldn't read ${f.name || "the pasted item"}`));
+    r.readAsDataURL(f);
+  });
+}
+
+const EXTENSIONS: Record<string, string> = { jpeg: "jpg", "svg+xml": "svg", quicktime: "mov", mpeg: "mp3", "x-m4a": "m4a" };
+
+/** A copied file keeps its name. An image from the clipboard has none of
+ *  its own (the webview calls it image.png), so it is named for when it
+ *  was pasted: "Pasted image 2026-12-21 at 14.05.09.png". */
+function pastedName(f: File): string {
+  if (f.name && !/^image\.[a-z0-9]+$/i.test(f.name)) return f.name;
+  const [kind, sub = ""] = f.type.split("/");
+  const what = kind === "image" || kind === "video" || kind === "audio" ? kind : "file";
+  const ext = EXTENSIONS[sub] ?? (/^[a-z0-9]+$/i.test(sub) ? sub : "bin");
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `Pasted ${what} ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} at ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}.${ext}`;
 }
 
 const FILE_ICON = { image: ImageIcon, video: FilmStripIcon, audio: MusicNotesIcon, document: FileTextIcon };
