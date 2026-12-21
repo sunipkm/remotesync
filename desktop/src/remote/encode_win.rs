@@ -42,7 +42,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFDXGIDeviceManager, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
-    MFT_ENUM_ADAPTER_LUID, MFT_MESSAGE_SET_D3D_MANAGER,
+    MFT_ENUM_ADAPTER_LUID, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_SET_D3D_MANAGER,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
@@ -67,8 +67,8 @@ enum Cmd {
 pub struct Encoder {
     cmds: SyncSender<Cmd>,
     out: Mutex<Receiver<Result<Encoded>>>,
-    /// The encoder's kind, for the log.
-    pub name: &'static str,
+    /// The encoder's kind and name, for the log.
+    pub name: String,
 }
 
 impl Encoder {
@@ -78,13 +78,13 @@ impl Encoder {
         let fps = fps.clamp(1, 60);
         let (cmds, from_session) = mpsc::sync_channel(2);
         let (to_session, out) = mpsc::sync_channel(16);
-        let (ready, started) = mpsc::channel::<Result<&'static str>>();
+        let (ready, started) = mpsc::channel::<Result<String>>();
         std::thread::Builder::new()
             .name("desktop-encode".into())
             .spawn(move || {
                 let mut mft = match Mft::open(input, output, fps, kbps) {
                     Ok(m) => {
-                        let _ = ready.send(Ok(m.name));
+                        let _ = ready.send(Ok(m.name.clone()));
                         m
                     }
                     Err(e) => {
@@ -136,58 +136,99 @@ static HARDWARE_FAILED: AtomicBool = AtomicBool::new(false);
 /// five seconds of moving pictures, and what came out.
 pub fn self_test() -> String {
     let mut report = String::new();
-    for kind in ["hardware", "software"] {
-        // SAFETY: set before the encoder's thread starts, read there.
-        unsafe { std::env::set_var("REMOTESYNC_ENCODER", kind) };
-        let line = match Encoder::start((640, 360), (640, 360), 30, 2000) {
-            Err(e) => format!("{kind}: didn't start: {e:#}"),
-            Ok(enc) => {
-                let (mut frames, mut keys, mut first) = (0, 0, String::new());
-                let mut failed = None;
-                for i in 0..150u32 {
-                    let shade = (i * 3) as u8;
-                    let _ = enc.push(vec![shade; 640 * 360 * 4]);
-                    std::thread::sleep(Duration::from_millis(33));
-                    loop {
-                        match enc.next(Duration::ZERO) {
-                            Ok(Some(f)) => {
-                                if frames == 0 {
-                                    let units: Vec<u8> = super::nal_types(&f.data).collect();
-                                    first =
-                                        format!("first {} bytes, units {units:?}", f.data.len());
-                                }
-                                frames += 1;
-                                keys += u32::from(f.keyframe);
-                            }
-                            Ok(None) => break,
-                            Err(e) => {
-                                failed = Some(format!("{e:#}"));
-                                break;
-                            }
-                        }
-                    }
-                    if failed.is_some() {
-                        break;
-                    }
-                }
+    let hardware = encoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
+        .map(|l| l.len())
+        .unwrap_or(0);
+    report.push_str(&format!("{hardware} hardware H.264 encoder(s)\n"));
+    let mut trials: Vec<(String, Vec<(&str, String)>)> = Vec::new();
+    for i in 0..hardware {
+        for hints in ["1", "0"] {
+            trials.push((
                 format!(
-                    "{kind}: {} gave {frames} frames ({keys} keyframes){}{}",
-                    enc.name,
-                    if first.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {first}")
-                    },
-                    failed.map(|e| format!("; then: {e}")).unwrap_or_default()
-                )
-            }
-        };
-        report.push_str(&line);
-        report.push('\n');
+                    "hardware #{i}, settings {}",
+                    if hints == "1" { "on" } else { "off" }
+                ),
+                vec![
+                    ("REMOTESYNC_ENCODER", "hardware".into()),
+                    ("REMOTESYNC_ENCODER_INDEX", i.to_string()),
+                    ("REMOTESYNC_ENCODER_HINTS", hints.into()),
+                ],
+            ));
+        }
     }
-    // SAFETY: as above.
-    unsafe { std::env::remove_var("REMOTESYNC_ENCODER") };
+    trials.push((
+        "software".into(),
+        vec![("REMOTESYNC_ENCODER", "software".into())],
+    ));
+    for (label, vars) in trials {
+        HARDWARE_FAILED.store(false, Ordering::Relaxed);
+        for (k, v) in &vars {
+            // SAFETY: set before the encoder's thread starts, read there.
+            unsafe { std::env::set_var(k, v) };
+        }
+        report.push_str(&format!("{label}: {}\n", trial()));
+        for (k, _) in &vars {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(k) };
+        }
+    }
     report
+}
+
+/// Four seconds of moving pictures through the encoder the environment
+/// picks: what came out.
+fn trial() -> String {
+    let enc = match Encoder::start((640, 360), (640, 360), 30, 2000) {
+        Ok(e) => e,
+        Err(e) => return format!("didn't start: {e:#}"),
+    };
+    let (mut frames, mut keys, mut first) = (0, 0, String::new());
+    let mut failed = None;
+    for i in 0..120u32 {
+        let shade = (i * 3) as u8;
+        let _ = enc.push(vec![shade; 640 * 360 * 4]);
+        std::thread::sleep(Duration::from_millis(33));
+        loop {
+            match enc.next(Duration::ZERO) {
+                Ok(Some(f)) => {
+                    if frames == 0 {
+                        let units: Vec<u8> = super::nal_types(&f.data).collect();
+                        first = format!(", first {} bytes, units {units:?}", f.data.len());
+                    }
+                    frames += 1;
+                    keys += u32::from(f.keyframe);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    failed = Some(format!("{e:#}"));
+                    break;
+                }
+            }
+        }
+        if failed.is_some() {
+            break;
+        }
+    }
+    format!(
+        "{} gave {frames} frames ({keys} keyframes){first}{}",
+        enc.name,
+        failed.map(|e| format!("; then: {e}")).unwrap_or_default()
+    )
+}
+
+/// An encoder's name, as Windows lists it.
+fn friendly_name(activate: &IMFActivate) -> Option<String> {
+    let mut text = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    // SAFETY: a string Media Foundation allocates, copied, then freed once.
+    unsafe {
+        activate
+            .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut text, &mut len)
+            .ok()?;
+        let name = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast_const().cast()));
+        name
+    }
 }
 
 /// Two 32-bit values in one Media Foundation attribute (sizes, rates).
@@ -202,7 +243,7 @@ struct Mft {
     /// output); None for a synchronous one.
     events: Option<IMFMediaEventGenerator>,
     codec: Option<ICodecAPI>,
-    name: &'static str,
+    name: String,
     input: (u32, u32),
     output: (u32, u32),
     /// The sequence and picture parameter sets, for keyframes without them.
@@ -357,8 +398,18 @@ impl Mft {
             {
                 continue;
             }
-            for activate in encoders(flags)? {
-                match Mft::configure(&activate, flags, name, input, output, fps, kbps) {
+            let pick = std::env::var("REMOTESYNC_ENCODER_INDEX")
+                .ok()
+                .and_then(|i| i.parse::<usize>().ok());
+            for (i, activate) in encoders(flags)?.into_iter().enumerate() {
+                if hardware && pick.is_some_and(|p| p != i) {
+                    continue;
+                }
+                let name = match friendly_name(&activate) {
+                    Some(n) => format!("{name}: {n}"),
+                    None => name.to_string(),
+                };
+                match Mft::configure(&activate, flags, name.clone(), input, output, fps, kbps) {
                     Ok(m) => return Ok(m),
                     Err(e) => failures.push(format!("{name}: {e:#}")),
                 }
@@ -370,7 +421,7 @@ impl Mft {
     fn configure(
         activate: &IMFActivate,
         flags: MFT_ENUM_FLAG,
-        name: &'static str,
+        name: String,
         input: (u32, u32),
         output: (u32, u32),
         fps: u32,
@@ -417,7 +468,10 @@ impl Mft {
             in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             transform.SetInputType(0, &in_type, 0)?;
-            let codec = transform.cast::<ICodecAPI>().ok();
+            // `REMOTESYNC_ENCODER_HINTS=0`: none of the settings below
+            // (for tests).
+            let hints = std::env::var("REMOTESYNC_ENCODER_HINTS").map_or(true, |v| v != "0");
+            let codec = transform.cast::<ICodecAPI>().ok().filter(|_| hints);
             if let Some(c) = &codec {
                 // Each is a hint: an encoder without it still works.
                 let set = |api, value: VARIANT| {
