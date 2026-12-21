@@ -137,6 +137,10 @@ pub enum ToHost {
     Keyframe,
     /// The viewer is done.
     End,
+    /// From the node to the console agent hosting the session for it (on
+    /// Windows): whether the connection runs through the relay. A
+    /// viewer's is ignored.
+    Relayed(bool),
 }
 
 /// The message as sent: its length, then its bytes.

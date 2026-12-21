@@ -64,10 +64,20 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         (0, _) | (_, 0) => (1920, 1080),
         (w, h) => (w & !1, h & !1),
     };
-    let held = remotesync_core::winservice::virtual_display(w, h).context(
-        "this computer has no display turned on, and RemoteSync's virtual display isn't \
-         available",
-    )?;
+    let held: Box<dyn std::any::Any + Send> =
+        if super::host::AGENT.load(std::sync::atomic::Ordering::Relaxed) {
+            // The console agent is SYSTEM: it switches the display itself.
+            super::vdisplay::set(Some((w, h))).context(
+                "this computer has no display turned on, and RemoteSync's virtual display isn't \
+             available",
+            )?;
+            Box::new(OwnDisplay)
+        } else {
+            Box::new(remotesync_core::winservice::virtual_display(w, h).context(
+                "this computer has no display turned on, and RemoteSync's virtual display isn't \
+             available",
+            )?)
+        };
     let started = std::time::Instant::now();
     let mut extended = false;
     while !has_display() {
@@ -89,7 +99,19 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     log::info!("desktop: on a virtual display ({w}×{h})");
-    Ok(Some(Box::new(held)))
+    Ok(Some(held))
+}
+
+/// The virtual display the console agent switched on, off again when
+/// dropped.
+struct OwnDisplay;
+
+impl Drop for OwnDisplay {
+    fn drop(&mut self) {
+        if let Err(e) = super::vdisplay::set(None) {
+            log::warn!("desktop: turning the virtual display off: {e:#}");
+        }
+    }
 }
 
 /// One monitor, captured. Stays on the thread that opened it.
@@ -112,6 +134,9 @@ impl Capture {
     /// Monitor `index` (see [`Capture::monitors`]), or the primary (the
     /// one at the desktop's origin), else the first.
     pub fn open(index: Option<usize>) -> Result<Capture> {
+        // In the console agent: the desktop shown (the lock screen, a UAC
+        // prompt), not the one this thread started on.
+        remotesync_input::attach_to_input_desktop();
         // SAFETY: plain DXGI and Direct3D calls; every out-pointer is a
         // local that outlives the call.
         unsafe {
@@ -202,6 +227,8 @@ impl Capture {
                 {
                     bail!("the monitor changed to {w}×{h}");
                 }
+                // The desktop shown may be another one now.
+                remotesync_input::attach_to_input_desktop();
                 // SAFETY: as in `open`.
                 self.dup = unsafe { self.output.DuplicateOutput(&self.device) }
                     .context("desktop duplication, again")?;

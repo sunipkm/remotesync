@@ -70,6 +70,16 @@ pub enum Call {
     Leave,
     /// The displays with their physical sizes.
     Measured,
+    /// To the service: a virtual display while the line stays open.
+    VirtualDisplay {
+        width: u32,
+        height: u32,
+    },
+    /// To the agent: from now on this line carries a remote desktop
+    /// session (see `remote::host::serve_in_agent`).
+    Screen {
+        peer: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -98,7 +108,15 @@ pub fn run_agent() -> anyhow::Result<()> {
     log::info!("console agent: serving");
     let r = serve(&*desktop, std::io::stdin().lock(), std::io::stdout());
     log::info!("console agent: done");
-    r
+    match r? {
+        // The node's line now carries a remote desktop session.
+        Some(peer) => {
+            drop(desktop);
+            log::info!("console agent: hosting the screen for {peer}");
+            crate::remote::host_in_agent(peer)
+        }
+        None => Ok(()),
+    }
 }
 
 #[cfg(not(windows))]
@@ -122,6 +140,11 @@ mod tests {
             Call::Enroll { home: user() },
             Call::Leave,
             Call::Measured,
+            Call::VirtualDisplay {
+                width: 1920,
+                height: 1080,
+            },
+            Call::Screen { peer: user() },
         ];
         for c in ours {
             let bytes = postcard::to_stdvec(&c).unwrap();

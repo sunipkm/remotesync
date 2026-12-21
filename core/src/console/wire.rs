@@ -27,7 +27,7 @@ mod stand_in {
 }
 
 /// This protocol's version: the agent and the node must speak the same.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Largest frame (a clipboard's text is the big one).
 const FRAME_MAX: usize = 4 << 20;
 
@@ -91,6 +91,12 @@ pub enum Call {
     VirtualDisplay {
         width: u32,
         height: u32,
+    },
+    /// To the agent: from now on this line carries a remote desktop
+    /// session the agent hosts for the node (the desktop crate's `remote`
+    /// protocol, the node relaying the viewer of `peer`).
+    Screen {
+        peer: String,
     },
 }
 

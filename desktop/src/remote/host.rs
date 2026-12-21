@@ -35,7 +35,17 @@ pub fn serve(node: &Arc<Node>) {
         let home = home.clone();
         async move {
             let peer = conn.peer_name.clone();
-            match session(conn, home).await {
+            // A node in Windows' session 0 (the service's) has no desktop:
+            // the console agent hosts the session, through this node.
+            #[cfg(windows)]
+            let done = if remotesync_core::winservice::in_session_zero() {
+                through_agent(conn).await
+            } else {
+                direct(conn, home).await
+            };
+            #[cfg(not(windows))]
+            let done = direct(conn, home).await;
+            match done {
                 Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
                 Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
             }
@@ -100,12 +110,15 @@ async fn open_sound(
     let home = home.to_path_buf();
     match tokio::task::spawn_blocking(move || Sound::start(codec, &home)).await? {
         Ok(s) => {
-            wr.write_all(&wire::frame(&ToViewer::AudioFormat {
-                codec: s.codec,
-                rate: super::audio::RATE,
-                channels: super::audio::CHANNELS,
-                config: s.config.clone(),
-            })?)
+            put(
+                wr,
+                &ToViewer::AudioFormat {
+                    codec: s.codec,
+                    rate: super::audio::RATE,
+                    channels: super::audio::CHANNELS,
+                    config: s.config.clone(),
+                },
+            )
             .await?;
             Ok(Some(s))
         }
@@ -122,24 +135,63 @@ impl Drop for Sound {
     }
 }
 
-async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
+/// A session on this node's own connection.
+async fn direct(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
     let peer = conn.peer_name.clone();
-    let path = conn.stream.probe();
-    let (mut rd, mut wr) = tokio::io::split(conn.stream);
+    let route = Route::Probe(conn.stream.probe());
+    let (rd, wr) = tokio::io::split(conn.stream);
+    session(rd, wr, peer, route, home).await
+}
+
+/// How a session knows whether it runs through the relay.
+enum Route {
+    /// From its connection's path.
+    Probe(remotesync_core::transport::PathProbe),
+    /// As the node tells it (the console agent: see `through_agent`).
+    // Made by the Windows console agent only.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Told(Arc<AtomicBool>),
+}
+
+impl Route {
+    fn relayed(&self) -> bool {
+        match self {
+            Route::Probe(p) => p.kind() == remotesync_core::transport::Kind::Relay,
+            Route::Told(t) => t.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Sends a message to the viewer, at once (a pipe's writer may buffer).
+async fn put(wr: &mut (impl tokio::io::AsyncWrite + Unpin), msg: &ToViewer) -> Result<()> {
+    wr.write_all(&wire::frame(msg)?).await?;
+    wr.flush().await?;
+    Ok(())
+}
+
+/// The session itself: the viewer's messages on `rd`, the host's on `wr`.
+async fn session(
+    mut rd: impl tokio::io::AsyncRead + Unpin,
+    mut wr: impl tokio::io::AsyncWrite + Unpin,
+    peer: String,
+    route: Route,
+    home: std::path::PathBuf,
+) -> Result<()> {
     let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
         .await
         .context("no hello from the viewer")??;
-    let refuse = |why: String| wire::frame(&ToViewer::Refused(why));
+    let refuse = |why: String| ToViewer::Refused(why);
     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
     {
-        wr.write_all(&refuse(
-            "this computer's screen can't be shared yet (Wayland)".into(),
-        )?)
+        put(
+            &mut wr,
+            &refuse("this computer's screen can't be shared yet (Wayland)".into()),
+        )
         .await?;
         return Ok(());
     }
     if !hello.codecs.contains(&Codec::H264) {
-        wr.write_all(&refuse("no codec in common".into())?).await?;
+        put(&mut wr, &refuse("no codec in common".into())).await?;
         return Ok(());
     }
     // 0: the screen's own size.
@@ -164,7 +216,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         match tokio::task::spawn_blocking(move || super::capture::ensure_display(size)).await? {
             Ok(d) => d,
             Err(e) => {
-                wr.write_all(&refuse(format!("{e:#}"))?).await?;
+                put(&mut wr, &refuse(format!("{e:#}"))).await?;
                 return Err(e);
             }
         };
@@ -176,7 +228,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
     let (pipeline, frames) = match started {
         Ok(p) => p,
         Err(e) => {
-            wr.write_all(&refuse(format!("{e:#}"))?).await?;
+            put(&mut wr, &refuse(format!("{e:#}"))).await?;
             return Err(e);
         }
     };
@@ -189,22 +241,25 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         None
     };
     let (width, height) = pipeline.size;
-    wr.write_all(&wire::frame(&ToViewer::Granted {
-        codec: Codec::H264,
-        width,
-        height,
-        input: input.is_some(),
-        platform: std::env::consts::OS.into(),
-        monitor: u32::try_from(pipeline.monitor).unwrap_or(0),
-        monitors: pipeline.monitors.clone(),
-    })?)
+    put(
+        &mut wr,
+        &ToViewer::Granted {
+            codec: Codec::H264,
+            width,
+            height,
+            input: input.is_some(),
+            platform: std::env::consts::OS.into(),
+            monitor: u32::try_from(pipeline.monitor).unwrap_or(0),
+            monitors: pipeline.monitors.clone(),
+        },
+    )
     .await?;
     log::info!(
         "desktop: {peer} is viewing this screen ({}, {width}×{height})",
         pipeline.encoder.name
     );
 
-    let relayed = || path.kind() == remotesync_core::transport::Kind::Relay;
+    let relayed = || route.relayed();
     let mut sound = match super::audio::choose(&hello.audio, relayed()) {
         Some(codec) => open_sound(codec, &home, &mut wr).await?,
         None => None,
@@ -219,6 +274,12 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
             match wire::read_async::<ToHost>(&mut rd).await {
                 Ok(ToHost::End) | Err(_) => break,
                 Ok(ToHost::Keyframe) => want_keyframe.store(true, Ordering::Relaxed),
+                // From the node only (a viewer's is ignored).
+                Ok(ToHost::Relayed(r)) => {
+                    if let Route::Told(t) = &route {
+                        t.store(r, Ordering::Relaxed);
+                    }
+                }
                 Ok(msg) => {
                     if let Some(d) = &input {
                         apply(&**d, rect_now(), msg);
@@ -247,7 +308,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                         None => std::future::pending().await,
                     }
                 } => {
-                    wr.write_all(&wire::frame(&ToViewer::Audio { micros, data })?).await?;
+                    put(&mut wr, &ToViewer::Audio { micros, data }).await?;
                 }
                 f = frames.recv() => {
                     match f {
@@ -258,7 +319,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                                 keyframe: f.keyframe,
                                 data: f.data,
                             };
-                            wr.write_all(&wire::frame(&msg)?).await?;
+                            put(&mut wr, &msg).await?;
                         }
                         // Capture stopped: most likely the screen changed
                         // (a new resolution). Start again at its size.
@@ -275,14 +336,14 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                     }
                     match relay.update(relayed, Instant::now()) {
                         Some(RouteNews::Left(seconds_left)) => {
-                            wr.write_all(&wire::frame(&ToViewer::Route { seconds_left })?).await?;
+                            put(&mut wr, &ToViewer::Route { seconds_left }).await?;
                         }
                         Some(RouteNews::TimeUp) => {
                             let why = format!(
                                 "Sessions through the relay end after {} minutes",
                                 wire::RELAY_SECONDS / 60
                             );
-                            wr.write_all(&wire::frame(&ToViewer::Ended(why.clone()))?).await?;
+                            put(&mut wr, &ToViewer::Ended(why.clone())).await?;
                             log::info!("desktop: {peer}: {why}");
                             break;
                         }
@@ -300,8 +361,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                 pipeline.stop();
                 if failed_restarts >= 3 {
                     let why = "This computer's screen can no longer be captured".to_string();
-                    wr.write_all(&wire::frame(&ToViewer::Ended(why.clone()))?)
-                        .await?;
+                    put(&mut wr, &ToViewer::Ended(why.clone())).await?;
                     log::info!("desktop: {peer}: {why}");
                     break;
                 }
@@ -316,8 +376,7 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                     Ok((p, rx)) => {
                         *rect.lock().unwrap_or_else(|e| e.into_inner()) = p.rect;
                         let (width, height) = p.size;
-                        wr.write_all(&wire::frame(&ToViewer::Resized { width, height })?)
-                            .await?;
+                        put(&mut wr, &ToViewer::Resized { width, height }).await?;
                         log::info!(
                             "desktop: the screen changed: {width}×{height} for {peer} ({})",
                             p.encoder.name
@@ -339,6 +398,153 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
     }
     result
 }
+
+/// A session hosted by the console agent (this node runs in Windows'
+/// session 0, which has no desktop): a line to the agent through the
+/// service, then the viewer's messages relayed to it one by one (with the
+/// route, which only this node knows) and the agent's bytes back.
+#[cfg(windows)]
+async fn through_agent(conn: ServiceConn) -> Result<()> {
+    use crate::console::{Call, Msg, VERSION, read_frame, write_frame};
+    let peer = conn.peer_name.clone();
+    let path = conn.stream.probe();
+    let (mut rd, mut wr) = tokio::io::split(conn.stream);
+    let who = peer.clone();
+    let line = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (mut r, mut w) = remotesync_core::winservice::connect_console()?;
+        for call in [Call::Hello { version: VERSION }, Call::Screen { peer: who }] {
+            write_frame(&mut w, &call)?;
+            match read_frame::<Msg>(&mut r)? {
+                Msg::Done => {}
+                Msg::Failed(e) => anyhow::bail!("the console agent: {e}"),
+                other => anyhow::bail!("the console agent answered {other:?}"),
+            }
+        }
+        Ok((r, w))
+    })
+    .await?;
+    let (mut from_agent, mut to_agent) = match line {
+        Ok(l) => l,
+        Err(e) => {
+            put(&mut wr, &ToViewer::Refused(format!("{e:#}"))).await?;
+            return Err(e);
+        }
+    };
+    // To the agent: on a thread of its own (the line is a blocking pipe).
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("desktop-to-agent".into())
+        .spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                if to_agent
+                    .write_all(&bytes)
+                    .and_then(|()| to_agent.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })?;
+    // From the agent: its bytes, as they come.
+    let (back, mut from) = mpsc::channel::<Vec<u8>>(64);
+    std::thread::Builder::new()
+        .name("desktop-from-agent".into())
+        .spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match from_agent.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        if back
+                            .blocking_send(buf.get(..n).unwrap_or_default().to_vec())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        })?;
+    use std::io::{Read as _, Write as _};
+    // The viewer's hello first, as the agent's session expects.
+    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
+        .await
+        .context("no hello from the viewer")??;
+    tx.send(wire::frame(&hello)?)?;
+    let relayed = || path.kind() == remotesync_core::transport::Kind::Relay;
+    tx.send(wire::frame(&ToHost::Relayed(relayed()))?)?;
+    let to = tx.clone();
+    let viewer = async move {
+        loop {
+            match wire::read_async::<ToHost>(&mut rd).await {
+                // The route is this node's to tell.
+                Ok(ToHost::Relayed(_)) => {}
+                Ok(msg) => {
+                    let end = matches!(msg, ToHost::End);
+                    if to.send(wire::frame(&msg)?).is_err() || end {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        anyhow::Ok(())
+    };
+    let agent = async {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                bytes = from.recv() => {
+                    let Some(bytes) = bytes else { break };
+                    wr.write_all(&bytes).await?;
+                }
+                _ = tick.tick() => {
+                    if tx.send(wire::frame(&ToHost::Relayed(relayed()))?).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        r = viewer => r,
+        r = agent => r,
+    }
+}
+
+/// The console agent's side of [`through_agent`]: the session on its own
+/// standard input and output (the service's line to the node), until the
+/// node goes away. Runs as SYSTEM in the console session, on whichever
+/// desktop has the input (the lock screen and UAC prompts included).
+#[cfg(windows)]
+pub fn serve_in_agent(peer: String) -> Result<()> {
+    AGENT.store(true, Ordering::Relaxed);
+    // SYSTEM's: the speakers' mute marker goes where only it and
+    // administrators write.
+    let home = std::path::PathBuf::from(
+        std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()),
+    )
+    .join("RemoteSync");
+    let _ = std::fs::create_dir_all(&home);
+    super::audio::restore_after_crash(&home);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    rt.block_on(session(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        peer,
+        Route::Told(Arc::new(AtomicBool::new(false))),
+        home,
+    ))
+}
+
+/// This process is the console agent (it switches the virtual display on
+/// itself, as SYSTEM).
+#[cfg(windows)]
+pub static AGENT: AtomicBool = AtomicBool::new(false);
 
 /// Time a session spent on the relay, against [`wire::RELAY_SECONDS`].
 #[derive(Default)]
@@ -410,7 +616,7 @@ fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
             desktop.release_all();
             Ok(())
         }
-        ToHost::Keyframe | ToHost::End => Ok(()),
+        ToHost::Keyframe | ToHost::End | ToHost::Relayed(_) => Ok(()),
     };
     if let Err(e) = done {
         log::debug!("desktop: input: {e:#}");

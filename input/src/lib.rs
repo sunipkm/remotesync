@@ -290,6 +290,14 @@ pub fn follow_input_desktop() {
     windows::follow_input_desktop();
 }
 
+/// Moves the calling thread onto the desktop that has the input now (the
+/// console agent's screen capture, which follows the lock screen and UAC
+/// prompts; see [`follow_input_desktop`]).
+#[cfg(windows)]
+pub fn attach_to_input_desktop() {
+    windows::attach_to_input_desktop();
+}
+
 /// The desktop of a given X display (e.g. `:99`), not `$DISPLAY`'s: for
 /// tests on virtual displays.
 #[cfg(target_os = "linux")]

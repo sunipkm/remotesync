@@ -87,7 +87,8 @@ fn serve_owner(s: UnixStream) -> Result<()> {
             }
         }
     });
-    let r = super::serve(&desktop, s.try_clone()?, s);
+    // No remote desktop at the login screen yet: a screen request ends it.
+    let r = super::serve(&desktop, s.try_clone()?, s).map(|_| ());
     done.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     r

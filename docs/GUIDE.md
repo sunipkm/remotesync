@@ -381,6 +381,7 @@ On the computer's page under *Devices*, *Control* opens the window.
 
 Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
+With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
 A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 Sound is sent as Opus from Linux, and from Windows uncompressed over direct connections and as AAC through the relay.
