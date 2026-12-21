@@ -158,6 +158,20 @@ impl EndpointHooks for Gate {
 /// that its owner connects again, by a better path if one forms).
 pub type RelayedFn = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) + Send + Sync>;
 
+/// Told every [`RELAY_REMINDER`] that a connection this device opened still
+/// runs over the relay: the peer's device ID.
+pub type OnRelayFn = Arc<dyn Fn(String) + Send + Sync>;
+
+/// See [`OnRelayFn`].
+const RELAY_REMINDER: Duration = Duration::from_secs(5);
+
+/// What to do about a connection on the relay.
+#[derive(Clone, Default)]
+struct RelayHooks {
+    fell_back: Option<RelayedFn>,
+    still_on: Option<OnRelayFn>,
+}
+
 /// A connection kept for the next operations to a device, with that
 /// device's ID (verified on its first stream) and when it was last used.
 struct Kept {
@@ -172,7 +186,7 @@ pub struct Remote {
     lookup: iroh::address_lookup::memory::MemoryLookup,
     cert: Arc<Vec<u8>>,
     alpns: Arc<Vec<Vec<u8>>>,
-    relayed: Arc<std::sync::Mutex<Option<RelayedFn>>>,
+    relay_hooks: Arc<std::sync::Mutex<RelayHooks>>,
     /// One connection per device key, each operation a stream on it: as on
     /// the local network (`POOL_IDLE`), so that a device reached only
     /// through the relay is not connected to afresh for every operation.
@@ -228,7 +242,7 @@ impl Remote {
             lookup,
             cert: Arc::new(identity.cert.as_ref().to_vec()),
             alpns: Arc::new(cfg.alpns),
-            relayed: Arc::default(),
+            relay_hooks: Arc::default(),
             pool: Arc::default(),
         })
     }
@@ -236,17 +250,17 @@ impl Remote {
     /// What to do when a connection falls back from a direct path to the
     /// relay (see [`RelayedFn`]).
     pub fn on_relayed(&self, f: RelayedFn) {
-        *self
-            .relayed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(f);
+        self.relay_hooks.locked().fell_back = Some(f);
     }
 
-    fn relayed_hook(&self) -> Option<RelayedFn> {
-        self.relayed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    /// What to do, again and again, while a connection this device opened
+    /// runs over the relay (see [`OnRelayFn`]).
+    pub fn while_on_relay(&self, f: OnRelayFn) {
+        self.relay_hooks.locked().still_on = Some(f);
+    }
+
+    fn relay_hooks(&self) -> RelayHooks {
+        self.relay_hooks.locked().clone()
     }
 
     /// This device's current address (key, home relay, direct candidates),
@@ -315,7 +329,7 @@ impl Remote {
                 used: Instant::now(),
             },
         );
-        Ok(stream(conn, send, recv, peer_id, self.relayed_hook()))
+        Ok(stream(conn, send, recv, peer_id, self.relay_hooks()))
     }
 
     /// A new stream on the kept connection to the device with this key, if
@@ -355,7 +369,11 @@ impl Remote {
     pub async fn accept(&self) -> Option<Result<Stream>> {
         let incoming = self.ep.accept().await?;
         let cert = self.cert.clone();
-        let relayed = self.relayed_hook();
+        // The device that opened it looks for a better path.
+        let hooks = RelayHooks {
+            still_on: None,
+            ..self.relay_hooks()
+        };
         Some(
             async move {
                 let conn = tokio::time::timeout(Duration::from_secs(20), incoming)
@@ -365,7 +383,7 @@ impl Remote {
                 let (mut send, mut recv) =
                     tokio::time::timeout(Duration::from_secs(30), conn.accept_bi()).await??;
                 let peer_id = exchange_certs(&mut send, &mut recv, &cert, &conn).await?;
-                Ok(stream(conn, send, recv, peer_id, relayed))
+                Ok(stream(conn, send, recv, peer_id, hooks))
             }
             .await,
         )
@@ -386,9 +404,9 @@ fn stream(
     send: SendStream,
     recv: RecvStream,
     peer_id: String,
-    relayed: Option<RelayedFn>,
+    hooks: RelayHooks,
 ) -> Stream {
-    watch_path(&conn, peer_id.clone(), relayed);
+    watch_path(&conn, peer_id.clone(), hooks);
     iroh_stream(conn, send, recv, peer_id)
 }
 
@@ -448,8 +466,9 @@ pub(crate) fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
 
 /// Logs the connection's path when it changes (relay → direct is hole
 /// punching succeeding), with the time since connecting; and tells
-/// `relayed` when a direct path falls back to the relay.
-fn watch_path(conn: &Connection, peer_id: String, relayed: Option<RelayedFn>) {
+/// `hooks` when a direct path falls back to the relay, and while the
+/// connection stays on it.
+fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
     let peer = identity::short_id(&peer_id);
     let weak = conn.weak_handle();
     let path = |c: &Connection| {
@@ -466,6 +485,7 @@ fn watch_path(conn: &Connection, peer_id: String, relayed: Option<RelayedFn>) {
     log::info!("connection to {peer}: {last}");
     let start = std::time::Instant::now();
     tokio::spawn(async move {
+        let mut reminded = start;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let Some(c) = weak.upgrade() else { return };
@@ -476,7 +496,7 @@ fn watch_path(conn: &Connection, peer_id: String, relayed: Option<RelayedFn>) {
                     start.elapsed().as_secs_f64()
                 );
                 if now == "relay"
-                    && let Some(f) = &relayed
+                    && let Some(f) = &hooks.fell_back
                 {
                     let weak = c.weak_handle();
                     f(
@@ -489,6 +509,13 @@ fn watch_path(conn: &Connection, peer_id: String, relayed: Option<RelayedFn>) {
                     );
                 }
                 last = now;
+            }
+            if last == "relay"
+                && reminded.elapsed() >= RELAY_REMINDER
+                && let Some(f) = &hooks.still_on
+            {
+                reminded = Instant::now();
+                f(peer_id.clone());
             }
         }
     });

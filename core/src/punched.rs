@@ -8,12 +8,17 @@
 //! The QUIC connection over the punched socket is kept for the device's
 //! next operations (each opens a stream on it), either way round, until it
 //! drops or sits unused for [`IDLE`]. A failed attempt isn't repeated for
-//! [`BACK_OFF`]: iroh (direct or relayed) carries on meanwhile. An attempt
-//! that failed only because the account server was unreachable doesn't
-//! count; nor do attempts from before the other device's address changed,
-//! or before this one signed in again. A connection that falls back from
-//! a direct path to the relay brings a new attempt at once, and is closed
-//! once a punched path forms, so its owner connects again by it.
+//! [`BACK_OFF`]: iroh (direct or relayed) carries on meanwhile. One that
+//! got no answer (from the address responder or the other device) says
+//! nothing about the path: it's repeated after [`UNANSWERED`], twice as
+//! long each time in a row. An attempt that failed only because the
+//! account server was unreachable doesn't count; nor do attempts from
+//! before the other device's address changed, or before this one signed in
+//! again. A connection that falls back from a direct path to the relay
+//! brings a new attempt at once, and is closed once a punched path forms,
+//! so its owner connects again by it. While one this device opened stays
+//! on the relay, attempts go on in the background; it isn't cut when one
+//! succeeds, and the next operation takes the punched path.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -30,6 +35,8 @@ use crate::node::Node;
 
 /// No new attempt to a device for this long after one failed.
 const BACK_OFF: Duration = Duration::from_secs(300);
+/// The same after one that got no answer, the first time.
+const UNANSWERED: Duration = Duration::from_secs(5);
 /// A kept connection unused for this long is closed.
 const IDLE: Duration = Duration::from_secs(600);
 /// How long the other side has to answer an offer.
@@ -42,12 +49,54 @@ struct Kept {
     used: Instant,
 }
 
+/// A failed attempt to a device.
+struct Failure {
+    at: Instant,
+    /// No new attempt for this long.
+    wait: Duration,
+    /// It got no answer (see [`Unanswered`]).
+    unanswered: bool,
+}
+
+impl Failure {
+    /// `before`: the failure this one follows, if any.
+    fn after(e: &anyhow::Error, before: Option<&Failure>) -> Failure {
+        let unanswered = e.downcast_ref::<Unanswered>().is_some();
+        let wait = match before.filter(|b| b.unanswered) {
+            _ if !unanswered => BACK_OFF,
+            Some(b) => (b.wait * 2).min(BACK_OFF),
+            None => UNANSWERED,
+        };
+        Failure {
+            at: Instant::now(),
+            wait,
+            unanswered,
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.at.elapsed() < self.wait
+    }
+}
+
+/// An attempt that got no answer, so the path itself wasn't tried.
+#[derive(Debug)]
+struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// By device ID.
     kept: Mutex<HashMap<String, Kept>>,
     /// Failed attempts, by the other device's key.
-    failed: Mutex<HashMap<String, Instant>>,
+    failed: Mutex<HashMap<String, Failure>>,
     /// Where each device was last listed (by key), to notice it moving.
     seen: Mutex<HashMap<String, String>>,
     /// Asks waiting for their answer, by session.
@@ -92,10 +141,9 @@ impl Node {
             .punch_servers()
             .await
             .ok_or_else(|| anyhow!("the account server has no address responder"))?;
-        let sock = punch::socket()?;
-        let nat = tokio::time::timeout(Duration::from_secs(3), punch::nat_info(&sock, &servers))
+        let (sock, nat) = punch::learn(&servers)
             .await
-            .map_err(|_| anyhow!("no answer from the address responder"))??;
+            .map_err(|e| Unanswered(format!("{e:#}")))?;
         let port = sock.local_addr()?.port();
         let mut addrs = vec![nat.public];
         if let Some(ip) = punch::local_ip_towards(servers[0])
@@ -151,7 +199,7 @@ impl Node {
             .failed
             .locked()
             .get(key)
-            .is_some_and(|t| t.elapsed() < BACK_OFF)
+            .is_some_and(Failure::holds)
         {
             bail!("no punched path lately");
         }
@@ -166,15 +214,14 @@ impl Node {
                 crate::identity::short_id(id)
             ),
             Err(e) => {
+                let mut failed = self.punched.failed.locked();
+                let failure = Failure::after(e, failed.get(key));
                 log::info!(
-                    "no punched path to {}: {e:#}; through iroh for {} min",
+                    "no punched path to {}: {e:#}; through iroh for {} s",
                     crate::identity::short_id(id),
-                    BACK_OFF.as_secs() / 60
+                    failure.wait.as_secs()
                 );
-                self.punched
-                    .failed
-                    .locked()
-                    .insert(key.to_string(), Instant::now());
+                failed.insert(key.to_string(), failure);
             }
         }
         let (conn, endpoint) = r?;
@@ -231,6 +278,38 @@ impl Node {
         });
     }
 
+    /// A connection this device opened to `id` still runs over the relay:
+    /// tries a punched path for the next operations, unless an attempt
+    /// failed lately. The connection goes on as it is.
+    pub(crate) fn still_relayed(self: &Arc<Self>, id: String) {
+        // (Not `kept_punched`, which counts as a use.)
+        if self.has_punched(&id)
+            || self.discovered.locked().contains_key(&id)
+            || self.account.locked().passive
+            || !self.online_via_account(&id)
+        {
+            return;
+        }
+        let Some(key) = self.config.locked().peer(&id).and_then(|p| p.key.clone()) else {
+            return;
+        };
+        if self
+            .punched
+            .failed
+            .locked()
+            .get(&key)
+            .is_some_and(Failure::holds)
+        {
+            return;
+        }
+        let node = self.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = node.punched_connection(&id, &key).await {
+                log::debug!("while on the relay: {e:#}");
+            }
+        });
+    }
+
     fn kept_punched(&self, id: &str) -> Option<quinn::Connection> {
         let mut kept = self.punched.kept.locked();
         let k = kept.get_mut(id)?;
@@ -259,8 +338,8 @@ impl Node {
             tokio::time::timeout(ANSWER, rx).await
         };
         let theirs = theirs
-            .map_err(|_| anyhow!("no answer (an older RemoteSync, or offline)"))?
-            .map_err(|_| anyhow!("no answer"))?;
+            .map_err(|_| Unanswered("no answer (an older RemoteSync, or offline)".into()))?
+            .map_err(|_| Unanswered("no answer".into()))?;
         both_hard(&mine, &theirs)?;
         let (pool, limit) = (&self.punched.pool, within(&mine, &theirs));
         let (sock, at) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
@@ -501,24 +580,45 @@ mod tests {
         node.punched.failed.locked().contains_key(key)
     }
 
+    fn fail(node: &Node, key: &str) {
+        let failure = Failure::after(&anyhow!("no path through"), None);
+        node.punched.failed.locked().insert(key.into(), failure);
+    }
+
+    /// No answer: tried again soon, less and less so; a path that was
+    /// tried and failed waits the full time at once.
+    #[test]
+    fn an_attempt_without_an_answer_is_repeated_soon() {
+        let silent = || anyhow::Error::from(Unanswered("no answer".into()));
+        let mut last: Option<Failure> = None;
+        let waits: Vec<u64> = (0..8)
+            .map(|_| {
+                let f = Failure::after(&silent().context("the attempt"), last.as_ref());
+                let secs = f.wait.as_secs();
+                last = Some(f);
+                secs
+            })
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+        let f = Failure::after(&anyhow!("no path through"), None);
+        assert_eq!(f.wait, BACK_OFF);
+        assert!(f.holds());
+        let f = Failure::after(&silent(), Some(&f));
+        assert_eq!(f.wait, UNANSWERED, "not twice the path's wait");
+    }
+
     /// A device that moves, or this one signing in again, ends a back-off:
     /// the attempts that failed were on another network.
     #[test]
     fn moving_or_signing_in_again_ends_a_back_off() {
         let (_dir, _rt, node) = node();
         node.punch_seen("k", "lab".into());
-        node.punched
-            .failed
-            .locked()
-            .insert("k".into(), Instant::now());
+        fail(&node, "k");
         node.punch_seen("k", "lab".into());
         assert!(backed_off(&node, "k"), "listed again, same place");
         node.punch_seen("k", "hotspot".into());
         assert!(!backed_off(&node, "k"), "moved");
-        node.punched
-            .failed
-            .locked()
-            .insert("k".into(), Instant::now());
+        fail(&node, "k");
         node.punch_signed_in();
         assert!(!backed_off(&node, "k"), "signed in again");
     }

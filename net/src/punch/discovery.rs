@@ -97,6 +97,31 @@ pub async fn nat_info(sock: &UdpSocket, servers: &[SocketAddr]) -> Result<NatInf
     Ok(NatInfo { public, hard })
 }
 
+/// How long one socket asks before another is tried.
+const LEARN: Duration = Duration::from_millis(2500);
+
+/// A new socket for punching, and what [`nat_info`] says of it. Without an
+/// answer, once more at once, from another socket and asking the server's
+/// ports the other way round: packets lost on one socket's way are often
+/// all lost.
+pub async fn learn(servers: &[SocketAddr]) -> Result<(UdpSocket, NatInfo)> {
+    let ask = async |servers: &[SocketAddr]| {
+        let sock = socket()?;
+        let nat = tokio::time::timeout(LEARN, nat_info(&sock, servers))
+            .await
+            .map_err(|_| anyhow!("no answer from the address responder"))??;
+        anyhow::Ok((sock, nat))
+    };
+    match ask(servers).await {
+        Ok(r) => Ok(r),
+        Err(e) => {
+            log::debug!("punch: {e:#}; asking from another socket");
+            let turned: Vec<SocketAddr> = servers.iter().rev().copied().collect();
+            ask(&turned).await
+        }
+    }
+}
+
 /// The address this host would use towards `to` (no packet is sent).
 pub fn local_ip_towards(to: SocketAddr) -> Option<IpAddr> {
     let s = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;

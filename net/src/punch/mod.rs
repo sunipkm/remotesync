@@ -28,7 +28,7 @@ mod rendezvous;
 mod socket;
 mod wire;
 
-pub use discovery::{NatInfo, local_ip_towards, nat_info, serve_whoami, whoami};
+pub use discovery::{NatInfo, learn, local_ip_towards, nat_info, serve_whoami, whoami};
 pub use pool::{POOL, Pool, Won};
 pub use rendezvous::{Offer, punch, socket};
 pub use socket::ObfsSocket;
@@ -72,6 +72,44 @@ mod tests {
         assert_eq!(whoami(&me, at).await.unwrap(), me.local_addr().unwrap());
         let info = nat_info(&me, &[at, at]).await.unwrap();
         assert!(!info.hard);
+    }
+
+    /// A responder that never answers the first socket to ask: the second
+    /// one learns the address.
+    #[tokio::test]
+    async fn an_unanswered_socket_is_replaced() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = server.local_addr().unwrap();
+        let inner = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let to = inner.local_addr().unwrap();
+        tokio::spawn(serve_whoami(inner));
+        tokio::spawn(async move {
+            let mut deaf_to = None;
+            let mut buf = [0u8; 2048];
+            loop {
+                let (n, from) = server.recv_from(&mut buf).await.unwrap();
+                if *deaf_to.get_or_insert(from) == from {
+                    continue;
+                }
+                // Answered through the real responder: the address it tells
+                // is this helper's.
+                let ask = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                ask.send_to(&buf[..n], to).await.unwrap();
+                let (n, _) = ask.recv_from(&mut buf).await.unwrap();
+                server.send_to(&buf[..n], from).await.unwrap();
+            }
+        });
+        let (_sock, nat) = learn(&[at]).await.unwrap();
+        assert!(nat.public.ip().is_loopback());
+    }
+
+    /// Nobody answers: an error, soon enough for the other side's wait.
+    #[tokio::test]
+    async fn no_responder_is_an_error_within_four_seconds() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let started = std::time::Instant::now();
+        assert!(learn(&[silent.local_addr().unwrap()]).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     /// A server listening on IPv6 and IPv4 at once tells an IPv4 client its

@@ -59,6 +59,10 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
    - The app and the daemon raise their limit on open files at startup, as a margin above the macOS default of 256.
    - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
      A failure backs off for 5 minutes.
+   - An address query without an answer is repeated at once from another socket.
+     An attempt without an answer, from the address responder or from the other device, does not show that the path is blocked: it backs off for 5 seconds, doubled for each consecutive one up to 5 minutes.
+   - While a connection runs over the relay, the device that opened it repeats the attempt in the background, within the same back-off.
+     The relayed connection is not interrupted when a punched path forms; the next operation uses the punched path.
    - When both routers change ports, no punched path is possible.
 3. **Direct** (iroh): hole-punched QUIC to devices of the account and to collaborators' devices introduced by the server.
 4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
