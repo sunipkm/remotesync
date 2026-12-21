@@ -708,6 +708,13 @@ impl Node {
                 node.relayed(id, close);
             }
         }));
+        // One that stays on it: attempts go on meanwhile.
+        let me = Arc::downgrade(self);
+        remote.while_on_relay(Arc::new(move |id| {
+            if let Some(node) = me.upgrade() {
+                node.still_relayed(id);
+            }
+        }));
         self.account.locked().remote = Some(remote.clone());
 
         if self.account.locked().passive {

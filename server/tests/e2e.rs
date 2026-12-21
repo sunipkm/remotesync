@@ -284,6 +284,11 @@ async fn sign_in_introduce_relay_and_remove() {
             s.finish().await;
         }
     });
+    let (told_a, told_b) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+    for (r, told) in [(&ra, &told_a), (&rb, &told_b)] {
+        let told = told.clone();
+        r.while_on_relay(Arc::new(move |id| *told.locked() = Some(id)));
+    }
     let mut s = ra.connect(&b.id.public_key()).await.unwrap();
     assert_eq!(s.peer_id, b.id.id);
     assert_eq!(s.kind(), Kind::Relay, "went through the relay");
@@ -294,6 +299,16 @@ async fn sign_in_introduce_relay_and_remove() {
     assert_eq!(&digest, blake3::hash(&data).as_bytes());
     s.finish().await;
     server_task.await.unwrap();
+    // Still on the relay: the side that opened it is told, to look for a
+    // better path.
+    for _ in 0..100 {
+        if told_a.locked().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(told_a.locked().as_deref(), Some(b.id.id.as_str()));
+    assert_eq!(told_b.locked().as_deref(), None, "only the opener");
 
     // ── C: another account. The server won't introduce it to A... ──
     let mut c = start_device(&public, "charlie");
