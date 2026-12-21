@@ -107,34 +107,46 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Waits until `cond` holds, for at most two seconds: a busy machine
+    /// may run the repeater's thread late, so no fixed sleep is long enough.
+    fn eventually(cond: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cond()
+    }
+
     #[test]
     fn repeats_while_held_and_stops_on_release() {
         let fired = Arc::new(AtomicUsize::new(0));
         let f = fired.clone();
         let r = Repeater::new(
-            Duration::from_millis(60),
+            Duration::from_millis(300),
             Duration::from_millis(20),
             move |k| {
                 assert_eq!(k, 4);
                 f.fetch_add(1, Ordering::SeqCst);
             },
         );
+        let count = || fired.load(Ordering::SeqCst);
         r.press(4);
-        std::thread::sleep(Duration::from_millis(40));
-        assert_eq!(fired.load(Ordering::SeqCst), 0, "not before the delay");
-        std::thread::sleep(Duration::from_millis(100));
-        let n = fired.load(Ordering::SeqCst);
-        assert!(n >= 2, "repeating: {n}");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(count(), 0, "not before the delay");
+        assert!(eventually(|| count() >= 2), "repeating: {}", count());
         r.release(4);
-        std::thread::sleep(Duration::from_millis(30));
-        let after = fired.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(80));
-        assert_eq!(fired.load(Ordering::SeqCst), after, "stopped");
+        // A repeat already under way may still land.
+        std::thread::sleep(Duration::from_millis(100));
+        let after = count();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(count(), after, "stopped");
         // Releasing another key doesn't stop the one repeating.
         r.press(4);
         r.release(5);
-        std::thread::sleep(Duration::from_millis(120));
-        assert!(fired.load(Ordering::SeqCst) > after);
+        assert!(eventually(|| count() > after), "repeating again");
         r.stop();
     }
 }
