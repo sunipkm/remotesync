@@ -35,7 +35,8 @@ if $deps; then
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config curl libssl-dev
   $cli_only || sudo apt-get install -y libwebkit2gtk-4.1-dev \
-    libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+    libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 fi
 
 command -v cargo >/dev/null || { echo "cargo not found: install Rust from https://rustup.rs" >&2; exit 1; }

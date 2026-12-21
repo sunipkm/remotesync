@@ -23,6 +23,26 @@ tokio = { version = "1.54.1", features = ["full"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The login-screen helper's peer credentials (console/login.rs).
 libc = "0.2"
+# Remote desktop's host: the screen over X11 shared memory, with the
+# cursor (remote/capture.rs), and H.264 from GStreamer (remote/encode.rs).
+x11rb = { version = "0.14", features = ["shm", "xfixes", "randr"] }
+rustix = { version = "1.1.6", features = ["fs", "mm"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Remote desktop's viewer (remote/viewer.rs): a window of its own showing
+# the host's H.264 through AVSampleBufferDisplayLayer (macOS 15+).
+winit = "0.30"
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSView", "NSResponder", "NSRunningApplication"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "AVQueuedSampleBufferRendering", "AVAnimation", "objc2-quartz-core", "objc2-core-media"] }
+objc2-core-media = "0.3"
+objc2-core-foundation = "0.3"
+objc2-quartz-core = "0.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -438,3 +438,17 @@ pub async fn open_arrange_window(app: tauri::AppHandle, desk: Option<String>) ->
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Remote desktop: the viewer, a process of its own (`remotesync view`,
+/// see the desktop crate's `remote` module), for `device` (an ID); `name`
+/// titles its window. It says its errors itself.
+#[tauri::command]
+pub fn view_screen(device: String, name: String) -> Res<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .args(["view", &device, "--title", &name])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't start the viewer: {e}"))?;
+    Ok(())
+}

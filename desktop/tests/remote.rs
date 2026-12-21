@@ -1,0 +1,250 @@
+//! Remote desktop end to end: two devices of one account against an
+//! in-process server; the host shows a virtual X display (Xvfb), the other
+//! device speaks the session's protocol directly (the macOS viewer's
+//! window isn't needed for this). Needs Xvfb and GStreamer with an H.264
+//! encoder:
+//!
+//!     cargo test -p remotesync-desktop --test remote -- --ignored
+
+#![cfg(target_os = "linux")]
+// Test code: unwrap, expect and panic say what failed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::time::Duration;
+
+use remotesync_core::Locked;
+use remotesync_core::account::Status;
+use remotesync_core::config::Relation;
+use remotesync_core::node::Node;
+use remotesync_core::service::Flow;
+use remotesync_desktop::remote::{SERVICE, wire};
+use remotesync_input::open_x11;
+use remotesync_server::{App, auth, config, db::Db};
+use tokio::io::AsyncWriteExt;
+
+const HOST_DISPLAY: &str = ":95";
+
+/// An Xvfb display, stopped when dropped.
+struct Xvfb(Child);
+
+impl Xvfb {
+    fn start(display: &str, size: &str) -> Xvfb {
+        let x = Xvfb(
+            Command::new("Xvfb")
+                .args([display, "-screen", "0", size, "-nolisten", "tcp"])
+                .spawn()
+                .expect("Xvfb (needed for this test)"),
+        );
+        for _ in 0..100 {
+            if open_x11(display).is_ok() {
+                return x;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("Xvfb {display} didn't start");
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn server() -> (remotesync_server::Running, String) {
+    let api = free_port();
+    let public = format!("http://127.0.0.1:{api}");
+    let cfg = config::Config {
+        public_url: public.clone(),
+        listen: format!("127.0.0.1:{api}").parse().unwrap(),
+        database: "unused".into(),
+        cert: None,
+        key: None,
+        github: None,
+        relay: Some(config::Relay {
+            url: public.clone(),
+            quic_listen: None,
+            client_rate: None,
+            punch_listen: Some(vec!["127.0.0.1:0".parse().unwrap(); 2]),
+        }),
+        limits: Default::default(),
+        admin_socket: None,
+        releases: String::new(),
+    };
+    let provider = Arc::new(auth::Fake {
+        callback: cfg.callback_url(),
+        refuse: vec![],
+    });
+    let app = App::new(cfg, Db::memory().unwrap(), provider);
+    (remotesync_server::start(app).await.unwrap(), public)
+}
+
+fn device(name: &str, dir: &tempfile::TempDir) -> Arc<Node> {
+    remotesync_desktop::install();
+    let node = Node::new(dir.path().to_path_buf(), tokio::runtime::Handle::current()).unwrap();
+    {
+        let mut cfg = node.config.locked();
+        cfg.name = name.into();
+        cfg.download_dir = dir.path().join("Downloads");
+    }
+    node.save_config().unwrap();
+    node
+}
+
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn sign_in(node: &Arc<Node>, server: &str, who: &str) {
+    node.sign_in(server).unwrap();
+    let mut url = None;
+    until("sign-in link", || {
+        if let Status::SignIn(u) = &node.account.locked().status {
+            url = Some(u.clone());
+        }
+        url.is_some()
+    })
+    .await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = http.get(url.unwrap()).send().await.unwrap();
+    let to = r.headers()["location"].to_str().unwrap().to_string();
+    assert!(
+        http.get(format!("{to}{who}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    until("signed in", || {
+        let st = node.account.locked();
+        st.status == Status::Online && st.remote().is_some()
+    })
+    .await;
+}
+
+#[test]
+#[ignore = "needs Xvfb and GStreamer: cargo test -p remotesync-desktop --test remote -- --ignored"]
+fn another_device_sees_the_screen_and_moves_the_pointer() {
+    let _x = Xvfb::start(HOST_DISPLAY, "1280x800x24");
+    // The host's screen and input are $DISPLAY's. Set before any thread
+    // starts.
+    unsafe {
+        std::env::set_var("DISPLAY", HOST_DISPLAY);
+        std::env::set_var("XDG_SESSION_TYPE", "x11");
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(run());
+}
+
+async fn run() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_server, url) = server().await;
+    let (dh, dv) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let host = device("host", &dh);
+    // Input as for keyboard and mouse sharing: allowed here.
+    host.config.locked().keyboard_mouse.allow_control = true;
+    let viewer = device("viewer", &dv);
+    sign_in(&host, &url, "1:ann").await;
+    sign_in(&viewer, &url, "1:ann").await;
+    let hid = host.id().to_string();
+    until("the viewer knows the host", || {
+        viewer.config.locked().relation(&hid) == Some(Relation::Device)
+    })
+    .await;
+
+    let stream = viewer.open_service(&hid, SERVICE, Flow::Any).await.unwrap();
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    let hello = wire::Hello {
+        codecs: vec![wire::Codec::H264],
+        max_width: 0,
+        max_height: 0,
+        fps: 30,
+        kbps: 4000,
+        control: true,
+    };
+    wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
+    let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
+    assert_eq!(
+        granted,
+        wire::ToViewer::Granted {
+            codec: wire::Codec::H264,
+            width: 1280,
+            height: 800,
+            input: true,
+            platform: "linux".into(),
+        },
+        "the whole screen, at its own size"
+    );
+
+    // A second of pictures: the first a keyframe, all Annex B.
+    let mut stream = Vec::new();
+    let mut frames = 0;
+    while frames < 30 {
+        match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
+            wire::ToViewer::Frame { keyframe, data, .. } => {
+                if frames == 0 {
+                    assert!(keyframe, "the first frame is a keyframe");
+                }
+                assert!(data.starts_with(&[0, 0, 0, 1]), "Annex B");
+                stream.extend_from_slice(&data);
+                frames += 1;
+            }
+            other => panic!("not a frame: {other:?}"),
+        }
+    }
+
+    // The pointer goes where the viewer puts it: a quarter across, half
+    // way down.
+    let pointer = wire::ToHost::Pointer { x: 0.25, y: 0.5 };
+    wr.write_all(&wire::frame(&pointer).unwrap()).await.unwrap();
+    let x = open_x11(HOST_DISPLAY).unwrap();
+    until("the pointer moved", || x.pointer().ok() == Some((320, 400))).await;
+
+    wr.write_all(&wire::frame(&wire::ToHost::End).unwrap())
+        .await
+        .unwrap();
+
+    // What arrived decodes (where ffprobe is installed).
+    let file = dv.path().join("screen.h264");
+    std::fs::write(&file, &stream).unwrap();
+    if let Ok(out) = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-select_streams", "v"])
+        .args([
+            "-show_entries",
+            "stream=width,height,nb_read_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&file)
+        .output()
+    {
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said.trim(), "1280,800,30", "ffprobe: {said}");
+    }
+}
