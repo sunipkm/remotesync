@@ -2,7 +2,10 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "resources": {
-      "../target/release/remotesync-cli.exe": "bin/rss.exe"
+      "../target/release/remotesync-cli.exe": "bin/rss.exe",
+      "../target/display/MttVDD.inf": "display/MttVDD.inf",
+      "../target/display/MttVDD.dll": "display/MttVDD.dll",
+      "../target/display/MttVDD.cat": "display/MttVDD.cat"
     }
   }
 }

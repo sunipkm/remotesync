@@ -379,6 +379,8 @@ On the computer's page under *Devices*, *Control* opens the window.
 
 Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
+A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
+The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 Sound is sent as Opus from Linux, and from Windows uncompressed over direct connections and as AAC through the relay.
 On Linux, the H.264 encoder is provided by `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-plugins-ugly` (x264).
 

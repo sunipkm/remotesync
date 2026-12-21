@@ -35,8 +35,14 @@
 !macroend
 
 ; The service installed (or updated to this program) and started again.
+; Installed for everyone, the virtual display driver too, disabled until a
+; remote desktop session on a computer with no display turned on needs it
+; (`remotesync virtual-display`).
 !macro NSIS_HOOK_POSTINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate install'
+  ${If} $MultiUser.InstallMode == "AllUsers"
+    ExecWait '"$INSTDIR\remotesync.exe" virtual-display install "$INSTDIR\display"'
+  ${EndIf}
   ExecWait '"$INSTDIR\remotesync.exe" service install'
 !macroend
 
@@ -50,6 +56,9 @@
   ${If} $0 != "1"
     ExecWait '"$INSTDIR\remotesync.exe" autostart off'
     ExecWait '"$INSTDIR\remotesync.exe" service uninstall'
+    ${If} $MultiUser.InstallMode == "AllUsers"
+      ExecWait '"$INSTDIR\remotesync.exe" virtual-display uninstall'
+    ${EndIf}
   ${Else}
     ; The service and its nodes stop while the program is replaced; the
     ; installation starts them again (service install).

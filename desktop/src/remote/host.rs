@@ -157,6 +157,17 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         hello.fps.clamp(1, 60),
         hello.kbps.clamp(500, 50_000),
     );
+    // With no display turned on (Windows), a virtual one, held for the
+    // session.
+    let size = hello.display;
+    let _display =
+        match tokio::task::spawn_blocking(move || super::capture::ensure_display(size)).await? {
+            Ok(d) => d,
+            Err(e) => {
+                wr.write_all(&refuse(format!("{e:#}"))?).await?;
+                return Err(e);
+            }
+        };
     // The viewer's keyframe requests, for whichever pipeline runs.
     let want_keyframe = Arc::new(AtomicBool::new(false));
     let key = want_keyframe.clone();

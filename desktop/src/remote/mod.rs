@@ -31,6 +31,9 @@ mod encode;
 mod host;
 #[cfg(target_os = "macos")]
 mod playback;
+#[cfg(windows)]
+#[path = "vdisplay_win.rs"]
+pub mod vdisplay;
 #[cfg(target_os = "macos")]
 mod viewer;
 
@@ -76,11 +79,15 @@ pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u3
     )
 }
 
-/// `remotesync view <device> [--view-only]`, handled by the app before the
-/// CLI (the terminal client has no viewer): the exit code if this process
-/// is the viewer, None otherwise.
+/// The remote desktop's commands, handled by the app before the CLI (the
+/// terminal client has neither): `remotesync view <device>` and, on
+/// Windows, `remotesync virtual-display …`. The exit code if this process
+/// ran one, None otherwise.
 pub fn main_if_view() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("virtual-display") {
+        return Some(virtual_display_command(args.get(2..).unwrap_or_default()));
+    }
     if args.get(1).map(String::as_str) != Some("view") {
         return None;
     }
@@ -109,6 +116,45 @@ pub fn main_if_view() -> Option<i32> {
             viewer::alert(&format!("{title}'s screen"), &format!("{e:#}"));
             Some(1)
         }
+    }
+}
+
+/// `remotesync virtual-display install <folder> | uninstall | on <width>
+/// <height> | off`: RemoteSync's virtual display on Windows, as an
+/// administrator (the installer and the service run it).
+fn virtual_display_command(args: &[String]) -> i32 {
+    #[cfg(windows)]
+    {
+        let arg = |i: usize| args.get(i).map(String::as_str);
+        let number = |i: usize| arg(i).and_then(|v| v.parse::<u32>().ok());
+        let done = match (arg(0), arg(1)) {
+            (Some("install"), Some(folder)) => vdisplay::install(std::path::Path::new(folder)),
+            (Some("uninstall"), None) => vdisplay::uninstall(),
+            (Some("on"), _) => match (number(1), number(2)) {
+                (Some(w), Some(h)) => vdisplay::set(Some((w, h))).map(|()| "on".into()),
+                _ => Err(anyhow::anyhow!("on <width> <height>")),
+            },
+            (Some("off"), None) => vdisplay::set(None).map(|()| "off".into()),
+            _ => Err(anyhow::anyhow!(
+                "usage: remotesync virtual-display install <folder> | uninstall | on <width> <height> | off"
+            )),
+        };
+        match done {
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                1
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        eprintln!("the virtual display is for Windows");
+        2
     }
 }
 
@@ -142,6 +188,7 @@ fn run_viewer(
             wire::AudioCodec::Aac,
             wire::AudioCodec::Pcm,
         ],
+        display: viewer::screen_size(),
     };
     let result = viewer::run(title, hello, conn);
     link.close();

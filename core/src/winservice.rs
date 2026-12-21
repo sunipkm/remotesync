@@ -231,6 +231,53 @@ pub fn leave() -> Result<()> {
     ask(&Call::Leave)
 }
 
+/// A virtual display held for this process, while it's kept (remote
+/// desktop on a computer with no display turned on).
+pub struct VirtualDisplay {
+    _conn: DuplexPipeStream<pipe_mode::Bytes>,
+}
+
+/// Asks the service for a virtual display of `width`×`height`, for as long
+/// as the returned value is kept.
+pub fn virtual_display(width: u32, height: u32) -> Result<VirtualDisplay> {
+    let conn = open_pipe()?;
+    let mut w: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
+    write_frame(&mut w, &Call::VirtualDisplay { width, height })?;
+    match read_frame::<Msg>(&mut w)? {
+        Msg::Done => Ok(VirtualDisplay { _conn: conn }),
+        Msg::Failed(e) => bail!("{e}"),
+        other => bail!("the service answered {other:?}"),
+    }
+}
+
+/// Sessions holding the virtual display: on with the first, off after the
+/// last.
+static VIRTUAL_DISPLAYS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+fn virtual_display_on(width: u32, height: u32) -> Result<()> {
+    let part = crate::desktop::part().context("no virtual display in this build")?;
+    let mut held = VIRTUAL_DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    if *held == 0 {
+        part.virtual_display(Some((width, height)))?;
+        log::info!("service: virtual display on ({width}×{height})");
+    }
+    *held += 1;
+    Ok(())
+}
+
+fn virtual_display_off() {
+    let mut held = VIRTUAL_DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    *held = held.saturating_sub(1);
+    if *held == 0
+        && let Some(part) = crate::desktop::part()
+    {
+        match part.virtual_display(None) {
+            Ok(()) => log::info!("service: virtual display off"),
+            Err(e) => log::warn!("service: turning the virtual display off: {e:#}"),
+        }
+    }
+}
+
 /// The service's pipe, checked to be the service's.
 fn open_pipe() -> Result<DuplexPipeStream<pipe_mode::Bytes>> {
     let conn = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(PIPE)
@@ -339,6 +386,10 @@ fn supervise() -> Result<()> {
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
     ))?;
     log::info!("service: running ({})", crate::cli::build());
+    // A virtual display a session left on (the service stopped mid-way).
+    if let Some(p) = crate::desktop::part() {
+        let _ = p.virtual_display(None);
+    }
     std::thread::Builder::new()
         .name("keep-nodes".into())
         .spawn(keep_nodes)?;
@@ -550,6 +601,27 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
                 log::warn!("taking {user} out: {e:#}");
             }
             return answer(&mut conn, r);
+        }
+        Call::VirtualDisplay { width, height } => {
+            // It shows on the console: for the console's user only.
+            if console().is_none_or(|(_, u)| u != user) {
+                write_frame(
+                    &mut conn,
+                    &Msg::Failed("only the console's user gets a virtual display".into()),
+                )?;
+                return Ok(());
+            }
+            let r = virtual_display_on(*width, *height);
+            let on = r.is_ok();
+            answer(&mut conn, r)?;
+            if on {
+                // Held until the asker closes the connection (or ends).
+                let mut r: &DuplexPipeStream<pipe_mode::Bytes> = &conn;
+                let mut sink = [0u8; 64];
+                while matches!(r.read(&mut sink), Ok(n) if n > 0) {}
+                virtual_display_off();
+            }
+            return Ok(());
         }
         _ => {
             write_frame(&mut conn, &Msg::Failed("say hello first".into()))?;

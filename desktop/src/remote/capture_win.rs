@@ -38,6 +38,45 @@ struct Pointer {
     argb: Vec<u32>,
 }
 
+/// Whether Windows lists a display (none: every monitor is turned off).
+fn has_display() -> bool {
+    // SAFETY: DXGI enumeration; nothing kept.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return false;
+        };
+        (0..)
+            .map_while(|a| factory.EnumAdapters1(a).ok())
+            .any(|a| a.EnumOutputs(0).is_ok())
+    }
+}
+
+/// A display for capture: with none turned on, a virtual display from
+/// RemoteSync's service (see `vdisplay_win.rs`), of `size` (else
+/// 1920×1080), held while the returned value is kept.
+pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any + Send>>> {
+    if has_display() {
+        return Ok(None);
+    }
+    let (w, h) = match size {
+        (0, _) | (_, 0) => (1920, 1080),
+        (w, h) => (w & !1, h & !1),
+    };
+    let held = remotesync_core::winservice::virtual_display(w, h).context(
+        "this computer has no display turned on, and RemoteSync's virtual display isn't \
+         available",
+    )?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !has_display() {
+        if std::time::Instant::now() > deadline {
+            bail!("the virtual display didn't appear");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    log::info!("desktop: on a virtual display ({w}×{h})");
+    Ok(Some(Box::new(held)))
+}
+
 /// One monitor, captured. Stays on the thread that opened it.
 pub struct Capture {
     output: IDXGIOutput1,

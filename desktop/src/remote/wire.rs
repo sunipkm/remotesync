@@ -54,6 +54,10 @@ pub struct Hello {
     pub control: bool,
     /// The sound it plays, preferred first; empty: no sound.
     pub audio: Vec<AudioCodec>,
+    /// The size for a virtual display, should the host need one (it has no
+    /// display turned on): the viewer's screen, in its logical pixels;
+    /// (0, 0): the host's choice.
+    pub display: (u32, u32),
 }
 
 /// From the host.
@@ -173,6 +177,7 @@ mod tests {
             kbps: 5000,
             control: true,
             audio: vec![AudioCodec::Opus, AudioCodec::Pcm],
+            display: (1512, 982),
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);

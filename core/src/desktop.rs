@@ -29,6 +29,11 @@ pub trait Part: Send + Sync + 'static {
     fn run_login_helper(&self) -> anyhow::Result<()> {
         anyhow::bail!("no login-screen helper in this build")
     }
+    /// Windows' service: a virtual display of this size, or none (see
+    /// `winservice.rs`, `Call::VirtualDisplay`).
+    fn virtual_display(&self, _size: Option<(u32, u32)>) -> anyhow::Result<()> {
+        anyhow::bail!("no virtual display in this build")
+    }
 }
 
 static PART: OnceLock<Box<dyn Part>> = OnceLock::new();

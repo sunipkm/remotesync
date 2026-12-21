@@ -43,4 +43,9 @@ impl Part for Desktop {
     fn run_login_helper(&self) -> anyhow::Result<()> {
         console::run_login_helper()
     }
+
+    #[cfg(windows)]
+    fn virtual_display(&self, size: Option<(u32, u32)>) -> anyhow::Result<()> {
+        remote::vdisplay::set(size)
+    }
 }
