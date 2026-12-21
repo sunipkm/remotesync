@@ -187,19 +187,36 @@ async fn run() {
         control: true,
         audio: vec![wire::AudioCodec::Opus],
         display: (0, 0),
+        monitor: None,
     };
     wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
     let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
+    let wire::ToViewer::Granted {
+        width,
+        height,
+        input,
+        platform,
+        monitor,
+        monitors,
+        ..
+    } = granted
+    else {
+        panic!("not granted: {granted:?}");
+    };
     assert_eq!(
-        granted,
-        wire::ToViewer::Granted {
-            codec: wire::Codec::H264,
-            width: 1280,
-            height: 800,
-            input: true,
-            platform: "linux".into(),
-        },
+        (width, height),
+        (1280, 800),
         "the whole screen, at its own size"
+    );
+    assert!(input);
+    assert_eq!(platform, "linux");
+    assert_eq!(monitors.len(), 1, "Xvfb has one monitor: {monitors:?}");
+    assert_eq!(monitor, 0);
+    // Xvfb's monitor isn't marked primary: the first is shown.
+    assert!(
+        monitors
+            .first()
+            .is_some_and(|m| (m.width, m.height) == (1280, 800))
     );
 
     // A second of pictures (the first a keyframe, all Annex B), and the

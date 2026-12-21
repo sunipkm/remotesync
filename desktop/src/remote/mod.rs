@@ -62,6 +62,20 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// Which monitor to capture: `index` if given (an error if there's no such
+/// one), else the primary, else the first.
+pub fn pick<R>(monitors: &[(wire::Monitor, R)], index: Option<usize>) -> anyhow::Result<usize> {
+    match index {
+        Some(i) if i < monitors.len() => Ok(i),
+        Some(i) => anyhow::bail!(
+            "there's no monitor {} (there are {})",
+            i + 1,
+            monitors.len()
+        ),
+        None => Ok(monitors.iter().position(|(m, _)| m.primary).unwrap_or(0)),
+    }
+}
+
 /// The output size for an input of `width`×`height` within `max`: the
 /// input's aspect kept, never enlarged, even dimensions (4:2:0 needs them).
 pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
@@ -169,14 +183,16 @@ fn run_viewer(
     control: bool,
 ) -> anyhow::Result<()> {
     use remotesync_core::service::relay::Link;
-    let link = Arc::new(Link::open(home, device, SERVICE)?);
-    let conn = viewer::Connection {
-        reader: Box::new(link.reader()),
-        send: {
-            let link = link.clone();
-            Arc::new(move |bytes: &[u8]| link.send(bytes))
-        },
+    // A session for each monitor shown, each on its own connection; each
+    // ends when its connection (held by its sender) is dropped.
+    let connect = || -> anyhow::Result<viewer::Connection> {
+        let link = Arc::new(Link::open(home, device, SERVICE)?);
+        Ok(viewer::Connection {
+            reader: Box::new(link.reader()),
+            send: Arc::new(move |bytes: &[u8]| link.send(bytes)),
+        })
     };
+    let first = connect()?;
     let hello = wire::Hello {
         codecs: vec![wire::Codec::H264],
         // The screen as it is: sessions go over direct connections (the
@@ -192,10 +208,9 @@ fn run_viewer(
             wire::AudioCodec::Pcm,
         ],
         display: viewer::screen_size(),
+        monitor: None,
     };
-    let result = viewer::run(title, hello, conn);
-    link.close();
-    result
+    viewer::run(title, hello, first, connect)
 }
 
 #[cfg(not(target_os = "macos"))]

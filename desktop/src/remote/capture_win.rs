@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-use super::{Cursor, Rect, draw_cursor};
+use super::wire::Monitor;
+use super::{Cursor, Rect, draw_cursor, pick};
 
 /// The pointer as DXGI last reported it.
 #[derive(Default)]
@@ -99,44 +100,32 @@ pub struct Capture {
     dup: IDXGIOutputDuplication,
     staging: ID3D11Texture2D,
     rect: Rect,
+    /// Which monitor, in `list`.
+    index: usize,
+    list: Vec<Monitor>,
     /// The last picture, BGRx.
     last: Vec<u8>,
     pointer: Pointer,
 }
 
 impl Capture {
-    /// The primary monitor (the one at the desktop's origin), else the
-    /// first.
-    pub fn open() -> Result<Capture> {
+    /// Monitor `index` (see [`Capture::monitors`]), or the primary (the
+    /// one at the desktop's origin), else the first.
+    pub fn open(index: Option<usize>) -> Result<Capture> {
         // SAFETY: plain DXGI and Direct3D calls; every out-pointer is a
         // local that outlives the call.
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().context("DXGI")?;
-            let mut first: Option<(IDXGIAdapter1, IDXGIOutput)> = None;
-            let mut primary = None;
-            'adapters: for a in 0.. {
-                let Ok(adapter) = factory.EnumAdapters1(a) else {
-                    break;
-                };
-                for o in 0.. {
-                    let Ok(output) = adapter.EnumOutputs(o) else {
-                        break;
-                    };
-                    let desc = output.GetDesc()?;
-                    let r = desc.DesktopCoordinates;
-                    if first.is_none() {
-                        first = Some((adapter.clone(), output.clone()));
-                    }
-                    if r.left == 0 && r.top == 0 {
-                        primary = Some((adapter, output));
-                        break 'adapters;
-                    }
-                }
+            let all = outputs()?;
+            if all.is_empty() {
+                bail!(
+                    "this computer has no display turned on (Windows lists none): \
+                     turn a monitor on, or attach a display emulator plug"
+                );
             }
-            let (adapter, output) = primary.or(first).context(
-                "this computer has no display turned on (Windows lists none): \
-                 turn a monitor on, or attach a display emulator plug",
-            )?;
+            let listed: Vec<(Monitor, ())> = all.iter().map(|(m, ..)| (m.clone(), ())).collect();
+            let index = pick(&listed, index)?;
+            let list = listed.into_iter().map(|(m, ())| m).collect();
+            let (_, adapter, output) = all.into_iter().nth(index).context("no such monitor")?;
             let desc = output.GetDesc()?;
             let r = desc.DesktopCoordinates;
             let rect = Rect {
@@ -173,6 +162,8 @@ impl Capture {
                 dup,
                 staging,
                 rect,
+                index,
+                list,
                 last: vec![0; rect.width as usize * rect.height as usize * 4],
                 pointer: Pointer::default(),
             })
@@ -182,6 +173,16 @@ impl Capture {
     /// The monitor's place on the desktop.
     pub fn rect(&self) -> Rect {
         self.rect
+    }
+
+    /// Which monitor this is, in [`Capture::monitors`].
+    pub fn monitor(&self) -> usize {
+        self.index
+    }
+
+    /// The computer's monitors, as they were when capture opened.
+    pub fn monitors(&self) -> Vec<Monitor> {
+        self.list.clone()
     }
 
     /// The monitor now, with the pointer, into `out` as BGRx.
@@ -299,6 +300,42 @@ impl Capture {
         }
         Ok(())
     }
+}
+
+/// Every display Windows shows the desktop on, across adapters, in order:
+/// each with its adapter and output.
+fn outputs() -> Result<Vec<(Monitor, IDXGIAdapter1, IDXGIOutput)>> {
+    let mut out = Vec::new();
+    // SAFETY: DXGI enumeration; descriptions are copied out.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().context("DXGI")?;
+        for a in 0.. {
+            let Ok(adapter) = factory.EnumAdapters1(a) else {
+                break;
+            };
+            for o in 0.. {
+                let Ok(output) = adapter.EnumOutputs(o) else {
+                    break;
+                };
+                let desc = output.GetDesc()?;
+                let r = desc.DesktopCoordinates;
+                let len = desc
+                    .DeviceName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.DeviceName.len());
+                let name = String::from_utf16_lossy(desc.DeviceName.get(..len).unwrap_or_default());
+                let monitor = Monitor {
+                    name,
+                    width: u32::try_from(r.right - r.left).unwrap_or(0),
+                    height: u32::try_from(r.bottom - r.top).unwrap_or(0),
+                    primary: r.left == 0 && r.top == 0,
+                };
+                out.push((monitor, adapter.clone(), output));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A texture the CPU reads the desktop's pictures from.

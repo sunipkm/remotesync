@@ -38,6 +38,16 @@ pub enum AudioCodec {
     Pcm,
 }
 
+/// One of the host's monitors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Monitor {
+    /// The system's name for it (`HDMI-1`, `\\.\DISPLAY1`).
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
 /// The viewer's opening message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -58,6 +68,9 @@ pub struct Hello {
     /// display turned on): the viewer's screen, in its logical pixels;
     /// (0, 0): the host's choice.
     pub display: (u32, u32),
+    /// The monitor to show (an index into [`ToViewer::Granted`]'s list);
+    /// None: the primary. Each monitor is a session of its own.
+    pub monitor: Option<u32>,
 }
 
 /// From the host.
@@ -69,9 +82,13 @@ pub enum ToViewer {
         width: u32,
         height: u32,
         input: bool,
-        /// The host's system (`linux`, `windows`, `macos`): the viewer maps
-        /// its keys for it (the Mac's Command key as Control elsewhere).
+        /// The host's system (`linux`, `windows`, `macos`).
         platform: String,
+        /// The monitor shown (an index into `monitors`).
+        monitor: u32,
+        /// All the host's monitors: the viewer opens a session for each
+        /// other one it shows.
+        monitors: Vec<Monitor>,
     },
     /// No session: why, for the user.
     Refused(String),
@@ -178,6 +195,7 @@ mod tests {
             control: true,
             audio: vec![AudioCodec::Opus, AudioCodec::Pcm],
             display: (1512, 982),
+            monitor: Some(1),
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);

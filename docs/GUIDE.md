@@ -370,6 +370,8 @@ On the computer's page under *Devices*, *Control* opens the window.
 
 - Remote desktop is supported only between devices of the same account.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
+- Each of the computer's monitors opens in a window of its own.
+  Closing a window ends that monitor's session; the others continue.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
   On Linux, muting requires PipeWire.
