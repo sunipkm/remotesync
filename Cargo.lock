@@ -7105,6 +7105,7 @@ dependencies = [
  "n0-watcher",
  "noq",
  "quinn",
+ "quinn-proto",
  "rand 0.10.4",
  "rcgen",
  "rustix 1.1.6",

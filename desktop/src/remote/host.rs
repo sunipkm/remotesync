@@ -228,8 +228,10 @@ impl Drop for Sound {
 async fn direct(conn: ServiceConn, home: std::path::PathBuf, policy: Policy) -> Result<()> {
     let peer = conn.peer_name.clone();
     let route = Route::Probe(conn.stream.probe());
+    let report = conn.stream.path_report();
+    let report = move || report.as_ref().map(|r| r());
     let (rd, wr) = tokio::io::split(conn.stream);
-    session(rd, wr, peer, route, home, policy).await
+    session(rd, wr, peer, route, home, policy, report).await
 }
 
 /// How a session knows whether it runs through the relay.
@@ -266,6 +268,8 @@ async fn session(
     route: Route,
     home: std::path::PathBuf,
     policy: Policy,
+    // The connection's state, for the log, where it's known.
+    report: impl Fn() -> Option<String>,
 ) -> Result<()> {
     let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
@@ -452,7 +456,8 @@ async fn session(
                     let now = Instant::now();
                     if timing.due(now) && let Some(line) = timing.line(now) {
                         let dropped = pipeline.dropped.take();
-                        log::info!("desktop: sent {peer} {line}; {dropped} dropped");
+                        let path = report().map(|r| format!("; {r}")).unwrap_or_default();
+                        log::info!("desktop: sent {peer} {line}; {dropped} dropped{path}");
                     }
                     if !(policy.allowed)() {
                         put(&mut wr, &ToViewer::Ended(OFF.into())).await?;
@@ -714,6 +719,7 @@ pub fn serve_in_agent(peer: String) -> Result<()> {
             allowed: Arc::new(|| true),
             lock: None,
         },
+        || None,
     ))
 }
 

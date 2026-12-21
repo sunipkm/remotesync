@@ -13,6 +13,7 @@
 //! Every connection yields a [`transport::Stream`] that says which
 //! [`transport::PathKind`] it went over.
 
+mod congestion;
 pub mod identity;
 pub mod punch;
 pub mod remote;
