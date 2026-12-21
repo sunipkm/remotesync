@@ -36,6 +36,11 @@ const START_AFTER: f64 = 0.04;
 /// a short gap instead).
 const QUEUE_AT_MOST: f64 = 0.1;
 
+/// What this computer plays, preferred first.
+pub fn codecs() -> Vec<AudioCodec> {
+    vec![AudioCodec::Opus, AudioCodec::Aac, AudioCodec::Pcm]
+}
+
 pub struct Player {
     engine: Retained<AVAudioEngine>,
     node: Retained<AVAudioPlayerNode>,

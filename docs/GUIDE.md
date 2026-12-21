@@ -365,7 +365,7 @@ Setting them to *Nothing* prevents this.
 ## Remote Desktop
 
 Remote desktop shows another of your computers' screen in a window, and passes the keyboard and mouse to it.
-On the computer's page under *Devices*, *Control* opens the window.
+On the computer's page under *Devices*, *Control* opens the window, titled with the computer's name and its account (`RemoteSync: studio@ann`).
 `remotesync view <device>` opens it from a terminal, and `--view-only` sends no input.
 
 - Remote desktop is supported only between devices of the same account.
@@ -385,14 +385,16 @@ On the computer's page under *Devices*, *Control* opens the window.
   A session that only viewed the screen does not lock it.
   On Linux, the lock requires a desktop that follows the login manager's lock request, as GNOME and KDE do.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
+  Shortcuts that the viewing device's own system handles, such as the Windows key or <kbd>⌘</kbd> + <kbd>Tab</kbd>, stay on the viewing device.
 
-Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
+Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
 A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 Sound is sent as Opus from Linux, and from Windows uncompressed over direct connections and as AAC through the relay.
 On Linux, the H.264 encoder is provided by `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-plugins-ugly` (x264).
+The viewer on Linux requires an H.264 decoder, from `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-libav` (FFmpeg).
 
 ## Presence
 

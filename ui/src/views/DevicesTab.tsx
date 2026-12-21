@@ -5,7 +5,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, MonitorIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
-import { api, isMac } from "../api";
+import { api } from "../api";
 import type { Shell } from "../App";
 import type { Caps, Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
@@ -169,8 +169,8 @@ export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
 }
 
 /** Remote desktop: one of your own devices with a screen (not managed, not
- *  headless), from where there's a viewer (macOS for now). */
-const canViewScreen = (p: Peer) => isMac && !p.contact && !p.caps && !p.cli;
+ *  headless). */
+const canViewScreen = (p: Peer) => !p.contact && !p.caps && !p.cli;
 
 /** Opens the viewer's window. Through the relay, the session is short:
  *  the user is told first. */
@@ -180,7 +180,8 @@ async function viewScreen(shell: Shell, p: Peer) {
     "Control through the relay?",
     "Control",
   )) return;
-  api.viewScreen(p.id, p.name).catch(shell.fail);
+  const login = shell.snap.account.login;
+  api.viewScreen(p.id, login ? `${p.name}@${login}` : p.name).catch(shell.fail);
 }
 
 function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {

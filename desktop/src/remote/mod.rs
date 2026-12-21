@@ -2,11 +2,10 @@
 //! controls it (see docs/proposals/remotesync/remote-desktop.md). The
 //! session runs over the service [`SERVICE`] ([`wire`] has its messages).
 //!
-//! - The host side is Linux with X11 for now ([`share`]).
+//! - The host side is Linux with X11, and Windows ([`share`]).
 //! - The viewer is a window of its own, a separate process (`remotesync
-//!   view <device>`, which the app starts): macOS for now. It reaches the
-//!   device through the running app or daemon
-//!   (`remotesync_core::service::relay`).
+//!   view <device>`, which the app starts). It reaches the device through
+//!   the running app or daemon (`remotesync_core::service::relay`).
 
 pub mod wire;
 
@@ -31,12 +30,20 @@ mod encode;
 mod host;
 #[cfg(any(target_os = "linux", windows))]
 mod lock;
-#[cfg(target_os = "macos")]
-mod playback;
 #[cfg(windows)]
 #[path = "vdisplay_win.rs"]
 pub mod vdisplay;
-#[cfg(target_os = "macos")]
+
+// The viewer: its windows, and each system's decoding, drawing and sound
+// behind the same names.
+#[cfg_attr(target_os = "linux", path = "playback_linux.rs")]
+#[cfg_attr(target_os = "macos", path = "playback_mac.rs")]
+#[cfg_attr(windows, path = "playback_win.rs")]
+mod playback;
+#[cfg_attr(target_os = "linux", path = "screen_linux.rs")]
+#[cfg_attr(target_os = "macos", path = "screen_mac.rs")]
+#[cfg_attr(windows, path = "screen_win.rs")]
+mod screen;
 mod viewer;
 
 use std::sync::Arc;
@@ -149,7 +156,7 @@ pub fn main_if_view() -> Option<i32> {
         }
     }
     let Some(device) = device else {
-        eprintln!("usage: remotesync view <device> [--view-only] [--title <name>]");
+        eprintln!("usage: remotesync view <device> [--view-only] [--title <device@user>]");
         return Some(2);
     };
     let title = title.unwrap_or_else(|| device.clone());
@@ -170,8 +177,7 @@ pub fn main_if_view() -> Option<i32> {
         Err(e) => {
             eprintln!("error: {e:#}");
             // Started by the app, the viewer has no terminal.
-            #[cfg(target_os = "macos")]
-            viewer::alert(&format!("{title}'s screen"), &format!("{e:#}"));
+            alert(&format!("RemoteSync: {title}"), &format!("{e:#}"));
             Some(1)
         }
     }
@@ -306,7 +312,8 @@ fn virtual_display_command(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Shows `device`'s screens. Its windows are called "RemoteSync: `title`",
+/// the device and its account (`studio@ann`).
 fn run_viewer(
     home: &std::path::Path,
     device: &str,
@@ -333,26 +340,23 @@ fn run_viewer(
         fps: 30,
         kbps: 20_000,
         control,
-        audio: vec![
-            wire::AudioCodec::Opus,
-            wire::AudioCodec::Aac,
-            wire::AudioCodec::Pcm,
-        ],
-        display: viewer::screen_size(),
+        audio: playback::codecs(),
+        display: screen::screen_size(),
         monitor: None,
     };
-    viewer::run(title, hello, first, connect)
+    viewer::run(&format!("RemoteSync: {title}"), hello, first, connect)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn run_viewer(
-    home: &std::path::Path,
-    device: &str,
-    title: &str,
-    control: bool,
-) -> anyhow::Result<()> {
-    let _ = (home, device, title, control);
-    anyhow::bail!("there's no remote desktop viewer on this system yet")
+/// Says `message` in a dialog.
+fn alert(title: &str, message: &str) {
+    #[cfg(target_os = "macos")]
+    screen::alert(title, message);
+    #[cfg(not(target_os = "macos"))]
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(message)
+        .show();
 }
 
 /// The cursor's picture, where it is on the desktop.
@@ -442,6 +446,56 @@ pub fn bgrx_to_nv12(bgrx: &[u8], input: (u32, u32), output: (u32, u32)) -> Vec<u
     out
 }
 
+/// Draws an NV12 picture (`coded` pixels, of which `shown` from the top left
+/// are the picture; BT.709, limited range) into a window's memory (0RGB): as
+/// large as fits, black around it, by nearest pixel.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn nv12_into(
+    nv12: &[u8],
+    coded: (u32, u32),
+    shown: (u32, u32),
+    window: &mut [u32],
+    size: (u32, u32),
+) {
+    let (x0, y0, w, h) = viewer::picture_rect(shown, size);
+    let pitch = coded.0 as usize;
+    let Some((luma, chroma)) = nv12.split_at_checked(pitch * coded.1 as usize) else {
+        return;
+    };
+    // Which picture pixel a window's pixel shows.
+    let source = |at: usize, from: f64, len: f64, of: u32| -> Option<usize> {
+        let v = (at as f64 + 0.5 - from) / len.max(1.0) * f64::from(of);
+        (v >= 0.0 && v < f64::from(of)).then_some(v as usize)
+    };
+    let cols: Vec<Option<usize>> = (0..size.0 as usize)
+        .map(|x| source(x, x0, w, shown.0))
+        .collect();
+    for (y, row) in window.chunks_exact_mut(size.0.max(1) as usize).enumerate() {
+        let lines = source(y, y0, h, shown.1)
+            .and_then(|sy| Some((luma.get(sy * pitch..)?, chroma.get(sy / 2 * pitch..)?)));
+        let Some((ys, uvs)) = lines else {
+            row.fill(0);
+            continue;
+        };
+        for (px, col) in row.iter_mut().zip(&cols) {
+            *px = col
+                .and_then(|sx| {
+                    let uv = uvs.get(sx & !1..(sx & !1) + 2)?;
+                    let (l, &[u, v]) = (*ys.get(sx)?, uv.as_array::<2>()?);
+                    let (l, u, v) = (
+                        298 * (i32::from(l) - 16) + 128,
+                        i32::from(u) - 128,
+                        i32::from(v) - 128,
+                    );
+                    let c = |v: i32| (v >> 8).clamp(0, 255) as u32;
+                    let (r, g, b) = (c(l + 459 * v), c(l - 55 * u - 136 * v), c(l + 541 * u));
+                    Some(r << 16 | g << 8 | b)
+                })
+                .unwrap_or(0);
+        }
+    }
+}
+
 /// The NAL unit types of an Annex B stream, in order.
 pub fn nal_types(data: &[u8]) -> impl Iterator<Item = u8> + '_ {
     data.windows(4)
@@ -509,6 +563,32 @@ mod tests {
         let small = bgrx_to_nv12(&big, (8, 4), (4, 2));
         assert_eq!(small.len(), 4 * 2 * 3 / 2);
         assert!(small[..8].iter().all(|&y| y == 235));
+    }
+
+    #[test]
+    fn nv12_is_drawn_in_the_middle_in_its_colours() {
+        // Red over blue, 4×4, decoded with a spare row of blocks below.
+        let mut bgrx = [0u8, 0, 255, 0].repeat(4 * 2);
+        bgrx.extend([255u8, 0, 0, 0].repeat(4 * 2));
+        bgrx.extend([255u8, 255, 255, 0].repeat(4 * 2));
+        let nv12 = bgrx_to_nv12(&bgrx, (4, 6), (4, 6));
+        let mut window = vec![1u32; 8 * 4];
+        nv12_into(&nv12, (4, 6), (4, 4), &mut window, (8, 4));
+        let near = |px: u32, want: [i32; 3]| {
+            let [b, g, r, _] = px.to_le_bytes();
+            for (got, want) in [r, g, b].into_iter().zip(want) {
+                assert!((i32::from(got) - want).abs() <= 4, "{px:06x}");
+            }
+        };
+        for (y, colour) in [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            let row = &window[y * 8..y * 8 + 8];
+            assert_eq!((row[0], row[1], row[6], row[7]), (0, 0, 0, 0), "{row:x?}");
+            near(row[2], colour);
+            near(row[5], colour);
+        }
     }
 
     #[test]

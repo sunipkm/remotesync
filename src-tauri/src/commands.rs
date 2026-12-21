@@ -440,15 +440,21 @@ pub async fn open_arrange_window(app: tauri::AppHandle, desk: Option<String>) ->
 }
 
 /// Remote desktop: the viewer, a process of its own (`remotesync view`,
-/// see the desktop crate's `remote` module), for `device` (an ID); `name`
-/// titles its window. It says its errors itself.
+/// see the desktop crate's `remote` module), for `device` (an ID); its
+/// windows are called "RemoteSync: `name`" (`studio@ann`). It says its errors
+/// itself.
 #[tauri::command]
 pub fn view_screen(device: String, name: String) -> Res<()> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe)
+    let mut viewer = std::process::Command::new(exe)
         .args(["view", &device, "--title", &name])
         .stdin(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("couldn't start the viewer: {e}"))?;
+    // Waited for, so that it isn't left as a zombie when it ends.
+    std::thread::Builder::new()
+        .name("viewer-wait".into())
+        .spawn(move || viewer.wait())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
