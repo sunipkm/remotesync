@@ -365,14 +365,14 @@ Setting them to *Nothing* prevents this.
 ## Remote Desktop
 
 Remote desktop shows another of your computers' screen in a window, and passes the keyboard and mouse to it.
-On the computer's page under *Devices*, *View Screen* opens the window.
+On the computer's page under *Devices*, *Control* opens the window.
 `remotesync view <device>` opens it from a terminal, and `--view-only` sends no input.
 
 - Remote desktop is supported only between devices of the same account.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
-  *View Screen* warns before starting such a session, and the window shows the time remaining.
+  *Control* warns before starting such a session, and the window shows the time remaining.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
 
 Currently, Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
