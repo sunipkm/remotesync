@@ -51,6 +51,8 @@ enum Incoming {
     },
     /// Through the relay with this many seconds left, or direct (None).
     Route(Option<u32>),
+    /// The host's picture has a new size.
+    Resized(u32, u32),
     /// The sound that follows.
     AudioFormat {
         codec: wire::AudioCodec,
@@ -78,6 +80,7 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
         ToViewer::Refused(why) => bail!("{why}"),
         ToViewer::Ended(why) => bail!("{why}"),
         ToViewer::Frame { .. }
+        | ToViewer::Resized { .. }
         | ToViewer::Route { .. }
         | ToViewer::AudioFormat { .. }
         | ToViewer::Audio { .. } => {
@@ -124,6 +127,7 @@ fn read_frames(mut reader: Box<dyn Read + Send>, proxy: EventLoopProxy<Incoming>
         let event = match msg {
             ToViewer::Frame { keyframe, data, .. } => Incoming::Frame { keyframe, data },
             ToViewer::Route { seconds_left } => Incoming::Route(seconds_left),
+            ToViewer::Resized { width, height } => Incoming::Resized(width, height),
             ToViewer::AudioFormat {
                 codec,
                 rate,
@@ -202,18 +206,9 @@ impl App {
     }
 
     fn open_window(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
-        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        // At most 90% of the screen, the picture's shape kept.
-        let fit = event_loop
-            .primary_monitor()
-            .map(|m| {
-                let s = m.size().to_logical::<f64>(m.scale_factor());
-                f64::min(1.0, f64::min(s.width * 0.9 / w, s.height * 0.9 / h))
-            })
-            .unwrap_or(1.0);
         let attrs = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(LogicalSize::new(w * fit, h * fit));
+            .with_inner_size(fit_window(event_loop.primary_monitor(), self.size));
         let window = event_loop.create_window(attrs)?;
         let RawWindowHandle::AppKit(handle) = window.window_handle()?.as_raw() else {
             bail!("not an AppKit window");
@@ -377,6 +372,12 @@ impl ApplicationHandler<Incoming> for App {
                     p.play(&data);
                 }
             }
+            Incoming::Resized(width, height) => {
+                self.size = (width, height);
+                if let Some(w) = &self.window {
+                    let _ = w.request_inner_size(fit_window(w.current_monitor(), self.size));
+                }
+            }
             Incoming::Route(left) => {
                 self.relay_ends = left.map(|s| Instant::now() + Duration::from_secs(u64::from(s)));
                 self.retitle();
@@ -445,6 +446,22 @@ impl ApplicationHandler<Incoming> for App {
             _ => {}
         }
     }
+}
+
+/// The window for a picture of `size`: at most 90% of the screen, the
+/// picture's shape kept.
+fn fit_window(
+    monitor: Option<winit::monitor::MonitorHandle>,
+    size: (u32, u32),
+) -> LogicalSize<f64> {
+    let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let fit = monitor
+        .map(|m| {
+            let s = m.size().to_logical::<f64>(m.scale_factor());
+            f64::min(1.0, f64::min(s.width * 0.9 / w, s.height * 0.9 / h))
+        })
+        .unwrap_or(1.0);
+    LogicalSize::new(w * fit, h * fit)
 }
 
 /// The NAL units of an Annex B access unit, without their start codes.
