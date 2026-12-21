@@ -370,8 +370,7 @@ On the computer's page under *Devices*, *View Screen* opens the window.
 
 - Remote desktop is supported only between devices of the same account.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
-- The keyboard and mouse are passed only with *Settings → Remote Access → Allow control from my devices* enabled on the computer being viewed.
-  Otherwise the window shows the screen only.
+- Your devices control the computer being viewed: the keyboard and mouse are passed to it.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
   *View Screen* warns before starting such a session, and the window shows the time remaining.
 - On a Mac, the Command key acts as Control on the other computer.

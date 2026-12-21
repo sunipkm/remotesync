@@ -129,7 +129,8 @@ struct App {
     /// The picture's size, in pixels.
     size: (u32, u32),
     input: bool,
-    /// Control was asked for (if `input` is false, the host refused it).
+    /// Control was asked for (if `input` is false, the host couldn't take
+    /// input).
     asked_control: bool,
     /// The Mac's Command key goes as Control (the host isn't a Mac).
     command_is_control: bool,
@@ -165,7 +166,7 @@ impl App {
             None => self.title.clone(),
         };
         let title = if self.asked_control && !self.input {
-            format!("{title} — View only: control from your devices isn't allowed there")
+            format!("{title} — View only: that computer couldn't take input")
         } else {
             title
         };

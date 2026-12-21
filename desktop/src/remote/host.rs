@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use remotesync_core::Locked;
 use remotesync_core::node::Node;
 use remotesync_core::service::{Flow, ServiceConn, Who};
 use tokio::io::AsyncWriteExt;
@@ -26,26 +25,19 @@ use super::wire::{self, Codec, Hello, ToHost, ToViewer};
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
 
-/// Registers the service: the account's own devices may view this screen,
-/// and control it where *Allow control from my devices* is on (as for
-/// keyboard and mouse sharing). Grants for collaborators come later.
+/// Registers the service: the account's own devices may view this screen
+/// and control it (grants for collaborators come later).
 pub fn serve(node: &Arc<Node>) {
-    let weak = Arc::downgrade(node);
-    node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
-        let allow_control = weak
-            .upgrade()
-            .is_some_and(|n| n.config.locked().keyboard_mouse.allow_control);
-        async move {
-            let peer = conn.peer_name.clone();
-            match session(conn, allow_control).await {
-                Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
-                Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
-            }
+    node.register_service(super::SERVICE, Flow::Any, Who::Own, |conn| async move {
+        let peer = conn.peer_name.clone();
+        match session(conn).await {
+            Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
+            Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
         }
     });
 }
 
-async fn session(conn: ServiceConn, allow_control: bool) -> Result<()> {
+async fn session(conn: ServiceConn) -> Result<()> {
     let peer = conn.peer_name.clone();
     let path = conn.stream.probe();
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
@@ -87,7 +79,7 @@ async fn session(conn: ServiceConn, allow_control: bool) -> Result<()> {
             return Err(e);
         }
     };
-    let input = if hello.control && allow_control {
+    let input = if hello.control {
         tokio::task::spawn_blocking(remotesync_input::open)
             .await?
             .map_err(|e| log::warn!("desktop: no input for {peer}: {e:#}"))
