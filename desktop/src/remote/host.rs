@@ -153,8 +153,8 @@ struct Sound {
 }
 
 impl Sound {
-    fn start(codec: wire::AudioCodec, home: &std::path::Path) -> Result<Sound> {
-        let capture = super::audio::AudioCapture::start(codec)?;
+    fn start(codec: wire::AudioCodec, kbps: u32, home: &std::path::Path) -> Result<Sound> {
+        let capture = super::audio::AudioCapture::start(codec, kbps)?;
         let config = capture.config();
         let muted = super::audio::mute(home);
         let stop = Arc::new(AtomicBool::new(false));
@@ -192,11 +192,12 @@ impl Sound {
 /// if it doesn't start.
 async fn open_sound(
     codec: wire::AudioCodec,
+    kbps: u32,
     home: &std::path::Path,
     wr: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<Option<Sound>> {
     let home = home.to_path_buf();
-    match tokio::task::spawn_blocking(move || Sound::start(codec, &home)).await? {
+    match tokio::task::spawn_blocking(move || Sound::start(codec, kbps, &home)).await? {
         Ok(s) => {
             put(
                 wr,
@@ -266,7 +267,7 @@ async fn session(
     home: std::path::PathBuf,
     policy: Policy,
 ) -> Result<()> {
-    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
+    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
         .context("no hello from the viewer")??;
     let refuse = |why: String| ToViewer::Refused(why);
@@ -366,8 +367,12 @@ async fn session(
     };
 
     let relayed = || route.relayed();
+    let audio_kbps = match hello.audio_kbps {
+        0 => 128,
+        k => k.clamp(32, 256),
+    };
     let mut sound = match super::audio::choose(&hello.audio, relayed()) {
-        Some(codec) => open_sound(codec, &home, &mut wr).await?,
+        Some(codec) => open_sound(codec, audio_kbps, &home, &mut wr).await?,
         None => None,
     };
 
@@ -479,7 +484,7 @@ async fn session(
             }
             if let Some(codec) = switch_to {
                 // The new capture mutes before the old one lets go.
-                if let Some(s) = open_sound(codec, &home, &mut wr).await? {
+                if let Some(s) = open_sound(codec, audio_kbps, &home, &mut wr).await? {
                     sound = Some(s);
                 }
             }
@@ -537,7 +542,7 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
     let who = peer.clone();
     // The viewer's hello first, as the agent's session expects.
-    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
+    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
         .context("no hello from the viewer")??;
     if !(policy.allowed)() {

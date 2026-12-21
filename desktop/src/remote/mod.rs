@@ -214,6 +214,7 @@ fn record_session(
         audio: Vec::new(),
         display: (1920, 1080),
         monitor: None,
+        audio_kbps: 0,
     };
     link.send(&wire::frame(&hello)?)?;
     let mut reader = link.reader();
@@ -339,6 +340,7 @@ fn run_viewer(
         })
     };
     let first = connect()?;
+    let settings = remotesync_core::config::RemoteDesktop::read(home);
     let hello = wire::Hello {
         codecs: vec![wire::Codec::H264],
         // The screen as it is: sessions go over direct connections (the
@@ -346,11 +348,12 @@ fn run_viewer(
         max_width: 0,
         max_height: 0,
         fps: 30,
-        kbps: 20_000,
+        kbps: settings.video_kbps,
         control,
         audio: playback::codecs(),
         display: screen::screen_size(),
         monitor: None,
+        audio_kbps: settings.audio_kbps,
     };
     viewer::run(&format!("RemoteSync: {title}"), hello, first, connect)
 }

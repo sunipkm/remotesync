@@ -74,7 +74,7 @@ pub struct AudioCapture {
 }
 
 impl AudioCapture {
-    pub fn start(codec: AudioCodec) -> Result<AudioCapture> {
+    pub fn start(codec: AudioCodec, kbps: u32) -> Result<AudioCapture> {
         if codec == AudioCodec::Opus {
             bail!("this host sends AAC or uncompressed sound");
         }
@@ -87,7 +87,7 @@ impl AudioCapture {
             .spawn(move || {
                 let opened = Loopback::open().and_then(|l| {
                     let aac = match codec {
-                        AudioCodec::Aac => Some(Aac::open()?),
+                        AudioCodec::Aac => Some(Aac::open(kbps)?),
                         _ => None,
                     };
                     Ok((l, aac))
@@ -262,7 +262,7 @@ impl Drop for Loopback {
 }
 
 /// Media Foundation's AAC encoder: 16-bit stereo in, raw AAC-LC access
-/// units out, at 128 kbit/s.
+/// units out.
 struct Aac {
     transform: IMFTransform,
     /// The AudioSpecificConfig.
@@ -272,7 +272,7 @@ struct Aac {
 }
 
 impl Aac {
-    fn open() -> Result<Aac> {
+    fn open(kbps: u32) -> Result<Aac> {
         com();
         // SAFETY: Media Foundation on this thread (shut down in `Drop`);
         // every pointer is to a local.
@@ -293,8 +293,14 @@ impl Aac {
             input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * FRAME as u32)?;
             transform.SetInputType(0, &input, 0)?;
             let output = audio(&MFAudioFormat_AAC)?;
-            // 128 kbit/s; raw access units (no ADTS headers).
-            output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)?;
+            // Raw access units (no ADTS headers), at one of the encoder's
+            // bitrates: 96, 128 or 192 kbit/s, in bytes.
+            let bytes = match kbps {
+                0..112 => 12_000,
+                112..160 => 16_000,
+                _ => 24_000,
+            };
+            output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)?;
             output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
             transform.SetOutputType(0, &output, 0)?;
             // The output type's user data: 12 bytes of HEAACWAVEINFO, then

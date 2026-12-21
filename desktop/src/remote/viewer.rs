@@ -660,6 +660,7 @@ mod tests {
             audio: vec![],
             display: (0, 0),
             monitor: None,
+            audio_kbps: 0,
         };
         let host = std::thread::spawn(move || {
             use std::io::Write;

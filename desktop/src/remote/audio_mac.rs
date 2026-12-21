@@ -44,7 +44,7 @@ const PACKET: usize = RATE as usize / 50 * CHANNELS as usize;
 pub fn choose(wanted: &[AudioCodec], _relayed: bool) -> Option<AudioCodec> {
     static OPUS: OnceLock<bool> = OnceLock::new();
     wanted.iter().copied().find(|c| match c {
-        AudioCodec::Opus => *OPUS.get_or_init(|| Opus::new().is_ok()),
+        AudioCodec::Opus => *OPUS.get_or_init(|| Opus::new(128).is_ok()),
         AudioCodec::Pcm => true,
         AudioCodec::Aac => false,
     })
@@ -59,12 +59,12 @@ pub struct AudioCapture {
 }
 
 impl AudioCapture {
-    pub fn start(codec: AudioCodec) -> Result<AudioCapture> {
+    pub fn start(codec: AudioCodec, kbps: u32) -> Result<AudioCapture> {
         let mut packer = Packer {
             waiting: Vec::new(),
             packets: 0,
             opus: match codec {
-                AudioCodec::Opus => Some(Opus::new()?),
+                AudioCodec::Opus => Some(Opus::new(kbps)?),
                 AudioCodec::Pcm => None,
                 AudioCodec::Aac => bail!("this host sends Opus or uncompressed sound"),
             },
@@ -220,7 +220,7 @@ fn samples(sample: &CMSampleBuffer) -> Result<Vec<i16>> {
     })
 }
 
-/// The system's Opus encoder: 20 ms a packet, 128 kbit/s.
+/// The system's Opus encoder: 20 ms a packet.
 struct Opus {
     converter: Retained<AVAudioConverter>,
     input: Retained<AVAudioFormat>,
@@ -232,7 +232,7 @@ struct Opus {
 unsafe impl Send for Opus {}
 
 impl Opus {
-    fn new() -> Result<Opus> {
+    fn new(kbps: u32) -> Result<Opus> {
         let description = AudioStreamBasicDescription {
             mSampleRate: f64::from(RATE),
             mFormatID: kAudioFormatOpus,
@@ -265,7 +265,7 @@ impl Opus {
                 &output,
             )
             .context("no Opus encoder")?;
-            converter.setBitRate(128_000);
+            converter.setBitRate(kbps as isize * 1000);
             Ok(Opus {
                 converter,
                 input,

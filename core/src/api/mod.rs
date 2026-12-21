@@ -602,10 +602,30 @@ fn set_keyboard_mouse(
 /// Whether the account's other devices may view and control this screen
 /// (sessions running end when not), and whether it locks after they did.
 fn set_remote_desktop(node: &Arc<Node>, allow: bool, lock_on_disconnect: bool) -> Res<()> {
-    node.config.locked().remote_desktop = crate::config::RemoteDesktop {
-        allow,
-        lock_on_disconnect,
-    };
+    {
+        let mut cfg = node.config.locked();
+        cfg.remote_desktop.allow = allow;
+        cfg.remote_desktop.lock_on_disconnect = lock_on_disconnect;
+    }
+    node.save_config().map_err(plain)?;
+    node.notify();
+    Ok(())
+}
+
+/// The bitrates (kbit/s) this device asks of the ones it views, from the
+/// next session on.
+fn set_remote_desktop_bitrates(node: &Arc<Node>, video_kbps: u32, audio_kbps: u32) -> Res<()> {
+    use crate::config::RemoteDesktop;
+    if !RemoteDesktop::VIDEO_KBPS.contains(&video_kbps)
+        || !RemoteDesktop::AUDIO_KBPS.contains(&audio_kbps)
+    {
+        return Err("Bitrate out of range".into());
+    }
+    {
+        let mut cfg = node.config.locked();
+        cfg.remote_desktop.video_kbps = video_kbps;
+        cfg.remote_desktop.audio_kbps = audio_kbps;
+    }
     node.save_config().map_err(plain)?;
     node.notify();
     Ok(())
@@ -781,6 +801,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
         "request_remote_desktop_access" => request_remote_desktop_access();
+        "set_remote_desktop_bitrates" => set_remote_desktop_bitrates(video_kbps: u32, audio_kbps: u32);
         "set_remote_desktop" => set_remote_desktop(allow: bool, lock_on_disconnect: bool);
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();

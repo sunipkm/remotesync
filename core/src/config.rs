@@ -163,7 +163,8 @@ pub struct Config {
     pub streams: crate::stream::StreamSettings,
 }
 
-/// Remote desktop to this device, in `config.toml` (`[remote_desktop]`).
+/// Remote desktop, to this device and from it, in `config.toml`
+/// (`[remote_desktop]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteDesktop {
     /// The account's other devices may view and control this screen.
@@ -172,6 +173,41 @@ pub struct RemoteDesktop {
     /// The screen locks when the last session that controlled it ends.
     #[serde(default = "yes")]
     pub lock_on_disconnect: bool,
+    /// What this device asks of the ones it views: the picture's and the
+    /// sound's bitrate, in kbit/s.
+    #[serde(default = "default_video_kbps")]
+    pub video_kbps: u32,
+    #[serde(default = "default_audio_kbps")]
+    pub audio_kbps: u32,
+}
+
+fn default_video_kbps() -> u32 {
+    20_000
+}
+
+fn default_audio_kbps() -> u32 {
+    128
+}
+
+impl RemoteDesktop {
+    /// The bitrates that can be set, in kbit/s.
+    pub const VIDEO_KBPS: std::ops::RangeInclusive<u32> = 500..=50_000;
+    pub const AUDIO_KBPS: std::ops::RangeInclusive<u32> = 32..=256;
+
+    /// The settings in `home`, for a program that isn't the node (remote
+    /// desktop's viewer): only read, and the defaults if they can't be.
+    pub fn read(home: &Path) -> RemoteDesktop {
+        #[derive(Default, Deserialize)]
+        struct File {
+            #[serde(default)]
+            remote_desktop: RemoteDesktop,
+        }
+        std::fs::read_to_string(home.join(CONFIG_FILE))
+            .ok()
+            .and_then(|text| toml::from_str::<File>(&text).ok())
+            .unwrap_or_default()
+            .remote_desktop
+    }
 }
 
 impl Default for RemoteDesktop {
@@ -179,6 +215,8 @@ impl Default for RemoteDesktop {
         RemoteDesktop {
             allow: true,
             lock_on_disconnect: true,
+            video_kbps: default_video_kbps(),
+            audio_kbps: default_audio_kbps(),
         }
     }
 }
@@ -759,5 +797,25 @@ mod relation_tests {
         // IDs, by their start.
         assert_eq!(cfg.find_device("cc33").as_deref(), Some("cc33cc33"));
         assert_eq!(crate::tunnel::device_host("Lab NAS@Bob"), "lab-nas.bob");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_desktops_settings_are_read_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(RemoteDesktop::read(dir.path()), RemoteDesktop::default());
+        // Written before the bitrates were settings, among others.
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            "name = \"studio\"\n[remote_desktop]\nallow = false\nvideo_kbps = 5000\n",
+        )
+        .unwrap();
+        let r = RemoteDesktop::read(dir.path());
+        assert_eq!((r.allow, r.lock_on_disconnect), (false, true));
+        assert_eq!((r.video_kbps, r.audio_kbps), (5000, 128));
     }
 }

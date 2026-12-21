@@ -37,7 +37,7 @@ pub fn choose(wanted: &[AudioCodec], _relayed: bool) -> Option<AudioCodec> {
 }
 
 impl AudioCapture {
-    pub fn start(codec: AudioCodec) -> Result<AudioCapture> {
+    pub fn start(codec: AudioCodec, kbps: u32) -> Result<AudioCapture> {
         gst::init().context("GStreamer")?;
         let src = format!(
             "pulsesrc device=@DEFAULT_MONITOR@ buffer-time=40000 latency-time=10000 \
@@ -46,8 +46,9 @@ impl AudioCapture {
         );
         let launch = match codec {
             AudioCodec::Opus => format!(
-                "{src} ! opusenc bitrate=128000 frame-size=20 \
-                 ! appsink name=sink sync=false max-buffers=100"
+                "{src} ! opusenc bitrate={} frame-size=20 \
+                 ! appsink name=sink sync=false max-buffers=100",
+                u64::from(kbps) * 1000
             ),
             AudioCodec::Pcm => format!("{src} ! appsink name=sink sync=false max-buffers=100"),
             AudioCodec::Aac => bail!("this host sends Opus or uncompressed sound"),
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_default_outputs_sound_is_captured_as_opus() {
-        let a = AudioCapture::start(AudioCodec::Opus).unwrap();
+        let a = AudioCapture::start(AudioCodec::Opus, 128).unwrap();
         let mut packets = 0;
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(1) {
