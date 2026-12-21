@@ -225,7 +225,11 @@ mod tests {
     #[ignore]
     fn the_speakers_are_muted_while_sessions_take_sound() {
         let home = tempfile::tempdir().unwrap();
-        let muted = || wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap().contains("[MUTED]");
+        let muted = || {
+            wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                .unwrap()
+                .contains("[MUTED]")
+        };
         assert!(!muted(), "needs an unmuted output");
         let a = mute(home.path());
         let b = mute(home.path());
