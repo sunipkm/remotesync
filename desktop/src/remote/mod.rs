@@ -109,15 +109,23 @@ pub fn main_if_view() -> Option<i32> {
     if args.get(1).map(String::as_str) == Some("virtual-display") {
         return Some(virtual_display_command(args.get(2..).unwrap_or_default()));
     }
+    // A diagnosis: each H.264 encoder on synthetic pictures.
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some("encoder-test") {
+        remotesync_core::cli::attach_console();
+        print!("{}", encode::self_test());
+        return Some(0);
+    }
     if args.get(1).map(String::as_str) != Some("view") {
         return None;
     }
     let mut rest = args.get(2..).unwrap_or_default().iter();
-    let (mut device, mut title, mut view_only) = (None, None, false);
+    let (mut device, mut title, mut view_only, mut record) = (None, None, false, None);
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--view-only" => view_only = true,
             "--title" => title = rest.next().cloned(),
+            "--record" => record = rest.next().cloned(),
             _ if device.is_none() && !a.starts_with('-') => device = Some(a.clone()),
             _ => device = None,
         }
@@ -128,6 +136,17 @@ pub fn main_if_view() -> Option<i32> {
     };
     let title = title.unwrap_or_else(|| device.clone());
     let home = remotesync_core::config::home_dir();
+    if let Some(file) = record {
+        return Some(
+            match record_session(&home, &device, std::path::Path::new(&file)) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    1
+                }
+            },
+        );
+    }
     match run_viewer(&home, &device, &title, !view_only) {
         Ok(()) => Some(0),
         Err(e) => {
@@ -137,6 +156,74 @@ pub fn main_if_view() -> Option<i32> {
             viewer::alert(&format!("{title}'s screen"), &format!("{e:#}"));
             Some(1)
         }
+    }
+}
+
+/// `remotesync view <device> --record <file>`: a diagnosis, on any system
+/// (no window): five seconds of the primary monitor's H.264 into `file`,
+/// and what arrived (frames, keyframes, the units of the first ones).
+fn record_session(
+    home: &std::path::Path,
+    device: &str,
+    file: &std::path::Path,
+) -> anyhow::Result<()> {
+    use remotesync_core::service::relay::Link;
+    use std::io::Write;
+    remotesync_core::cli::attach_console();
+    let link = Link::open(home, device, SERVICE)?;
+    let hello = wire::Hello {
+        codecs: vec![wire::Codec::H264],
+        max_width: 0,
+        max_height: 0,
+        fps: 30,
+        kbps: 20_000,
+        control: false,
+        audio: Vec::new(),
+        display: (1920, 1080),
+        monitor: None,
+    };
+    link.send(&wire::frame(&hello)?)?;
+    let mut reader = link.reader();
+    let started = std::time::Instant::now();
+    let mut out = std::fs::File::create(file)?;
+    let (mut frames, mut keyframes, mut bytes) = (0u32, 0u32, 0usize);
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        match wire::read::<wire::ToViewer>(&mut reader)? {
+            wire::ToViewer::Frame {
+                keyframe,
+                data,
+                micros,
+            } => {
+                if frames < 5 {
+                    let units: Vec<u8> = nal_types(&data).collect();
+                    println!(
+                        "frame {frames}: {} bytes at {micros} µs, keyframe {keyframe}, units {units:?}",
+                        data.len()
+                    );
+                }
+                frames += 1;
+                keyframes += u32::from(keyframe);
+                bytes += data.len();
+                out.write_all(&data)?;
+            }
+            wire::ToViewer::Refused(why) | wire::ToViewer::Ended(why) => anyhow::bail!("{why}"),
+            other => println!("{:?}", short(&other)),
+        }
+    }
+    link.send(&wire::frame(&wire::ToHost::End)?)?;
+    println!(
+        "{frames} frames ({keyframes} keyframes, {bytes} bytes) in {:.1} s, into {}",
+        started.elapsed().as_secs_f64(),
+        file.display()
+    );
+    Ok(())
+}
+
+/// A message for the diagnosis's output, without its bulk.
+fn short(msg: &wire::ToViewer) -> String {
+    match msg {
+        wire::ToViewer::Audio { data, .. } => format!("audio, {} bytes", data.len()),
+        other => format!("{other:?}"),
     }
 }
 

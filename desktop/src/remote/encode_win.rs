@@ -9,6 +9,7 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -115,6 +116,68 @@ impl Encoder {
     }
 }
 
+/// A hardware encoder started but gave nothing, this run: the software one
+/// is used from then on.
+static HARDWARE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// `remotesync encoder-test`: each kind of encoder (hardware, software) on
+/// three seconds of moving pictures, and what came out.
+pub fn self_test() -> String {
+    let mut report = String::new();
+    for kind in ["hardware", "software"] {
+        // SAFETY: set before the encoder's thread starts, read there.
+        unsafe { std::env::set_var("REMOTESYNC_ENCODER", kind) };
+        let line = match Encoder::start((640, 360), (640, 360), 30, 2000) {
+            Err(e) => format!("{kind}: didn't start: {e:#}"),
+            Ok(enc) => {
+                let (mut frames, mut keys, mut first) = (0, 0, String::new());
+                let mut failed = None;
+                for i in 0..90u32 {
+                    let shade = (i * 3) as u8;
+                    let _ = enc.push(vec![shade; 640 * 360 * 4]);
+                    std::thread::sleep(Duration::from_millis(33));
+                    loop {
+                        match enc.next(Duration::ZERO) {
+                            Ok(Some(f)) => {
+                                if frames == 0 {
+                                    let units: Vec<u8> = super::nal_types(&f.data).collect();
+                                    first =
+                                        format!("first {} bytes, units {units:?}", f.data.len());
+                                }
+                                frames += 1;
+                                keys += u32::from(f.keyframe);
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                failed = Some(format!("{e:#}"));
+                                break;
+                            }
+                        }
+                    }
+                    if failed.is_some() {
+                        break;
+                    }
+                }
+                format!(
+                    "{kind}: {} gave {frames} frames ({keys} keyframes){}{}",
+                    enc.name,
+                    if first.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {first}")
+                    },
+                    failed.map(|e| format!("; then: {e}")).unwrap_or_default()
+                )
+            }
+        };
+        report.push_str(&line);
+        report.push('\n');
+    }
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("REMOTESYNC_ENCODER") };
+    report
+}
+
 /// Two 32-bit values in one Media Foundation attribute (sizes, rates).
 fn pack(hi: u32, lo: u32) -> u64 {
     (u64::from(hi) << 32) | u64::from(lo)
@@ -138,6 +201,8 @@ struct Mft {
     /// The next sample's time and each one's duration, in 100 ns.
     time: i64,
     duration: i64,
+    /// Frames out so far.
+    produced: u64,
 }
 
 impl Mft {
@@ -159,7 +224,17 @@ impl Mft {
             ),
         ];
         let mut failures = Vec::new();
+        let only = std::env::var("REMOTESYNC_ENCODER").unwrap_or_default();
         for (flags, name) in kinds {
+            let hardware = flags.0 & MFT_ENUM_FLAG_HARDWARE.0 != 0;
+            // A hardware encoder that gave nothing this run isn't tried
+            // again; `REMOTESYNC_ENCODER` picks one kind (for tests).
+            if (hardware && HARDWARE_FAILED.load(Ordering::Relaxed))
+                || (only == "software" && hardware)
+                || (only == "hardware" && !hardware)
+            {
+                continue;
+            }
             for activate in encoders(flags)? {
                 match Mft::configure(&activate, flags, name, input, output, fps, kbps) {
                     Ok(m) => return Ok(m),
@@ -243,6 +318,7 @@ impl Mft {
                 out_size: 0,
                 time: 0,
                 duration: 10_000_000 / i64::from(fps),
+                produced: 0,
             };
             m.output_changed()?;
             Ok(m)
@@ -298,7 +374,19 @@ impl Mft {
         // Asynchronous: the encoder's events say when.
         let mut wanted = 0u32;
         let mut waiting: Option<Vec<u8>> = None;
+        let started = std::time::Instant::now();
+        let (mut asked, mut ready, mut given) = (0u32, 0u32, 0u32);
         loop {
+            // Nothing out of it after a while: the hardware encoder doesn't
+            // work here (the session starts again with the software one).
+            if self.produced == 0 && started.elapsed() > Duration::from_secs(3) {
+                HARDWARE_FAILED.store(true, Ordering::Relaxed);
+                bail!(
+                    "{} gave nothing in 3 s ({asked} input requests, {ready} output events, \
+                     {given} pictures given): using the software encoder",
+                    self.name
+                );
+            }
             loop {
                 // SAFETY: this encoder's events, on its thread.
                 match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
@@ -307,7 +395,9 @@ impl Mft {
                         let kind = unsafe { event.GetType()? };
                         if kind == METransformNeedInput.0 as u32 {
                             wanted += 1;
+                            asked += 1;
                         } else if kind == METransformHaveOutput.0 as u32 {
+                            ready += 1;
                             self.drain(out)?;
                         }
                     }
@@ -320,6 +410,7 @@ impl Mft {
             {
                 self.feed(&bgrx, out)?;
                 wanted -= 1;
+                given += 1;
             }
             match cmds.recv_timeout(Duration::from_millis(2)) {
                 // The newest picture waits for the encoder (an older one
@@ -397,6 +488,7 @@ impl Mft {
                 Ok(()) => {
                     if let Some(s) = sample {
                         let encoded = self.encoded(&s)?;
+                        self.produced += 1;
                         if out.send(Ok(encoded)).is_err() {
                             bail!("the session ended");
                         }
@@ -429,6 +521,8 @@ impl Mft {
             buffer.Lock(&mut data, None, Some(&mut len))?;
             let bytes = std::slice::from_raw_parts(data, len as usize).to_vec();
             buffer.Unlock()?;
+            // Some encoders don't mark keyframes: an IDR slice is one.
+            let keyframe = keyframe || super::nal_types(&bytes).any(|t| t == 5);
             // A keyframe without its parameter sets gets them in front.
             let has_sps = super::nal_types(&bytes).any(|t| t == 7);
             let bytes = if keyframe && !has_sps && !self.header.is_empty() {
