@@ -376,6 +376,8 @@ impl Mft {
         let mut waiting: Option<Vec<u8>> = None;
         let started = std::time::Instant::now();
         let (mut asked, mut ready, mut given) = (0u32, 0u32, 0u32);
+        // Any other event (an error's), for the failure's message.
+        let mut other: Option<String> = None;
         loop {
             // Nothing out of it after a while: the hardware encoder doesn't
             // work here (the session starts again with the software one).
@@ -383,8 +385,12 @@ impl Mft {
                 HARDWARE_FAILED.store(true, Ordering::Relaxed);
                 bail!(
                     "{} gave nothing in 3 s ({asked} input requests, {ready} output events, \
-                     {given} pictures given): using the software encoder",
-                    self.name
+                     {given} pictures given{}): using the software encoder",
+                    self.name,
+                    other
+                        .as_deref()
+                        .map(|o| format!(", then {o}"))
+                        .unwrap_or_default()
                 );
             }
             loop {
@@ -399,6 +405,14 @@ impl Mft {
                         } else if kind == METransformHaveOutput.0 as u32 {
                             ready += 1;
                             self.drain(out)?;
+                        } else {
+                            // SAFETY: as above.
+                            let status = unsafe { event.GetStatus() }.map_or(0, |h| h.0);
+                            let what = format!("event {kind} (status 0x{:08X})", status as u32);
+                            if other.is_none() {
+                                log::warn!("desktop: {}: {what}", self.name);
+                            }
+                            other = Some(what);
                         }
                     }
                     Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
