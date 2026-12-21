@@ -11,11 +11,15 @@
 pub mod wire;
 
 #[cfg(target_os = "linux")]
+mod audio;
+#[cfg(target_os = "linux")]
 mod capture;
 #[cfg(target_os = "linux")]
 mod encode;
 #[cfg(target_os = "linux")]
 mod host;
+#[cfg(target_os = "macos")]
+mod playback;
 #[cfg(target_os = "macos")]
 mod viewer;
 
@@ -96,6 +100,11 @@ fn run_viewer(
         fps: 30,
         kbps: 20_000,
         control,
+        audio: vec![
+            wire::AudioCodec::Opus,
+            wire::AudioCodec::Aac,
+            wire::AudioCodec::Pcm,
+        ],
     };
     let result = viewer::run(title, hello, conn);
     link.close();

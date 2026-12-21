@@ -26,6 +26,18 @@ pub enum Codec {
     H264,
 }
 
+/// An audio codec. Sound is 48 kHz stereo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioCodec {
+    /// Opus, one packet (20 ms) a message.
+    Opus,
+    /// AAC-LC, one raw access unit (1024 samples) a message; the
+    /// AudioSpecificConfig comes in [`ToViewer::AudioFormat`].
+    Aac,
+    /// Uncompressed: 16-bit signed little-endian samples, interleaved.
+    Pcm,
+}
+
 /// The viewer's opening message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -40,6 +52,8 @@ pub struct Hello {
     pub kbps: u32,
     /// It wants to send input (the host may still refuse it).
     pub control: bool,
+    /// The sound it plays, preferred first; empty: no sound.
+    pub audio: Vec<AudioCodec>,
 }
 
 /// From the host.
@@ -60,6 +74,18 @@ pub enum ToViewer {
     /// The session's path: through the relay, with `seconds_left` before
     /// the host ends it (see [`RELAY_SECONDS`]), or direct again (None).
     Route { seconds_left: Option<u32> },
+    /// The sound that follows, until the next of these: its codec, rate
+    /// and channels, and the codec's configuration (AAC's
+    /// AudioSpecificConfig; empty otherwise). The host's own speakers are
+    /// muted while sound is sent.
+    AudioFormat {
+        codec: AudioCodec,
+        rate: u32,
+        channels: u8,
+        config: Vec<u8>,
+    },
+    /// One packet of sound, in the last announced format.
+    Audio { micros: u64, data: Vec<u8> },
     /// One encoded frame. `micros`: when it was captured, on the host's
     /// clock from the session's start.
     Frame {
@@ -143,6 +169,7 @@ mod tests {
             fps: 30,
             kbps: 5000,
             control: true,
+            audio: vec![AudioCodec::Opus, AudioCodec::Pcm],
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);
