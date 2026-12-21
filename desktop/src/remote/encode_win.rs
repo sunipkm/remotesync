@@ -204,11 +204,42 @@ pub fn self_test() -> String {
     report.push_str(&format!("{hardware} hardware H.264 encoder(s):\n"));
     if let Ok(list) = encoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER) {
         for (i, a) in list.iter().enumerate() {
+            // The encoder itself may say its adapter, where its activation
+            // object doesn't.
+            // SAFETY: an encoder made for reading its attributes, then let go.
+            let own = unsafe {
+                a.ActivateObject::<IMFTransform>()
+                    .and_then(|t| t.GetAttributes())
+                    .and_then(|at| at.GetUINT64(&MFT_ENUM_ADAPTER_LUID))
+                    .map(|l| format!("{l:016x}"))
+                    .unwrap_or_else(|e| format!("none ({e})"))
+            };
+            // SAFETY: as above.
+            let _ = unsafe { a.ShutdownObject() };
             report.push_str(&format!(
-                "  #{i} {}: {}\n",
+                "  #{i} {}: {}, its own adapter {own}\n",
                 friendly_name(a).unwrap_or_default(),
                 dud_key(a)
             ));
+        }
+    }
+    // SAFETY: DXGI enumeration; descriptions copied out.
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            for i in 0.. {
+                let Ok(a) = factory.EnumAdapters1(i) else {
+                    break;
+                };
+                if let Ok(d) = a.GetDesc1() {
+                    let l = d.AdapterLuid;
+                    let len = d.Description.iter().position(|&c| c == 0).unwrap_or(0);
+                    report.push_str(&format!(
+                        "  adapter {i}: {:016x} {}\n",
+                        (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart),
+                        String::from_utf16_lossy(d.Description.get(..len).unwrap_or_default())
+                    ));
+                }
+            }
         }
     }
     let mut trials: Vec<(String, Vec<(&str, String)>)> = Vec::new();
