@@ -69,6 +69,20 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// Capture's error when the system shows another desktop than the one
+/// captured (Windows: the sign-in or a UAC prompt, and back): it goes on
+/// with a capture opened on a new thread.
+#[derive(Debug)]
+pub struct Handover;
+
+impl std::fmt::Display for Handover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another desktop is shown")
+    }
+}
+
+impl std::error::Error for Handover {}
+
 /// Which monitor to capture: `index` if given (an error if there's no such
 /// one), else the primary, else the first.
 pub fn pick<R>(monitors: &[(wire::Monitor, R)], index: Option<usize>) -> anyhow::Result<usize> {
@@ -121,11 +135,13 @@ pub fn main_if_view() -> Option<i32> {
     }
     let mut rest = args.get(2..).unwrap_or_default().iter();
     let (mut device, mut title, mut view_only, mut record) = (None, None, false, None);
+    let mut poke = false;
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--view-only" => view_only = true,
             "--title" => title = rest.next().cloned(),
             "--record" => record = rest.next().cloned(),
+            "--poke" => poke = true,
             _ if device.is_none() && !a.starts_with('-') => device = Some(a.clone()),
             _ => device = None,
         }
@@ -138,7 +154,7 @@ pub fn main_if_view() -> Option<i32> {
     let home = remotesync_core::config::home_dir();
     if let Some(file) = record {
         return Some(
-            match record_session(&home, &device, std::path::Path::new(&file)) {
+            match record_session(&home, &device, std::path::Path::new(&file), poke) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("error: {e:#}");
@@ -159,13 +175,14 @@ pub fn main_if_view() -> Option<i32> {
     }
 }
 
-/// `remotesync view <device> --record <file>`: a diagnosis, on any system
-/// (no window): five seconds of the primary monitor's H.264 into `file`,
+/// `remotesync view <device> --record <file> [--poke]`: a diagnosis, on any
+/// system (no window): five seconds of the primary monitor's H.264 into `file`,
 /// and what arrived (frames, keyframes, the units of the first ones).
 fn record_session(
     home: &std::path::Path,
     device: &str,
     file: &std::path::Path,
+    poke: bool,
 ) -> anyhow::Result<()> {
     use remotesync_core::service::relay::Link;
     use std::io::Write;
@@ -177,7 +194,7 @@ fn record_session(
         max_height: 0,
         fps: 30,
         kbps: 20_000,
-        control: false,
+        control: poke,
         audio: Vec::new(),
         display: (1920, 1080),
         monitor: None,
@@ -187,7 +204,25 @@ fn record_session(
     let started = std::time::Instant::now();
     let mut out = std::fs::File::create(file)?;
     let (mut frames, mut keyframes, mut bytes) = (0u32, 0u32, 0usize);
+    // `--poke`: after 1.5 s the pointer moves and Escape is pressed (it
+    // brings up the sign-in prompt on a locked Windows, another desktop);
+    // after 3.5 s the pointer moves elsewhere and Tab is pressed.
+    let mut pokes = if poke {
+        vec![(3500, 0.2, 0.8, 0x2B), (1500, 0.6, 0.5, 0x29)]
+    } else {
+        Vec::new()
+    };
     while started.elapsed() < std::time::Duration::from_secs(5) {
+        if let Some(&(at, x, y, usage)) = pokes.last()
+            && started.elapsed().as_millis() > at
+        {
+            pokes.pop();
+            println!("poking at {at} ms, frame {frames}");
+            let key = |down| wire::ToHost::Input(remotesync_input::Event::Key { usage, down });
+            for msg in [wire::ToHost::Pointer { x, y }, key(true), key(false)] {
+                link.send(&wire::frame(&msg)?)?;
+            }
+        }
         match wire::read::<wire::ToViewer>(&mut reader)? {
             wire::ToViewer::Frame {
                 keyframe,
