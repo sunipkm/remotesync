@@ -89,6 +89,7 @@ Local connections therefore use RemoteSync's quinn stack instead.
   *Settings → Network → Transport* permits forcing either protocol.
   A device set to TCP only rejects incoming QUIC, and the caller switches immediately.
 - **Tuning for lossy links** such as Wi-Fi: 8 MB UDP socket buffers and BBR congestion control.
+  The window of BBR has a floor (`net/src/congestion.rs`): without it, a connection that carried little for a while needed up to several seconds to reach the speed of video again.
   The operating system defaults (768 KB/9 KB on macOS, 64 KB on Windows) drop bursts.
   The buffer sizes granted by the operating system are logged.
 - **Overrides**, read at startup: `REMOTESYNC_CC=cubic` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` and `REMOTESYNC_MTU=<bytes>`.

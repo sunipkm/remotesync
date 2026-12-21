@@ -324,6 +324,23 @@ impl Stream {
         })
     }
 
+    /// The state of the QUIC connection a local-network stream runs on, for
+    /// the log (None for the other kinds). Keeps the connection: only for
+    /// as long as the stream is used.
+    pub fn path_report(&self) -> Option<impl Fn() -> String + Send + Sync + 'static> {
+        let conn = self.quic_connection()?;
+        Some(move || {
+            let p = conn.stats().path;
+            format!(
+                "window {} KB, round trip {} ms, {} of {} packets lost",
+                p.cwnd / 1000,
+                p.rtt.as_millis(),
+                p.lost_packets,
+                p.sent_packets
+            )
+        })
+    }
+
     /// Where the other device is (see [`Reach`]).
     pub fn reach(&self) -> Reach {
         match &self.inner {
@@ -454,7 +471,7 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
             tc.congestion_controller_factory(Arc::new(quinn::congestion::NewRenoConfig::default()));
         }
         _ => {
-            tc.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+            tc.congestion_controller_factory(Arc::new(crate::congestion::SteadyConfig::default()));
         }
     }
     // Tuning override for testing: initial packet size (default 1200,
@@ -471,7 +488,8 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
 /// BBR by default. Cubic and NewReno read every lost packet as congestion
 /// and back off, but on Wi-Fi most losses are interference, so they never
 /// reach the link's speed; BBR paces by measured bandwidth and RTT
-/// instead. quinn marks its BBR experimental: `REMOTESYNC_CC=cubic` (or
+/// instead (with a floor under its window, for traffic in bursts: see
+/// `congestion.rs`). quinn marks its BBR experimental: `REMOTESYNC_CC=cubic` (or
 /// `newreno`) switches back, for comparison.
 fn congestion() -> &'static str {
     match std::env::var("REMOTESYNC_CC").as_deref() {
