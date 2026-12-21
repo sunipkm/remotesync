@@ -133,17 +133,37 @@ impl Encoder {
 pub static PREFERRED_ADAPTER: AtomicU64 = AtomicU64::new(0);
 
 /// Where hardware encoders that started and gave nothing are recorded
-/// (their adapter and name, a line each), so they aren't tried again: a
+/// (when, their adapter and name, a line each), so they aren't tried again
+/// for a while: a
 /// computer may list several (ignifly-win lists three AMD ones, the first
 /// of which takes one picture and stops).
 fn duds_file() -> std::path::PathBuf {
     std::env::temp_dir().join("remotesync-silent-encoders.txt")
 }
 
+/// How long a silent encoder is left out: a day (one may stall only now
+/// and then, and drivers change).
+const DUD_SECONDS: u64 = 24 * 60 * 60;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The encoders recorded as silent within the last day.
 fn duds() -> Vec<String> {
+    let now = now_secs();
     std::fs::read_to_string(duds_file())
-        .map(|t| t.lines().map(str::to_string).collect())
         .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(at, _)| {
+            at.parse::<u64>()
+                .is_ok_and(|t| now.saturating_sub(t) < DUD_SECONDS)
+        })
+        .map(|(_, key)| key.to_string())
+        .collect()
 }
 
 fn record_dud(key: &str) {
@@ -153,7 +173,7 @@ fn record_dud(key: &str) {
         .append(true)
         .open(duds_file())
     {
-        let _ = writeln!(f, "{key}");
+        let _ = writeln!(f, "{} {key}", now_secs());
     }
 }
 
@@ -190,6 +210,8 @@ pub fn self_test() -> String {
         "software".into(),
         vec![("REMOTESYNC_ENCODER", "software".into())],
     ));
+    // As a session picks (the silent ones recorded above left out).
+    trials.push(("automatic".into(), Vec::new()));
     for (label, vars) in trials {
         for (k, v) in &vars {
             // SAFETY: set before the encoder's thread starts, read there.
@@ -391,6 +413,9 @@ impl Gpu {
             let texture = texture.context("no NV12 texture")?;
             self.context
                 .UpdateSubresource(&texture, 0, None, nv12.as_ptr().cast(), w, 0);
+            // The encoder reads it on its own threads: the upload goes to
+            // the GPU now, not with this context's next batch.
+            self.context.Flush();
             let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, 0, false)?;
             let len = buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?;
             buffer.SetCurrentLength(len)?;
