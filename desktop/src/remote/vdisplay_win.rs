@@ -23,12 +23,13 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Security::Cryptography::{
-    CERT_INFO, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_FLAG_ALL, CERT_QUERY_FORMAT_FLAG_ALL,
-    CERT_QUERY_OBJECT_FILE, CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W,
-    CERT_SYSTEM_STORE_LOCAL_MACHINE, CMSG_SIGNER_CERT_INFO_PARAM, CertAddCertificateContextToStore,
-    CertCloseStore, CertFreeCertificateContext, CertGetSubjectCertificateFromStore, CertOpenStore,
-    CryptMsgClose, CryptMsgGetParam, CryptQueryObject, HCERTSTORE, PKCS_7_ASN_ENCODING,
-    X509_ASN_ENCODING,
+    CERT_INFO, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_FLAG_ALL,
+    CERT_QUERY_CONTENT_TYPE, CERT_QUERY_FORMAT_FLAG_ALL, CERT_QUERY_OBJECT_FILE,
+    CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE,
+    CMSG_SIGNER_CERT_INFO_PARAM, CTL_CONTEXT, CertAddCertificateContextToStore, CertCloseStore,
+    CertFreeCTLContext, CertFreeCertificateContext, CertGetSubjectCertificateFromStore,
+    CertOpenStore, CryptMsgClose, CryptMsgGetParam, CryptQueryObject, HCERTSTORE,
+    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -61,15 +62,21 @@ pub fn install(folder: &Path) -> Result<String> {
     if find_device()?.is_some() && !ours() {
         return Ok("another program's virtual display driver is installed: left as it is".into());
     }
+    let step = |what: &str| eprintln!("virtual display: {what}");
+    step("trusting the driver's publisher");
     trust_publisher(&folder.join("MttVDD.cat")).context("trusting the driver's publisher")?;
+    step("writing its settings");
     std::fs::create_dir_all(settings_dir())?;
     write_settings(1920, 1080)?;
     set_string(DRIVER_KEY, "VDDPATH", &settings_dir().display().to_string())?;
     set_dword(OURS_KEY, OURS_VALUE, 1)?;
     if find_device()?.is_none() {
+        step("creating its device");
         create_device().context("creating the virtual display's device")?;
     }
+    step("installing the driver");
     update_driver(&folder.join("MttVDD.inf")).context("installing the virtual display driver")?;
+    step("disabling it until a session needs it");
     set_enabled(false)?;
     Ok("installed (disabled until a session needs it)".into())
 }
@@ -411,10 +418,13 @@ fn set_enabled(on: bool) -> Result<()> {
 /// Publishers, so Windows installs the driver without asking.
 fn trust_publisher(catalog: &Path) -> Result<()> {
     let path = HSTRING::from(catalog.as_os_str());
+    let mut kind = CERT_QUERY_CONTENT_TYPE(0);
     let mut store = HCERTSTORE::default();
     let mut msg: *mut c_void = std::ptr::null_mut();
-    // SAFETY: the catalog's certificates and message, released below; the
-    // signer's certificate info is read into a buffer of the size asked.
+    let mut context: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the catalog's certificates, message and context, each checked
+    // for null before use and released once below; the signer's
+    // certificate info is read into a buffer of the size asked.
     unsafe {
         CryptQueryObject(
             CERT_QUERY_OBJECT_FILE,
@@ -423,18 +433,34 @@ fn trust_publisher(catalog: &Path) -> Result<()> {
             CERT_QUERY_FORMAT_FLAG_ALL,
             0,
             None,
-            None,
+            Some(&mut kind),
             None,
             Some(&mut store),
             Some(&mut msg),
-            None,
+            Some(&mut context),
         )?;
+        // A catalog is a certificate trust list: its signed message and
+        // certificates come with its context (the message pointer may stay
+        // empty).
+        let ctl: *const CTL_CONTEXT = if kind == CERT_QUERY_CONTENT_CTL {
+            context.cast_const().cast()
+        } else {
+            std::ptr::null()
+        };
+        let (signed, certs) = match (msg.is_null(), ctl.as_ref()) {
+            (false, _) => (msg.cast_const(), store),
+            (true, Some(c)) => (c.hCryptMsg.cast_const(), c.hCertStore),
+            (true, None) => (std::ptr::null(), store),
+        };
         let done = (|| -> Result<()> {
+            if signed.is_null() || certs.is_invalid() {
+                bail!("the catalog isn't signed (content type {})", kind.0);
+            }
             let mut len = 0u32;
-            CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, None, &mut len)?;
-            let mut buf = vec![0u8; len as usize];
+            CryptMsgGetParam(signed, CMSG_SIGNER_CERT_INFO_PARAM, 0, None, &mut len)?;
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
             CryptMsgGetParam(
-                msg,
+                signed,
                 CMSG_SIGNER_CERT_INFO_PARAM,
                 0,
                 Some(buf.as_mut_ptr().cast()),
@@ -442,33 +468,44 @@ fn trust_publisher(catalog: &Path) -> Result<()> {
             )?;
             let info: *const CERT_INFO = buf.as_ptr().cast();
             let signer = CertGetSubjectCertificateFromStore(
-                store,
+                certs,
                 X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
                 info,
             );
             if signer.is_null() {
                 bail!("the catalog's signer isn't in it");
             }
+            let name = HSTRING::from("TrustedPublisher");
             let trusted = CertOpenStore(
                 CERT_STORE_PROV_SYSTEM_W,
                 Default::default(),
                 None,
                 CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE),
-                Some(HSTRING::from("TrustedPublisher").as_ptr().cast()),
-            )?;
-            let added = CertAddCertificateContextToStore(
-                Some(trusted),
-                signer,
-                CERT_STORE_ADD_REPLACE_EXISTING,
-                None,
+                Some(name.as_ptr().cast()),
             );
+            let added = trusted.and_then(|t| {
+                let r = CertAddCertificateContextToStore(
+                    Some(t),
+                    signer,
+                    CERT_STORE_ADD_REPLACE_EXISTING,
+                    None,
+                );
+                let _ = CertCloseStore(Some(t), 0);
+                r
+            });
             let _ = CertFreeCertificateContext(Some(signer));
-            let _ = CertCloseStore(Some(trusted), 0);
             added?;
             Ok(())
         })();
-        let _ = CryptMsgClose(Some(msg));
-        let _ = CertCloseStore(Some(store), 0);
+        if !msg.is_null() {
+            let _ = CryptMsgClose(Some(msg));
+        }
+        if !store.is_invalid() {
+            let _ = CertCloseStore(Some(store), 0);
+        }
+        if !ctl.is_null() {
+            let _ = CertFreeCTLContext(Some(ctl));
+        }
         done
     }
 }
