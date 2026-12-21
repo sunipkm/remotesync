@@ -1,0 +1,334 @@
+//! The screen, on Windows: the primary monitor through DXGI Desktop
+//! Duplication, with the pointer drawn in from the shape DXGI reports.
+//!
+//! Duplication reports only what changed: the last picture is kept, and a
+//! frame with nothing new is that picture again. When the desktop changes
+//! under it (a UAC prompt, a new resolution), duplication is lost and
+//! opened again.
+
+use anyhow::{Context, Result, bail};
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::core::Interface;
+
+use super::{Cursor, Rect, draw_cursor};
+
+/// The pointer as DXGI last reported it.
+#[derive(Default)]
+struct Pointer {
+    visible: bool,
+    /// Its top left, from the monitor's top left.
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    /// Premultiplied ARGB (see [`Cursor`]).
+    argb: Vec<u32>,
+}
+
+/// One monitor, captured. Stays on the thread that opened it.
+pub struct Capture {
+    output: IDXGIOutput1,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    dup: IDXGIOutputDuplication,
+    staging: ID3D11Texture2D,
+    rect: Rect,
+    /// The last picture, BGRx.
+    last: Vec<u8>,
+    pointer: Pointer,
+}
+
+impl Capture {
+    /// The primary monitor (the one at the desktop's origin), else the
+    /// first.
+    pub fn open() -> Result<Capture> {
+        // SAFETY: plain DXGI and Direct3D calls; every out-pointer is a
+        // local that outlives the call.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().context("DXGI")?;
+            let mut first: Option<(IDXGIAdapter1, IDXGIOutput)> = None;
+            let mut primary = None;
+            'adapters: for a in 0.. {
+                let Ok(adapter) = factory.EnumAdapters1(a) else {
+                    break;
+                };
+                for o in 0.. {
+                    let Ok(output) = adapter.EnumOutputs(o) else {
+                        break;
+                    };
+                    let desc = output.GetDesc()?;
+                    let r = desc.DesktopCoordinates;
+                    if first.is_none() {
+                        first = Some((adapter.clone(), output.clone()));
+                    }
+                    if r.left == 0 && r.top == 0 {
+                        primary = Some((adapter, output));
+                        break 'adapters;
+                    }
+                }
+            }
+            let (adapter, output) = primary.or(first).context("no monitor")?;
+            let desc = output.GetDesc()?;
+            let r = desc.DesktopCoordinates;
+            let rect = Rect {
+                x: r.left,
+                y: r.top,
+                width: u32::try_from(r.right - r.left)?,
+                height: u32::try_from(r.bottom - r.top)?,
+            };
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .context("Direct3D")?;
+            let device = device.context("no Direct3D device")?;
+            let context = context.context("no Direct3D context")?;
+            let output: IDXGIOutput1 = output.cast()?;
+            let dup = output
+                .DuplicateOutput(&device)
+                .context("desktop duplication")?;
+            let staging = staging_texture(&device, rect.width, rect.height)?;
+            Ok(Capture {
+                output,
+                device,
+                context,
+                dup,
+                staging,
+                rect,
+                last: vec![0; rect.width as usize * rect.height as usize * 4],
+                pointer: Pointer::default(),
+            })
+        }
+    }
+
+    /// The monitor's place on the desktop.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The monitor now, with the pointer, into `out` as BGRx.
+    pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        match self.update() {
+            Ok(()) => {}
+            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                // The desktop changed: duplicate it again.
+                // SAFETY: as in `open`.
+                self.dup = unsafe { self.output.DuplicateOutput(&self.device) }
+                    .context("desktop duplication, again")?;
+            }
+            Err(e) => bail!("desktop duplication: {e}"),
+        }
+        out.clear();
+        out.extend_from_slice(&self.last);
+        let p = &self.pointer;
+        if p.visible && !p.argb.is_empty() {
+            draw_cursor(
+                out,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    ..self.rect
+                },
+                Cursor {
+                    x: p.x,
+                    y: p.y,
+                    width: p.width,
+                    height: p.height,
+                    argb: &p.argb,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Takes what changed since the last call, if anything.
+    fn update(&mut self) -> windows::core::Result<()> {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        // SAFETY: out-pointers to locals; the frame is released below on
+        // every path once acquired.
+        unsafe {
+            match self.dup.AcquireNextFrame(0, &mut info, &mut resource) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            let done = self.take(&info, resource);
+            let _ = self.dup.ReleaseFrame();
+            done
+        }
+    }
+
+    /// Copies an acquired frame's picture and pointer.
+    unsafe fn take(
+        &mut self,
+        info: &DXGI_OUTDUPL_FRAME_INFO,
+        resource: Option<IDXGIResource>,
+    ) -> windows::core::Result<()> {
+        // SAFETY (whole function): the frame is acquired; the staging
+        // texture is mapped only between Map and Unmap; rows are read
+        // within the mapped pitch.
+        unsafe {
+            if info.LastPresentTime != 0
+                && let Some(resource) = resource
+            {
+                let texture: ID3D11Texture2D = resource.cast()?;
+                self.context.CopyResource(&self.staging, &texture);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                self.context
+                    .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                let row = self.rect.width as usize * 4;
+                let pitch = mapped.RowPitch as usize;
+                let base = mapped.pData.cast::<u8>().cast_const();
+                for (y, line) in self.last.chunks_exact_mut(row).enumerate() {
+                    let src = std::slice::from_raw_parts(base.add(y * pitch), row);
+                    line.copy_from_slice(src);
+                }
+                self.context.Unmap(&self.staging, 0);
+            }
+            if info.LastMouseUpdateTime != 0 {
+                self.pointer.visible = info.PointerPosition.Visible.as_bool();
+                self.pointer.x = info.PointerPosition.Position.x;
+                self.pointer.y = info.PointerPosition.Position.y;
+            }
+            if info.PointerShapeBufferSize > 0 {
+                let mut buf = vec![0u8; info.PointerShapeBufferSize as usize];
+                let mut needed = 0u32;
+                let mut shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+                self.dup.GetFramePointerShape(
+                    info.PointerShapeBufferSize,
+                    buf.as_mut_ptr().cast(),
+                    &mut needed,
+                    &mut shape,
+                )?;
+                if let Some((width, height, argb)) = pointer_picture(&shape, &buf) {
+                    self.pointer.width = width;
+                    self.pointer.height = height;
+                    self.pointer.argb = argb;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A texture the CPU reads the desktop's pictures from.
+fn staging_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    // SAFETY: a complete description; the out-pointer is a local.
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .context("a staging texture")?;
+    texture.context("no staging texture")
+}
+
+/// The pointer's shape as premultiplied ARGB: (width, height, pixels).
+/// Monochrome pointers' inverting pixels become black.
+fn pointer_picture(
+    shape: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    buf: &[u8],
+) -> Option<(u32, u32, Vec<u32>)> {
+    let (w, pitch) = (shape.Width as usize, shape.Pitch as usize);
+    let kind = shape.Type as i32;
+    if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 {
+        // An AND mask, then an XOR mask, each `Height / 2` rows of bits.
+        let h = shape.Height as usize / 2;
+        let bit = |row: usize, x: usize| -> bool {
+            buf.get(row * pitch + x / 8)
+                .is_some_and(|b| b & (0x80 >> (x % 8)) != 0)
+        };
+        let mut out = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                out.push(match (bit(y, x), bit(y + h, x)) {
+                    (true, false) => 0,           // transparent
+                    (false, true) => 0xFFFF_FFFF, // white
+                    _ => 0xFF00_0000,             // black (and inverted)
+                });
+            }
+        }
+        return Some((w as u32, h as u32, out));
+    }
+    let masked = kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0;
+    if kind != DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 && !masked {
+        return None;
+    }
+    let h = shape.Height as usize;
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let at = y * pitch + x * 4;
+            let &[b, g, r, a] = buf.get(at..at + 4)? else {
+                return None;
+            };
+            let (b, g, r, a) = (u32::from(b), u32::from(g), u32::from(r), u32::from(a));
+            out.push(if masked {
+                // Alpha 0: the colour replaces the screen; 0xFF: it inverts
+                // it (shown opaque here).
+                0xFF00_0000 | (r << 16) | (g << 8) | b
+            } else {
+                // Straight alpha, premultiplied here.
+                (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
+            });
+        }
+    }
+    Some((w as u32, h as u32, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_monochrome_pointer_becomes_argb() {
+        // 8×2: AND rows then XOR rows; pixel 0 transparent, 1 white, 2
+        // black, 3 inverted (black).
+        let shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32,
+            Width: 8,
+            Height: 4,
+            Pitch: 1,
+            HotSpot: Default::default(),
+        };
+        let buf = [0b1001_0000, 0b1001_0000, 0b0101_0000, 0b0101_0000];
+        let (w, h, px) = pointer_picture(&shape, &buf).unwrap();
+        assert_eq!((w, h), (8, 2));
+        assert_eq!(&px[..4], &[0, 0xFFFF_FFFF, 0xFF00_0000, 0xFF00_0000]);
+    }
+}

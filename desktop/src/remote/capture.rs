@@ -12,14 +12,7 @@ use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
 
-/// A rectangle of the root window, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
+use super::{Cursor, Rect, draw_cursor};
 
 /// One monitor, captured.
 pub struct Capture {
@@ -80,7 +73,7 @@ impl Capture {
 
     /// The monitor now, with the cursor, into `out` as BGRx (4 bytes a
     /// pixel, rows top to bottom, no padding).
-    pub fn grab(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let r = self.rect;
         let image = self
             .conn
@@ -153,46 +146,6 @@ fn primary_monitor(conn: &RustConnection, root: Window) -> Result<Rect> {
     })
 }
 
-/// The cursor's picture, where it is on the root window.
-pub struct Cursor<'a> {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    /// Premultiplied ARGB, one value a pixel, rows top to bottom.
-    pub argb: &'a [u32],
-}
-
-/// Draws the cursor over a BGRx picture of `rect`.
-pub fn draw_cursor(bgrx: &mut [u8], rect: Rect, c: Cursor) {
-    let stride = rect.width as usize * 4;
-    for (row, line) in c.argb.chunks(c.width.max(1) as usize).enumerate() {
-        let y = c.y + row as i32 - rect.y;
-        if y < 0 || y >= rect.height as i32 || row >= c.height as usize {
-            continue;
-        }
-        for (col, &px) in line.iter().enumerate() {
-            let x = c.x + col as i32 - rect.x;
-            if x < 0 || x >= rect.width as i32 {
-                continue;
-            }
-            let a = px >> 24;
-            if a == 0 {
-                continue;
-            }
-            let at = y as usize * stride + x as usize * 4;
-            let Some(dst) = bgrx.get_mut(at..at + 3) else {
-                continue;
-            };
-            // Premultiplied: source + destination × (1 − alpha).
-            for (i, d) in dst.iter_mut().enumerate() {
-                let s = (px >> (8 * i as u32)) & 0xFF;
-                *d = (s + u32::from(*d) * (255 - a) / 255).min(255) as u8;
-            }
-        }
-    }
-}
-
 /// A shared memory mapping of the segment, read-only here.
 struct Map {
     ptr: std::ptr::NonNull<std::ffi::c_void>,
@@ -236,40 +189,6 @@ impl Drop for Map {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_cursor_is_blended_where_it_is() {
-        let rect = Rect {
-            x: 100,
-            y: 50,
-            width: 4,
-            height: 3,
-        };
-        let mut px = vec![0x40u8; 4 * 4 * 3];
-        // A 2×2 cursor at (101, 51): opaque red, transparent, half-white,
-        // and one off the picture's right edge.
-        let argb = [0xFFFF0000, 0x00000000, 0x80808080, 0xFF00FF00];
-        draw_cursor(
-            &mut px,
-            rect,
-            Cursor {
-                x: 103,
-                y: 51,
-                width: 2,
-                height: 2,
-                argb: &argb,
-            },
-        );
-        let at = |x: usize, y: usize| &px[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3];
-        assert_eq!(at(3, 1), &[0x00, 0x00, 0xFF], "opaque red, as BGR");
-        assert_eq!(at(3, 2), &[0x9F, 0x9F, 0x9F], "half white over grey");
-        assert_eq!(at(0, 0), &[0x40, 0x40, 0x40], "untouched");
-    }
-}
-
-#[cfg(test)]
 mod screen_tests {
     use super::*;
 
@@ -277,7 +196,7 @@ mod screen_tests {
     #[test]
     #[ignore]
     fn the_primary_monitor_is_grabbed() {
-        let c = Capture::open().unwrap();
+        let mut c = Capture::open().unwrap();
         let r = c.rect();
         let mut px = Vec::new();
         let started = std::time::Instant::now();
