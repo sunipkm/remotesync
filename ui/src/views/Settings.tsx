@@ -37,7 +37,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
     // Macs only view for now.
-    ...(!isMac && snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control of this screen", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
+    ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control of this screen", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ...(a.id !== null && isAdmin(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
@@ -541,6 +541,11 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
       {r.allow && (
         <Row label="Lock on Disconnect" hint="The screen locks when remote control ends.">
           <Switch on={r.lockOnDisconnect} label="Lock on Disconnect" set={(v) => set(r.allow, v)} />
+        </Row>
+      )}
+      {r.allow && r.permitted === false && (
+        <Row label="Permission" hint="Screen Recording and Accessibility. Then restart RemoteSync.">
+          <button className="btn" onClick={() => api.requestRemoteDesktopAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
     </Page>

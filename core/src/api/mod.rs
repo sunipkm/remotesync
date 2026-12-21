@@ -611,6 +611,16 @@ fn set_remote_desktop(node: &Arc<Node>, allow: bool, lock_on_disconnect: bool) -
     Ok(())
 }
 
+/// Asks the system for the permissions remote desktop to this device needs
+/// (macOS).
+fn request_remote_desktop_access(node: &Arc<Node>) -> Res<()> {
+    if let Some(p) = crate::desktop::part() {
+        p.request_remote_desktop_permission();
+    }
+    node.notify();
+    Ok(())
+}
+
 /// Asks the system for the permissions sharing needs (macOS).
 fn request_input_access(node: &Arc<Node>) -> Res<()> {
     node.request_keyboard_mouse_access();
@@ -770,6 +780,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "delete_desk" => delete_desk(id: String);
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
+        "request_remote_desktop_access" => request_remote_desktop_access();
         "set_remote_desktop" => set_remote_desktop(allow: bool, lock_on_disconnect: bool);
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();

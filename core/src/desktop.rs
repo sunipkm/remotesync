@@ -29,6 +29,13 @@ pub trait Part: Send + Sync + 'static {
     fn run_login_helper(&self) -> anyhow::Result<()> {
         anyhow::bail!("no login-screen helper in this build")
     }
+    /// Whether the system lets this app share the screen for remote desktop
+    /// (None: it doesn't ask; macOS does).
+    fn remote_desktop_permitted(&self) -> Option<bool> {
+        None
+    }
+    /// Asks the user for that permission.
+    fn request_remote_desktop_permission(&self) {}
     /// Windows' service: a virtual display of this size, or none (see
     /// `winservice.rs`, `Call::VirtualDisplay`).
     fn virtual_display(&self, _size: Option<(u32, u32)>) -> anyhow::Result<()> {

@@ -2,34 +2,28 @@
 //! controls it (see docs/proposals/remotesync/remote-desktop.md). The
 //! session runs over the service [`SERVICE`] ([`wire`] has its messages).
 //!
-//! - The host side is Linux with X11, and Windows ([`share`]).
+//! - The host side is Linux with X11, Windows and macOS ([`share`]).
 //! - The viewer is a window of its own, a separate process (`remotesync
 //!   view <device>`, which the app starts). It reaches the device through
 //!   the running app or daemon (`remotesync_core::service::relay`).
 
 pub mod wire;
 
-// The host, on Linux and Windows: each system's capture, encoding and
-// sound behind the same names.
-#[cfg(target_os = "linux")]
+// The host: each system's capture, encoding and sound behind the same
+// names.
+#[cfg_attr(target_os = "macos", path = "audio_mac.rs")]
+#[cfg_attr(windows, path = "audio_win.rs")]
 mod audio;
-#[cfg(windows)]
-#[path = "audio_win.rs"]
-mod audio;
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "macos", path = "capture_mac.rs")]
+#[cfg_attr(windows, path = "capture_win.rs")]
 mod capture;
-#[cfg(windows)]
-#[path = "capture_win.rs"]
-mod capture;
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "macos", path = "encode_mac.rs")]
+#[cfg_attr(windows, path = "encode_win.rs")]
 mod encode;
-#[cfg(windows)]
-#[path = "encode_win.rs"]
-mod encode;
-#[cfg(any(target_os = "linux", windows))]
 mod host;
-#[cfg(any(target_os = "linux", windows))]
 mod lock;
+#[cfg(target_os = "macos")]
+mod stream_mac;
 #[cfg(windows)]
 #[path = "vdisplay_win.rs"]
 pub mod vdisplay;
@@ -56,10 +50,22 @@ pub const SERVICE: &str = "remotesync.desktop/1";
 /// Lets the account's other devices view and control this screen, where
 /// this system can share it.
 pub fn share(node: &Arc<Node>) {
-    #[cfg(any(target_os = "linux", windows))]
     host::serve(node);
-    #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = node;
+}
+
+/// Whether the system lets this app share the screen: macOS asks the user
+/// (None: nothing to ask here).
+pub fn permitted() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return Some(stream_mac::permitted());
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Asks the user for what [`permitted`] says is missing.
+pub fn request_permission() {
+    #[cfg(target_os = "macos")]
+    stream_mac::request_permission();
 }
 
 /// `remotesync agent` asked for a remote desktop session: hosts it on the
@@ -359,6 +365,23 @@ fn alert(title: &str, message: &str) {
         .show();
 }
 
+/// H.264's units with their lengths in front (4 bytes, as VideoToolbox gives
+/// them) as an Annex B stream. A length past the end ends it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn annex_b(units: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(units.len());
+    let mut rest = units;
+    while let Some((len, more)) = rest.split_first_chunk::<4>() {
+        let Some((unit, more)) = more.split_at_checked(u32::from_be_bytes(*len) as usize) else {
+            break;
+        };
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(unit);
+        rest = more;
+    }
+    out
+}
+
 /// The cursor's picture, where it is on the desktop.
 pub struct Cursor<'a> {
     pub x: i32,
@@ -369,6 +392,7 @@ pub struct Cursor<'a> {
     pub argb: &'a [u32],
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// Draws the cursor over a BGRx picture of `rect`.
 pub fn draw_cursor(bgrx: &mut [u8], rect: Rect, c: Cursor) {
     let stride = rect.width as usize * 4;
@@ -589,6 +613,14 @@ mod tests {
             near(row[2], colour);
             near(row[5], colour);
         }
+    }
+
+    #[test]
+    fn units_with_lengths_become_annex_b() {
+        let units = [0, 0, 0, 2, 0x65, 1, 0, 0, 0, 1, 0x06];
+        let want = [0, 0, 0, 1, 0x65, 1, 0, 0, 0, 1, 0x06];
+        assert_eq!(annex_b(&units), want);
+        assert_eq!(annex_b(&[0, 0, 0, 9, 0x65]), [0u8; 0], "cut short");
     }
 
     #[test]

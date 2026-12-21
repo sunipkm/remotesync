@@ -19,7 +19,8 @@ pub fn is_locked() -> bool {
 
 /// Locks the user's screen: through logind on Linux (as `loginctl
 /// lock-session`: the desktop's own lock screen follows it), as Windows+L on
-/// Windows, where the calling process must be on the console. Waits for the
+/// Windows, where the calling process must be on the console, as
+/// Control+Command+Q on macOS. Waits for the
 /// system to say it is locked, where it does. Blocks: not on an async
 /// runtime's thread.
 pub fn lock() -> anyhow::Result<()> {
@@ -214,7 +215,12 @@ mod imp {
         crate::windows::lock_screen()
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    pub fn lock() -> anyhow::Result<()> {
+        crate::macos::lock_screen()
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn lock() -> anyhow::Result<()> {
         anyhow::bail!("locking the screen isn't available on this system yet")
     }

@@ -119,6 +119,10 @@ impl Drop for OwnDisplay {
     }
 }
 
+/// A captured picture: BGRx, 4 bytes a pixel, rows top to bottom, no
+/// padding.
+pub type Picture = Vec<u8>;
+
 /// One monitor, captured. Stays on the thread that opened it.
 pub struct Capture {
     context: ID3D11DeviceContext,
@@ -232,6 +236,11 @@ impl Capture {
         self.rect
     }
 
+    /// The pictures' size, in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.rect.width, self.rect.height)
+    }
+
     /// Which monitor this is, in [`Capture::monitors`].
     pub fn monitor(&self) -> usize {
         self.index
@@ -242,8 +251,8 @@ impl Capture {
         self.list.clone()
     }
 
-    /// The monitor now, with the pointer, into `out` as BGRx.
-    pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    /// The monitor now, with the pointer.
+    pub fn grab(&mut self) -> Result<Picture> {
         // Duplication doesn't always fail when another desktop is shown: it
         // may only report nothing new, for ever.
         self.grabs = self.grabs.wrapping_add(1);
@@ -258,12 +267,11 @@ impl Capture {
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err(Handover.into()),
             Err(e) => bail!("desktop duplication: {e}"),
         }
-        out.clear();
-        out.extend_from_slice(&self.last);
+        let mut out = self.last.clone();
         let p = &self.pointer;
         if p.visible && !p.argb.is_empty() {
             draw_cursor(
-                out,
+                &mut out,
                 Rect {
                     x: 0,
                     y: 0,
@@ -278,7 +286,7 @@ impl Capture {
                 },
             );
         }
-        Ok(())
+        Ok(out)
     }
 
     /// Takes what changed since the last call, waiting up to `wait_ms` for

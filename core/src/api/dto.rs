@@ -44,6 +44,9 @@ pub struct Snapshot {
 pub struct RemoteDesktopDto {
     pub allow: bool,
     pub lock_on_disconnect: bool,
+    /// The system lets this app share the screen, or doesn't ask (macOS
+    /// does).
+    pub permitted: bool,
 }
 
 /// Tunnels to this device (ssh, port forwards).
@@ -839,6 +842,9 @@ pub fn snapshot(node: &Node) -> Snapshot {
         remote_desktop: RemoteDesktopDto {
             allow: cfg.remote_desktop.allow,
             lock_on_disconnect: cfg.remote_desktop.lock_on_disconnect,
+            permitted: crate::desktop::part()
+                .and_then(|p| p.remote_desktop_permitted())
+                .unwrap_or(true),
         },
         tunnel: TunnelDto {
             allow: cfg.tunnel.allow,

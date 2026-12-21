@@ -1,5 +1,5 @@
-//! The host's side of a session, on Linux with X11: the primary monitor,
-//! captured ([`super::capture`]), encoded ([`super::encode`]) and sent;
+//! The host's side of a session, on Linux with X11, Windows and macOS: a
+//! monitor, captured ([`super::capture`]), encoded ([`super::encode`]) and sent;
 //! the viewer's input injected where allowed.
 //!
 //! Latency on a reliable stream: encoded frames wait in a short queue for
@@ -290,6 +290,13 @@ async fn session(
     let input = if hello.control {
         tokio::task::spawn_blocking(remotesync_input::open)
             .await?
+            .and_then(|d| {
+                // macOS drops input without its permission, and says nothing.
+                if cfg!(target_os = "macos") && !d.access().inject {
+                    anyhow::bail!("macOS doesn't let RemoteSync control this Mac (Accessibility)");
+                }
+                Ok(d)
+            })
             .map_err(|e| log::warn!("desktop: no input for {peer}: {e:#}"))
             .ok()
     } else {
@@ -716,6 +723,21 @@ impl RelayClock {
     }
 }
 
+/// Puts the pointer at `to`.
+fn move_to(desktop: &dyn remotesync_input::Desktop, to: (i32, i32)) -> Result<()> {
+    // On macOS, a warp moves the pointer without telling any program:
+    // nothing would be dragged, or notice the pointer over it.
+    if cfg!(target_os = "macos") {
+        let from = desktop.pointer()?;
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        if (dx, dy) != (0, 0) {
+            desktop.inject(&remotesync_input::Event::Motion { dx, dy })?;
+        }
+        return Ok(());
+    }
+    desktop.warp(to.0, to.1)
+}
+
 /// The viewer's input, on this screen.
 fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
     let done = match msg {
@@ -723,7 +745,8 @@ fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
             let at = |frac: f32, origin: i32, size: u32| {
                 origin + (frac.clamp(0.0, 1.0) * size.saturating_sub(1) as f32).round() as i32
             };
-            desktop.warp(at(x, rect.x, rect.width), at(y, rect.y, rect.height))
+            let to = (at(x, rect.x, rect.width), at(y, rect.y, rect.height));
+            move_to(desktop, to)
         }
         // Motion arrives as positions.
         ToHost::Input(remotesync_input::Event::Motion { .. }) => Ok(()),
@@ -756,9 +779,7 @@ fn push_pictures(
 ) -> Result<()> {
     let mut next = Instant::now();
     while !halt.load(Ordering::Relaxed) {
-        let mut picture = Vec::new();
-        capture.grab(&mut picture)?;
-        enc.push(picture)?;
+        enc.push(capture.grab()?)?;
         next += every;
         let now = Instant::now();
         match next.checked_duration_since(now) {
@@ -846,7 +867,7 @@ impl Pipeline {
         // Capture is opened on its thread (Windows' objects stay on the
         // thread that made them), which says the monitor's size, then gets
         // the encoder for it.
-        type Opened = (Rect, usize, Vec<wire::Monitor>);
+        type Opened = (Rect, (u32, u32), usize, Vec<wire::Monitor>);
         let (opened, report) = std::sync::mpsc::channel::<Result<Opened>>();
         let (give, encoder_for) = std::sync::mpsc::channel::<Arc<Encoder>>();
         let halt = stop.clone();
@@ -855,7 +876,7 @@ impl Pipeline {
             .spawn(move || {
                 let capture = match Capture::open(monitor) {
                     Ok(c) => {
-                        let _ = opened.send(Ok((c.rect(), c.monitor(), c.monitors())));
+                        let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
                         c
                     }
                     Err(e) => {
@@ -877,9 +898,9 @@ impl Pipeline {
                 }
                 halt.store(true, Ordering::Relaxed);
             })?;
-        let (rect, monitor, monitors) = report.recv().context("capture stopped")??;
-        let size = fit(rect.width, rect.height, max_width, max_height);
-        let encoder = match Encoder::start((rect.width, rect.height), size, fps, kbps) {
+        let (rect, input, monitor, monitors) = report.recv().context("capture stopped")??;
+        let size = fit(input.0, input.1, max_width, max_height);
+        let encoder = match Encoder::start(input, size, fps, kbps) {
             Ok(e) => Arc::new(e),
             Err(e) => {
                 stop.store(true, Ordering::Relaxed);
