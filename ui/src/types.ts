@@ -17,6 +17,8 @@ export interface Snapshot {
   autostart: boolean;
   account: AccountState;
   keyboardMouse: KeyboardMouse;
+  /** Absent from an older daemon. */
+  remoteDesktop?: RemoteDesktop;
   /** Tunnels to this device (ssh, port forwards from your other devices). */
   tunnel: { allow: boolean; connect: string[]; listen: string[] };
 }
@@ -38,6 +40,14 @@ export interface Desk {
   available: boolean;
   /** Its arrangement (this computer's desktop box at 0, 0). */
   screens: Screen[];
+}
+
+/** Remote desktop to this computer. */
+export interface RemoteDesktop {
+  /** Your other devices may view and control this screen. */
+  allow: boolean;
+  /** The screen locks when the last session that controlled it ends. */
+  lockOnDisconnect: boolean;
 }
 
 /** Keyboard and mouse sharing: settings and what's going on. */

@@ -262,6 +262,63 @@ fn attach_failed(what: &str) {
     }
 }
 
+/// Locks this session, as Windows+L does. The call only asks for it: Windows
+/// is then watched until it says that the session is locked.
+pub fn lock_screen() -> Result<()> {
+    if unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } == 0 {
+        // Already locked, perhaps.
+        if session_locked() != Some(true) {
+            bail!("LockWorkStation: {}", std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    for _ in 0..20 {
+        match session_locked() {
+            Some(true) => return Ok(()),
+            Some(false) => std::thread::sleep(Duration::from_millis(250)),
+            None => bail!("asked Windows to lock, but its state can't be read"),
+        }
+    }
+    bail!("asked Windows to lock, but it didn't")
+}
+
+/// Whether this process's session is locked, as Windows says.
+fn session_locked() -> Option<bool> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
+        WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut info: *mut u16 = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: Windows allocates the answer, read only if it is as large as
+    // the structure, and freed after.
+    unsafe {
+        if WTSQuerySessionInformationW(
+            std::ptr::null_mut(),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut len,
+        ) == 0
+            || info.is_null()
+        {
+            return None;
+        }
+        let flags = (len as usize >= std::mem::size_of::<WTSINFOEXW>()).then(|| {
+            std::ptr::read_unaligned(info.cast::<WTSINFOEXW>())
+                .Data
+                .WTSInfoExLevel1
+                .SessionFlags
+        });
+        WTSFreeMemory(info.cast());
+        match flags?.cast_unsigned() {
+            WTS_SESSIONSTATE_LOCK => Some(true),
+            WTS_SESSIONSTATE_UNLOCK => Some(false),
+            _ => None,
+        }
+    }
+}
+
 /// The name of the desktop that has the input now ("Default", or "Winlogon"
 /// for the sign-in and UAC prompts). None unless following was asked for
 /// (see [`follow_input_desktop`]), or while Windows switches.

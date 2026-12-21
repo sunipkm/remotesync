@@ -29,6 +29,8 @@ mod encode;
 mod encode;
 #[cfg(any(target_os = "linux", windows))]
 mod host;
+#[cfg(any(target_os = "linux", windows))]
+mod lock;
 #[cfg(target_os = "macos")]
 mod playback;
 #[cfg(windows)]

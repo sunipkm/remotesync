@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -23,7 +23,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "input" | "folders" | "managed" | "about";
+export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -36,6 +36,8 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
+    // Macs only view for now.
+    ...(!isMac && snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control of this screen", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ...(a.id !== null && isAdmin(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
@@ -128,6 +130,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
     case "remote": return <RemoteAccess shell={shell} />;
+    case "desktop": return <RemoteDesktop shell={shell} />;
     case "input": return <KeyboardMouse shell={shell} />;
     case "folders": return <Folders shell={shell} />;
     case "managed": return <ManagedDevices shell={shell} />;
@@ -522,6 +525,24 @@ function RemoteAccess({ shell }: { shell: Shell }) {
           </Row>
         )}
       </>}
+    </Page>
+  );
+}
+
+/** This screen, viewed and controlled from the account's other devices. */
+function RemoteDesktop({ shell }: { shell: Shell }) {
+  const r = shell.snap.remoteDesktop ?? { allow: true, lockOnDisconnect: true };
+  const set = (allow: boolean, lock: boolean) => { api.setRemoteDesktop(allow, lock).catch(shell.fail); };
+  return (
+    <Page shell={shell} title="Remote Desktop">
+      <Row label="Allow Remote Desktop" hint="Your devices can view and control this screen.">
+        <Switch on={r.allow} label="Allow Remote Desktop" set={(v) => set(v, r.lockOnDisconnect)} />
+      </Row>
+      {r.allow && (
+        <Row label="Lock on Disconnect" hint="The screen locks when remote control ends.">
+          <Switch on={r.lockOnDisconnect} label="Lock on Disconnect" set={(v) => set(r.allow, v)} />
+        </Row>
+      )}
     </Page>
   );
 }

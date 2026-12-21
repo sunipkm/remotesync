@@ -151,6 +151,9 @@ pub struct Config {
     /// Keyboard and mouse sharing (see `kvm/`).
     #[serde(default)]
     pub keyboard_mouse: crate::kvm::KeyboardMouse,
+    /// Remote desktop to this device (the desktop crate's `remote`).
+    #[serde(default)]
+    pub remote_desktop: RemoteDesktop,
     /// Tunnels to this device: ssh, port forwards (see `tunnel.rs`).
     #[serde(default)]
     pub tunnel: crate::tunnel::TunnelSettings,
@@ -158,6 +161,26 @@ pub struct Config {
     /// sent as streams (see `stream`).
     #[serde(default)]
     pub streams: crate::stream::StreamSettings,
+}
+
+/// Remote desktop to this device, in `config.toml` (`[remote_desktop]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteDesktop {
+    /// The account's other devices may view and control this screen.
+    #[serde(default = "yes")]
+    pub allow: bool,
+    /// The screen locks when the last session that controlled it ends.
+    #[serde(default = "yes")]
+    pub lock_on_disconnect: bool,
+}
+
+impl Default for RemoteDesktop {
+    fn default() -> Self {
+        RemoteDesktop {
+            allow: true,
+            lock_on_disconnect: true,
+        }
+    }
 }
 
 /// Where this device's account lives.
@@ -226,6 +249,7 @@ impl Default for Config {
             people: Vec::new(),
             account: None,
             keyboard_mouse: Default::default(),
+            remote_desktop: Default::default(),
             tunnel: Default::default(),
             streams: Default::default(),
         }

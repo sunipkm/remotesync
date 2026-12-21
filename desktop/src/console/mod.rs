@@ -80,6 +80,8 @@ pub enum Call {
     Screen {
         peer: String,
     },
+    /// To the agent: lock the console, as Windows+L does.
+    Lock,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,6 +147,7 @@ mod tests {
                 height: 1080,
             },
             Call::Screen { peer: user() },
+            Call::Lock,
         ];
         for c in ours {
             let bytes = postcard::to_stdvec(&c).unwrap();

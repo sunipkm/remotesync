@@ -34,7 +34,16 @@ pub struct Snapshot {
     pub autostart: bool,
     pub account: AccountDto,
     pub keyboard_mouse: KeyboardMouseDto,
+    pub remote_desktop: RemoteDesktopDto,
     pub tunnel: TunnelDto,
+}
+
+/// Remote desktop to this device.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDesktopDto {
+    pub allow: bool,
+    pub lock_on_disconnect: bool,
 }
 
 /// Tunnels to this device (ssh, port forwards).
@@ -827,6 +836,10 @@ pub fn snapshot(node: &Node) -> Snapshot {
         integration_installed: crate::integration::is_installed(),
         autostart: crate::autostart::is_enabled(),
         account: account(node),
+        remote_desktop: RemoteDesktopDto {
+            allow: cfg.remote_desktop.allow,
+            lock_on_disconnect: cfg.remote_desktop.lock_on_disconnect,
+        },
         tunnel: TunnelDto {
             allow: cfg.tunnel.allow,
             connect: cfg.tunnel.connect.iter().map(|p| p.to_string()).collect(),

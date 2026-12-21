@@ -76,6 +76,7 @@ objc2-core-audio-types = "0.3"
 block2 = "0.6"
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["full", "test-util"] }
 tempfile = "3.27.0"
 remotesync-server.workspace = true
 remotesync-coord.workspace = true

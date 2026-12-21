@@ -98,6 +98,8 @@ pub enum Call {
     Screen {
         peer: String,
     },
+    /// To the agent: lock the console, as Windows+L does.
+    Lock,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

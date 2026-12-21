@@ -99,6 +99,8 @@ fn device(name: &str, dir: &tempfile::TempDir) -> Arc<Node> {
         let mut cfg = node.config.locked();
         cfg.name = name.into();
         cfg.download_dir = dir.path().join("Downloads");
+        // Never the screen of whoever runs this test.
+        cfg.remote_desktop.lock_on_disconnect = false;
     }
     node.save_config().unwrap();
     node
@@ -267,6 +269,29 @@ async fn run() {
     wr.write_all(&wire::frame(&wire::ToHost::End).unwrap())
         .await
         .unwrap();
+
+    // Switched off, a running session ends, and no other starts.
+    let open = async || {
+        let stream = viewer.open_service(&hid, SERVICE, Flow::Any).await.unwrap();
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
+        let first: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
+        (rd, wr, first)
+    };
+    let (mut rd, _wr, first) = open().await;
+    assert!(matches!(first, wire::ToViewer::Granted { .. }), "{first:?}");
+    host.config.locked().remote_desktop.allow = false;
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
+                wire::ToViewer::Ended(why) => break why,
+                _ => continue,
+            }
+        }
+    });
+    assert!(ended.await.expect("it ends").contains("off"));
+    let (_, _, first) = open().await;
+    assert!(matches!(first, wire::ToViewer::Refused(_)), "{first:?}");
 
     // What arrived decodes (where ffprobe is installed).
     let file = dv.path().join("screen.h264");

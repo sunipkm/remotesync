@@ -377,6 +377,13 @@ On the computer's page under *Devices*, *Control* opens the window.
   On Linux, muting requires PipeWire.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
   *Control* warns before starting such a session, and the window shows the time remaining.
+- *Settings → Remote Desktop → Allow Remote Desktop*, on by default, is set on the computer being viewed.
+  Switching it off ends the running sessions.
+- The computer locks its screen when the last session that controlled it ends (*Settings → Remote Desktop → Lock on Disconnect*, on by default).
+  Closing the window locks the screen at once.
+  A lost connection locks it after 30 seconds, unless a device controls the computer again by then.
+  A session that only viewed the screen does not lock it.
+  On Linux, the lock requires a desktop that follows the login manager's lock request, as GNOME and KDE do.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
 
 Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.

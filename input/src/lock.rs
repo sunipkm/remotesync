@@ -17,6 +17,15 @@ pub fn is_locked() -> bool {
     imp::is_locked()
 }
 
+/// Locks the user's screen: through logind on Linux (as `loginctl
+/// lock-session`: the desktop's own lock screen follows it), as Windows+L on
+/// Windows, where the calling process must be on the console. Waits for the
+/// system to say it is locked, where it does. Blocks: not on an async
+/// runtime's thread.
+pub fn lock() -> anyhow::Result<()> {
+    imp::lock()
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,15 +78,53 @@ mod imp {
                 .is_some_and(|t| t.elapsed() < LOCK_SIGNAL_HOLDS)
     }
 
-    async fn run() -> anyhow::Result<()> {
-        let conn = zbus::Connection::system().await?;
-        let manager = zbus::Proxy::new(
-            &conn,
+    async fn logind(conn: &zbus::Connection) -> zbus::Result<zbus::Proxy<'static>> {
+        zbus::Proxy::new(
+            conn,
             "org.freedesktop.login1",
             "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager",
         )
-        .await?;
+        .await
+    }
+
+    pub fn lock() -> anyhow::Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let conn = zbus::Connection::system().await?;
+            let manager = logind(&conn).await?;
+            let uid = rustix::process::getuid().as_raw();
+            let Some((path, locked)) = session_state(&conn, &manager, uid).await? else {
+                anyhow::bail!("this user has no session on the screen");
+            };
+            if locked {
+                return Ok(());
+            }
+            let session = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.login1",
+                path,
+                "org.freedesktop.login1.Session",
+            )
+            .await?;
+            session.call::<_, _, ()>("Lock", &()).await?;
+            // A desktop without a lock screen ignores it; COSMIC locks but
+            // doesn't say so.
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Ok(Some((_, true))) = session_state(&conn, &manager, uid).await {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("asked the desktop to lock, but it doesn't say that it did")
+        })
+    }
+
+    async fn run() -> anyhow::Result<()> {
+        let conn = zbus::Connection::system().await?;
+        let manager = logind(&conn).await?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface("org.freedesktop.login1.Session")
@@ -160,5 +207,15 @@ mod imp {
 mod imp {
     pub fn is_locked() -> bool {
         false
+    }
+
+    #[cfg(windows)]
+    pub fn lock() -> anyhow::Result<()> {
+        crate::windows::lock_screen()
+    }
+
+    #[cfg(not(windows))]
+    pub fn lock() -> anyhow::Result<()> {
+        anyhow::bail!("locking the screen isn't available on this system yet")
     }
 }
