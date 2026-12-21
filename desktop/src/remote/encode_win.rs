@@ -178,9 +178,64 @@ fn record_dud(key: &str) {
     }
 }
 
-/// A hardware encoder's key in [`duds_file`]: its adapter and its class
-/// (several encoders may share a name and an adapter).
-fn dud_key(activate: &IMFActivate) -> String {
+/// A hardware encoder's pairing with an adapter, in [`duds_file`] and
+/// [`good_file`]: its place in Windows' list, and the adapter's LUID.
+/// (ignifly-win lists three AMD encoders of one class, naming no adapter,
+/// each of which works only with a device on the integrated GPU.)
+fn pair_key(index: usize, luid: u64) -> String {
+    format!("{index} {luid:016x}")
+}
+
+/// Where the hardware encoder and adapter found to work are kept: tried
+/// first, without probing.
+fn good_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("remotesync-encoder.txt")
+}
+
+fn good() -> Option<(usize, u64)> {
+    let text = std::fs::read_to_string(good_file()).ok()?;
+    let (i, l) = text.trim().split_once(' ')?;
+    Some((i.parse().ok()?, u64::from_str_radix(l, 16).ok()?))
+}
+
+fn set_good(index: usize, luid: u64) {
+    let _ = std::fs::write(good_file(), pair_key(index, luid));
+}
+
+fn forget_good() {
+    let _ = std::fs::remove_file(good_file());
+}
+
+/// The real adapters (not Microsoft's software renderer), as (DXGI index,
+/// LUID): `preferred` first.
+fn hardware_adapters(preferred: u64) -> Vec<(u32, u64)> {
+    use windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE;
+    let mut out = Vec::new();
+    // SAFETY: DXGI enumeration; descriptions copied out.
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            for i in 0.. {
+                let Ok(a) = factory.EnumAdapters1(i) else {
+                    break;
+                };
+                let Ok(d) = a.GetDesc1() else { continue };
+                if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                    continue;
+                }
+                let l = d.AdapterLuid;
+                out.push((
+                    i,
+                    (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart),
+                ));
+            }
+        }
+    }
+    out.sort_by_key(|(_, luid)| *luid != preferred);
+    out
+}
+
+/// An encoder's class and named adapter, for the encoder test's listing.
+fn identity(activate: &IMFActivate) -> String {
     // SAFETY: attributes of the encoder's activation object.
     let (luid, class) = unsafe {
         (
@@ -221,7 +276,7 @@ pub fn self_test() -> String {
             report.push_str(&format!(
                 "  #{i} {}: {}, its own adapter {own}\n",
                 friendly_name(a).unwrap_or_default(),
-                dud_key(a)
+                identity(a)
             ));
         }
     }
@@ -351,6 +406,15 @@ fn pack(hi: u32, lo: u32) -> u64 {
     (u64::from(hi) << 32) | u64::from(lo)
 }
 
+/// What an encoder is set up for.
+#[derive(Clone, Copy)]
+struct Params {
+    input: (u32, u32),
+    output: (u32, u32),
+    fps: u32,
+    kbps: u32,
+}
+
 /// The encoder itself, on its thread.
 struct Mft {
     transform: IMFTransform,
@@ -375,6 +439,8 @@ struct Mft {
     gpu: Option<Gpu>,
     /// A hardware encoder's key, to record it if it gives nothing.
     key: Option<String>,
+    /// Kept by the encoder chosen (dropped after the fields above).
+    started: Option<Started>,
 }
 
 /// A Direct3D 11 device on a hardware encoder's adapter, handed to it
@@ -387,18 +453,19 @@ struct Gpu {
 }
 
 impl Gpu {
-    /// A device on the adapter `activate` names (else the default one).
-    fn for_encoder(activate: &IMFActivate) -> Result<Gpu> {
+    /// A device on DXGI's adapter `index`, else on the one `activate`
+    /// names, else on the default one.
+    fn for_encoder(activate: &IMFActivate, index: Option<u32>) -> Result<Gpu> {
         // SAFETY: DXGI and Direct3D calls; out-pointers to locals.
         unsafe {
             let luid = activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
             let mut adapter: Option<IDXGIAdapter1> = None;
             // `REMOTESYNC_ENCODER_ADAPTER`: DXGI's adapter of that index
             // (for tests).
-            if let Some(j) = std::env::var("REMOTESYNC_ENCODER_ADAPTER")
+            let forced = std::env::var("REMOTESYNC_ENCODER_ADAPTER")
                 .ok()
-                .and_then(|j| j.parse::<u32>().ok())
-            {
+                .and_then(|j| j.parse::<u32>().ok());
+            if let Some(j) = forced.or(index) {
                 let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
                 adapter = Some(factory.EnumAdapters1(j)?);
             } else if let Some(luid) = luid {
@@ -499,11 +566,20 @@ impl Gpu {
 impl Mft {
     fn open(input: (u32, u32), output: (u32, u32), fps: u32, kbps: u32) -> Result<Mft> {
         // SAFETY: this thread's COM and Media Foundation, for as long as it
-        // runs (shut down in `Drop`).
+        // runs (shut down with the encoder chosen, see `Started`).
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation")?;
         }
+        // Not chosen yet: Media Foundation ends with this, unless an
+        // encoder takes it over.
+        let fallback = Started;
+        let params = Params {
+            input,
+            output,
+            fps,
+            kbps,
+        };
         let kinds = [
             (
                 MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -526,40 +602,80 @@ impl Mft {
             let pick = std::env::var("REMOTESYNC_ENCODER_INDEX")
                 .ok()
                 .and_then(|i| i.parse::<usize>().ok());
+            let list = encoders(flags)?;
+            let label = |a: &IMFActivate| match friendly_name(a) {
+                Some(n) => format!("{name}: {n}"),
+                None => name.to_string(),
+            };
+            if !hardware {
+                for a in &list {
+                    match Mft::configure(a, flags, label(a), params, None) {
+                        Ok(mut m) => {
+                            m.started = Some(Started);
+                            std::mem::forget(fallback);
+                            return Ok(m);
+                        }
+                        Err(e) => failures.push(format!("{}: {e:#}", label(a))),
+                    }
+                }
+                continue;
+            }
+            // A test's pick: that encoder, on the adapter the test names.
+            if let Some(i) = pick {
+                if let Some(a) = list.get(i) {
+                    match Mft::configure(a, flags, label(a), params, None) {
+                        Ok(mut m) => {
+                            m.started = Some(Started);
+                            std::mem::forget(fallback);
+                            return Ok(m);
+                        }
+                        Err(e) => failures.push(format!("{}: {e:#}", label(a))),
+                    }
+                }
+                continue;
+            }
+            // The pair found to work before, then each encoder with each
+            // adapter (the captured monitor's first), probed.
+            let adapters = hardware_adapters(PREFERRED_ADAPTER.load(Ordering::Relaxed));
             let silent = duds();
-            let preferred = PREFERRED_ADAPTER.load(Ordering::Relaxed);
-            let mut listed: Vec<(usize, u64, String, IMFActivate)> = encoders(flags)?
-                .into_iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    // SAFETY: an attribute of the encoder's activation object.
-                    let luid = unsafe { a.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.unwrap_or(0);
-                    let name = friendly_name(&a).unwrap_or_default();
-                    (i, luid, name, a)
-                })
-                .filter(|(i, _, _, a)| match pick {
-                    Some(p) => !hardware || *i == p,
-                    None => !hardware || !silent.contains(&dud_key(a)),
-                })
-                .collect();
-            // The captured monitor's adapter first.
-            listed.sort_by_key(|(_, luid, ..)| *luid != preferred || preferred == 0);
-            for (_, _, friendly, activate) in listed {
-                let label = if friendly.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{name}: {friendly}")
-                };
-                let key = hardware.then(|| dud_key(&activate));
-                match Mft::configure(&activate, flags, label.clone(), input, output, fps, kbps) {
+            let mut pairs: Vec<(usize, u32, u64)> = Vec::new();
+            if let Some((i, luid)) = good()
+                && let Some(&(j, _)) = adapters.iter().find(|(_, l)| *l == luid)
+            {
+                pairs.push((i, j, luid));
+            }
+            for i in 0..list.len() {
+                for &(j, luid) in &adapters {
+                    if !pairs.contains(&(i, j, luid)) && !silent.contains(&pair_key(i, luid)) {
+                        pairs.push((i, j, luid));
+                    }
+                }
+            }
+            for (n, (i, j, luid)) in pairs.into_iter().enumerate() {
+                let Some(a) = list.get(i) else { continue };
+                let remembered = n == 0 && good() == Some((i, luid));
+                if !remembered && !probe(i, j) {
+                    record_dud(&pair_key(i, luid));
+                    continue;
+                }
+                match Mft::configure(a, flags, label(a), params, Some(j)) {
                     Ok(mut m) => {
-                        m.key = key;
+                        set_good(i, luid);
+                        m.key = Some(pair_key(i, luid));
+                        m.started = Some(Started);
+                        std::mem::forget(fallback);
                         return Ok(m);
                     }
-                    Err(e) => failures.push(format!("{label}: {e:#}")),
+                    Err(e) => {
+                        if remembered {
+                            forget_good();
+                        }
+                        failures.push(format!("{}: {e:#}", label(a)));
+                    }
                 }
             }
         }
+        drop(fallback);
         bail!("no H.264 encoder started ({})", failures.join("; "))
     }
 
@@ -567,11 +683,15 @@ impl Mft {
         activate: &IMFActivate,
         flags: MFT_ENUM_FLAG,
         name: String,
-        input: (u32, u32),
-        output: (u32, u32),
-        fps: u32,
-        kbps: u32,
+        params: Params,
+        adapter: Option<u32>,
     ) -> Result<Mft> {
+        let Params {
+            input,
+            output,
+            fps,
+            kbps,
+        } = params;
         let (w, h) = output;
         // SAFETY: Media Foundation calls on this thread; every pointer is
         // to a local.
@@ -588,7 +708,7 @@ impl Mft {
             };
             // Before the media types: pictures as textures of its device.
             let gpu = if hardware {
-                let g = Gpu::for_encoder(activate)?;
+                let g = Gpu::for_encoder(activate, adapter)?;
                 transform
                     .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, g.manager.as_raw() as usize)?;
                 Some(g)
@@ -651,6 +771,7 @@ impl Mft {
                 produced: 0,
                 gpu,
                 key: None,
+                started: None,
             };
             m.output_changed()?;
             Ok(m)
@@ -717,6 +838,7 @@ impl Mft {
             if self.produced == 0 && started.elapsed() > Duration::from_secs(3) {
                 if let Some(key) = &self.key {
                     record_dud(key);
+                    forget_good();
                 }
                 bail!(
                     "{} gave nothing in 3 s ({asked} input requests, {ready} output events, \
@@ -770,6 +892,41 @@ impl Mft {
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
+    }
+
+    /// Feeds grey pictures as asked until one comes out (true) or `wait`
+    /// passes.
+    fn probe(&mut self, wait: Duration) -> bool {
+        let Some(events) = self.events.clone() else {
+            return false;
+        };
+        let (tx, _rx) = mpsc::sync_channel(64);
+        let grey = vec![128u8; self.input.0 as usize * self.input.1 as usize * 4];
+        let started = std::time::Instant::now();
+        while self.produced == 0 && started.elapsed() < wait {
+            // SAFETY: this encoder's events, on its thread.
+            match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                Ok(event) => {
+                    // SAFETY: as above.
+                    let kind = unsafe { event.GetType() }.unwrap_or(0);
+                    let done = if kind == METransformNeedInput.0 as u32 {
+                        self.feed(&grey, &tx)
+                    } else if kind == METransformHaveOutput.0 as u32 {
+                        self.drain(&tx).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    if done.is_err() {
+                        return false;
+                    }
+                }
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return false,
+            }
+        }
+        self.produced > 0
     }
 
     fn force_keyframe(&self) {
@@ -896,14 +1053,54 @@ impl Mft {
 
 impl Drop for Mft {
     fn drop(&mut self) {
-        // SAFETY: ends what `open` started, on the same thread.
+        // SAFETY: ends this encoder's stream, on its thread.
         unsafe {
             let _ = self
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = MFShutdown();
         }
     }
+}
+
+/// Media Foundation, started for the encoder's thread and shut down with
+/// the encoder chosen (probes made along the way don't shut it down).
+struct Started;
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        // SAFETY: ends what `Mft::open` started, on the same thread.
+        let _ = unsafe { MFShutdown() };
+    }
+}
+
+/// Whether hardware encoder `index` encodes with a device on DXGI's adapter
+/// `adapter`: a few small pictures, 0.7 s at most.
+fn probe(index: usize, adapter: u32) -> bool {
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    let Ok(list) = encoders(flags) else {
+        return false;
+    };
+    let Some(a) = list.get(index) else {
+        return false;
+    };
+    let params = Params {
+        input: (256, 144),
+        output: (256, 144),
+        fps: 30,
+        kbps: 1000,
+    };
+    let Ok(mut m) = Mft::configure(a, flags, String::new(), params, Some(adapter)) else {
+        return false;
+    };
+    let works = m.probe(Duration::from_millis(700));
+    drop(m);
+    // SAFETY: lets the probed encoder go.
+    let _ = unsafe { a.ShutdownObject() };
+    log::info!(
+        "desktop: hardware encoder #{index} with adapter {adapter}: {}",
+        if works { "works" } else { "gives nothing" }
+    );
+    works
 }
 
 /// The H.264 encoders of a kind (hardware or software), best first.
