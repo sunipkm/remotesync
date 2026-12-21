@@ -47,6 +47,8 @@ pub fn serve(node: &Arc<Node>) {
 /// for the connection (dropped when it falls behind), the speakers muted.
 struct Sound {
     codec: wire::AudioCodec,
+    /// The codec's configuration (AAC's AudioSpecificConfig).
+    config: Vec<u8>,
     packets: mpsc::Receiver<(u64, Vec<u8>)>,
     stop: Arc<AtomicBool>,
     _muted: super::audio::MuteGuard,
@@ -55,6 +57,7 @@ struct Sound {
 impl Sound {
     fn start(codec: wire::AudioCodec, home: &std::path::Path) -> Result<Sound> {
         let capture = super::audio::AudioCapture::start(codec)?;
+        let config = capture.config();
         let muted = super::audio::mute(home);
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, packets) = mpsc::channel(100);
@@ -79,10 +82,37 @@ impl Sound {
             })?;
         Ok(Sound {
             codec,
+            config,
             packets,
             stop,
             _muted: muted,
         })
+    }
+}
+
+/// Starts the session's sound in `codec` and announces it: None (logged)
+/// if it doesn't start.
+async fn open_sound(
+    codec: wire::AudioCodec,
+    home: &std::path::Path,
+    wr: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<Option<Sound>> {
+    let home = home.to_path_buf();
+    match tokio::task::spawn_blocking(move || Sound::start(codec, &home)).await? {
+        Ok(s) => {
+            wr.write_all(&wire::frame(&ToViewer::AudioFormat {
+                codec: s.codec,
+                rate: super::audio::RATE,
+                channels: super::audio::CHANNELS,
+                config: s.config.clone(),
+            })?)
+            .await?;
+            Ok(Some(s))
+        }
+        Err(e) => {
+            log::info!("desktop: no sound: {e:#}");
+            Ok(None)
+        }
     }
 }
 
@@ -157,26 +187,9 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         pipeline.encoder.name
     );
 
-    let mut sound = match super::audio::choose(&hello.audio) {
-        Some(codec) => {
-            let home = home.clone();
-            match tokio::task::spawn_blocking(move || Sound::start(codec, &home)).await? {
-                Ok(s) => {
-                    wr.write_all(&wire::frame(&ToViewer::AudioFormat {
-                        codec: s.codec,
-                        rate: super::audio::RATE,
-                        channels: super::audio::CHANNELS,
-                        config: Vec::new(),
-                    })?)
-                    .await?;
-                    Some(s)
-                }
-                Err(e) => {
-                    log::info!("desktop: no sound for {peer}: {e:#}");
-                    None
-                }
-            }
-        }
+    let relayed = || path.kind() == remotesync_core::transport::Kind::Relay;
+    let mut sound = match super::audio::choose(&hello.audio, relayed()) {
+        Some(codec) => open_sound(codec, &home, &mut wr).await?,
         None => None,
     };
 
@@ -200,6 +213,8 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         let mut relay = RelayClock::default();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
+            // The sound's codec the route calls for, when it changed.
+            let mut switch_to = None;
             tokio::select! {
                 Some((micros, data)) = async {
                     match &mut sound {
@@ -219,7 +234,13 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                     wr.write_all(&wire::frame(&msg)?).await?;
                 }
                 _ = tick.tick() => {
-                    let relayed = path.kind() == remotesync_core::transport::Kind::Relay;
+                    let relayed = relayed();
+                    if let Some(s) = &sound
+                        && let Some(want) = super::audio::choose(&hello.audio, relayed)
+                        && want != s.codec
+                    {
+                        switch_to = Some(want);
+                    }
                     match relay.update(relayed, Instant::now()) {
                         Some(RouteNews::Left(seconds_left)) => {
                             wr.write_all(&wire::frame(&ToViewer::Route { seconds_left })?).await?;
@@ -235,6 +256,12 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                         }
                         None => {}
                     }
+                }
+            }
+            if let Some(codec) = switch_to {
+                // The new capture mutes before the old one lets go.
+                if let Some(s) = open_sound(codec, &home, &mut wr).await? {
+                    sound = Some(s);
                 }
             }
         }

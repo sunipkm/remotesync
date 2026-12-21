@@ -28,8 +28,8 @@ pub struct AudioCapture {
 }
 
 /// The codec this host sends for a viewer that plays `wanted` (preferred
-/// first): Opus or uncompressed.
-pub fn choose(wanted: &[AudioCodec]) -> Option<AudioCodec> {
+/// first): Opus or uncompressed, whatever the route.
+pub fn choose(wanted: &[AudioCodec], _relayed: bool) -> Option<AudioCodec> {
     wanted
         .iter()
         .copied()
@@ -71,6 +71,11 @@ impl AudioCapture {
             bail!("sound capture: {}", err.error());
         }
         Ok(AudioCapture { pipeline, sink })
+    }
+
+    /// The codec's configuration: none for Opus and samples.
+    pub fn config(&self) -> Vec<u8> {
+        Vec::new()
     }
 
     /// The next packet (its capture time, its bytes), waiting at most
@@ -207,16 +212,17 @@ mod tests {
 
     #[test]
     fn opus_is_preferred_and_aac_isnt_sent_from_here() {
+        let both = [AudioCodec::Opus, AudioCodec::Pcm];
+        assert_eq!(choose(&both, false), Some(AudioCodec::Opus));
         assert_eq!(
-            choose(&[AudioCodec::Opus, AudioCodec::Pcm]),
-            Some(AudioCodec::Opus)
+            choose(&both, true),
+            Some(AudioCodec::Opus),
+            "the route doesn't matter"
         );
-        assert_eq!(
-            choose(&[AudioCodec::Aac, AudioCodec::Pcm]),
-            Some(AudioCodec::Pcm)
-        );
-        assert_eq!(choose(&[AudioCodec::Aac]), None);
-        assert_eq!(choose(&[]), None);
+        let aac_or_pcm = [AudioCodec::Aac, AudioCodec::Pcm];
+        assert_eq!(choose(&aac_or_pcm, false), Some(AudioCodec::Pcm));
+        assert_eq!(choose(&[AudioCodec::Aac], false), None);
+        assert_eq!(choose(&[], false), None);
     }
 
     /// Needs PipeWire with an unmuted output: muted for two sessions at
