@@ -171,7 +171,8 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
     // The viewer's keyframe requests, for whichever pipeline runs.
     let want_keyframe = Arc::new(AtomicBool::new(false));
     let key = want_keyframe.clone();
-    let started = tokio::task::spawn_blocking(move || Pipeline::start(limits, key)).await?;
+    let asked = hello.monitor.map(|m| m as usize);
+    let started = tokio::task::spawn_blocking(move || Pipeline::start(limits, key, asked)).await?;
     let (pipeline, frames) = match started {
         Ok(p) => p,
         Err(e) => {
@@ -194,6 +195,8 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         height,
         input: input.is_some(),
         platform: std::env::consts::OS.into(),
+        monitor: u32::try_from(pipeline.monitor).unwrap_or(0),
+        monitors: pipeline.monitors.clone(),
     })?)
     .await?;
     log::info!(
@@ -306,7 +309,10 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                 // A display that is changing settles first.
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let key = want_keyframe.clone();
-                match tokio::task::spawn_blocking(move || Pipeline::start(limits, key)).await? {
+                let same = Some(pipeline.monitor);
+                match tokio::task::spawn_blocking(move || Pipeline::start(limits, key, same))
+                    .await?
+                {
                     Ok((p, rx)) => {
                         *rect.lock().unwrap_or_else(|e| e.into_inner()) = p.rect;
                         let (width, height) = p.size;
@@ -417,6 +423,9 @@ struct Pipeline {
     encoder: Arc<Encoder>,
     rect: Rect,
     size: (u32, u32),
+    /// Which monitor, in `monitors`.
+    monitor: usize,
+    monitors: Vec<wire::Monitor>,
 }
 
 impl Pipeline {
@@ -425,6 +434,7 @@ impl Pipeline {
     fn start(
         limits: (u32, u32, u32, u32),
         want_keyframe: Arc<AtomicBool>,
+        monitor: Option<usize>,
     ) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
         let (max_width, max_height, fps, kbps) = limits;
         let stop = Arc::new(AtomicBool::new(false));
@@ -433,15 +443,16 @@ impl Pipeline {
         // Capture is opened on its thread (Windows' objects stay on the
         // thread that made them), which says the monitor's size, then gets
         // the encoder for it.
-        let (opened, monitor) = std::sync::mpsc::channel::<Result<Rect>>();
+        type Opened = (Rect, usize, Vec<wire::Monitor>);
+        let (opened, report) = std::sync::mpsc::channel::<Result<Opened>>();
         let (give, encoder_for) = std::sync::mpsc::channel::<Arc<Encoder>>();
         let halt = stop.clone();
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
-                let mut capture = match Capture::open() {
+                let mut capture = match Capture::open(monitor) {
                     Ok(c) => {
-                        let _ = opened.send(Ok(c.rect()));
+                        let _ = opened.send(Ok((c.rect(), c.monitor(), c.monitors())));
                         c
                     }
                     Err(e) => {
@@ -469,7 +480,7 @@ impl Pipeline {
                     }
                 }
             })?;
-        let rect = monitor.recv().context("capture stopped")??;
+        let (rect, monitor, monitors) = report.recv().context("capture stopped")??;
         let size = fit(rect.width, rect.height, max_width, max_height);
         let encoder = match Encoder::start((rect.width, rect.height), size, fps, kbps) {
             Ok(e) => Arc::new(e),
@@ -523,6 +534,8 @@ impl Pipeline {
                 encoder,
                 rect,
                 size,
+                monitor,
+                monitors,
             },
             rx,
         ))
@@ -569,8 +582,12 @@ mod tests {
     #[ignore]
     fn the_screen_is_captured_and_encoded() {
         let out = std::env::var("REMOTESYNC_TEST_H264").unwrap();
-        let (pipeline, mut frames) =
-            Pipeline::start((1920, 1080, 30, 5000), Arc::new(AtomicBool::new(false))).unwrap();
+        let (pipeline, mut frames) = Pipeline::start(
+            (1920, 1080, 30, 5000),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap();
         let started = Instant::now();
         let mut stream = Vec::new();
         let mut count = 0;

@@ -9,10 +9,11 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::ConnectionExt as _;
-use x11rb::protocol::xproto::{ImageFormat, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
 
-use super::{Cursor, Rect, draw_cursor};
+use super::wire::Monitor;
+use super::{Cursor, Rect, draw_cursor, pick};
 
 /// A display for capture, made if the computer has none turned on: never
 /// needed here (X has a screen while it runs).
@@ -25,6 +26,9 @@ pub struct Capture {
     conn: RustConnection,
     root: Window,
     rect: Rect,
+    /// Which monitor, in `list`.
+    index: usize,
+    list: Vec<Monitor>,
     seg: shm::Seg,
     map: Map,
     /// Pictures taken: the monitor is looked up again every second.
@@ -32,9 +36,9 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// The primary monitor (else the first, else the whole screen) of
-    /// `$DISPLAY`.
-    pub fn open() -> Result<Capture> {
+    /// Monitor `index` of `$DISPLAY` (see [`Capture::monitors`]), or the
+    /// primary (else the first).
+    pub fn open(index: Option<usize>) -> Result<Capture> {
         let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
         let root = conn.setup().roots.get(screen).context("no such X screen")?;
         let (root, depth) = (root.root, root.root_depth);
@@ -56,7 +60,10 @@ impl Capture {
         conn.xfixes_query_version(4, 0)?
             .reply()
             .context("no XFixes")?;
-        let rect = primary_monitor(&conn, root)?;
+        let all = monitors(&conn, root)?;
+        let index = pick(&all, index)?;
+        let rect = all.get(index).map(|(_, r)| *r).context("no such monitor")?;
+        let list = all.into_iter().map(|(m, _)| m).collect();
         let len = NonZeroUsize::new(rect.width as usize * rect.height as usize * 4)
             .context("an empty monitor")?;
         let fd = rustix::fs::memfd_create("remotesync-screen", rustix::fs::MemfdFlags::CLOEXEC)?;
@@ -69,6 +76,8 @@ impl Capture {
             conn,
             root,
             rect,
+            index,
+            list,
             seg,
             map,
             grabs: 0,
@@ -80,6 +89,16 @@ impl Capture {
         self.rect
     }
 
+    /// Which monitor this is, in [`Capture::monitors`].
+    pub fn monitor(&self) -> usize {
+        self.index
+    }
+
+    /// The computer's monitors, as they were when capture opened.
+    pub fn monitors(&self) -> Vec<Monitor> {
+        self.list.clone()
+    }
+
     /// The monitor now, with the cursor, into `out` as BGRx (4 bytes a
     /// pixel, rows top to bottom, no padding).
     pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
@@ -89,9 +108,11 @@ impl Capture {
         // size). A smaller one makes GetImage fail, which ends it too.
         self.grabs = self.grabs.wrapping_add(1);
         if self.grabs.is_multiple_of(30) {
-            let now = primary_monitor(&self.conn, self.root)?;
-            if now != r {
-                bail!("the monitor changed to {}×{}", now.width, now.height);
+            let now = monitors(&self.conn, self.root)?;
+            match now.get(self.index) {
+                Some((_, rect)) if *rect == r => {}
+                Some((_, rect)) => bail!("the monitor changed to {}×{}", rect.width, rect.height),
+                None => bail!("the monitor is gone"),
             }
         }
         let image = self
@@ -135,34 +156,58 @@ impl Drop for Capture {
     }
 }
 
-/// The primary monitor's rectangle (RandR 1.5), else the first monitor's,
-/// else the screen's.
-fn primary_monitor(conn: &RustConnection, root: Window) -> Result<Rect> {
-    let monitors = conn
+/// The active monitors (RandR 1.5), each with its place on the root
+/// window; the whole screen as one if RandR lists none.
+fn monitors(conn: &RustConnection, root: Window) -> Result<Vec<(Monitor, Rect)>> {
+    let listed = conn
         .randr_get_monitors(root, true)
         .ok()
         .and_then(|c| c.reply().ok())
         .map(|r| r.monitors)
         .unwrap_or_default();
-    let pick = monitors
-        .iter()
-        .find(|m| m.primary)
-        .or_else(|| monitors.first());
-    if let Some(m) = pick {
-        return Ok(Rect {
+    let mut out = Vec::new();
+    for m in listed {
+        let name = conn
+            .get_atom_name(m.name)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+            .unwrap_or_default();
+        let rect = Rect {
             x: i32::from(m.x),
             y: i32::from(m.y),
             width: u32::from(m.width),
             height: u32::from(m.height),
-        });
+        };
+        out.push((
+            Monitor {
+                name,
+                width: rect.width,
+                height: rect.height,
+                primary: m.primary,
+            },
+            rect,
+        ));
     }
-    let screen = conn.setup().roots.first().context("no X screen")?;
-    Ok(Rect {
-        x: 0,
-        y: 0,
-        width: u32::from(screen.width_in_pixels),
-        height: u32::from(screen.height_in_pixels),
-    })
+    if out.is_empty() {
+        let screen = conn.setup().roots.first().context("no X screen")?;
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: u32::from(screen.width_in_pixels),
+            height: u32::from(screen.height_in_pixels),
+        };
+        out.push((
+            Monitor {
+                name: "screen".into(),
+                width: rect.width,
+                height: rect.height,
+                primary: true,
+            },
+            rect,
+        ));
+    }
+    Ok(out)
 }
 
 /// A shared memory mapping of the segment, read-only here.
@@ -215,7 +260,7 @@ mod screen_tests {
     #[test]
     #[ignore]
     fn the_primary_monitor_is_grabbed() {
-        let mut c = Capture::open().unwrap();
+        let mut c = Capture::open(None).unwrap();
         let r = c.rect();
         let mut px = Vec::new();
         let started = std::time::Instant::now();

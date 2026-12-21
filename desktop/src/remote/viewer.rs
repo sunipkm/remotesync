@@ -43,7 +43,7 @@ pub struct Connection {
     pub send: Sender,
 }
 
-/// From the reader thread to the window.
+/// From a session's reader thread to its window.
 enum Incoming {
     Frame {
         keyframe: bool,
@@ -64,21 +64,37 @@ enum Incoming {
     Ended(String),
 }
 
-/// Shows the device's screen until the window is closed or the host ends
-/// the session.
-pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
+/// A granted session, before its window opens.
+struct Granted {
+    reader: Box<dyn Read + Send>,
+    send: Sender,
+    size: (u32, u32),
+    input: bool,
+    monitor: u32,
+    monitors: Vec<wire::Monitor>,
+}
+
+/// Says hello on `conn` and reads the host's answer.
+fn ask(conn: Connection, hello: &Hello) -> Result<Granted> {
     let Connection { mut reader, send } = conn;
-    let hello_control = hello.control;
-    send(&wire::frame(&hello)?)?;
-    let (width, height, input) = match wire::read::<ToViewer>(&mut reader)? {
+    send(&wire::frame(hello)?)?;
+    match wire::read::<ToViewer>(&mut reader)? {
         ToViewer::Granted {
             width,
             height,
             input,
+            monitor,
+            monitors,
             ..
-        } => (width, height, input),
-        ToViewer::Refused(why) => bail!("{why}"),
-        ToViewer::Ended(why) => bail!("{why}"),
+        } => Ok(Granted {
+            reader,
+            send,
+            size: (width, height),
+            input,
+            monitor,
+            monitors,
+        }),
+        ToViewer::Refused(why) | ToViewer::Ended(why) => bail!("{why}"),
         ToViewer::Frame { .. }
         | ToViewer::Resized { .. }
         | ToViewer::Route { .. }
@@ -86,24 +102,69 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
         | ToViewer::Audio { .. } => {
             bail!("the device sent the session before answering")
         }
-    };
-    let event_loop = EventLoop::<Incoming>::with_user_event().build()?;
-    let proxy = event_loop.create_proxy();
-    std::thread::Builder::new()
-        .name("viewer-read".into())
-        .spawn(move || read_frames(reader, proxy))?;
+    }
+}
+
+/// Shows the device's screens, each monitor in a window of its own, until
+/// they're closed or the host ends the sessions. `hello` opens the first
+/// session (the primary monitor, with the sound) on `first`; `connect`
+/// opens a connection for each other monitor.
+pub fn run(
+    title: &str,
+    hello: Hello,
+    first: Connection,
+    connect: impl Fn() -> Result<Connection>,
+) -> Result<()> {
+    let first = ask(first, &hello)?;
+    let monitors = first.monitors.clone();
+    let mut sessions = vec![first];
+    let shown = sessions.first().map_or(0, |s| s.monitor);
+    for other in (0..monitors.len() as u32).filter(|&m| m != shown) {
+        let more = Hello {
+            monitor: Some(other),
+            // The sound comes with the first session.
+            audio: Vec::new(),
+            ..hello.clone()
+        };
+        match connect().and_then(|c| ask(c, &more)) {
+            Ok(g) => sessions.push(g),
+            Err(e) => log::warn!("viewer: monitor {}: {e:#}", other + 1),
+        }
+    }
+    let event_loop = EventLoop::<(usize, Incoming)>::with_user_event().build()?;
+    let several = sessions.len() > 1;
+    let mut views = Vec::new();
+    for (n, g) in sessions.into_iter().enumerate() {
+        let proxy = event_loop.create_proxy();
+        let reader = g.reader;
+        std::thread::Builder::new()
+            .name(format!("viewer-read-{n}"))
+            .spawn(move || read_frames(reader, n, proxy))?;
+        let name = monitors
+            .get(g.monitor as usize)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        views.push(View {
+            title: if several {
+                format!("{title} — Monitor {} ({name})", g.monitor + 1)
+            } else {
+                title.to_string()
+            },
+            size: g.size,
+            input: g.input,
+            asked_control: hello.control,
+            send: g.send,
+            window: None,
+            layer: None,
+            format: None,
+            parameter_sets: (Vec::new(), Vec::new()),
+            wait_for_keyframe: false,
+            relay_ends: None,
+            open: true,
+        });
+    }
     let mut app = App {
-        title: title.to_string(),
-        size: (width, height),
-        input,
-        asked_control: hello_control,
-        send,
-        window: None,
-        layer: None,
-        format: None,
-        parameter_sets: (Vec::new(), Vec::new()),
-        wait_for_keyframe: false,
-        relay_ends: None,
+        views,
         sound: None,
         ended: None,
     };
@@ -114,13 +175,18 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
     }
 }
 
-/// Reads the host's messages until the end, handing them to the window.
-fn read_frames(mut reader: Box<dyn Read + Send>, proxy: EventLoopProxy<Incoming>) {
+/// Reads a session's messages until the end, handing them to its window.
+fn read_frames(
+    mut reader: Box<dyn Read + Send>,
+    view: usize,
+    proxy: EventLoopProxy<(usize, Incoming)>,
+) {
     loop {
         let msg = match wire::read::<ToViewer>(&mut reader) {
             Ok(m) => m,
             Err(e) => {
-                let _ = proxy.send_event(Incoming::Ended(format!("the connection ended: {e:#}")));
+                let ended = Incoming::Ended(format!("the connection ended: {e:#}"));
+                let _ = proxy.send_event((view, ended));
                 return;
             }
         };
@@ -144,13 +210,23 @@ fn read_frames(mut reader: Box<dyn Read + Send>, proxy: EventLoopProxy<Incoming>
             ToViewer::Granted { .. } => continue,
         };
         let ended = matches!(event, Incoming::Ended(_));
-        if proxy.send_event(event).is_err() || ended {
+        if proxy.send_event((view, event)).is_err() || ended {
             return;
         }
     }
 }
 
+/// The windows, one a monitor, and the sound.
 struct App {
+    views: Vec<View>,
+    /// The host's sound, playing (it comes with the first session).
+    sound: Option<super::playback::Player>,
+    /// Why the last session ended, when the host ended it.
+    ended: Option<String>,
+}
+
+/// One monitor's session and window.
+struct View {
     title: String,
     /// The picture's size, in pixels.
     size: (u32, u32),
@@ -168,15 +244,13 @@ struct App {
     wait_for_keyframe: bool,
     /// Through the relay: when the host ends the session.
     relay_ends: Option<Instant>,
-    /// The host's sound, playing.
-    sound: Option<super::playback::Player>,
-    /// Why the session ended, when the host ended it.
-    ended: Option<String>,
+    /// The session runs (its window wasn't closed, the host didn't end it).
+    open: bool,
 }
 
-impl App {
-    /// The window's title: the device, and through the relay, the time
-    /// left.
+impl View {
+    /// The window's title: the device (and monitor), and through the relay,
+    /// the time left.
     fn retitle(&self) {
         let Some(window) = &self.window else { return };
         let title = match self.relay_ends {
@@ -205,10 +279,13 @@ impl App {
         }
     }
 
-    fn open_window(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+    /// Opens the window, the `n`th, set off from the ones before it.
+    fn open_window(&mut self, event_loop: &ActiveEventLoop, n: usize) -> Result<()> {
+        let step = 40.0 * n as f64;
         let attrs = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(fit_window(event_loop.primary_monitor(), self.size));
+            .with_inner_size(fit_window(event_loop.primary_monitor(), self.size))
+            .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step));
         let window = event_loop.create_window(attrs)?;
         let RawWindowHandle::AppKit(handle) = window.window_handle()?.as_raw() else {
             bail!("not an AppKit window");
@@ -237,6 +314,13 @@ impl App {
         self.window = Some(window);
         self.retitle();
         Ok(())
+    }
+
+    /// Closes the window (the session is over).
+    fn close(&mut self) {
+        self.open = false;
+        self.layer = None;
+        self.window = None;
     }
 
     /// One frame (Annex B) to the decoder.
@@ -342,74 +426,16 @@ impl App {
         };
         self.tell(&ToHost::Input(remotesync_input::Event::Key { usage, down }));
     }
-}
 
-impl ApplicationHandler<Incoming> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_none()
-            && let Err(e) = self.open_window(event_loop)
-        {
-            self.ended = Some(format!("couldn't open the window: {e:#}"));
-            event_loop.exit();
+    /// The window's input, for the host.
+    fn input_event(&self, event: WindowEvent) {
+        if !self.input {
+            return;
         }
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Incoming) {
         match event {
-            Incoming::Frame { keyframe, data } => self.show(keyframe, &data),
-            Incoming::AudioFormat {
-                codec,
-                rate,
-                channels,
-                config,
-            } => {
-                self.sound = super::playback::Player::new(codec, rate, channels, &config)
-                    .map_err(|e| log::warn!("viewer: no sound: {e:#}"))
-                    .ok();
-            }
-            Incoming::Audio(data) => {
-                if let Some(p) = &mut self.sound {
-                    p.play(&data);
-                }
-            }
-            Incoming::Resized(width, height) => {
-                self.size = (width, height);
-                if let Some(w) = &self.window {
-                    let _ = w.request_inner_size(fit_window(w.current_monitor(), self.size));
-                }
-            }
-            Incoming::Route(left) => {
-                self.relay_ends = left.map(|s| Instant::now() + Duration::from_secs(u64::from(s)));
-                self.retitle();
-            }
-            Incoming::Ended(why) => {
-                self.ended = Some(why);
-                event_loop.exit();
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Through the relay, the title counts down each second.
-        if self.relay_ends.is_some() {
-            self.retitle();
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_secs(1),
-            ));
-        } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
-        }
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                self.tell(&ToHost::End);
-                event_loop.exit();
-            }
-            WindowEvent::Focused(false) if self.input => self.tell(&ToHost::ReleaseAll),
-            WindowEvent::CursorMoved { position, .. } if self.input => self.pointer(position),
-            WindowEvent::MouseInput { state, button, .. } if self.input => {
+            WindowEvent::Focused(false) => self.tell(&ToHost::ReleaseAll),
+            WindowEvent::CursorMoved { position, .. } => self.pointer(position),
+            WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     MouseButton::Left => remotesync_input::Button::Left,
                     MouseButton::Right => remotesync_input::Button::Right,
@@ -423,7 +449,7 @@ impl ApplicationHandler<Incoming> for App {
                     down: state == ElementState::Pressed,
                 }));
             }
-            WindowEvent::MouseWheel { delta, .. } if self.input => {
+            WindowEvent::MouseWheel { delta, .. } => {
                 // 120ths of a notch; a trackpad's pixels, about 16 a notch.
                 let (dx, dy, trackpad) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0, false),
@@ -440,11 +466,108 @@ impl ApplicationHandler<Incoming> for App {
                     }));
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if self.input && !event.repeat => {
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
                 self.key(event.physical_key, event.state == ElementState::Pressed);
             }
             _ => {}
         }
+    }
+}
+
+impl App {
+    /// Ends the viewer once no session runs.
+    fn exit_if_done(&self, event_loop: &ActiveEventLoop) {
+        if self.views.iter().all(|v| !v.open) {
+            event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler<(usize, Incoming)> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        for (n, view) in self.views.iter_mut().enumerate() {
+            if view.open
+                && view.window.is_none()
+                && let Err(e) = view.open_window(event_loop, n)
+            {
+                self.ended = Some(format!("couldn't open the window: {e:#}"));
+                view.close();
+            }
+        }
+        self.exit_if_done(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (n, event): (usize, Incoming)) {
+        let Some(view) = self.views.get_mut(n) else {
+            return;
+        };
+        match event {
+            Incoming::Frame { keyframe, data } => view.show(keyframe, &data),
+            Incoming::AudioFormat {
+                codec,
+                rate,
+                channels,
+                config,
+            } => {
+                self.sound = super::playback::Player::new(codec, rate, channels, &config)
+                    .map_err(|e| log::warn!("viewer: no sound: {e:#}"))
+                    .ok();
+            }
+            Incoming::Audio(data) => {
+                if let Some(p) = &mut self.sound {
+                    p.play(&data);
+                }
+            }
+            Incoming::Resized(width, height) => {
+                view.size = (width, height);
+                if let Some(w) = &view.window {
+                    let _ = w.request_inner_size(fit_window(w.current_monitor(), view.size));
+                }
+            }
+            Incoming::Route(left) => {
+                view.relay_ends = left.map(|s| Instant::now() + Duration::from_secs(u64::from(s)));
+                view.retitle();
+            }
+            Incoming::Ended(why) => {
+                // Closed here already: nothing to say.
+                if view.open {
+                    self.ended = Some(why);
+                    view.close();
+                }
+                self.exit_if_done(event_loop);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Through the relay, the titles count down each second.
+        let mut counting = false;
+        for view in self.views.iter().filter(|v| v.relay_ends.is_some()) {
+            view.retitle();
+            counting = true;
+        }
+        event_loop.set_control_flow(if counting {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1))
+        } else {
+            ControlFlow::Wait
+        });
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.window.as_ref().is_some_and(|w| w.id() == id))
+        else {
+            return;
+        };
+        if let WindowEvent::CloseRequested = event {
+            view.tell(&ToHost::End);
+            view.close();
+            self.exit_if_done(event_loop);
+            return;
+        }
+        view.input_event(event);
     }
 }
 
