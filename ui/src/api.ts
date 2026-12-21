@@ -252,6 +252,7 @@ export const api = {
     call<void>("set_keyboard_mouse", { allowControl, naturalMouse, naturalTrackpad }),
   setRemoteDesktop: (allow: boolean, lockOnDisconnect: boolean) =>
     call<void>("set_remote_desktop", { allow, lockOnDisconnect }),
+  requestRemoteDesktopAccess: () => call<void>("request_remote_desktop_access"),
   requestInputAccess: () => call<void>("request_input_access"),
   /** The screen arrangement in a window of its own (a browser window here). */
   /** Opens the Arrange window on the desk `desk` (none: the desk in use). */

@@ -658,9 +658,7 @@ mod tests {
                 }
                 match i {
                     60 => {
-                        let mut px = Vec::new();
-                        let mut c = Capture::open(None).unwrap();
-                        c.grab(&mut px).unwrap();
+                        let px = Capture::open(None).unwrap().grab().unwrap();
                         // The middle of the window (900×506 at 60, 60: 90% of
                         // the screen's width).
                         let at = (313 * 1000 + 510) * 4;

@@ -497,6 +497,58 @@ fn bundle_id() -> Option<String> {
     }
 }
 
+/// Locks the screen. macOS has no public call for it: this is the login
+/// framework's, which the Apple menu's Lock Screen uses (looked up when
+/// needed, so that a macOS without it only fails here).
+pub fn lock_screen() -> Result<()> {
+    unsafe extern "C" {
+        fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+    const RTLD_LAZY: i32 = 1;
+    let locked = || {
+        // SAFETY: a dictionary this owns (+1), or null outside a graphical
+        // session.
+        let session = unsafe {
+            let d = CGSessionCopyCurrentDictionary();
+            if d.is_null() {
+                return false;
+            }
+            CFDictionary::<CFString, core_foundation::base::CFType>::wrap_under_create_rule(d)
+        };
+        session
+            .find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+            .and_then(|v| v.downcast::<CFBoolean>())
+            .is_some_and(bool::from)
+    };
+    // SAFETY: a system library that stays loaded; the function takes nothing
+    // and returns a status.
+    let status = unsafe {
+        let library = dlopen(
+            c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login".as_ptr(),
+            RTLD_LAZY,
+        );
+        if library.is_null() {
+            bail!("macOS' login framework isn't there");
+        }
+        let lock = dlsym(library, c"SACLockScreenImmediate".as_ptr());
+        if lock.is_null() {
+            bail!("this macOS has no call that locks the screen");
+        }
+        let lock: unsafe extern "C" fn() -> i32 = std::mem::transmute(lock);
+        lock()
+    };
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        if locked() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("macOS didn't lock the screen (status {status})")
+}
+
 struct MacCapture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,

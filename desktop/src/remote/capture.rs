@@ -21,6 +21,10 @@ pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any 
     Ok(None)
 }
 
+/// A captured picture: BGRx, 4 bytes a pixel, rows top to bottom, no
+/// padding.
+pub type Picture = Vec<u8>;
+
 /// One monitor, captured.
 pub struct Capture {
     conn: RustConnection,
@@ -89,6 +93,11 @@ impl Capture {
         self.rect
     }
 
+    /// The pictures' size, in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.rect.width, self.rect.height)
+    }
+
     /// Which monitor this is, in [`Capture::monitors`].
     pub fn monitor(&self) -> usize {
         self.index
@@ -99,9 +108,8 @@ impl Capture {
         self.list.clone()
     }
 
-    /// The monitor now, with the cursor, into `out` as BGRx (4 bytes a
-    /// pixel, rows top to bottom, no padding).
-    pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    /// The monitor now, with the cursor.
+    pub fn grab(&mut self) -> Result<Picture> {
         let r = self.rect;
         // A larger resolution would still let the old rectangle be taken:
         // a change ends capture (the session starts it again at the new
@@ -130,11 +138,10 @@ impl Capture {
             )?
             .reply()?;
         let _ = image;
-        out.clear();
-        out.extend_from_slice(self.map.bytes());
+        let mut out = self.map.bytes().to_vec();
         if let Ok(cursor) = self.conn.xfixes_get_cursor_image()?.reply() {
             draw_cursor(
-                out,
+                &mut out,
                 r,
                 Cursor {
                     x: i32::from(cursor.x) - i32::from(cursor.xhot),
@@ -145,7 +152,7 @@ impl Capture {
                 },
             );
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -270,10 +277,9 @@ mod screen_tests {
     fn the_primary_monitor_is_grabbed() {
         let mut c = Capture::open(None).unwrap();
         let r = c.rect();
-        let mut px = Vec::new();
         let started = std::time::Instant::now();
-        c.grab(&mut px).unwrap();
-        c.grab(&mut px).unwrap();
+        c.grab().unwrap();
+        let px = c.grab().unwrap();
         println!("{r:?}: {} bytes, {:?} for two", px.len(), started.elapsed());
         assert_eq!(px.len(), r.width as usize * r.height as usize * 4);
         assert!(px.iter().any(|&b| b != 0), "not all black");

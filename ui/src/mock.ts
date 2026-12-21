@@ -204,7 +204,7 @@ let busy: { until: number; reason: string | null } | null =
 let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
-const remoteDesktop = { allow: true, lockOnDisconnect: true };
+const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess") };
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
 /** Who may connect to each user device. */
@@ -430,6 +430,7 @@ export const mock = {
         km.keepScreensOn = args.on as boolean;
         push();
         return undefined as T;
+      case "request_remote_desktop_access": return undefined as T;
       case "set_remote_desktop":
         remoteDesktop.allow = args.allow as boolean;
         remoteDesktop.lockOnDisconnect = args.lockOnDisconnect as boolean;

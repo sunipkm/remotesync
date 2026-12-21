@@ -48,6 +48,8 @@ export interface RemoteDesktop {
   allow: boolean;
   /** The screen locks when the last session that controlled it ends. */
   lockOnDisconnect: boolean;
+  /** The system lets RemoteSync share the screen (macOS asks). */
+  permitted?: boolean;
 }
 
 /** Keyboard and mouse sharing: settings and what's going on. */

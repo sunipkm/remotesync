@@ -44,6 +44,14 @@ impl Part for Desktop {
         console::run_login_helper()
     }
 
+    fn remote_desktop_permitted(&self) -> Option<bool> {
+        remote::permitted()
+    }
+
+    fn request_remote_desktop_permission(&self) {
+        remote::request_permission();
+    }
+
     #[cfg(windows)]
     fn virtual_display(&self, size: Option<(u32, u32)>) -> anyhow::Result<()> {
         remote::vdisplay::set(size)
