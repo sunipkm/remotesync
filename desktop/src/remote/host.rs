@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use remotesync_core::Locked;
 use remotesync_core::node::Node;
 use remotesync_core::service::{Flow, ServiceConn, Who};
 use tokio::io::AsyncWriteExt;
@@ -20,31 +21,80 @@ use tokio::sync::mpsc;
 
 use super::capture::Capture;
 use super::encode::{Encoded, Encoder};
+use super::lock::LockOnEnd;
 use super::wire::{self, Codec, Hello, ToHost, ToViewer};
 use super::{Handover, Rect, fit};
 
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
 
+/// What a session needs to know of this device's settings.
+#[derive(Clone)]
+struct Policy {
+    /// Whether remote desktop is on (a session ends when it's switched off).
+    allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// None in the console agent: its node locks.
+    lock: Option<Arc<LockOnEnd>>,
+}
+
+const OFF: &str = "Remote Desktop is off on this computer";
+
+/// Locks this computer's screen, on a thread of its own.
+fn lock_screen() {
+    let run = || match lock_now() {
+        Ok(()) => log::info!("desktop: locked the screen: the last session ended"),
+        Err(e) => log::warn!("desktop: the screen wasn't locked: {e:#}"),
+    };
+    let thread = std::thread::Builder::new().name("desktop-lock".into());
+    if let Err(e) = thread.spawn(run) {
+        log::warn!("desktop: the screen wasn't locked: {e}");
+    }
+}
+
+fn lock_now() -> Result<()> {
+    // Session 0 isn't the one on the screen: the console agent is.
+    #[cfg(windows)]
+    if remotesync_core::winservice::in_session_zero() {
+        return ask_agent(crate::console::Call::Lock).map(|_| ());
+    }
+    remotesync_input::lock::lock()
+}
+
 /// Registers the service: the account's own devices may view this screen
 /// and control it (grants for collaborators come later).
 pub fn serve(node: &Arc<Node>) {
     super::audio::restore_after_crash(&node.home);
     let home = node.home.clone();
+    // Weak: the node holds this handler.
+    let (me, us) = (Arc::downgrade(node), Arc::downgrade(node));
+    let policy = Policy {
+        allowed: Arc::new(move || {
+            me.upgrade()
+                .is_some_and(|n| n.config.locked().remote_desktop.allow)
+        }),
+        lock: Some(LockOnEnd::new(
+            node.rt.clone(),
+            move || {
+                us.upgrade()
+                    .is_some_and(|n| n.config.locked().remote_desktop.lock_on_disconnect)
+            },
+            lock_screen,
+        )),
+    };
     node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
-        let home = home.clone();
+        let (home, policy) = (home.clone(), policy.clone());
         async move {
             let peer = conn.peer_name.clone();
             // A node in Windows' session 0 (the service's) has no desktop:
             // the console agent hosts the session, through this node.
             #[cfg(windows)]
             let done = if remotesync_core::winservice::in_session_zero() {
-                through_agent(conn).await
+                through_agent(conn, policy).await
             } else {
-                direct(conn, home).await
+                direct(conn, home, policy).await
             };
             #[cfg(not(windows))]
-            let done = direct(conn, home).await;
+            let done = direct(conn, home, policy).await;
             match done {
                 Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
                 Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
@@ -136,11 +186,11 @@ impl Drop for Sound {
 }
 
 /// A session on this node's own connection.
-async fn direct(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
+async fn direct(conn: ServiceConn, home: std::path::PathBuf, policy: Policy) -> Result<()> {
     let peer = conn.peer_name.clone();
     let route = Route::Probe(conn.stream.probe());
     let (rd, wr) = tokio::io::split(conn.stream);
-    session(rd, wr, peer, route, home).await
+    session(rd, wr, peer, route, home, policy).await
 }
 
 /// How a session knows whether it runs through the relay.
@@ -176,11 +226,16 @@ async fn session(
     peer: String,
     route: Route,
     home: std::path::PathBuf,
+    policy: Policy,
 ) -> Result<()> {
     let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
         .await
         .context("no hello from the viewer")??;
     let refuse = |why: String| ToViewer::Refused(why);
+    if !(policy.allowed)() {
+        put(&mut wr, &refuse(OFF.into())).await?;
+        return Ok(());
+    }
     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
     {
         put(
@@ -259,6 +314,12 @@ async fn session(
         pipeline.encoder.name
     );
 
+    // This computer locks some time after the last one that controlled it.
+    let controlling = match (&input, &policy.lock) {
+        (Some(_), Some(l)) => Some(l.control()),
+        _ => None,
+    };
+
     let relayed = || route.relayed();
     let mut sound = match super::audio::choose(&hello.audio, relayed()) {
         Some(codec) => open_sound(codec, &home, &mut wr).await?,
@@ -272,7 +333,13 @@ async fn session(
     let from_viewer = async {
         loop {
             match wire::read_async::<ToHost>(&mut rd).await {
-                Ok(ToHost::End) | Err(_) => break,
+                Ok(ToHost::End) => {
+                    if let Some(c) = &controlling {
+                        c.closed();
+                    }
+                    break;
+                }
+                Err(_) => break,
                 Ok(ToHost::Keyframe) => want_keyframe.store(true, Ordering::Relaxed),
                 // From the node only (a viewer's is ignored).
                 Ok(ToHost::Relayed(r)) => {
@@ -327,6 +394,10 @@ async fn session(
                     }
                 }
                 _ = tick.tick() => {
+                    if !(policy.allowed)() {
+                        put(&mut wr, &ToViewer::Ended(OFF.into())).await?;
+                        break;
+                    }
                     let relayed = relayed();
                     if let Some(s) = &sound
                         && let Some(want) = super::audio::choose(&hello.audio, relayed)
@@ -404,25 +475,23 @@ async fn session(
 /// service, then the viewer's messages relayed to it one by one (with the
 /// route, which only this node knows) and the agent's bytes back.
 #[cfg(windows)]
-async fn through_agent(conn: ServiceConn) -> Result<()> {
-    use crate::console::{Call, Msg, VERSION, read_frame, write_frame};
+async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
+    use std::io::{Read as _, Write as _};
     let peer = conn.peer_name.clone();
     let path = conn.stream.probe();
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
     let who = peer.clone();
-    let line = tokio::task::spawn_blocking(move || -> Result<_> {
-        let (mut r, mut w) = remotesync_core::winservice::connect_console()?;
-        for call in [Call::Hello { version: VERSION }, Call::Screen { peer: who }] {
-            write_frame(&mut w, &call)?;
-            match read_frame::<Msg>(&mut r)? {
-                Msg::Done => {}
-                Msg::Failed(e) => anyhow::bail!("the console agent: {e}"),
-                other => anyhow::bail!("the console agent answered {other:?}"),
-            }
-        }
-        Ok((r, w))
-    })
-    .await?;
+    // The viewer's hello first, as the agent's session expects.
+    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
+        .await
+        .context("no hello from the viewer")??;
+    if !(policy.allowed)() {
+        put(&mut wr, &ToViewer::Refused(OFF.into())).await?;
+        return Ok(());
+    }
+    let line =
+        tokio::task::spawn_blocking(move || ask_agent(crate::console::Call::Screen { peer: who }))
+            .await?;
     let (mut from_agent, mut to_agent) = match line {
         Ok(l) => l,
         Err(e) => {
@@ -445,11 +514,29 @@ async fn through_agent(conn: ServiceConn) -> Result<()> {
                 }
             }
         })?;
-    // From the agent: its bytes, as they come.
+    // From the agent: its answer, then its bytes, as they come. The answer
+    // tells whether the viewer controls this computer.
     let (back, mut from) = mpsc::channel::<Vec<u8>>(64);
+    let controlling = Arc::new(std::sync::Mutex::new(None));
+    let (locks, holds) = (policy.lock.clone(), Arc::downgrade(&controlling));
     std::thread::Builder::new()
         .name("desktop-from-agent".into())
         .spawn(move || {
+            let Ok(first) = wire::read::<ToViewer>(&mut from_agent) else {
+                return;
+            };
+            // (Gone if the session ended meanwhile.)
+            if let (ToViewer::Granted { input: true, .. }, Some(l), Some(c)) =
+                (&first, &locks, holds.upgrade())
+            {
+                *c.locked() = Some(l.control());
+            }
+            let Ok(first) = wire::frame(&first) else {
+                return;
+            };
+            if back.blocking_send(first).is_err() {
+                return;
+            }
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match from_agent.read(&mut buf) {
@@ -465,15 +552,11 @@ async fn through_agent(conn: ServiceConn) -> Result<()> {
                 }
             }
         })?;
-    use std::io::{Read as _, Write as _};
-    // The viewer's hello first, as the agent's session expects.
-    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::read_async(&mut rd))
-        .await
-        .context("no hello from the viewer")??;
     tx.send(wire::frame(&hello)?)?;
     let relayed = || path.kind() == remotesync_core::transport::Kind::Relay;
     tx.send(wire::frame(&ToHost::Relayed(relayed()))?)?;
     let to = tx.clone();
+    let ends = &controlling;
     let viewer = async move {
         loop {
             match wire::read_async::<ToHost>(&mut rd).await {
@@ -481,6 +564,9 @@ async fn through_agent(conn: ServiceConn) -> Result<()> {
                 Ok(ToHost::Relayed(_)) => {}
                 Ok(msg) => {
                     let end = matches!(msg, ToHost::End);
+                    if end && let Some(c) = ends.locked().as_ref() {
+                        c.closed();
+                    }
                     if to.send(wire::frame(&msg)?).is_err() || end {
                         break;
                     }
@@ -499,7 +585,10 @@ async fn through_agent(conn: ServiceConn) -> Result<()> {
                     wr.write_all(&bytes).await?;
                 }
                 _ = tick.tick() => {
-                    if tx.send(wire::frame(&ToHost::Relayed(relayed()))?).is_err() {
+                    // (Its line closes, which ends the agent's session.)
+                    if !(policy.allowed)()
+                        || tx.send(wire::frame(&ToHost::Relayed(relayed()))?).is_err()
+                    {
                         break;
                     }
                 }
@@ -511,6 +600,28 @@ async fn through_agent(conn: ServiceConn) -> Result<()> {
         r = viewer => r,
         r = agent => r,
     }
+}
+
+/// A line to the console agent, through the service, on which it has
+/// answered `call`.
+#[cfg(windows)]
+fn ask_agent(
+    call: crate::console::Call,
+) -> Result<(
+    Box<dyn std::io::Read + Send>,
+    Box<dyn std::io::Write + Send>,
+)> {
+    use crate::console::{Call, Msg, VERSION, read_frame, write_frame};
+    let (mut r, mut w) = remotesync_core::winservice::connect_console()?;
+    for call in [Call::Hello { version: VERSION }, call] {
+        write_frame(&mut w, &call)?;
+        match read_frame::<Msg>(&mut r)? {
+            Msg::Done => {}
+            Msg::Failed(e) => anyhow::bail!("the console agent: {e}"),
+            other => anyhow::bail!("the console agent answered {other:?}"),
+        }
+    }
+    Ok((r, w))
 }
 
 /// The console agent's side of [`through_agent`]: the session on its own
@@ -538,6 +649,11 @@ pub fn serve_in_agent(peer: String) -> Result<()> {
         peer,
         Route::Told(Arc::new(AtomicBool::new(false))),
         home,
+        // The node's to decide.
+        Policy {
+            allowed: Arc::new(|| true),
+            lock: None,
+        },
     ))
 }
 

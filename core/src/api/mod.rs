@@ -599,6 +599,18 @@ fn set_keyboard_mouse(
         .map_err(plain)
 }
 
+/// Whether the account's other devices may view and control this screen
+/// (sessions running end when not), and whether it locks after they did.
+fn set_remote_desktop(node: &Arc<Node>, allow: bool, lock_on_disconnect: bool) -> Res<()> {
+    node.config.locked().remote_desktop = crate::config::RemoteDesktop {
+        allow,
+        lock_on_disconnect,
+    };
+    node.save_config().map_err(plain)?;
+    node.notify();
+    Ok(())
+}
+
 /// Asks the system for the permissions sharing needs (macOS).
 fn request_input_access(node: &Arc<Node>) -> Res<()> {
     node.request_keyboard_mouse_access();
@@ -758,6 +770,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "delete_desk" => delete_desk(id: String);
         "set_keyboard_mouse" => set_keyboard_mouse(allow_control: bool, natural_mouse: bool, natural_trackpad: bool);
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
+        "set_remote_desktop" => set_remote_desktop(allow: bool, lock_on_disconnect: bool);
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();
         "set_tunnel_allow" => set_tunnel_allow(allow: bool);

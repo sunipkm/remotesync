@@ -99,6 +99,7 @@ pub fn serve(
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
             }
+            Call::Lock => answer(remotesync_input::lock::lock(), |()| Msg::Done),
             Call::Screen { peer } => {
                 let _ = write_frame(&mut *w.locked(), &Msg::Done);
                 break Ok(Some(peer));

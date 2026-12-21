@@ -48,6 +48,9 @@ Two components are exceptions:
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
 - Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.
 - On macOS, a command that asks the running app to read or write a file must demonstrate read access to that file, so the app's access to protected folders is not extended to other programs.
+- Remote desktop is enabled by default, for the devices of the account only (*Settings → Remote Desktop*).
+  The screen locks when remote control ends, so that a session does not leave an unlocked computer behind.
+  The node does this itself: a session interrupted because RemoteSync stopped on the controlled computer does not lock it.
 
 ## Trust in the Server
 
