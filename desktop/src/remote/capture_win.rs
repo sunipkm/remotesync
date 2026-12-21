@@ -7,6 +7,7 @@
 //! opened again.
 
 use anyhow::{Context, Result, bail};
+use windows::Win32::Devices::Display::{SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
@@ -66,10 +67,23 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         "this computer has no display turned on, and RemoteSync's virtual display isn't \
          available",
     )?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let started = std::time::Instant::now();
+    let mut extended = false;
     while !has_display() {
-        if std::time::Instant::now() > deadline {
-            bail!("the virtual display didn't appear");
+        let waited = started.elapsed();
+        if waited > std::time::Duration::from_secs(15) {
+            bail!(
+                "the virtual display is on, but Windows doesn't show the desktop on it \
+                 (Display settings may list it as not in use)"
+            );
+        }
+        // Connected but not part of the desktop: Windows is asked to
+        // extend the desktop onto every connected display (as Sunshine does).
+        if !extended && waited > std::time::Duration::from_secs(2) {
+            extended = true;
+            // SAFETY: no paths or modes given: the topology alone, applied.
+            let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+            log::info!("desktop: extending the desktop onto the virtual display ({r})");
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }

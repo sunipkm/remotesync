@@ -13,15 +13,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DI_FUNCTION, DICD_GENERATE_ID, DICS_DISABLE, DICS_ENABLE, DICS_FLAG_GLOBAL, DIF_PROPERTYCHANGE,
-    DIF_REGISTERDEVICE, DIF_REMOVE, HDEVINFO, INSTALLFLAG_FORCE, SETUP_DI_GET_CLASS_DEVS_FLAGS,
-    SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_PROPCHANGE_PARAMS, SPDRP_HARDWAREID,
-    SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
-    SetupDiGetDeviceRegistryPropertyW, SetupDiSetClassInstallParamsW,
+    CM_DEVNODE_STATUS_FLAGS, CM_Get_DevNode_Status, CM_PROB, CR_SUCCESS, DI_FUNCTION,
+    DICD_GENERATE_ID, DICS_DISABLE, DICS_ENABLE, DICS_FLAG_GLOBAL, DIF_PROPERTYCHANGE,
+    DIF_REGISTERDEVICE, DIF_REMOVE, DN_STARTED, HDEVINFO, INSTALLFLAG_FORCE,
+    SETUP_DI_GET_CLASS_DEVS_FLAGS, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_PROPCHANGE_PARAMS,
+    SPDRP_HARDWAREID, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList,
+    SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiSetClassInstallParamsW,
     SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows::Win32::Security::Cryptography::{
     CERT_CONTEXT, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_FLAG_ALL,
     CERT_QUERY_CONTENT_TYPE, CERT_QUERY_FORMAT_FLAG_ALL, CERT_QUERY_OBJECT_FILE,
@@ -30,11 +34,15 @@ use windows::Win32::Security::Cryptography::{
     CertFreeCertificateContext, CertOpenStore, CryptMsgClose, CryptMsgGetAndVerifySigner,
     CryptQueryObject, HCERTSTORE,
 };
+use windows::Win32::Security::{
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SetFileSecurityW,
+};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
     RegSetKeyValueW,
 };
-use windows::core::{GUID, HSTRING, PCWSTR};
+use windows::core::{BOOL, GUID, HSTRING, PCWSTR};
 
 /// The driver's device, created by the installation (the INF matches it).
 const HARDWARE_ID: &str = r"Root\MttVDD";
@@ -71,7 +79,6 @@ pub fn install(folder: &Path) -> Result<String> {
         ));
     }
     step("writing its settings");
-    std::fs::create_dir_all(settings_dir())?;
     write_settings(1920, 1080)?;
     set_string(DRIVER_KEY, "VDDPATH", &settings_dir().display().to_string())?;
     set_dword(OURS_KEY, OURS_VALUE, 1)?;
@@ -80,10 +87,16 @@ pub fn install(folder: &Path) -> Result<String> {
         create_device().context("creating the virtual display's device")?;
     }
     step("installing the driver");
-    update_driver(&folder.join("MttVDD.inf")).context("installing the virtual display driver")?;
+    let restart = update_driver(&folder.join("MttVDD.inf"))
+        .context("installing the virtual display driver")?;
     step("disabling it until a session needs it");
     set_enabled(false)?;
-    Ok("installed (disabled until a session needs it)".into())
+    Ok(if restart {
+        "installed (disabled until a session needs it); Windows wants a restart before it works"
+            .into()
+    } else {
+        "installed (disabled until a session needs it)".into()
+    })
 }
 
 /// `remotesync virtual-display uninstall`: RemoteSync's device removed
@@ -113,7 +126,8 @@ pub fn set(size: Option<(u32, u32)>) -> Result<()> {
             write_settings(w, h)?;
             // Read at the device's start: off first if it's on.
             set_enabled(false)?;
-            set_enabled(true)
+            set_enabled(true)?;
+            wait_started()
         }
         None => set_enabled(false),
     }
@@ -126,8 +140,71 @@ fn write_settings(width: u32, height: u32) -> Result<()> {
     let xml = SETTINGS
         .replace("{width}", &width.to_string())
         .replace("{height}", &height.to_string());
-    std::fs::write(settings_dir().join("vdd_settings.xml"), xml)?;
+    let dir = settings_dir();
+    std::fs::create_dir_all(&dir)?;
+    open_to_readers(&dir).context("letting the driver read its settings")?;
+    // Written anew, so the file takes the folder's permissions.
+    let file = dir.join("vdd_settings.xml");
+    let _ = std::fs::remove_file(&file);
+    std::fs::write(&file, xml)?;
     Ok(())
+}
+
+/// The driver runs in Windows' driver host, as a service account: it
+/// reads its settings, which nobody but SYSTEM and administrators changes.
+/// (ProgramData\RemoteSync itself is for SYSTEM and administrators only.)
+fn open_to_readers(dir: &Path) -> Result<()> {
+    let sddl = HSTRING::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)");
+    let path = HSTRING::from(dir.as_os_str());
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: a descriptor made from the string, applied, then freed once.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &sddl,
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )?;
+        let ok = SetFileSecurityW(
+            &path,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            sd,
+        );
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        ok.ok()?;
+    }
+    Ok(())
+}
+
+/// Waits for Windows to start the device (5 s at most): its problem in
+/// words if it doesn't.
+fn wait_started() -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let dev = find_device()?.context("the virtual display's device is missing")?;
+        let mut status = CM_DEVNODE_STATUS_FLAGS(0);
+        let mut problem = CM_PROB(0);
+        // SAFETY: out-pointers to locals; the device's instance handle.
+        let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev.data.DevInst, 0) };
+        if r == CR_SUCCESS && status.0 & DN_STARTED.0 != 0 {
+            return Ok(());
+        }
+        if std::time::Instant::now() > deadline {
+            bail!(
+                "Windows didn't start the virtual display: {}",
+                match problem.0 {
+                    14 => "it wants a restart first (problem 14)".to_string(),
+                    10 => "its driver didn't start (problem 10)".to_string(),
+                    22 => "it's disabled (problem 22)".to_string(),
+                    28 => "its driver isn't installed (problem 28)".to_string(),
+                    52 => "Windows refused the driver's signature (problem 52)".to_string(),
+                    0 => "it gave no reason".to_string(),
+                    n => format!("problem {n}"),
+                }
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 const SETTINGS: &str = r#"<?xml version='1.0' encoding='utf-8'?>
@@ -374,20 +451,22 @@ fn create_device() -> Result<()> {
     Ok(())
 }
 
-/// Installs the driver from `inf` on the device.
-fn update_driver(inf: &Path) -> Result<()> {
+/// Installs the driver from `inf` on the device: whether Windows wants a
+/// restart for it.
+fn update_driver(inf: &Path) -> Result<bool> {
     let inf = HSTRING::from(inf.as_os_str());
-    // SAFETY: both strings outlive the call.
+    let mut restart = BOOL(0);
+    // SAFETY: both strings and the flag outlive the call.
     unsafe {
         UpdateDriverForPlugAndPlayDevicesW(
             None,
             &HSTRING::from(HARDWARE_ID),
             &inf,
             INSTALLFLAG_FORCE,
-            None,
+            Some(&mut restart),
         )
     }?;
-    Ok(())
+    Ok(restart.as_bool())
 }
 
 /// Enables or disables the device.
