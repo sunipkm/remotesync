@@ -17,6 +17,7 @@ use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::window::{Window, WindowId};
 
 use super::screen::Screen;
+use super::timing::Timing;
 use super::wire::{self, Hello, ToHost, ToViewer};
 
 /// What became of a frame given to a [`Screen`].
@@ -171,6 +172,8 @@ pub fn run(
             wait_for_keyframe: false,
             relay_ends: None,
             open: true,
+            arrived: Timing::new(Instant::now()),
+            drawn: Timing::new(Instant::now()),
             decoded: Arc::new(move || {
                 let _ = decoded.send_event((n, Incoming::Decoded));
             }),
@@ -257,6 +260,10 @@ struct View {
     relay_ends: Option<Instant>,
     /// The session runs (its window wasn't closed, the host didn't end it).
     open: bool,
+    /// Frames as they arrived, and pictures as they were drawn (not known
+    /// on macOS, whose layer draws by itself).
+    arrived: Timing,
+    drawn: Timing,
     /// For the screen: a decoded picture waits to be drawn.
     decoded: Arc<dyn Fn() + Send + Sync>,
 }
@@ -309,8 +316,19 @@ impl View {
     /// Closes the window (the session is over).
     fn close(&mut self) {
         self.open = false;
+        self.report(Instant::now());
         self.screen = None;
         self.window = None;
+    }
+
+    /// How it went, to the log.
+    fn report(&mut self, now: Instant) {
+        if let Some(line) = self.arrived.line(now) {
+            log::info!("viewer: {}: received {line}", self.title);
+        }
+        if let Some(line) = self.drawn.line(now) {
+            log::info!("viewer: {}: drew {line}", self.title);
+        }
     }
 
     /// One frame (Annex B) to the decoder.
@@ -321,10 +339,16 @@ impl View {
         let Some(screen) = &mut self.screen else {
             return;
         };
+        let started = Instant::now();
         let shown = screen.show(keyframe, data).unwrap_or_else(|e| {
             log::warn!("viewer: {e:#}");
             Shown::NeedsKeyframe
         });
+        let now = Instant::now();
+        self.arrived.frame(now, keyframe, data.len(), now - started);
+        if self.arrived.due(now) {
+            self.report(now);
+        }
         self.wait_for_keyframe = shown == Shown::NeedsKeyframe;
         if self.wait_for_keyframe {
             self.tell(&ToHost::Keyframe);
@@ -501,7 +525,12 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         }
         match (&event, &mut view.screen) {
             (WindowEvent::Resized(size), Some(s)) => s.resized(*size),
-            (WindowEvent::RedrawRequested, Some(s)) => s.draw(),
+            (WindowEvent::RedrawRequested, Some(s)) => {
+                let started = Instant::now();
+                s.draw();
+                let now = Instant::now();
+                view.drawn.frame(now, false, 0, now - started);
+            }
             _ => {}
         }
         view.input_event(event);

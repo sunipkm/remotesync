@@ -4,7 +4,7 @@
 //!
 //! Latency on a reliable stream: encoded frames wait in a short queue for
 //! the connection. When it's full, frames are dropped until the next
-//! keyframe (one is asked for at once), so the viewer never decodes a frame
+//! keyframe (asked for once there is room again: [`Refresh`]), so the viewer never decodes a frame
 //! whose reference it didn't get, and a slow link shows a lower frame rate
 //! instead of a growing delay.
 
@@ -22,11 +22,49 @@ use tokio::sync::mpsc;
 use super::capture::Capture;
 use super::encode::{Encoded, Encoder};
 use super::lock::LockOnEnd;
+use super::timing::{Dropped, Timing};
 use super::wire::{self, Codec, Hello, ToHost, ToViewer};
 use super::{Handover, Rect, fit};
 
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
+
+/// A keyframe the viewer needs (frames were dropped, or it asks): asked of
+/// the encoder until one is sent. An encoder may miss a request, and a
+/// keyframe that comes while the queue is full is lost as well: without the
+/// repeats, the picture would stand still.
+#[derive(Default)]
+struct Refresh {
+    needed: bool,
+    asked: Option<Instant>,
+}
+
+impl Refresh {
+    /// Between two requests: longer than an encoder takes to answer one.
+    const AGAIN: Duration = Duration::from_millis(250);
+
+    fn need(&mut self) {
+        self.needed = true;
+    }
+
+    /// One was sent.
+    fn sent(&mut self) {
+        *self = Refresh::default();
+    }
+
+    /// Whether to ask the encoder now; `room`: the queue would take it.
+    fn ask(&mut self, room: bool, now: Instant) -> bool {
+        let ask = self.needed
+            && room
+            && self
+                .asked
+                .is_none_or(|at| now.saturating_duration_since(at) >= Self::AGAIN);
+        if ask {
+            self.asked = Some(now);
+        }
+        ask
+    }
+}
 
 /// What a session needs to know of this device's settings.
 #[derive(Clone)]
@@ -366,6 +404,7 @@ async fn session(
         // Owned here: replaced when capture stops (the screen changed), and
         // stopped when dropped.
         let (mut pipeline, mut frames) = (pipeline, frames);
+        let mut timing = Timing::new(Instant::now());
         // Pipelines started again in a row without a frame between.
         let mut failed_restarts = 0;
         // Time spent on the relay, in all; checked every second.
@@ -388,12 +427,16 @@ async fn session(
                     match f {
                         Some(f) => {
                             failed_restarts = 0;
+                            let (keyframe, bytes) = (f.keyframe, f.data.len());
                             let msg = ToViewer::Frame {
                                 micros: f.micros,
-                                keyframe: f.keyframe,
+                                keyframe,
                                 data: f.data,
                             };
+                            let started = Instant::now();
                             put(&mut wr, &msg).await?;
+                            let now = Instant::now();
+                            timing.frame(now, keyframe, bytes, now - started);
                         }
                         // Capture stopped: most likely the screen changed
                         // (a new resolution). Start again at its size.
@@ -401,6 +444,11 @@ async fn session(
                     }
                 }
                 _ = tick.tick() => {
+                    let now = Instant::now();
+                    if timing.due(now) && let Some(line) = timing.line(now) {
+                        let dropped = pipeline.dropped.take();
+                        log::info!("desktop: sent {peer} {line}; {dropped} dropped");
+                    }
                     if !(policy.allowed)() {
                         put(&mut wr, &ToViewer::Ended(OFF.into())).await?;
                         break;
@@ -845,6 +893,7 @@ fn hand_over(
 struct Pipeline {
     stop: Arc<AtomicBool>,
     encoder: Arc<Encoder>,
+    dropped: Arc<Dropped>,
     rect: Rect,
     size: (u32, u32),
     /// Which monitor, in `monitors`.
@@ -910,12 +959,19 @@ impl Pipeline {
         let _ = give.send(encoder.clone());
 
         let (enc, halt) = (encoder.clone(), stop.clone());
+        let dropped = Arc::new(Dropped::default());
+        let lost = dropped.clone();
         std::thread::Builder::new()
             .name("desktop-encode".into())
             .spawn(move || {
                 let mut dropping = false;
+                let mut refresh = Refresh::default();
                 while !halt.load(Ordering::Relaxed) {
                     if want_keyframe.swap(false, Ordering::Relaxed) {
+                        refresh.need();
+                    }
+                    // Half the queue: what waits is nearly out.
+                    if refresh.ask(tx.capacity() >= QUEUE / 2, Instant::now()) {
                         enc.keyframe();
                     }
                     let frame = match enc.next(Duration::from_millis(100)) {
@@ -928,15 +984,20 @@ impl Pipeline {
                         }
                     };
                     if dropping && !frame.keyframe {
+                        lost.one();
                         continue;
                     }
                     let keyframe = frame.keyframe;
                     match tx.try_send(frame) {
-                        Ok(()) => dropping = false,
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            if keyframe || !dropping {
-                                enc.keyframe();
+                        Ok(()) => {
+                            dropping = false;
+                            if keyframe {
+                                refresh.sent();
                             }
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            lost.one();
+                            refresh.need();
                             dropping = true;
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => break,
@@ -950,6 +1011,7 @@ impl Pipeline {
             Pipeline {
                 stop,
                 encoder,
+                dropped,
                 rect,
                 size,
                 monitor,
@@ -992,6 +1054,25 @@ mod tests {
         assert_eq!(c.update(true, at(200)), Some(RouteNews::Left(Some(210))));
         assert_eq!(c.update(true, at(409)), Some(RouteNews::Left(Some(1))));
         assert_eq!(c.update(true, at(410)), Some(RouteNews::TimeUp));
+    }
+
+    #[test]
+    fn a_keyframe_is_asked_for_until_one_is_sent() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut r = Refresh::default();
+        assert!(!r.ask(true, at(0)), "none needed");
+        r.need();
+        assert!(!r.ask(false, at(10)), "the queue is full");
+        assert!(r.ask(true, at(20)));
+        assert!(!r.ask(true, at(200)), "the encoder gets some time");
+        assert!(r.ask(true, at(270)), "it missed the request");
+        r.need();
+        assert!(!r.ask(true, at(300)), "no more often for another drop");
+        r.sent();
+        assert!(!r.ask(true, at(900)));
+        r.need();
+        assert!(r.ask(true, at(901)));
     }
 
     /// The real screen of `$DISPLAY`, captured and encoded for two seconds
