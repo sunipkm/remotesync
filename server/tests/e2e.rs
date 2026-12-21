@@ -1192,3 +1192,95 @@ async fn a_checked_connection_that_died_is_replaced_at_once() {
     // And it is back, on a new connection.
     d.wait(|_| Some(())).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collaborators_see_only_the_devices_that_let_them_in() {
+    use remotesync_coord::proto::{Access, Contacts, Guest};
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, public) = server().await;
+    let contacts = |m: &ServerMsg| match m {
+        ServerMsg::Contacts { contacts } => Some(contacts.clone()),
+        _ => None,
+    };
+    let mut a = start_device(&public, "alice-laptop");
+    sign_in(&mut a, "11:alice").await;
+    let mut b = start_device(&public, "bob-desktop");
+    sign_in(&mut b, "12:bob").await;
+
+    a.client.send(ClientMsg::Invite {
+        login: "bob".into(),
+    });
+    let alice = b
+        .wait(|m| contacts(m).and_then(|c: Contacts| c.invites_in.first().cloned()))
+        .await;
+    b.client.send(ClientMsg::Answer {
+        account: alice.id,
+        accept: true,
+    });
+    // Bob sees Alice, and her laptop only as chat and offers need it.
+    let seen = b
+        .wait(|m| {
+            contacts(m)
+                .and_then(|c| c.accepted.into_iter().find(|x| x.account.id == alice.id))
+                .and_then(|x| x.devices.into_iter().find(|d| d.key == a.key()))
+        })
+        .await;
+    assert_eq!(seen.name, "");
+    assert_eq!(seen.platform, "");
+    assert_eq!(seen.last_seen_ms, 0);
+    assert!(seen.access.is_none());
+    assert!(!seen.cert.is_empty() && seen.user);
+    let bob = a
+        .wait(|m| contacts(m).and_then(|c| c.accepted.first().map(|x| x.account.clone())))
+        .await;
+
+    // Her laptop lets Bob in over SSH: he sees it by name, with that. A
+    // person who is not her collaborator is left out.
+    a.client.send(ClientMsg::Guests {
+        guests: vec![
+            Guest {
+                account: bob.id,
+                access: Access {
+                    ssh: true,
+                    ports: "5432".into(),
+                },
+            },
+            Guest {
+                account: 424242,
+                access: Access {
+                    ssh: true,
+                    ports: String::new(),
+                },
+            },
+        ],
+    });
+    let seen = b
+        .wait(|m| {
+            contacts(m)
+                .and_then(|c| c.accepted.into_iter().find(|x| x.account.id == alice.id))
+                .and_then(|x| x.devices.into_iter().find(|d| d.key == a.key()))
+                .filter(|d| d.access.is_some())
+        })
+        .await;
+    assert_eq!(seen.name, "alice-laptop");
+    assert_eq!(
+        seen.access,
+        Some(Access {
+            ssh: true,
+            ports: "5432".into(),
+        })
+    );
+
+    // Taken back: unnamed again.
+    a.client.send(ClientMsg::Guests { guests: vec![] });
+    let seen = b
+        .wait(|m| {
+            contacts(m)
+                .and_then(|c| c.accepted.into_iter().find(|x| x.account.id == alice.id))
+                .and_then(|x| x.devices.into_iter().find(|d| d.key == a.key()))
+                .filter(|d| d.access.is_none())
+        })
+        .await;
+    assert_eq!(seen.name, "");
+}

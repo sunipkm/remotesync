@@ -9,7 +9,7 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.4     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.5     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
@@ -218,3 +218,16 @@ JSON message names below are the values of the `t` field.
 - `revoke_key` from a manager revokes only keys it created.
   A `remove` from a manager removes only devices of its fleet.
 - When a manager is removed or taken over, its fleet's devices remain on their account, without a manager.
+
+**1.5**
+
+*Collaborators*
+
+- `contacts` gives a collaborator's user device whole only if the device lets the receiving person in, with `DeviceInfo::access`, that person's part.
+  Any other user device of a collaborator carries only what messages and file offers require to reach it: `key`, `cert`, `status`, `online`, `away`, `addr` and `user`.
+  Its `name` and `platform` are empty, and its `last_seen_ms` is 0.
+- `guests` from a user device states every collaborator the device lets in, each as `{"account", "ssh", "ports"}`: SSH, other ports as text (`5432, 8000-8100`), or both.
+  The device sends it after `welcome` and whenever the list changes.
+  The server keeps the entries for collaborators of the device's account only, at most 256, each with at most 1024 bytes of ports.
+  The server rejects `guests` from a managed device, whose capabilities state whom it lets in.
+- The server sends `contacts` to a collaborator only when what that collaborator receives has changed.

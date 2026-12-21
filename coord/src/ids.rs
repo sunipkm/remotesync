@@ -58,6 +58,7 @@ mod tests {
             caps: None,
             user: false,
             manager: None,
+            access: None,
         };
         assert_eq!(device_id(&d).unwrap(), id.id);
         d.key = "00".repeat(32);

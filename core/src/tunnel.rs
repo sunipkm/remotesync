@@ -1193,7 +1193,6 @@ impl Node {
         // in (written `name.sponsor`: theirs may share a name).
         let devices: Vec<(String, String)> = {
             let cfg = self.config.locked();
-            let me = cfg.account.as_ref().and_then(|a| a.id);
             cfg.peers
                 .iter()
                 .filter_map(|p| match cfg.relation(&p.id) {
@@ -1201,9 +1200,7 @@ impl Node {
                         Some((p.id.clone(), host_alias(&p.name)))
                     }
                     Some(crate::config::Relation::Contact) => {
-                        let lets_in = cfg
-                            .caps_of(&p.id)
-                            .is_some_and(|c| me.is_some_and(|m| c.ssh_in.contains(&m)));
+                        let lets_in = cfg.collaborator_access(&p.id).is_some_and(|a| a.ssh);
                         let sponsor = cfg.person_of(&p.id).map(|x| x.name.clone())?;
                         lets_in
                             .then(|| (p.id.clone(), device_host(&format!("{}@{sponsor}", p.name))))

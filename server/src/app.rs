@@ -217,6 +217,10 @@ pub struct App {
     /// app, and a CLI command run meanwhile); the newest one with an
     /// address is where others reach it, as on the relay.
     conns: Mutex<HashMap<u64, Conn>>,
+    /// The collaborator list each account was last sent (its JSON): a
+    /// change to another account's devices that it does not see is not
+    /// sent to it again.
+    sent_contacts: Mutex<HashMap<u64, String>>,
     logins: Mutex<HashMap<String, PendingLogin>>,
     next_conn: AtomicU64,
     limiter: RateLimiter,
@@ -289,6 +293,7 @@ impl App {
             provider,
             info,
             conns: Mutex::new(HashMap::new()),
+            sent_contacts: Mutex::new(HashMap::new()),
             logins: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
             limiter: RateLimiter::default(),
@@ -984,6 +989,13 @@ impl App {
                 self.db.rename(&target, &clean_name(&name))?;
                 self.push_devices(account);
                 self.push_to_contacts(account);
+            }
+            ClientMsg::Guests { guests } => {
+                let contacts: Vec<u64> =
+                    self.db.contacts(account)?.0.iter().map(|a| a.id).collect();
+                if self.db.set_guests(key, guests, &contacts)? {
+                    self.push_to_contacts(account);
+                }
             }
             ClientMsg::Sleeping { asleep } => {
                 if let Some(c) = self.conns.locked().get_mut(&conn_id) {
@@ -1986,17 +1998,33 @@ impl App {
     }
 
     fn push_contacts(&self, account: u64) {
-        match self.contacts_of(account) {
-            Ok(contacts) => self.send_account(account, &ServerMsg::Contacts { contacts }),
-            Err(e) => log::error!("contacts: {e:#}"),
+        self.send_contacts(account, true);
+    }
+
+    /// Sends `account` its collaborator list: always, or only if it
+    /// differs from the one it was last sent.
+    fn send_contacts(&self, account: u64, always: bool) {
+        let contacts = match self.contacts_of(account) {
+            Ok(c) => c,
+            Err(e) => {
+                log::error!("contacts: {e:#}");
+                return;
+            }
+        };
+        let text = serde_json::to_string(&contacts).unwrap_or_default();
+        let same = self.sent_contacts.locked().get(&account) == Some(&text);
+        if always || !same {
+            self.sent_contacts.locked().insert(account, text);
+            self.send_account(account, &ServerMsg::Contacts { contacts });
         }
     }
 
-    /// Tells `account`'s contacts that its devices changed.
+    /// Tells `account`'s contacts that its devices changed, each only if
+    /// what it sees of them changed.
     fn push_to_contacts(&self, account: u64) {
         if let Ok((accepted, _, _)) = self.db.contacts(account) {
             for a in accepted {
-                self.push_contacts(a.id);
+                self.send_contacts(a.id, false);
             }
         }
     }

@@ -365,6 +365,10 @@ enum Cmd {
         /// Seconds to listen for devices on the LAN first.
         #[arg(long, default_value_t = 2.0)]
         wait: f32,
+        /// Only the devices you can reach over SSH or tunnels: yours, and
+        /// collaborators' that let you in (what `rss list` shows)
+        #[arg(long)]
+        ssh: bool,
     },
     /// List a directory on one of your devices ("" lists its shares).
     Ls {
@@ -1724,7 +1728,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
             outln!("port:  {}", cfg.port);
             outln!("home:  {}", node.home.display());
         }
-        Cmd::Devices { wait } => {
+        Cmd::Devices { wait, ssh } => {
             // A running session has found the LAN's devices already.
             if !crate::term::remote() {
                 tokio::time::sleep(Duration::from_secs_f32(wait)).await;
@@ -1766,41 +1770,101 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
                      if it's yours."
                 );
             }
+            // How a device is now, and how well that reaches its person
+            // (the best of their devices stands for them).
+            let state = |id: &str| -> (u8, String) {
+                let lan = node.discovered.locked().contains_key(id);
+                if node.device_asleep(id) {
+                    (1, "sleeping".to_string())
+                } else if lan || node.online_via_account(id) || node.is_reachable(id) {
+                    let (rank, presence) = if node.device_cli(id) {
+                        (2, "online")
+                    } else if node.device_away(id) {
+                        (3, "away")
+                    } else {
+                        (4, "active")
+                    };
+                    match if lan { Some("local") } else { node.path_to(id) } {
+                        Some(path) => (rank, format!("{presence} · {path}")),
+                        None => (rank, presence.to_string()),
+                    }
+                } else {
+                    (0, "offline".to_string())
+                }
+            };
+            let mut hidden = 0;
             for person in &cfg.people {
                 let own = me.as_deref() == Some(person.id.as_str());
+                if own {
+                    outln!("Your devices:");
+                    if person.devices.is_empty() {
+                        outln!("  (none besides this one)");
+                    }
+                    for id in &person.devices {
+                        let name = node.device_name(id).unwrap_or_default();
+                        outln!("  {:<24} {}  {}", name, identity::short_id(id), state(id).1);
+                    }
+                    continue;
+                }
+                // A collaborator: their person, and only the devices that
+                // let this one in (or, without --ssh, give it anything).
+                let shown: Vec<(String, String)> = person
+                    .devices
+                    .iter()
+                    .filter_map(|id| {
+                        let name = cfg
+                            .peer(id)
+                            .map(|p| p.name.clone())
+                            .filter(|n| !n.is_empty())?;
+                        let access = cfg.collaborator_access(id);
+                        if ssh && access.is_none() {
+                            return None;
+                        }
+                        let what = match access {
+                            Some(a) if a.ssh && !a.ports.is_empty() => {
+                                format!("  SSH, ports {}", a.ports)
+                            }
+                            Some(a) if a.ssh => "  SSH".to_string(),
+                            Some(a) => format!("  ports {}", a.ports),
+                            None => String::new(),
+                        };
+                        Some((
+                            id.clone(),
+                            format!(
+                                "  {:<24} {}  {}{what}",
+                                format!("{name}@{}", person.name),
+                                identity::short_id(id),
+                                state(id).1
+                            ),
+                        ))
+                    })
+                    .collect();
+                if ssh && shown.is_empty() {
+                    hidden += 1;
+                    continue;
+                }
+                let presence = person
+                    .devices
+                    .iter()
+                    .map(|id| state(id))
+                    .max_by_key(|(rank, _)| *rank)
+                    .map_or("offline".to_string(), |(_, text)| {
+                        text.split(" · ").next().unwrap_or_default().to_string()
+                    });
+                outln!("@{}: {presence}", person.name);
+                for (_, line) in shown {
+                    outln!("{line}");
+                }
+            }
+            if hidden > 0 {
                 outln!(
-                    "{}",
-                    if own {
-                        "Your devices:".to_string()
+                    "{} let you in nowhere (see `remotesync devices`)",
+                    if hidden == 1 {
+                        "1 collaborator".to_string()
                     } else {
-                        format!("@{}:", person.name)
+                        format!("{hidden} collaborators")
                     }
                 );
-                if person.devices.is_empty() {
-                    outln!("  (none besides this one)");
-                }
-                for id in &person.devices {
-                    let name = node.device_name(id).unwrap_or_default();
-                    let lan = node.discovered.locked().contains_key(id);
-                    let state = if node.device_asleep(id) {
-                        "sleeping".to_string()
-                    } else if lan || node.online_via_account(id) || node.is_reachable(id) {
-                        let presence = if node.device_cli(id) {
-                            "online"
-                        } else if node.device_away(id) {
-                            "away"
-                        } else {
-                            "active"
-                        };
-                        match if lan { Some("local") } else { node.path_to(id) } {
-                            Some(path) => format!("{presence} · {path}"),
-                            None => presence.to_string(),
-                        }
-                    } else {
-                        "offline".to_string()
-                    };
-                    outln!("  {:<24} {}  {state}", name, identity::short_id(id));
-                }
             }
         }
         Cmd::Tunnel { cmd: Some(c), .. } => match c {

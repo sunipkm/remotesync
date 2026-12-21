@@ -850,7 +850,10 @@ fn a_collaborator_is_let_in_to_a_user_device() {
                     .await
                     .unwrap();
                 let t = bob.tunnel_to(&sid, whois).await.unwrap();
-                assert_eq!(all(t).await, "bob on bob-laptop");
+                // His laptop lets Ann in nowhere: the server leaves it
+                // unnamed to her, so it is told by its ID.
+                let short = remotesync_core::identity::short_id(bob.id());
+                assert_eq!(all(t).await, format!("bob on {short}"));
             }
 
             // A port, without SSH; the studio's own tunnels stay off.
