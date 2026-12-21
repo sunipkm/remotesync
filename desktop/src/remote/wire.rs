@@ -71,6 +71,21 @@ pub struct Hello {
     /// The monitor to show (an index into [`ToViewer::Granted`]'s list);
     /// None: the primary. Each monitor is a session of its own.
     pub monitor: Option<u32>,
+    /// The bitrate of compressed sound, in kbit/s; 0: the host's choice.
+    /// (Added later: see [`hello`].)
+    pub audio_kbps: u32,
+}
+
+/// The viewer's [`Hello`], read from an async stream. One from before
+/// `audio_kbps` ends without it: it reads as 0. (A host from before it
+/// ignores what follows the fields it knows.)
+pub async fn hello(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> anyhow::Result<Hello> {
+    let mut body = body(r).await?;
+    if let Ok(hello) = postcard::from_bytes(&body) {
+        return Ok(hello);
+    }
+    body.push(0);
+    Ok(postcard::from_bytes(&body)?)
 }
 
 /// From the host.
@@ -176,12 +191,17 @@ pub fn read<T: for<'a> Deserialize<'a>>(r: &mut impl std::io::Read) -> anyhow::R
 pub async fn read_async<T: for<'a> Deserialize<'a>>(
     r: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> anyhow::Result<T> {
+    Ok(postcard::from_bytes(&body(r).await?)?)
+}
+
+/// One message's bytes.
+async fn body(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> anyhow::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut prefix = [0u8; 4];
     r.read_exact(&mut prefix).await?;
     let mut body = vec![0u8; length(prefix)?];
     r.read_exact(&mut body).await?;
-    Ok(postcard::from_bytes(&body)?)
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -200,6 +220,7 @@ mod tests {
             audio: vec![AudioCodec::Opus, AudioCodec::Pcm],
             display: (1512, 982),
             monitor: Some(1),
+            audio_kbps: 256,
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);
@@ -216,6 +237,47 @@ mod tests {
         });
         let back: ToHost = read(&mut frame(&k).unwrap().as_slice()).unwrap();
         assert_eq!(back, k);
+    }
+
+    /// Sessions between versions from before and after `audio_kbps`.
+    #[tokio::test]
+    async fn a_hello_without_the_sounds_bitrate_is_understood() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Before {
+            codecs: Vec<Codec>,
+            max_width: u32,
+            max_height: u32,
+            fps: u32,
+            kbps: u32,
+            control: bool,
+            audio: Vec<AudioCodec>,
+            display: (u32, u32),
+            monitor: Option<u32>,
+        }
+        for monitor in [None, Some(1)] {
+            let before = Before {
+                codecs: vec![Codec::H264],
+                max_width: 0,
+                max_height: 0,
+                fps: 30,
+                kbps: 20_000,
+                control: true,
+                audio: vec![AudioCodec::Opus, AudioCodec::Pcm],
+                display: (1512, 982),
+                monitor,
+            };
+            let sent = frame(&before).unwrap();
+            let mut now = hello(&mut sent.as_slice()).await.unwrap();
+            assert_eq!(
+                (now.kbps, now.monitor, now.audio_kbps),
+                (20_000, monitor, 0)
+            );
+            // And the other way: the new one, by a host from before.
+            now.audio_kbps = 256;
+            let sent = frame(&now).unwrap();
+            assert_eq!(hello(&mut sent.as_slice()).await.unwrap(), now);
+            assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
+        }
     }
 
     #[test]

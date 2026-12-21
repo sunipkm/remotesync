@@ -204,7 +204,7 @@ let busy: { until: number; reason: string | null } | null =
 let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
-const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess") };
+const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess"), videoKbps: 20000, audioKbps: 128 };
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
 /** Who may connect to each user device. */
@@ -428,6 +428,11 @@ export const mock = {
       }
       case "set_keep_screens_on":
         km.keepScreensOn = args.on as boolean;
+        push();
+        return undefined as T;
+      case "set_remote_desktop_bitrates":
+        remoteDesktop.videoKbps = args.videoKbps as number;
+        remoteDesktop.audioKbps = args.audioKbps as number;
         push();
         return undefined as T;
       case "request_remote_desktop_access": return undefined as T;

@@ -37,7 +37,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
     // Macs only view for now.
-    ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control of this screen", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
+    ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control and bitrates", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ...(a.id !== null && isAdmin(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
@@ -529,12 +529,21 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   );
 }
 
-/** This screen, viewed and controlled from the account's other devices. */
+/** The bitrates offered, with the one set (in config.toml) if it's another. */
+function bitrates(offered: number[], now: number, text: (kbps: number) => string): [number, string][] {
+  const all = offered.includes(now) ? offered : [...offered, now].sort((a, b) => a - b);
+  return all.map((k) => [k, text(k)]);
+}
+
+/** This screen, viewed and controlled from the account's other devices, and
+ *  what this device asks of the ones it controls. */
 function RemoteDesktop({ shell }: { shell: Shell }) {
   const r = shell.snap.remoteDesktop ?? { allow: true, lockOnDisconnect: true };
   const set = (allow: boolean, lock: boolean) => { api.setRemoteDesktop(allow, lock).catch(shell.fail); };
+  const bitrate = (video: number, audio: number) => { api.setRemoteDesktopBitrates(video, audio).catch(shell.fail); };
   return (
     <Page shell={shell} title="Remote Desktop">
+      <div className="sect">This screen</div>
       <Row label="Allow Remote Desktop" hint="Your devices can view and control this screen.">
         <Switch on={r.allow} label="Allow Remote Desktop" set={(v) => set(v, r.lockOnDisconnect)} />
       </Row>
@@ -548,6 +557,17 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
           <button className="btn" onClick={() => api.requestRemoteDesktopAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
+      {r.videoKbps !== undefined && r.audioKbps !== undefined && <>
+        <div className="sect">Control of other devices</div>
+        <Row label="Video Bitrate" hint="In Mbit/s. Takes effect with the next session.">
+          <Seg<number> value={r.videoKbps} label="Video Bitrate" options={bitrates([5000, 10000, 20000, 50000], r.videoKbps, (k) => String(k / 1000))}
+            set={(v) => bitrate(v, r.audioKbps ?? 128)} />
+        </Row>
+        <Row label="Sound Bitrate" hint="In kbit/s. Windows devices send uncompressed sound over direct connections.">
+          <Seg<number> value={r.audioKbps} label="Sound Bitrate" options={bitrates([64, 128, 256], r.audioKbps, String)}
+            set={(v) => bitrate(r.videoKbps ?? 20000, v)} />
+        </Row>
+      </>}
     </Page>
   );
 }

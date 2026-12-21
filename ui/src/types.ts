@@ -50,6 +50,10 @@ export interface RemoteDesktop {
   lockOnDisconnect: boolean;
   /** The system lets RemoteSync share the screen (macOS asks). */
   permitted?: boolean;
+  /** Asked of the devices this one controls, in kbit/s (absent from an
+   *  older daemon). */
+  videoKbps?: number;
+  audioKbps?: number;
 }
 
 /** Keyboard and mouse sharing: settings and what's going on. */

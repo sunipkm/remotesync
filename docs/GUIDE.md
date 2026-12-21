@@ -384,6 +384,9 @@ On the computer's page under *Devices*, *Control* opens the window, titled with 
   A lost connection locks it after 30 seconds, unless a device controls the computer again by then.
   A session that only viewed the screen does not lock it.
   On Linux, the lock requires a desktop that follows the login manager's lock request, as GNOME and KDE do.
+- *Settings → Remote Desktop → Video Bitrate* (20 Mbit/s by default) and *Sound Bitrate* (128 kbit/s) are set on the viewing device, and apply to the sessions it opens from then on.
+  A lower video bitrate suits a slow connection.
+  The sound bitrate applies to compressed sound: Windows computers send uncompressed sound (1.5 Mbit/s) over direct connections, and at most 192 kbit/s through the relay.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
   Shortcuts that the viewing device's own system handles, such as the Windows key or <kbd>⌘</kbd> + <kbd>Tab</kbd>, stay on the viewing device.
 
