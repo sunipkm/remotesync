@@ -86,6 +86,9 @@ pub enum ToViewer {
     },
     /// One packet of sound, in the last announced format.
     Audio { micros: u64, data: Vec<u8> },
+    /// The picture's size changed (the host's resolution did): the frames
+    /// from the next keyframe on have this size.
+    Resized { width: u32, height: u32 },
     /// One encoded frame. `micros`: when it was captured, on the host's
     /// clock from the session's start.
     Frame {

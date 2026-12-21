@@ -133,7 +133,18 @@ impl Capture {
         match self.update() {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                // The desktop changed: duplicate it again.
+                // The desktop changed. At a new resolution, capture ends
+                // (the session starts it again at the new size); else it
+                // duplicates the desktop again.
+                // SAFETY: as in `open`.
+                let r = unsafe { self.output.GetDesc() }?.DesktopCoordinates;
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                if (r.left, r.top) != (self.rect.x, self.rect.y)
+                    || u32::try_from(w).ok() != Some(self.rect.width)
+                    || u32::try_from(h).ok() != Some(self.rect.height)
+                {
+                    bail!("the monitor changed to {w}×{h}");
+                }
                 // SAFETY: as in `open`.
                 self.dup = unsafe { self.output.DuplicateOutput(&self.device) }
                     .context("desktop duplication, again")?;

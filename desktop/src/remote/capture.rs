@@ -21,6 +21,8 @@ pub struct Capture {
     rect: Rect,
     seg: shm::Seg,
     map: Map,
+    /// Pictures taken: the monitor is looked up again every second.
+    grabs: u32,
 }
 
 impl Capture {
@@ -63,6 +65,7 @@ impl Capture {
             rect,
             seg,
             map,
+            grabs: 0,
         })
     }
 
@@ -75,6 +78,16 @@ impl Capture {
     /// pixel, rows top to bottom, no padding).
     pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let r = self.rect;
+        // A larger resolution would still let the old rectangle be taken:
+        // a change ends capture (the session starts it again at the new
+        // size). A smaller one makes GetImage fail, which ends it too.
+        self.grabs = self.grabs.wrapping_add(1);
+        if self.grabs.is_multiple_of(30) {
+            let now = primary_monitor(&self.conn, self.root)?;
+            if now != r {
+                bail!("the monitor changed to {}×{}", now.width, now.height);
+            }
+        }
         let image = self
             .conn
             .shm_get_image(

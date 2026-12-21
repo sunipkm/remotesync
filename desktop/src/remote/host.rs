@@ -157,8 +157,11 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         hello.fps.clamp(1, 60),
         hello.kbps.clamp(500, 50_000),
     );
-    let started = tokio::task::spawn_blocking(move || Pipeline::start(limits)).await?;
-    let (pipeline, mut frames) = match started {
+    // The viewer's keyframe requests, for whichever pipeline runs.
+    let want_keyframe = Arc::new(AtomicBool::new(false));
+    let key = want_keyframe.clone();
+    let started = tokio::task::spawn_blocking(move || Pipeline::start(limits, key)).await?;
+    let (pipeline, frames) = match started {
         Ok(p) => p,
         Err(e) => {
             wr.write_all(&refuse(format!("{e:#}"))?).await?;
@@ -193,28 +196,36 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         None => None,
     };
 
-    let rect = pipeline.rect;
-    let encoder = pipeline.encoder.clone();
+    // Where the picture is on the desktop, for input (a new resolution
+    // moves it).
+    let rect = std::sync::Mutex::new(pipeline.rect);
+    let rect_now = || *rect.lock().unwrap_or_else(|e| e.into_inner());
     let from_viewer = async {
         loop {
             match wire::read_async::<ToHost>(&mut rd).await {
                 Ok(ToHost::End) | Err(_) => break,
-                Ok(ToHost::Keyframe) => encoder.keyframe(),
+                Ok(ToHost::Keyframe) => want_keyframe.store(true, Ordering::Relaxed),
                 Ok(msg) => {
                     if let Some(d) = &input {
-                        apply(&**d, rect, msg);
+                        apply(&**d, rect_now(), msg);
                     }
                 }
             }
         }
     };
     let to_viewer = async {
+        // Owned here: replaced when capture stops (the screen changed), and
+        // stopped when dropped.
+        let (mut pipeline, mut frames) = (pipeline, frames);
+        // Pipelines started again in a row without a frame between.
+        let mut failed_restarts = 0;
         // Time spent on the relay, in all; checked every second.
         let mut relay = RelayClock::default();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             // The sound's codec the route calls for, when it changed.
             let mut switch_to = None;
+            let mut restart = false;
             tokio::select! {
                 Some((micros, data)) = async {
                     match &mut sound {
@@ -225,13 +236,20 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                     wr.write_all(&wire::frame(&ToViewer::Audio { micros, data })?).await?;
                 }
                 f = frames.recv() => {
-                    let Some(f) = f else { break };
-                    let msg = ToViewer::Frame {
-                        micros: f.micros,
-                        keyframe: f.keyframe,
-                        data: f.data,
-                    };
-                    wr.write_all(&wire::frame(&msg)?).await?;
+                    match f {
+                        Some(f) => {
+                            failed_restarts = 0;
+                            let msg = ToViewer::Frame {
+                                micros: f.micros,
+                                keyframe: f.keyframe,
+                                data: f.data,
+                            };
+                            wr.write_all(&wire::frame(&msg)?).await?;
+                        }
+                        // Capture stopped: most likely the screen changed
+                        // (a new resolution). Start again at its size.
+                        None => restart = true,
+                    }
                 }
                 _ = tick.tick() => {
                     let relayed = relayed();
@@ -264,6 +282,34 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
                     sound = Some(s);
                 }
             }
+            if restart {
+                pipeline.stop();
+                if failed_restarts >= 3 {
+                    let why = "This computer's screen can no longer be captured".to_string();
+                    wr.write_all(&wire::frame(&ToViewer::Ended(why.clone()))?)
+                        .await?;
+                    log::info!("desktop: {peer}: {why}");
+                    break;
+                }
+                failed_restarts += 1;
+                // A display that is changing settles first.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let key = want_keyframe.clone();
+                match tokio::task::spawn_blocking(move || Pipeline::start(limits, key)).await? {
+                    Ok((p, rx)) => {
+                        *rect.lock().unwrap_or_else(|e| e.into_inner()) = p.rect;
+                        let (width, height) = p.size;
+                        wr.write_all(&wire::frame(&ToViewer::Resized { width, height })?)
+                            .await?;
+                        log::info!(
+                            "desktop: the screen changed: {width}×{height} for {peer} ({})",
+                            p.encoder.name
+                        );
+                        (pipeline, frames) = (p, rx);
+                    }
+                    Err(e) => log::info!("desktop: capture didn't start again: {e:#}"),
+                }
+            }
         }
         anyhow::Ok(())
     };
@@ -271,7 +317,6 @@ async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
         () = from_viewer => Ok(()),
         r = to_viewer => r,
     };
-    pipeline.stop();
     if let Some(d) = &input {
         d.release_all();
     }
@@ -364,7 +409,12 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    fn start(limits: (u32, u32, u32, u32)) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
+    /// Starts capture and encoding; `want_keyframe`, set by the session,
+    /// asks the encoder for one.
+    fn start(
+        limits: (u32, u32, u32, u32),
+        want_keyframe: Arc<AtomicBool>,
+    ) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
         let (max_width, max_height, fps, kbps) = limits;
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel(QUEUE);
@@ -425,6 +475,9 @@ impl Pipeline {
             .spawn(move || {
                 let mut dropping = false;
                 while !halt.load(Ordering::Relaxed) {
+                    if want_keyframe.swap(false, Ordering::Relaxed) {
+                        enc.keyframe();
+                    }
                     let frame = match enc.next(Duration::from_millis(100)) {
                         Ok(Some(f)) => f,
                         Ok(None) => continue,
@@ -505,7 +558,8 @@ mod tests {
     #[ignore]
     fn the_screen_is_captured_and_encoded() {
         let out = std::env::var("REMOTESYNC_TEST_H264").unwrap();
-        let (pipeline, mut frames) = Pipeline::start((1920, 1080, 30, 5000)).unwrap();
+        let (pipeline, mut frames) =
+            Pipeline::start((1920, 1080, 30, 5000), Arc::new(AtomicBool::new(false))).unwrap();
         let started = Instant::now();
         let mut stream = Vec::new();
         let mut count = 0;
