@@ -237,9 +237,11 @@ fn on_input_desktop() {
     // GENERIC_ALL: reading the pointer, and SendInput (journal playback).
     let desk = unsafe { OpenInputDesktop(0, 0, 0x1000_0000) };
     if desk.is_null() {
+        attach_failed("opening the input desktop");
         return;
     }
     if unsafe { SetThreadDesktop(desk) } == 0 {
+        attach_failed("moving a thread to the input desktop");
         unsafe { CloseDesktop(desk) };
         return;
     }
@@ -247,6 +249,48 @@ fn on_input_desktop() {
     if !old.is_null() {
         unsafe { CloseDesktop(old) };
     }
+}
+
+/// Logs why a thread stays on the desktop it was on: once for each error in
+/// a row, as every input event tries again.
+fn attach_failed(what: &str) {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    let e = std::io::Error::last_os_error();
+    let code = e.raw_os_error().unwrap_or(0).cast_unsigned();
+    if LAST.swap(code, Ordering::Relaxed) != code {
+        log::warn!("windows: {what}: {e}");
+    }
+}
+
+/// The name of the desktop that has the input now ("Default", or "Winlogon"
+/// for the sign-in and UAC prompts). None unless following was asked for
+/// (see [`follow_input_desktop`]), or while Windows switches.
+pub fn input_desktop_name() -> Option<String> {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+    };
+    if !FOLLOW.load(Ordering::Relaxed) {
+        return None;
+    }
+    // DESKTOP_READOBJECTS.
+    let desk = unsafe { OpenInputDesktop(0, 0, 0x0001) };
+    if desk.is_null() {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    // SAFETY: the buffer's own size in bytes; the handle is closed after.
+    let done = unsafe {
+        let done = GetUserObjectInformationW(
+            desk,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            std::mem::size_of_val(&name) as u32,
+            std::ptr::null_mut(),
+        );
+        CloseDesktop(desk);
+        done
+    };
+    (done != 0).then(|| String::from_utf16_lossy(name.split(|&c| c == 0).next().unwrap_or(&[])))
 }
 
 fn cursor() -> Result<(i32, i32)> {

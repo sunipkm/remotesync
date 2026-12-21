@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use super::capture::Capture;
 use super::encode::{Encoded, Encoder};
 use super::wire::{self, Codec, Hello, ToHost, ToViewer};
-use super::{Rect, fit};
+use super::{Handover, Rect, fit};
 
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
@@ -619,7 +619,88 @@ fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
         ToHost::Keyframe | ToHost::End | ToHost::Relayed(_) => Ok(()),
     };
     if let Err(e) = done {
-        log::debug!("desktop: input: {e:#}");
+        // Once for each reason in a row: every event may fail.
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let why = format!("{e:#}");
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != why {
+            log::warn!("desktop: input: {why}");
+            *last = why;
+        }
+    }
+}
+
+/// Pictures from `capture` to the encoder, one `every` so often, until
+/// `halt` or an error ([`Handover`] among them).
+fn push_pictures(
+    mut capture: Capture,
+    enc: &Encoder,
+    halt: &AtomicBool,
+    every: Duration,
+) -> Result<()> {
+    let mut next = Instant::now();
+    while !halt.load(Ordering::Relaxed) {
+        let mut picture = Vec::new();
+        capture.grab(&mut picture)?;
+        enc.push(picture)?;
+        next += every;
+        let now = Instant::now();
+        match next.checked_duration_since(now) {
+            Some(wait) => std::thread::sleep(wait),
+            // Behind: skip what was missed rather than catch up.
+            None => next = now,
+        }
+    }
+    Ok(())
+}
+
+/// Goes on capturing after a [`Handover`], into the same encoder. On a new
+/// thread: Windows doesn't move one that has windows to another desktop, and
+/// Direct3D may have made some on the last one. While Windows switches,
+/// capture may not open yet, so it is tried for five seconds.
+fn hand_over(
+    monitor: usize,
+    rect: Rect,
+    enc: &Encoder,
+    halt: &AtomicBool,
+    every: Duration,
+) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        // None: it didn't open, and may yet.
+        let attempt = || -> Option<Result<()>> {
+            let capture = match Capture::open(Some(monitor)) {
+                Ok(c) => c,
+                Err(e) if Instant::now() < until => {
+                    log::debug!("desktop: capture after a switch: {e:#}");
+                    return None;
+                }
+                Err(e) => return Some(Err(e)),
+            };
+            let now = capture.rect();
+            if now != rect {
+                return Some(Err(anyhow::anyhow!(
+                    "the monitor changed to {}×{}",
+                    now.width,
+                    now.height
+                )));
+            }
+            Some(push_pictures(capture, enc, halt, every))
+        };
+        let done = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .name("desktop-capture".into())
+                .spawn_scoped(s, attempt)?
+                .join()
+                .map_err(|_| anyhow::anyhow!("the capture thread failed"))
+        })?;
+        if let Some(done) = done {
+            return done;
+        }
+        if halt.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -656,7 +737,7 @@ impl Pipeline {
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
-                let mut capture = match Capture::open(monitor) {
+                let capture = match Capture::open(monitor) {
                     Ok(c) => {
                         let _ = opened.send(Ok((c.rect(), c.monitor(), c.monitors())));
                         c
@@ -668,23 +749,17 @@ impl Pipeline {
                 };
                 let Ok(enc) = encoder_for.recv() else { return };
                 let every = Duration::from_secs(1) / fps;
-                let mut next = Instant::now();
-                while !halt.load(Ordering::Relaxed) {
-                    let mut picture = Vec::new();
-                    let done = capture.grab(&mut picture).and_then(|()| enc.push(picture));
-                    if let Err(e) = done {
-                        log::warn!("desktop: capture: {e:#}");
-                        halt.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                    next += every;
-                    let now = Instant::now();
-                    match next.checked_duration_since(now) {
-                        Some(wait) => std::thread::sleep(wait),
-                        // Behind: skip what was missed rather than catch up.
-                        None => next = now,
-                    }
+                let (rect, monitor) = (capture.rect(), capture.monitor());
+                let mut done = push_pictures(capture, &enc, &halt, every);
+                while let Err(e) = &done
+                    && e.is::<Handover>()
+                {
+                    done = hand_over(monitor, rect, &enc, &halt, every);
                 }
+                if let Err(e) = done {
+                    log::warn!("desktop: capture: {e:#}");
+                }
+                halt.store(true, Ordering::Relaxed);
             })?;
         let (rect, monitor, monitors) = report.recv().context("capture stopped")??;
         let size = fit(rect.width, rect.height, max_width, max_height);

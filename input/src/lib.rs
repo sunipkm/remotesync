@@ -298,6 +298,14 @@ pub fn attach_to_input_desktop() {
     windows::attach_to_input_desktop();
 }
 
+/// The name of the desktop that has the input now, in a process that
+/// follows it ([`follow_input_desktop`]): a change means that Windows shows
+/// another desktop.
+#[cfg(windows)]
+pub fn input_desktop_name() -> Option<String> {
+    windows::input_desktop_name()
+}
+
 /// The desktop of a given X display (e.g. `:99`), not `$DISPLAY`'s: for
 /// tests on virtual displays.
 #[cfg(target_os = "linux")]

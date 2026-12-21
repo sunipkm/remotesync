@@ -2,9 +2,11 @@
 //! Duplication, with the pointer drawn in from the shape DXGI reports.
 //!
 //! Duplication reports only what changed: the last picture is kept, and a
-//! frame with nothing new is that picture again. When the desktop changes
-//! under it (a UAC prompt, a new resolution), duplication is lost and
-//! opened again.
+//! frame with nothing new is that picture again. When Windows shows another
+//! desktop (the sign-in prompt, a UAC prompt) or another resolution, capture
+//! ends with [`Handover`] and is opened again on a new thread.
+
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Devices::Display::{SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig};
@@ -25,7 +27,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use super::wire::Monitor;
-use super::{Cursor, Rect, draw_cursor, pick};
+use super::{Cursor, Handover, Rect, draw_cursor, pick};
+
+/// How many pictures are taken between two looks at which desktop is shown.
+const LOOK_EVERY: u32 = 8;
 
 /// The pointer as DXGI last reported it.
 #[derive(Default)]
@@ -116,8 +121,6 @@ impl Drop for OwnDisplay {
 
 /// One monitor, captured. Stays on the thread that opened it.
 pub struct Capture {
-    output: IDXGIOutput1,
-    device: ID3D11Device,
     context: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
     staging: ID3D11Texture2D,
@@ -128,6 +131,9 @@ pub struct Capture {
     /// The last picture, BGRx.
     last: Vec<u8>,
     pointer: Pointer,
+    /// The desktop captured, where the process follows the input desktop.
+    desktop: Option<String>,
+    grabs: u32,
 }
 
 impl Capture {
@@ -136,6 +142,9 @@ impl Capture {
     pub fn open(index: Option<usize>) -> Result<Capture> {
         // In the console agent: the desktop shown (the lock screen, a UAC
         // prompt), not the one this thread started on.
+        // Its name is read first: a switch in between is then seen by
+        // `grab` as one more change, never missed.
+        let desktop = remotesync_input::input_desktop_name();
         remotesync_input::attach_to_input_desktop();
         // SAFETY: plain DXGI and Direct3D calls; every out-pointer is a
         // local that outlives the call.
@@ -188,9 +197,7 @@ impl Capture {
                 .DuplicateOutput(&device)
                 .context("desktop duplication")?;
             let staging = staging_texture(&device, rect.width, rect.height)?;
-            Ok(Capture {
-                output,
-                device,
+            let mut capture = Capture {
                 context,
                 dup,
                 staging,
@@ -199,7 +206,24 @@ impl Capture {
                 list,
                 last: vec![0; rect.width as usize * rect.height as usize * 4],
                 pointer: Pointer::default(),
-            })
+                desktop,
+                grabs: 0,
+            };
+            // Duplication starts with the whole desktop: waited for, so
+            // that the first picture isn't a black one.
+            let until = Instant::now() + Duration::from_millis(500);
+            // (An error here comes again in `grab`, which handles it.)
+            while let Ok(false) = capture.update(50)
+                && Instant::now() < until
+            {}
+            if let Some(name) = &capture.desktop {
+                log::info!(
+                    "desktop: capturing Windows' {name} desktop, {}×{}",
+                    rect.width,
+                    rect.height
+                );
+            }
+            Ok(capture)
         }
     }
 
@@ -220,27 +244,18 @@ impl Capture {
 
     /// The monitor now, with the pointer, into `out` as BGRx.
     pub fn grab(&mut self, out: &mut Vec<u8>) -> Result<()> {
-        match self.update() {
-            Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                // The desktop changed. At a new resolution, capture ends
-                // (the session starts it again at the new size); else it
-                // duplicates the desktop again.
-                // SAFETY: as in `open`.
-                let r = unsafe { self.output.GetDesc() }?.DesktopCoordinates;
-                let (w, h) = (r.right - r.left, r.bottom - r.top);
-                if (r.left, r.top) != (self.rect.x, self.rect.y)
-                    || u32::try_from(w).ok() != Some(self.rect.width)
-                    || u32::try_from(h).ok() != Some(self.rect.height)
-                {
-                    bail!("the monitor changed to {w}×{h}");
-                }
-                // The desktop shown may be another one now.
-                remotesync_input::attach_to_input_desktop();
-                // SAFETY: as in `open`.
-                self.dup = unsafe { self.output.DuplicateOutput(&self.device) }
-                    .context("desktop duplication, again")?;
+        // Duplication doesn't always fail when another desktop is shown: it
+        // may only report nothing new, for ever.
+        self.grabs = self.grabs.wrapping_add(1);
+        if self.desktop.is_some() && self.grabs.is_multiple_of(LOOK_EVERY) {
+            let now = remotesync_input::input_desktop_name();
+            if now.is_some() && now != self.desktop {
+                return Err(Handover.into());
             }
+        }
+        match self.update(0) {
+            Ok(_) => {}
+            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err(Handover.into()),
             Err(e) => bail!("desktop duplication: {e}"),
         }
         out.clear();
@@ -266,16 +281,17 @@ impl Capture {
         Ok(())
     }
 
-    /// Takes what changed since the last call, if anything.
-    fn update(&mut self) -> windows::core::Result<()> {
+    /// Takes what changed since the last call, waiting up to `wait_ms` for
+    /// it: whether that included a picture.
+    fn update(&mut self, wait_ms: u32) -> windows::core::Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: out-pointers to locals; the frame is released below on
         // every path once acquired.
         unsafe {
-            match self.dup.AcquireNextFrame(0, &mut info, &mut resource) {
+            match self.dup.AcquireNextFrame(wait_ms, &mut info, &mut resource) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
                 Err(e) => return Err(e),
             }
             let done = self.take(&info, resource);
@@ -289,7 +305,8 @@ impl Capture {
         &mut self,
         info: &DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<IDXGIResource>,
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<bool> {
+        let mut pictured = false;
         // SAFETY (whole function): the frame is acquired; the staging
         // texture is mapped only between Map and Unmap; rows are read
         // within the mapped pitch.
@@ -310,6 +327,7 @@ impl Capture {
                     line.copy_from_slice(src);
                 }
                 self.context.Unmap(&self.staging, 0);
+                pictured = true;
             }
             if info.LastMouseUpdateTime != 0 {
                 self.pointer.visible = info.PointerPosition.Visible.as_bool();
@@ -333,7 +351,7 @@ impl Capture {
                 }
             }
         }
-        Ok(())
+        Ok(pictured)
     }
 }
 
