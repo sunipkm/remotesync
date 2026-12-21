@@ -41,7 +41,12 @@
 !macro NSIS_HOOK_POSTINSTALL
   ExecWait '"$INSTDIR\remotesync.exe" integrate install'
   ${If} $MultiUser.InstallMode == "AllUsers"
-    ExecWait '"$INSTDIR\remotesync.exe" virtual-display install "$INSTDIR\display"'
+    DetailPrint "Installing the virtual display driver"
+    nsExec::ExecToLog '"$INSTDIR\remotesync.exe" virtual-display install "$INSTDIR\display"'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "The virtual display wasn't installed ($0): remote desktop needs a display turned on"
+    ${EndIf}
   ${EndIf}
   ExecWait '"$INSTDIR\remotesync.exe" service install'
 !macroend
@@ -57,7 +62,8 @@
     ExecWait '"$INSTDIR\remotesync.exe" autostart off'
     ExecWait '"$INSTDIR\remotesync.exe" service uninstall'
     ${If} $MultiUser.InstallMode == "AllUsers"
-      ExecWait '"$INSTDIR\remotesync.exe" virtual-display uninstall'
+      nsExec::ExecToLog '"$INSTDIR\remotesync.exe" virtual-display uninstall'
+      Pop $0
     ${EndIf}
   ${Else}
     ; The service and its nodes stop while the program is replaced; the

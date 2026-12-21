@@ -808,8 +808,9 @@ impl Write for Tee {
 
 /// Release Windows builds are GUI-subsystem executables (no console
 /// window flashing up when launched from Explorer), so CLI subcommands
-/// have to attach to the parent terminal to print anything.
-fn attach_console() {
+/// have to attach to the parent terminal to print anything (the desktop
+/// crate's commands too).
+pub fn attach_console() {
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::System::Console::AttachConsole(
