@@ -29,9 +29,12 @@ use objc2_foundation::NSData;
 use super::wire::AudioCodec;
 
 /// Queued before playing starts (absorbs uneven arrival), in seconds.
-const START_AFTER: f64 = 0.06;
-/// Queued at most: packets beyond it are dropped, in seconds.
-const QUEUE_AT_MOST: f64 = 0.25;
+const START_AFTER: f64 = 0.04;
+/// Queued at most: packets beyond it are dropped, in seconds. Playback
+/// takes sound at the rate it arrives, so a queue that filled once stays
+/// full: kept short, the sound stays with the picture (a late burst costs
+/// a short gap instead).
+const QUEUE_AT_MOST: f64 = 0.1;
 
 pub struct Player {
     engine: Retained<AVAudioEngine>,
