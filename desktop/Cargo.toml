@@ -34,7 +34,7 @@ gstreamer-video = "0.25"
 [target.'cfg(windows)'.dependencies]
 # Remote desktop's host on Windows: the screen through DXGI Desktop
 # Duplication (remote/capture_win.rs), H.264 from Media Foundation
-# (remote/encode_win.rs).
+# (remote/encode_win.rs), sound through WASAPI loopback (remote/audio_win.rs).
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
@@ -42,8 +42,11 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
 ] }
 

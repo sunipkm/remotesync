@@ -378,7 +378,8 @@ On the computer's page under *Devices*, *Control* opens the window.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
 
 Currently, Windows computers and Linux computers running X11 share their screen, and the viewer runs on macOS 15 or later.
-On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none, and sound is not yet sent.
+On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
+Sound is sent as Opus from Linux, and from Windows uncompressed over direct connections and as AAC through the relay.
 On Linux, the H.264 encoder is provided by `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-plugins-ugly` (x264).
 
 ## Presence
