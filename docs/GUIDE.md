@@ -371,6 +371,8 @@ On the computer's page under *Devices*, *Control* opens the window.
 - Remote desktop is supported only between devices of the same account.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
+- The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
+  On Linux, muting requires PipeWire.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
   *Control* warns before starting such a session, and the window shows the time remaining.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.

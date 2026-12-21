@@ -185,6 +185,7 @@ async fn run() {
         fps: 30,
         kbps: 4000,
         control: true,
+        audio: vec![wire::AudioCodec::Opus],
     };
     wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
     let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
@@ -200,11 +201,26 @@ async fn run() {
         "the whole screen, at its own size"
     );
 
-    // A second of pictures: the first a keyframe, all Annex B.
+    // A second of pictures (the first a keyframe, all Annex B), and the
+    // host's sound as Opus (announced before its packets).
     let mut stream = Vec::new();
     let mut frames = 0;
+    let (mut format, mut packets) = (None, 0);
     while frames < 30 {
         match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
+            wire::ToViewer::AudioFormat {
+                codec,
+                rate,
+                channels,
+                ..
+            } => {
+                format = Some((codec, rate, channels));
+            }
+            wire::ToViewer::Audio { data, .. } => {
+                assert!(format.is_some(), "the format comes first");
+                assert!(!data.is_empty());
+                packets += 1;
+            }
             wire::ToViewer::Frame { keyframe, data, .. } => {
                 if frames == 0 {
                     assert!(keyframe, "the first frame is a keyframe");
@@ -216,6 +232,12 @@ async fn run() {
             other => panic!("not a frame: {other:?}"),
         }
     }
+
+    assert_eq!(format, Some((wire::AudioCodec::Opus, 48_000, 2)));
+    assert!(
+        packets >= 25,
+        "{packets} packets of 20 ms in a second of frames"
+    );
 
     // The pointer goes where the viewer puts it: a quarter across, half
     // way down.

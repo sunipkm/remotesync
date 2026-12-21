@@ -28,16 +28,70 @@ const QUEUE: usize = 4;
 /// Registers the service: the account's own devices may view this screen
 /// and control it (grants for collaborators come later).
 pub fn serve(node: &Arc<Node>) {
-    node.register_service(super::SERVICE, Flow::Any, Who::Own, |conn| async move {
-        let peer = conn.peer_name.clone();
-        match session(conn).await {
-            Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
-            Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
+    super::audio::restore_after_crash(&node.home);
+    let home = node.home.clone();
+    node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
+        let home = home.clone();
+        async move {
+            let peer = conn.peer_name.clone();
+            match session(conn, home).await {
+                Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
+                Err(e) => log::info!("desktop: the session with {peer} ended: {e:#}"),
+            }
         }
     });
 }
 
-async fn session(conn: ServiceConn) -> Result<()> {
+/// The session's sound: captured on a thread of its own, packets waiting
+/// for the connection (dropped when it falls behind), the speakers muted.
+struct Sound {
+    codec: wire::AudioCodec,
+    packets: mpsc::Receiver<(u64, Vec<u8>)>,
+    stop: Arc<AtomicBool>,
+    _muted: super::audio::MuteGuard,
+}
+
+impl Sound {
+    fn start(codec: wire::AudioCodec, home: &std::path::Path) -> Result<Sound> {
+        let capture = super::audio::AudioCapture::start(codec)?;
+        let muted = super::audio::mute(home);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, packets) = mpsc::channel(100);
+        let halt = stop.clone();
+        std::thread::Builder::new()
+            .name("desktop-sound".into())
+            .spawn(move || {
+                while !halt.load(Ordering::Relaxed) {
+                    match capture.next(Duration::from_millis(100)) {
+                        Ok(Some(p)) => {
+                            if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(p) {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            log::warn!("desktop: {e:#}");
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Sound {
+            codec,
+            packets,
+            stop,
+            _muted: muted,
+        })
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+async fn session(conn: ServiceConn, home: std::path::PathBuf) -> Result<()> {
     let peer = conn.peer_name.clone();
     let path = conn.stream.probe();
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
@@ -101,6 +155,29 @@ async fn session(conn: ServiceConn) -> Result<()> {
         pipeline.encoder.name
     );
 
+    let mut sound = match super::audio::choose(&hello.audio) {
+        Some(codec) => {
+            let home = home.clone();
+            match tokio::task::spawn_blocking(move || Sound::start(codec, &home)).await? {
+                Ok(s) => {
+                    wr.write_all(&wire::frame(&ToViewer::AudioFormat {
+                        codec: s.codec,
+                        rate: super::audio::RATE,
+                        channels: super::audio::CHANNELS,
+                        config: Vec::new(),
+                    })?)
+                    .await?;
+                    Some(s)
+                }
+                Err(e) => {
+                    log::info!("desktop: no sound for {peer}: {e:#}");
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+
     let rect = pipeline.rect;
     let encoder = pipeline.encoder.clone();
     let from_viewer = async {
@@ -122,6 +199,14 @@ async fn session(conn: ServiceConn) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
+                Some((micros, data)) = async {
+                    match &mut sound {
+                        Some(s) => s.packets.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    wr.write_all(&wire::frame(&ToViewer::Audio { micros, data })?).await?;
+                }
                 f = frames.recv() => {
                     let Some(f) = f else { break };
                     let msg = ToViewer::Frame {

@@ -51,6 +51,14 @@ enum Incoming {
     },
     /// Through the relay with this many seconds left, or direct (None).
     Route(Option<u32>),
+    /// The sound that follows.
+    AudioFormat {
+        codec: wire::AudioCodec,
+        rate: u32,
+        channels: u8,
+        config: Vec<u8>,
+    },
+    Audio(Vec<u8>),
     Ended(String),
 }
 
@@ -69,7 +77,10 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
         } => (width, height, input),
         ToViewer::Refused(why) => bail!("{why}"),
         ToViewer::Ended(why) => bail!("{why}"),
-        ToViewer::Frame { .. } | ToViewer::Route { .. } => {
+        ToViewer::Frame { .. }
+        | ToViewer::Route { .. }
+        | ToViewer::AudioFormat { .. }
+        | ToViewer::Audio { .. } => {
             bail!("the device sent the session before answering")
         }
     };
@@ -90,6 +101,7 @@ pub fn run(title: &str, hello: Hello, conn: Connection) -> Result<()> {
         parameter_sets: (Vec::new(), Vec::new()),
         wait_for_keyframe: false,
         relay_ends: None,
+        sound: None,
         ended: None,
     };
     event_loop.run_app(&mut app)?;
@@ -112,6 +124,18 @@ fn read_frames(mut reader: Box<dyn Read + Send>, proxy: EventLoopProxy<Incoming>
         let event = match msg {
             ToViewer::Frame { keyframe, data, .. } => Incoming::Frame { keyframe, data },
             ToViewer::Route { seconds_left } => Incoming::Route(seconds_left),
+            ToViewer::AudioFormat {
+                codec,
+                rate,
+                channels,
+                config,
+            } => Incoming::AudioFormat {
+                codec,
+                rate,
+                channels,
+                config,
+            },
+            ToViewer::Audio { data, .. } => Incoming::Audio(data),
             ToViewer::Ended(why) | ToViewer::Refused(why) => Incoming::Ended(why),
             ToViewer::Granted { .. } => continue,
         };
@@ -140,6 +164,8 @@ struct App {
     wait_for_keyframe: bool,
     /// Through the relay: when the host ends the session.
     relay_ends: Option<Instant>,
+    /// The host's sound, playing.
+    sound: Option<super::playback::Player>,
     /// Why the session ended, when the host ended it.
     ended: Option<String>,
 }
@@ -336,6 +362,21 @@ impl ApplicationHandler<Incoming> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Incoming) {
         match event {
             Incoming::Frame { keyframe, data } => self.show(keyframe, &data),
+            Incoming::AudioFormat {
+                codec,
+                rate,
+                channels,
+                config,
+            } => {
+                self.sound = super::playback::Player::new(codec, rate, channels, &config)
+                    .map_err(|e| log::warn!("viewer: no sound: {e:#}"))
+                    .ok();
+            }
+            Incoming::Audio(data) => {
+                if let Some(p) = &mut self.sound {
+                    p.play(&data);
+                }
+            }
             Incoming::Route(left) => {
                 self.relay_ends = left.map(|s| Instant::now() + Duration::from_secs(u64::from(s)));
                 self.retitle();
