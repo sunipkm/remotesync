@@ -256,6 +256,21 @@ Enter sends a message, and Shift+Enter inserts a line break.
 - *Settings → Chat → Keep messages* limits retention on a device to one year, 90 days or 30 days.
 - Command line: `remotesync msg @maya "text" [--file photo.jpg]`, `remotesync history <device>`.
 
+## Calls
+
+Voice calls connect two people who can message each other, from device to device, encrypted as messages are.
+
+- *Voice Call*, in a conversation's header, calls the conversation's device that is online.
+  The device called rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
+- During a call, a bar shows whom you talk to, the call's length and whether they muted, with *Mute* and *Hang Up*.
+- The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
+- Echo cancellation keeps each side from hearing itself through the other's speakers:
+  - **Linux**: PipeWire's echo canceller, loaded for the call; it requires PipeWire's PulseAudio server and `pactl` (`pulseaudio-utils`).
+    Without it, use headphones.
+  - **macOS**: the system's voice processing; macOS asks for the microphone the first time.
+  - **Windows**: the communications processing of the default communications devices, where the device provides it.
+- `remotesync call <device>` calls from a terminal, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.
+
 ## SSH and Tunnels
 
 RemoteSync carries ssh, scp, sftp, rsync and port forwarding between your devices.
