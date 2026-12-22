@@ -163,6 +163,7 @@ fn org_role(s: &str) -> Option<remotesync_coord::proto::OrgRole> {
 }
 
 /// The token `org token` reads from the standard input.
+#[cfg(unix)]
 fn read_token() -> Result<String> {
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
@@ -313,7 +314,13 @@ fn main() -> Result<()> {
             .github
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("this server has no [github] section"))?;
+        #[cfg(unix)]
         return remotesync_server::setup::github_token(gh, remove);
+        #[cfg(not(unix))]
+        {
+            let _ = (gh, remove);
+            anyhow::bail!("keeping a GitHub token needs a Unix server");
+        }
     }
     if let Cmd::Update { check, yes } = cli.cmd {
         return tokio::runtime::Runtime::new()?.block_on(remotesync_server::update::run(
