@@ -2050,6 +2050,16 @@ impl Db {
             .is_some_and(|c| c.accepted))
     }
 
+    /// The collaborators of `account` begun through an organization, with
+    /// that organization.
+    pub fn contact_orgs(&self, account: u64) -> Result<HashMap<u64, u64>> {
+        Ok(self
+            .read_all::<ContactRec>(CONTACTS)?
+            .into_iter()
+            .filter_map(|(k, c)| Some((involves(&k, account)?, c.org?)))
+            .collect())
+    }
+
     /// (accepted, invites to `account`, invites from `account`).
     pub fn contacts(&self, account: u64) -> Result<(Vec<Account>, Vec<Account>, Vec<Account>)> {
         let r = self.0.begin_read()?;
