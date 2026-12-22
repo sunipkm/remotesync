@@ -24,7 +24,7 @@ use remotesync_coord::proto::{
     Account, ClientMsg, Contacts, DeviceInfo, Role, ServerInfo, ServerMsg,
 };
 use remotesync_net::identity;
-use remotesync_net::remote::{Remote, hex, parse_key};
+use remotesync_net::remote::{PeerAddr, Remote, hex, parse_key};
 
 use crate::config::{AccountConfig, Config, Peer, Person, Relation};
 use crate::node::{Node, UiEvent};
@@ -99,6 +99,11 @@ pub struct State {
     pub status: Status,
     /// Counts the sign-ins to the account server (each connection).
     pub signed_in: u64,
+    /// This connection to the server has had this device's presence: the
+    /// server introduces devices only once it knows where this one is.
+    presence_sent: bool,
+    /// Introductions asked for before that, sent right after it.
+    held_introductions: Vec<String>,
     pub server: Option<String>,
     pub account: Option<Account>,
     pub info: Option<ServerInfo>,
@@ -577,6 +582,8 @@ impl Node {
                     let mut st = self.account.locked();
                     st.status = Status::Online;
                     st.signed_in += 1;
+                    // A new connection: the server knows nothing of this one yet.
+                    st.presence_sent = false;
                     st.account = Some(account.clone());
                     st.me = Some(me);
                     st.info = Some(info.clone());
@@ -691,20 +698,18 @@ impl Node {
             return Ok(());
         }
 
-        // Presence: now, and whenever the address changes.
+        // Presence: at once (the server introduces devices only once it has
+        // it), again once on the relay, and whenever the address changes.
         let node = self.clone();
         self.rt.spawn(async move {
+            if node.publish_presence(remote.addr()).is_err() {
+                return;
+            }
             if !remote.online(Duration::from_secs(10)).await {
                 log::info!("relay not reachable yet; direct connections only for now");
             }
             loop {
-                let addr = remote.addr();
-                log::debug!(
-                    "presence: relay {:?}, {} direct address(es)",
-                    addr.relay,
-                    addr.direct.len()
-                );
-                if node.send_server(ClientMsg::Presence { addr }).is_err() {
+                if node.publish_presence(remote.addr()).is_err() {
                     return;
                 }
                 tokio::select! {
@@ -1055,14 +1060,50 @@ impl Node {
 
     /// Asks the server to introduce this device and device `key`, so that
     /// both start iroh's hole punching (not from a one-off command).
+    /// Held until this device's presence has gone to the server (which
+    /// refuses introductions before it), and sent right after it.
     pub(crate) fn introduce(&self, key: String) {
         let client = {
-            let st = self.account.locked();
-            if st.passive { None } else { st.client.clone() }
+            let mut st = self.account.locked();
+            if st.passive {
+                return;
+            }
+            if !st.presence_sent {
+                if !st.held_introductions.contains(&key) {
+                    st.held_introductions.push(key);
+                }
+                return;
+            }
+            st.client.clone()
         };
         if let Some(c) = client {
             c.send(ClientMsg::Connect { key });
         }
+    }
+
+    /// Tells the server where this device is, and sends the introductions
+    /// held until it knew.
+    fn publish_presence(&self, addr: PeerAddr) -> Result<()> {
+        log::debug!(
+            "presence: relay {:?}, {} direct address(es)",
+            addr.relay,
+            addr.direct.len()
+        );
+        self.send_server(ClientMsg::Presence { addr })?;
+        let (client, held) = {
+            let mut st = self.account.locked();
+            st.presence_sent = true;
+            (
+                st.client.clone(),
+                std::mem::take(&mut st.held_introductions),
+            )
+        };
+        if let Some(c) = client {
+            for key in held {
+                c.send(ClientMsg::Connect { key });
+            }
+        }
+        Ok(())
     }
 
     /// A stream to a device by key over the iroh connection, whatever its
@@ -1138,5 +1179,34 @@ fn next_caps_key(kept: Option<&str>, info: &remotesync_coord::proto::ServerInfo)
             }
         }
         (kept, _) => kept.map(String::from),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An introduction asked for before this device's presence has gone to
+    /// the server is held (the server would refuse it), once each.
+    #[test]
+    fn introductions_wait_for_the_presence() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let node = Node::new(dir.path().to_path_buf(), rt.handle().clone()).unwrap();
+        node.introduce("k1".into());
+        node.introduce("k2".into());
+        node.introduce("k1".into());
+        assert_eq!(node.account.locked().held_introductions, ["k1", "k2"]);
+        // A new connection to the server starts without presence again.
+        node.account.locked().presence_sent = true;
+        node.introduce("k3".into());
+        assert_eq!(
+            node.account.locked().held_introductions,
+            ["k1", "k2"],
+            "sent, not held"
+        );
     }
 }

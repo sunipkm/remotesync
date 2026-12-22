@@ -289,6 +289,9 @@ pub struct Node {
     pub(crate) endpoint: Mutex<Option<remotesync_net::remote::Remote>>,
     /// One binding at a time.
     pub(crate) binding: tokio::sync::Mutex<()>,
+    /// No local path on the endpoint, for comparison and tests (as
+    /// `REMOTESYNC_NO_LOCAL_PATH`, for this node only).
+    pub(crate) no_local_path: std::sync::atomic::AtomicBool,
     /// Keys of the devices that may connect to this one over iroh: the
     /// account's devices and collaborators' (see `account.rs`).
     pub(crate) allow: Arc<Mutex<std::collections::HashSet<[u8; 32]>>>,
@@ -324,6 +327,7 @@ impl Node {
             endpoint: Default::default(),
             binding: Default::default(),
             allow: Default::default(),
+            no_local_path: Default::default(),
             asleep: Default::default(),
             away: Default::default(),
             cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),

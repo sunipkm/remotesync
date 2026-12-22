@@ -38,9 +38,11 @@ impl Node {
             relay_only: std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some(),
             alpns: crate::protocol::alpns(),
             // Testing: REMOTESYNC_NO_LOCAL_PATH leaves the local path out.
-            local: std::env::var_os("REMOTESYNC_NO_LOCAL_PATH")
-                .is_none()
-                .then_some(port),
+            local: (std::env::var_os("REMOTESYNC_NO_LOCAL_PATH").is_none()
+                && !self
+                    .no_local_path
+                    .load(std::sync::atomic::Ordering::Relaxed))
+            .then_some(port),
             punched: true,
         };
         // The account's devices and collaborators', as the server lists them,
@@ -126,6 +128,14 @@ impl Node {
                 });
             }
         });
+    }
+
+    /// Leaves the local path out of the endpoint, when it is bound (before
+    /// signing in or serving): for comparison, and for tests of the other
+    /// paths between devices on one computer.
+    pub fn without_local_path(&self) {
+        self.no_local_path
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The network may have changed (woken up): the endpoint looks again.

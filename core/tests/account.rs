@@ -563,32 +563,27 @@ async fn service_account_roles_services_and_transfer_events() {
     );
     until("refused", || matches!(t.state(), TransferState::Failed(_))).await;
 
-    // "Test": through the account it works (direct or relayed; no LAN
-    // addresses in this test), within the cap; again at once is refused.
+    // "Test": it works within the cap, the ways tried in order and none
+    // after the first that works (on one computer, the local path from the
+    // device's listed addresses, or a punched path); again at once is
+    // refused.
     let started = std::time::Instant::now();
     let r = inst.node.test_connection(&nas_id).await.unwrap();
     assert!(started.elapsed() < remotesync_core::conntest::TEST_CAP + Duration::from_secs(1));
     use remotesync_core::conntest::{Outcome, Way};
     let ways: Vec<(Way, Outcome)> = r.steps.iter().map(|s| (s.way, s.outcome)).collect();
-    assert_eq!(
-        &ways[..2],
-        [
-            (Way::LanUdp, Outcome::Unavailable),
-            (Way::LanTcp, Outcome::Unavailable)
-        ]
-    );
-    // In order, stopping at the first that works: a punched path of our
-    // own (on one host, it always forms), so iroh's aren't needed.
+    let best = ways.iter().position(|(_, o)| *o == Outcome::Works);
+    let Some(best) = best else {
+        panic!("no way works: {r:?}");
+    };
+    assert_eq!(r.best, ways.get(best).map(|(w, _)| *w), "{r:?}");
     assert!(
-        ways[2..]
-            == [
-                (Way::Punched, Outcome::Works),
-                (Way::Direct, Outcome::NotNeeded),
-                (Way::Relay, Outcome::NotNeeded)
-            ],
+        ways.iter()
+            .skip(best + 1)
+            .all(|(_, o)| *o == Outcome::NotNeeded),
         "{r:?}"
     );
-    assert_eq!(r.best, Some(Way::Punched));
+    assert!(matches!(r.best, Some(Way::LanUdp | Way::Punched)), "{r:?}");
     let e = inst
         .node
         .test_connection(&nas_id)
@@ -737,6 +732,9 @@ async fn devices_punch_a_path_of_their_own() {
     let (_running, server) = server().await;
     let a = device("punch-a", false);
     let b = device("punch-b", false);
+    // On one computer a local path would always work, and no punch be needed.
+    a.node.without_local_path();
+    b.node.without_local_path();
     sign_in(&a, &server, "5:eve").await;
     sign_in(&b, &server, "5:eve").await;
     let (a_id, b_id) = (a.node.id().to_string(), b.node.id().to_string());
@@ -751,9 +749,17 @@ async fn devices_punch_a_path_of_their_own() {
         .connect(&remotesync_core::node::Target::Device(b_id.clone()))
         .await
         .unwrap();
-    assert_eq!(s.kind(), remotesync_net::transport::Kind::Punched);
-    assert!(a.node.has_punched(&b_id), "over a punched path");
+    // Punched, and the connection may run on it or on iroh's own direct
+    // path, as good on one computer (whichever is faster).
+    use remotesync_net::transport::Kind;
+    assert!(
+        matches!(s.kind(), Kind::Punched | Kind::Direct),
+        "{:?}",
+        s.kind()
+    );
     s.finish().await;
+    // (It counts once its first packet has come.)
+    until("a punched path formed", || a.node.has_punched(&b_id)).await;
     // Operations on the kept connection, from either side.
     a.node.list(&b_id, "").await.unwrap();
     until("B keeps it too", || b.node.has_punched(&a_id)).await;
