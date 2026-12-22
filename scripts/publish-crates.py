@@ -1,7 +1,8 @@
 """Publish the library crates to crates.io, safely re-runnable.
 
-Crates go in dependency order (from ``cargo metadata``): remotesync-net,
-remotesync-coord, remotesync-stream, remotesync-core, remotesync-input and
+Crates go in dependency order: first remotesync-iroh (iroh/, iroh 1.7.0 with
+RemoteSync's changes, outside the workspace and with iroh's version), then the
+workspace's crates, from ``cargo metadata``: remotesync-net, remotesync-coord, remotesync-stream, remotesync-core, remotesync-input and
 remotesync-desktop. The binaries (server, CLI, app) have
 ``publish = false`` and are skipped. A crate whose version is already on
 crates.io is skipped, so a release whose publishing stopped part-way is finished
@@ -15,7 +16,7 @@ the time crates.io names and tries again.
 
 Only from a release tag: HEAD must be exactly at a ``vX.Y.Z`` or ``vX.Y.Z-preN``
 tag, with no uncommitted changes beyond the version scripts/version.py stamps, and
-every crate's version must be the tag's.
+every workspace crate's version must be the tag's.
 Anything else (a dev build, a stray tag, a branch) publishes nothing, even if
 CI runs this by mistake. ``--dry-run`` skips the check. After annoray's
 tools/publish_crates.py.
@@ -27,9 +28,11 @@ import argparse
 import email.utils
 import json
 import re
+import os
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -41,6 +44,9 @@ USER_AGENT = "remotesync-release (https://github.com/sunipkm/remotesync)"
 # window is minutes, not hours).
 MAX_WAIT_S = 3600
 TRIES = 5
+# Crates outside the workspace, published before it: (name, folder). Their
+# versions are their own, not the tag's.
+FORKS = [("remotesync-iroh", "iroh")]
 
 
 def workspace_order() -> list[tuple[str, str]]:
@@ -99,16 +105,37 @@ def retry_after(output: str) -> float | None:
     return max(0.0, (when - datetime.now(timezone.utc)).total_seconds()) + 15.0
 
 
+def fork_versions() -> list[tuple[str, str]]:
+    """The crates of FORKS as (name, version), from their manifests."""
+    out = []
+    for name, folder in FORKS:
+        manifest = tomllib.loads((ROOT / folder / "Cargo.toml").read_text())
+        package = manifest.get("package", {})
+        if package.get("name") != name or not isinstance(package.get("version"), str):
+            sys.exit(f"{folder}/Cargo.toml: expected package {name} with a version")
+        out.append((name, package["version"]))
+    return out
+
+
 def publish(name: str) -> None:
+    forks = dict(FORKS)
+    if name in forks:
+        # Outside the workspace: no lock file of its own (--locked would refuse),
+        # and the workspace's target folder rather than one inside iroh/.
+        args = ["--manifest-path", str(ROOT / forks[name] / "Cargo.toml")]
+    else:
+        args = ["-p", name, "--locked"]
+    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
     for attempt in range(1, TRIES + 1):
         # --allow-dirty: the stamped version leaves Cargo.toml changed, and
         # release_version() has checked that nothing else is.
         r = subprocess.run(
-            ["cargo", "publish", "-p", name, "--locked", "--allow-dirty"],
+            ["cargo", "publish", *args, "--allow-dirty"],
             cwd=ROOT,
             capture_output=True,
             encoding="utf-8",
             check=False,
+            env=env,
         )
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
@@ -164,7 +191,7 @@ def main() -> None:
         wrong = [f"{n} {v}" for n, v in crates if v != tag]
         if wrong:
             sys.exit(f"not publishing: versions don't match the tag v{tag}: {', '.join(wrong)}")
-    for name, version in crates:
+    for name, version in fork_versions() + crates:
         if published(name, version):
             print(f"{name} {version}: already on crates.io, skipped", flush=True)
             continue

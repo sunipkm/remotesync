@@ -155,7 +155,7 @@ They:
 1. Verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment.
 2. Verify that HEAD is exactly at the tag, and stamp its version into the source (`scripts/version.py --release`).
 3. Sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`).
-4. For application tags, publish the library crates (`remotesync-net`, `remotesync-coord`, `remotesync-stream`, `remotesync-core`, `remotesync-input` and `remotesync-desktop`) to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
+4. For application tags, publish the library crates (`remotesync-iroh` when its version is not yet on crates.io, `remotesync-net`, `remotesync-coord`, `remotesync-stream`, `remotesync-core`, `remotesync-input` and `remotesync-desktop`) to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
 
 ### Repository Setup
 

@@ -1,5 +1,9 @@
 [workspace]
 resolver = "3"
+# iroh/ is iroh 1.7.0 with RemoteSync's changes (iroh/README.md), a path
+# dependency of remotesync-net with a version of its own. It is kept out of the
+# workspace so that its tests and lints, which are iroh's, are not run here.
+exclude = ["iroh"]
 members = ["core", "net", "coord", "input", "desktop", "server", "cli", "stream", "src-tauri"]
 
 [workspace.package]
