@@ -62,7 +62,7 @@ pub enum IpcRequest {
         service: String,
     },
     /// A program of its own (a call) taking an incoming stream this
-    /// RemoteSync parked for it (`service::relay::park`): after the answer,
+    /// RemoteSync offered it (`service::relay::offer`): after the answer,
     /// the connection carries it.
     Take {
         id: u64,

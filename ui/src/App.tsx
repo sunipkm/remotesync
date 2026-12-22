@@ -45,8 +45,8 @@ export interface Shell {
   toast: (text: string, ok?: boolean) => void;
   /** Reports a failed action (its error, as a toast that stays). */
   fail: (e: unknown) => void;
-  /** Calls `device` (an ID), shown as `name`. */
-  startCall: (device: string, name: string) => void;
+  /** Calls `devices` (IDs, which all ring), shown as `name`. */
+  startCall: (devices: string[], name: string) => void;
   /** A call is in progress (or ringing). */
   inCall: boolean;
   send: (paths: string[], target?: Target) => void;
@@ -97,6 +97,8 @@ export default function App() {
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [call, setCall] = useState<CallView | null>(null);
+  /** Calls ringing here: their toasts, to take away when they stop. */
+  const ringing = useRef(new Map<number, number>());
   const [dragging, setDragging] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [later, setLater] = useState<Set<number>>(new Set());
@@ -210,6 +212,11 @@ export default function App() {
         else if (view === "settings") go("settings");
         else go("chats");
       }),
+      api.onCallGone((callId) => {
+        const toastId = ringing.current.get(callId);
+        if (toastId !== undefined) dismiss(toastId);
+        ringing.current.delete(callId);
+      }),
       api.onCall((c) => {
         if (c.state === "ended") {
           setCall(null);
@@ -229,6 +236,7 @@ export default function App() {
         const remove = { label: "Remove", run: () => { close(); api.account.remove(n.key!).catch(fail); } };
         if (n.kind === "call" && n.key) {
           const callId = Number(n.key);
+          ringing.current.set(callId, id);
           const from = n.body;
           setToasts((t) => [...t, {
             id, text: n.title, ok: true, actions: [
@@ -323,9 +331,9 @@ export default function App() {
   const shell: Shell = {
     snap, columns, toast, fail, send, pickAndSend, openChat, open, back, go, later, pinned, isPinned,
     browse: (peer) => open({ kind: "browse", peer }),
-    startCall: (device, name) => {
+    startCall: (devices, name) => {
       setCall({ peer: name, state: "calling", since: null, muted: false, peerMuted: false });
-      api.calls.place(device, name).catch((e) => { setCall(null); fail(e); });
+      api.calls.place(devices, name).catch((e) => { setCall(null); fail(e); });
     },
     inCall: call !== null,
     toggleInfo: () => setInfo((v) => !v),

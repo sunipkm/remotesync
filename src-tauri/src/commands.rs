@@ -499,12 +499,13 @@ fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> 
     Ok(())
 }
 
-/// Calls `device` (an ID), shown as `name`: this app plays the call (it
-/// runs in the user's session, with the microphone and speakers).
+/// Calls `devices` (IDs: a person's online devices, which all ring; the
+/// first to answer takes the call), shown as `name`: this app plays the call
+/// (it runs in the user's session, with the microphone and speakers).
 #[tauri::command]
-pub fn call_place(app: tauri::AppHandle, device: String, name: String) -> Res<()> {
+pub fn call_place(app: tauri::AppHandle, devices: Vec<String>, name: String) -> Res<()> {
     let home = remotesync_core::config::home_dir();
-    start_call(|| remotesync_desktop::call::place(&home, &device, call_events(app, name)))
+    start_call(|| remotesync_desktop::call::place(&home, &devices, call_events(app, name)))
 }
 
 /// Answers incoming call `id`, from `from`.

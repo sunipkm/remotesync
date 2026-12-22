@@ -231,6 +231,11 @@ pub enum UiEvent {
         id: u64,
         from: String,
     },
+    /// A call that rang no longer does (answered on another device, given
+    /// up by the caller, or not answered in time).
+    CallGone {
+        id: u64,
+    },
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {
