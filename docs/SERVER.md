@@ -68,7 +68,7 @@ Enabling automatic security updates is recommended: `sudo apt install unattended
 If the organization restricts third-party OAuth applications, approve the application in the organization's settings.
 It is recommended that the organization administrator, who should also be the server administrator, sign in first.
 During that first sign-in, they approve the OAuth application for the organization (a one-time step).
-After signing in, they mark themselves as a server administrator with `rsadmin tag-admin <login>` (see [Administrator Tags](#administrator-tags)).
+After signing in, they make themselves one of the server's Owners with `rsadmin owner <login>` (see [Owners](#owners)).
 New users then only have to be added to the GitHub organization and accept the invitation, after which they sign in directly.
 
 ### 4. Package Installation and Setup
@@ -160,14 +160,36 @@ With organizations on the server:
 
 Members of an organization find each other in the app, in a directory of the organization's accounts that have signed in, with their logins and names.
 They do not learn which other organizations an account belongs to.
-The owners of an organization on GitHub may limit its directory to owners.
+Members of different organizations do not become collaborators, except with the server's Owners.
 
-An invitation to a login that has not signed in to the server is checked on GitHub, and the server keeps it for that user's first sign-in.
-The lookup uses the inviter's GitHub token, which the server stores when it has organizations.
-Without one, it uses a token kept with `sudo remotesync-server github-token`, which reads the token from the standard input and checks it with GitHub.
+Each organization has Admins and Inviters:
+
+- Its owners on GitHub, and the server's Owners, are its Admins.
+  Admins change its settings and appoint Admins and Inviters, in the app.
+- The server's administrator also appoints them: `rsadmin org role <org> <login> admin|inviter|none`.
+- `rsadmin org list` shows each organization's Admins and Inviters, and the TUI's *Organizations* tab shows them for the selected organization.
+
+**Inviting members from the app.**
+With a token for an organization, the server invites people to it on GitHub when its members ask:
+
+```sh
+rsadmin org token my-lab            # reads the token from the standard input
+rsadmin org token my-lab --remove
+```
+
+The token must be a fine-grained personal access token of one of the organization's owners, with the organization's *Members* permission (write) and nothing else.
+The server checks with GitHub that its owner is an active owner of the organization before keeping it, in its database.
+The organization may have to allow fine-grained tokens, or approve this one.
+The invitation then comes from the token's owner in GitHub's audit log; the server's log records who asked and who approved.
+
+An organization's *Invitations* setting is *Vetted* (the default) or *Open*.
+In a vetted organization, a member's invitation waits for one of its Admins or Inviters to approve it, and the server's Owners decide when it has none.
+On a paid GitHub plan, each member is a paid seat, which is the reason for vetting.
+
+On a server without organizations, an invitation by login to someone who has not signed in is checked on GitHub, and the server keeps it for that user's first sign-in.
+The lookup uses a token kept with `sudo remotesync-server github-token`, which reads the token from the standard input and checks it with GitHub.
 A fine-grained personal access token with no permissions is sufficient.
-It is recommended that the server's administrator, usually an owner of the organizations, provides it.
-Without either, GitHub allows 60 lookups an hour from the server's address.
+Without one, GitHub allows 60 lookups an hour from the server's address.
 
 The server stores each account's GitHub token (scope `read:org` only) to verify membership.
 If the OAuth application issues expiring tokens (8 hours, with a refresh token), the server renews them.
@@ -215,7 +237,7 @@ alias rsadmin='sudo -u remotesync remotesync-server'
 | `rsadmin ban <login>`                                                          | Delete an account and reject future sign-ins                                                           |
 | `rsadmin unban <login\|id>`                                                    | Lift a ban                                                                                             |
 | `rsadmin bans`                                                                 | List banned accounts                                                                                   |
-| `rsadmin tag-admin <login> [--remove]`                                         | Mark an account as a server administrator                                                              |
+| `rsadmin owner <login> [--remove]`                                             | Make an account one of the server's Owners                                                             |
 | `rsadmin service <name>`                                                       | Create a service account                                                                               |
 | `rsadmin key create <account> --name <name> [--hours N] [--role R] [--manage]` | Create an enrollment key                                                                               |
 | `rsadmin key list <account>`                                                   | List enrollment keys                                                                                   |
@@ -257,14 +279,17 @@ To exclude a user permanently, use `ban`: the account is deleted, associated dev
 On a server restricted to organizations, removing the user from all of them has the same effect at the next membership verification: hourly for accounts not verified within 6 hours, or when one of their devices reconnects.
 A single device is removed from one of the account's other devices.
 
-### Administrator Tags
+### Owners
 
-Tagging the people who operate the server (`tag-admin`, or `a` in the TUI) identifies them to all users.
-The apps display an *admin* badge beside their names and list them under *Settings → Account → Server Admins*.
+Making the people who operate the server its Owners (`owner`, or `o` in the TUI) identifies them to all users.
+The apps display an *admin* badge beside their names and list them under *Settings → Account → Server Owners*.
 The `remotesync account` command lists them on the command line.
-Tagged administrators cannot be blocked, and tagging an account lifts existing blocks against it.
-Administrators may also edit the capabilities of any managed device and transfer it to their account, under *Settings → Managed Devices* in the app.
-Service accounts cannot be tagged.
+Owners cannot be blocked, and making an account an Owner lifts existing blocks against it.
+Any user may invite an Owner as a collaborator, and an Owner may invite anyone signed in.
+An Owner is an Admin of every organization ([Authentication and Access](#authentication-and-access)).
+Owners may also edit the capabilities of any managed device and transfer it to their account, under *Settings → Managed Devices* in the app.
+Service accounts cannot be Owners.
+`tag-admin`, the command's earlier name, remains an alias.
 
 ### Service Accounts and Keys
 

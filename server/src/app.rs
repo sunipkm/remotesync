@@ -551,8 +551,8 @@ impl App {
         .await?;
         send(
             ws,
-            &ServerMsg::Admins {
-                admins: self.db.admins()?,
+            &ServerMsg::Owners {
+                owners: self.db.owners()?,
             },
         )
         .await?;
@@ -563,6 +563,8 @@ impl App {
             },
         )
         .await?;
+        let (to_decide, mine) = self.db.requests_for(account)?;
+        send(ws, &ServerMsg::Requests { to_decide, mine }).await?;
         send(
             ws,
             &ServerMsg::AwayMinutes {
@@ -943,6 +945,21 @@ impl App {
                         }
                         continue;
                     }
+                    // Sent to GitHub, perhaps.
+                    if let ClientMsg::InviteMember { id, org, invitee } = &msg {
+                        let reply = match self.invite_member(key, account, *org, invitee).await {
+                            Ok(pending) => ServerMsg::Invited { id: *id, pending, error: None },
+                            Err(e) => ServerMsg::Invited { id: *id, pending: false, error: Some(format!("{e:#}")) },
+                        };
+                        send(ws, &reply).await?;
+                        continue;
+                    }
+                    if let ClientMsg::Decide { request, approve } = &msg {
+                        if let Err(e) = self.decide(key, account, *request, *approve).await {
+                            send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
+                        }
+                        continue;
+                    }
                     if let Err(e) = self.handle(key, account, conn_id, msg) {
                         send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
                     }
@@ -994,6 +1011,18 @@ impl App {
                 account: other,
                 org,
             } => self.converse(key, account, other, org)?,
+            ClientMsg::SetRole {
+                org,
+                account: other,
+                role,
+            } => {
+                self.sponsor_device(account, key)?;
+                self.set_role(account, org, other, role)?;
+            }
+            // Answered with the socket (they ask GitHub), before here.
+            ClientMsg::InviteMember { .. } | ClientMsg::Decide { .. } => {
+                bail!("invitations are handled on the connection")
+            }
             ClientMsg::OrgSettings { org, settings } => {
                 let user_device = self
                     .conns
@@ -1128,7 +1157,7 @@ impl App {
                 let Some((owner, d)) = self.db.device(&target)? else {
                     bail!("No such device");
                 };
-                let admin = self.db.account(account)?.is_some_and(|a| a.admin)
+                let admin = self.db.account(account)?.is_some_and(|a| a.owner)
                     && self
                         .own_device(account, key)
                         .is_ok_and(|d| d.user && d.caps.is_none());
@@ -1164,7 +1193,7 @@ impl App {
             }
             ClientMsg::TakeOver { key: target } => {
                 self.sponsor_device(account, key)?;
-                if !self.db.account(account)?.is_some_and(|a| a.admin) {
+                if !self.db.account(account)?.is_some_and(|a| a.owner) {
                     bail!("Only an admin can take a device over");
                 }
                 let collaborators: Vec<u64> = self
@@ -1248,6 +1277,36 @@ impl App {
             || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
             bail!("@{login} isn't a GitHub username");
+        }
+        // With organizations, people talk within them: only someone who
+        // shares one, or an Owner (whom anyone may reach, and who may reach
+        // anyone). The answer is the same for anyone else, signed in or not.
+        if !self.db.orgs()?.is_empty() {
+            let mine: HashSet<u64> = self
+                .db
+                .memberships(account)?
+                .into_iter()
+                .map(|(o, _)| o)
+                .collect();
+            let i_own = self.db.account(account)?.is_some_and(|a| a.owner);
+            let other = self
+                .db
+                .account_by_login(login)?
+                .filter(|a| {
+                    i_own
+                        || a.owner
+                        || self
+                            .db
+                            .memberships(a.id)
+                            .is_ok_and(|m| m.iter().any(|(o, _)| mine.contains(o)))
+                })
+                .ok_or_else(|| {
+                    anyhow!("@{login} isn't a member of your organizations on this server")
+                })?;
+            self.db.invite(account, other.id)?;
+            self.push_contacts(account);
+            self.push_contacts(other.id);
+            return Ok(());
         }
         let other = match self.db.account_by_login(login)? {
             Some(a) => a.id,
@@ -1612,6 +1671,9 @@ impl App {
     pub async fn admin_request(&self, req: crate::admin::Request) -> Result<String> {
         match req {
             crate::admin::Request::AddOrg { login } => self.add_org(&login).await,
+            crate::admin::Request::OrgToken { login, token } => {
+                self.set_org_token(&login, token).await
+            }
             req => self.admin(req),
         }
     }
@@ -1625,6 +1687,28 @@ impl App {
             // Looked up on GitHub: see `admin_request`.
             Request::AddOrg { .. } => bail!("adding an organization needs the server's runtime"),
             Request::RemoveOrg { login } => self.remove_org(&login),
+            Request::OrgToken { .. } => bail!("checking a token needs the server's runtime"),
+            Request::OrgRole {
+                login,
+                account,
+                role,
+            } => {
+                let org = self
+                    .db
+                    .orgs()?
+                    .into_iter()
+                    .find(|o| o.login.eq_ignore_ascii_case(login.trim()))
+                    .ok_or_else(|| anyhow!("no organization {login} on this server"))?;
+                self.set_role(0, org.id, account, role)?;
+                let who = self
+                    .db
+                    .account(account)?
+                    .map_or_else(|| account.to_string(), |a| format!("@{}", a.login));
+                Ok(match role {
+                    Some(r) => format!("{who} is now {r:?} of {}", org.login),
+                    None => format!("{who} has no role in {} any more", org.login),
+                })
+            }
             Request::RevokeAccount { account } => {
                 let a = self
                     .db
@@ -1647,18 +1731,25 @@ impl App {
                     "Banned @{login}: its devices are removed, and it can't sign in again"
                 ))
             }
-            Request::SetAdmin { account, admin } => {
-                let a = self.db.set_admin(account, admin)?;
+            Request::SetOwner { account, owner } => {
+                let a = self.db.set_owner(account, owner)?;
                 log::info!(
                     "admin: @{} {}",
                     a.login,
-                    if admin { "tagged admin" } else { "untagged" }
+                    if owner {
+                        "made an Owner"
+                    } else {
+                        "no longer an Owner"
+                    }
                 );
-                self.push_admins();
-                Ok(if admin {
-                    format!("@{} is tagged as an admin", a.login)
+                self.push_owners();
+                self.push_orgs(account);
+                self.push_requests(account);
+                self.push_to_contacts(account);
+                Ok(if owner {
+                    format!("@{} is one of the server's Owners", a.login)
                 } else {
-                    format!("@{} is no longer tagged as an admin", a.login)
+                    format!("@{} is no longer an Owner", a.login)
                 })
             }
             Request::Unban { account } => {
@@ -1800,7 +1891,7 @@ impl App {
                 id: a.id,
                 login: a.login,
                 name: a.name,
-                admin: a.admin,
+                owner: a.owner,
             });
         }
         let connections = conns
@@ -1831,6 +1922,20 @@ impl App {
                     .into_iter()
                     .map(|o| crate::admin::OrgView {
                         members: members.get(&o.id).copied().unwrap_or(0),
+                        token: self.db.org_token(o.id).ok().flatten().is_some(),
+                        staff: self
+                            .db
+                            .staff(o.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|m| {
+                                format!(
+                                    "@{} ({})",
+                                    m.account.login,
+                                    if m.admin { "admin" } else { "inviter" }
+                                )
+                            })
+                            .collect(),
                         id: o.id,
                         login: o.login,
                     })
@@ -2113,11 +2218,11 @@ impl App {
 
     /// Every device hears the new list; each account's contacts are sent
     /// again, so the tag shows on collaborators too.
-    fn push_admins(&self) {
-        let Ok(admins) = self.db.admins() else {
+    fn push_owners(&self) {
+        let Ok(owners) = self.db.owners() else {
             return;
         };
-        let msg = ServerMsg::Admins { admins };
+        let msg = ServerMsg::Owners { owners };
         let accounts: HashSet<u64> = {
             let conns = self.conns.locked();
             for c in conns.values() {
@@ -2136,6 +2241,7 @@ impl App {
     /// with the other person end.
     fn memberships_changed(&self, account: u64) {
         self.push_orgs(account);
+        self.push_requests(account);
         match self.db.prune_org_contacts(account) {
             Ok(ended) => {
                 for other in ended {
@@ -2180,6 +2286,196 @@ impl App {
         Ok(())
     }
 
+    /// The invitation requests `account` decides and asked for, to each of
+    /// its connections.
+    fn push_requests(&self, account: u64) {
+        match self.db.requests_for(account) {
+            Ok((to_decide, mine)) => {
+                self.send_account(account, &ServerMsg::Requests { to_decide, mine })
+            }
+            Err(e) => log::warn!("account {account}: its invitation requests: {e:#}"),
+        }
+    }
+
+    /// `org`'s requests changed: its approvers and the members who asked
+    /// hear.
+    fn push_org_requests(&self, org: u64) {
+        match self.db.request_audience(org) {
+            Ok(list) => {
+                for a in list {
+                    self.push_requests(a);
+                }
+            }
+            Err(e) => log::warn!("organization {org}: its invitation requests: {e:#}"),
+        }
+    }
+
+    /// An Admin of `org` (or the server's administrator, `by` 0) gives
+    /// `account` a role there, or none.
+    pub fn set_role(
+        &self,
+        by: u64,
+        org: u64,
+        account: u64,
+        role: Option<remotesync_coord::proto::OrgRole>,
+    ) -> Result<()> {
+        if by != 0 && !self.db.org_roles(org, by)?.admin {
+            bail!("Only the organization's Admins change its roles");
+        }
+        if Account::is_service(account) {
+            bail!("A service account has no role in an organization");
+        }
+        self.db.set_role(org, account, role, by)?;
+        log::info!("organization {org}: account {account} made {role:?} by {by}");
+        for member in self.db.members_of(org)? {
+            self.push_orgs(member);
+        }
+        self.push_org_requests(org);
+        self.push_to_contacts(account);
+        Ok(())
+    }
+
+    /// `account` invites `invitee` to `org`: sent to GitHub at once, or
+    /// (`true`) a request waiting for vetting.
+    async fn invite_member(
+        &self,
+        key: &str,
+        account: u64,
+        org: u64,
+        invitee: &str,
+    ) -> Result<bool> {
+        self.sponsor_device(account, key)?;
+        let invitee = invitee.trim().trim_start_matches('@').to_string();
+        let email = invitee.contains('@');
+        let valid = if email {
+            invitee.len() <= 254 && !invitee.contains(char::is_whitespace) && invitee.contains('.')
+        } else {
+            !invitee.is_empty()
+                && invitee.len() <= 39
+                && invitee
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        if !valid {
+            bail!("“{invitee}” isn't a GitHub username or an email address");
+        }
+        let roles = self.db.org_roles(org, account)?;
+        let o = self
+            .db
+            .orgs_of(account)?
+            .into_iter()
+            .find(|o| o.id == org)
+            .filter(|_| roles.member)
+            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+        let Some((login, token)) = self.db.org_token(org)? else {
+            bail!(
+                "{} doesn't take invitations from RemoteSync: the server has no token for it",
+                o.login
+            );
+        };
+        if o.settings.vetted && !roles.vets() {
+            let id = self.db.add_request(org, account, &invitee)?;
+            log::info!(
+                "organization {login}: request {id} by account {account} to invite {invitee}"
+            );
+            self.push_org_requests(org);
+            return Ok(true);
+        }
+        self.provider
+            .invite_to_org(&token, &login, &invitee)
+            .await?;
+        log::info!("organization {login}: account {account} invited {invitee}");
+        Ok(false)
+    }
+
+    /// An Admin or Inviter decides request `id`. The first decision holds.
+    async fn decide(&self, key: &str, account: u64, id: u64, approve: bool) -> Result<()> {
+        self.sponsor_device(account, key)?;
+        let org = self
+            .db
+            .request_org(id)?
+            .ok_or_else(|| anyhow!("no such request"))?;
+        if !self.db.approvers(org)?.contains(&account) {
+            bail!("Only the organization's Admins and Inviters decide its requests");
+        }
+        let d = self.db.decide(id, account, approve);
+        let d = match d {
+            Ok(d) => d,
+            Err(e) => {
+                // Decided by someone else first: their lists are up to date.
+                self.push_requests(account);
+                return Err(e);
+            }
+        };
+        log::info!(
+            "organization {org}: request {id} {} by account {account}",
+            if approve { "approved" } else { "declined" }
+        );
+        let mut outcome = Ok(());
+        if approve {
+            let sent = match self.db.org_token(d.org)? {
+                Some((login, token)) => {
+                    self.provider
+                        .invite_to_org(&token, &login, &d.invitee)
+                        .await
+                }
+                None => Err(anyhow!(
+                    "the server no longer has a token for this organization"
+                )),
+            };
+            if let Err(e) = sent {
+                let why = format!("{e:#}");
+                self.db.request_failed(id, &why)?;
+                outcome = Err(anyhow!("{why}"));
+            }
+        }
+        self.push_org_requests(d.org);
+        outcome
+    }
+
+    /// Expires requests left undecided too long (hourly).
+    pub fn expire_requests(&self) {
+        match self.db.expire_requests() {
+            Ok(expired) => {
+                let orgs: HashSet<u64> = expired.iter().map(|(o, _)| *o).collect();
+                for org in orgs {
+                    self.push_org_requests(org);
+                }
+            }
+            Err(e) => log::warn!("expiring invitation requests: {e:#}"),
+        }
+    }
+
+    /// The server's administrator keeps (or forgets) `org`'s invitation
+    /// token, after checking it with GitHub.
+    pub async fn set_org_token(&self, login: &str, token: Option<String>) -> Result<String> {
+        let org = self
+            .db
+            .orgs()?
+            .into_iter()
+            .find(|o| o.login.eq_ignore_ascii_case(login.trim()))
+            .ok_or_else(|| anyhow!("no organization {login} on this server"))?;
+        let msg = match &token {
+            Some(t) => {
+                let owner = self.provider.check_org_token(t, &org.login).await?;
+                format!(
+                    "Kept a token of @{owner} for {}: its members can invite others from the app.",
+                    org.login
+                )
+            }
+            None => format!(
+                "Forgot {}'s token: invitations from the app are off.",
+                org.login
+            ),
+        };
+        self.db.set_org_token(org.id, token)?;
+        for member in self.db.members_of(org.id)? {
+            self.push_orgs(member);
+        }
+        log::info!("admin: {}", msg);
+        Ok(msg)
+    }
+
     /// The account's organizations, to each of its connections.
     fn push_orgs(&self, account: u64) {
         match self.db.orgs_of(account) {
@@ -2209,8 +2505,8 @@ impl App {
                 .into_iter()
                 .find(|o| o.id == org)
                 .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
-            if o.settings.directory_for_owners && !o.owner {
-                bail!("Only the owners of {} see its directory", o.login);
+            if o.settings.directory_for_admins && !o.admin {
+                bail!("Only the Admins of {} see its directory", o.login);
             }
             self.db.directory(org, query, page)
         })();
@@ -2230,7 +2526,7 @@ impl App {
         }
     }
 
-    /// An owner changes an organization's settings: its members' devices hear.
+    /// An Admin changes an organization's settings: its members' devices hear.
     fn set_org_settings(
         &self,
         account: u64,
@@ -2247,8 +2543,8 @@ impl App {
             .into_iter()
             .find(|o| o.id == org)
             .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
-        if !o.owner {
-            bail!("Only the owners of {} change its settings", o.login);
+        if !o.admin {
+            bail!("Only the Admins of {} change its settings", o.login);
         }
         self.db.set_org_settings(org, settings)?;
         log::info!(
@@ -2272,7 +2568,7 @@ impl App {
     /// The account's devices, to each of its connections: a pending
     /// device sees only itself; an app that doesn't know pending devices
     /// doesn't see them (it would take them for the account's own).
-    /// Every managed device, to the admins' user devices.
+    /// Every managed device, to the owners' user devices.
     fn push_managed(&self) {
         let Ok(list) = self.db.managed() else {
             return;
@@ -2284,19 +2580,20 @@ impl App {
                     account: self.db.account(a).ok()??,
                     devices: self.with_presence(devices),
                     org: None,
+                    admin: false,
                 })
             })
             .collect();
         let msg = ServerMsg::Managed { accounts };
-        let admins: HashSet<u64> = self
+        let owners: HashSet<u64> = self
             .db
-            .admins()
+            .owners()
             .unwrap_or_default()
             .into_iter()
             .map(|a| a.id)
             .collect();
         for c in self.conns.locked().values() {
-            if admins.contains(&c.account) && c.user_device {
+            if owners.contains(&c.account) && c.user_device {
                 let _ = c.tx.send(msg.clone());
             }
         }
@@ -2341,6 +2638,12 @@ impl App {
     fn contacts_of(&self, account: u64) -> Result<Contacts> {
         let (accepted, invites_in, invites_out) = self.db.contacts(account)?;
         let orgs = self.db.contact_orgs(account)?;
+        let mine: HashSet<u64> = self
+            .db
+            .memberships(account)?
+            .into_iter()
+            .map(|(o, _)| o)
+            .collect();
         let accepted = accepted
             .into_iter()
             .map(|a| -> Result<Contact> {
@@ -2353,10 +2656,20 @@ impl App {
                     // this person, and only their part of it.
                     .filter_map(|d| self.db.for_person(d, account))
                     .collect();
+                // An Admin of an organization both belong to.
+                let theirs = self.db.memberships(a.id)?;
+                let mut admin = false;
+                for (o, _) in theirs {
+                    if mine.contains(&o) && self.db.org_roles(o, a.id)?.admin {
+                        admin = true;
+                        break;
+                    }
+                }
                 Ok(Contact {
                     org: orgs.get(&a.id).copied(),
                     account: a,
                     devices: self.with_presence(devices),
+                    admin,
                 })
             })
             .collect::<Result<_>>()?;

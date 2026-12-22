@@ -11,7 +11,7 @@ Its **capabilities** define the operations other devices may perform on it.
 
 - The **sponsor** is the account that created the enrollment key.
   The sponsor sets the capabilities.
-  A server administrator may override them, or take over the device, removing the original sponsor.
+  An Owner of the server may override them, or take over the device, removing the original sponsor.
 - The **server** stores the capabilities and signs them with its capability signing key (CSK).
   Each device verifies the signature of every set of capabilities it uses.
 - **Accept** determines which callers receive which capabilities.
@@ -61,7 +61,7 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 
 - **The sponsor**, from any of their user devices.
   A device signed in with an enrollment key is never a sponsor, regardless of its capabilities.
-- **Server administrators** (accounts tagged by the server operator) may change the capabilities of any managed device, overriding the sponsor.
+- **The server's Owners** (accounts the server operator appoints) may change the capabilities of any managed device, overriding the sponsor.
   They may also take a device over: it moves to the administrator's account, the administrator becomes its sponsor, and only capabilities valid on that account are kept.
 - **The device's manager**, for a device of its fleet ([Managers and Fleets](#managers-and-fleets)).
 - **The device itself** cannot widen its capabilities.
@@ -83,7 +83,7 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 A **manager** is a managed device with Manage, such as a NASd system that receives the data of its instruments.
 The devices signed in with enrollment keys that a manager creates form its **fleet**.
 
-- The sponsor or a server administrator gives Manage.
+- The sponsor or an Owner of the server gives Manage.
   `rsadmin key create --manage` creates an enrollment key with the manager preset: Manage and Stream In.
 - On a manager, `remotesync account key create` creates enrollment keys for its fleet.
   Such a key gives the role's capabilities, and an Accept entry that gives the manager everything they include.
@@ -96,7 +96,7 @@ The devices signed in with enrollment keys that a manager creates form its **fle
 - A manager may also change its own Accept entries for devices of its fleet, for example to accept their streams.
   The rest of its capabilities remain as its sponsor set them.
 - A manager may rename, and remove, devices of its fleet, and revoke the enrollment keys it created.
-- When a manager is removed, or taken over by a server administrator, its fleet's devices remain on their account without a manager.
+- When a manager is removed, or taken over by an Owner of the server, its fleet's devices remain on their account without a manager.
 - A device's page shows its manager, and a manager's page lists its fleet.
 
 ## Signing and Storage
@@ -176,5 +176,5 @@ See [PROTOCOL.md](PROTOCOL.md#device-to-server).
 - Headless devices are shown with a terminal icon, and have no keyboard and mouse arrangement.
 - A device's page opens its capabilities on a separate page.
   The sponsor may edit them there, including Accept and SSH In.
-- Server administrators see every managed device on the server under *Settings → Managed Devices*, as `name@sponsor`.
+- The server's Owners see every managed device on the server under *Settings → Managed Devices*, as `name@sponsor`.
   Each opens its complete capabilities for editing, with **Take Over**.

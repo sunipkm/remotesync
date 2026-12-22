@@ -63,10 +63,11 @@ enum Cmd {
     Unban { login: String },
     /// List banned accounts.
     Bans,
-    /// Tag an account as one of the server's admins: the apps show it next
-    /// to its name, so people know whom to reach out to (and it can't be
-    /// blocked). `--remove` takes the tag off.
-    TagAdmin {
+    /// Make an account one of the server's Owners: an Admin of every
+    /// organization, shown as Admin next to its name so people know whom to
+    /// reach out to, and never blocked. `--remove`: no longer.
+    #[command(alias = "tag-admin")]
+    Owner {
         login: String,
         #[arg(long)]
         remove: bool,
@@ -133,6 +134,47 @@ enum OrgCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Keep the token that invites members to an organization from the app,
+    /// read from the standard input: a fine-grained token of one of its
+    /// owners, with the organization's Members permission (write).
+    /// `--remove` forgets it.
+    Token {
+        login: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Give a member a role in an organization: admin (its settings, roles
+    /// and invitations), inviter (invitations without vetting), or none.
+    Role {
+        org: String,
+        login: String,
+        #[arg(value_parser = ["admin", "inviter", "none"])]
+        role: String,
+    },
+}
+
+/// `admin`, `inviter` or `none`, as `org role` takes it.
+fn org_role(s: &str) -> Option<remotesync_coord::proto::OrgRole> {
+    match s {
+        "admin" => Some(remotesync_coord::proto::OrgRole::Admin),
+        "inviter" => Some(remotesync_coord::proto::OrgRole::Inviter),
+        _ => None,
+    }
+}
+
+/// The token `org token` reads from the standard input.
+fn read_token() -> Result<String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        println!("Paste the token, then Enter:");
+    }
+    let mut token = String::new();
+    std::io::stdin().read_line(&mut token)?;
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        bail!("no token given");
+    }
+    Ok(token)
 }
 
 #[derive(Subcommand)]
@@ -302,7 +344,7 @@ fn main() -> Result<()> {
         }
         Cmd::Accounts => {
             for (a, n) in db.accounts()? {
-                let tag = if a.admin { "  admin" } else { "" };
+                let tag = if a.owner { "  owner" } else { "" };
                 println!("@{:<24} {:>16}  {n} device(s){tag}", a.login, a.id);
             }
         }
@@ -373,15 +415,15 @@ fn main() -> Result<()> {
                 &key[..16]
             );
         }
-        Cmd::TagAdmin { login, remove } => {
-            let a = db.set_admin(find(&db, &login)?.id, !remove)?;
+        Cmd::Owner { login, remove } => {
+            let a = db.set_owner(find(&db, &login)?.id, !remove)?;
             println!(
                 "@{} is {} (the server isn't running).",
                 a.login,
                 if remove {
-                    "no longer an admin"
+                    "no longer an Owner"
                 } else {
-                    "tagged as an admin"
+                    "one of the server's Owners"
                 }
             );
         }
@@ -403,6 +445,21 @@ fn main() -> Result<()> {
             }
             OrgCmd::Add { .. } => {
                 bail!("adding an organization looks it up on GitHub: start the server first")
+            }
+            OrgCmd::Token { .. } => {
+                bail!("a token is checked with GitHub: start the server first")
+            }
+            OrgCmd::Role { org, login, role } => {
+                let o = db
+                    .orgs()?
+                    .into_iter()
+                    .find(|o| o.login.eq_ignore_ascii_case(&org))
+                    .ok_or_else(|| anyhow::anyhow!("no organization {org} recorded"))?;
+                db.set_role(o.id, find(&db, &login)?.id, org_role(&role), 0)?;
+                println!(
+                    "@{login}: {role} of {} (the server isn't running).",
+                    o.login
+                );
             }
             OrgCmd::Remove { login, yes } => {
                 if !yes {
@@ -496,9 +553,9 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             print_bans(&snap.bans);
             return Ok(Some(()));
         }
-        Cmd::TagAdmin { login, remove } => Some(Request::SetAdmin {
+        Cmd::Owner { login, remove } => Some(Request::SetOwner {
             account: find(login)?.id,
-            admin: !remove,
+            owner: !remove,
         }),
         Cmd::Device { cmd } => {
             let (id, managed) = cmd.parts();
@@ -523,10 +580,28 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                     } else {
                         o.id.to_string()
                     };
-                    println!("{:<24} {:>20}  {} member(s)", o.login, id, o.members);
+                    println!(
+                        "{:<24} {:>20}  {} member(s){}",
+                        o.login,
+                        id,
+                        o.members,
+                        if o.token { ", invitations on" } else { "" }
+                    );
+                    if !o.staff.is_empty() {
+                        println!("    {}", o.staff.join(", "));
+                    }
                 }
                 return Ok(Some(()));
             }
+            OrgCmd::Token { login, remove } => Some(Request::OrgToken {
+                login: login.clone(),
+                token: if *remove { None } else { Some(read_token()?) },
+            }),
+            OrgCmd::Role { org, login, role } => Some(Request::OrgRole {
+                login: org.clone(),
+                account: find(login)?.id,
+                role: org_role(role),
+            }),
             OrgCmd::Add { login } => Some(Request::AddOrg {
                 login: login.clone(),
             }),
@@ -560,7 +635,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                     a.login,
                     a.id,
                     a.devices.len(),
-                    if a.admin { "  admin" } else { "" }
+                    if a.owner { "  owner" } else { "" }
                 );
             }
             return Ok(Some(()));
@@ -618,7 +693,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         | Cmd::Unban { .. }
         | Cmd::Bans
         | Cmd::RotateCapsKey
-        | Cmd::TagAdmin { .. }
+        | Cmd::Owner { .. }
         | Cmd::Org { .. }
         | Cmd::Device { .. } => {
             bail!("answered above")
