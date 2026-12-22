@@ -216,6 +216,16 @@ pub enum UiEvent {
     },
     /// Someone (by GitHub login) asked to collaborate.
     CollaboratorRequest(String),
+    /// A member asks to invite someone to an organization this account
+    /// vets for (organization, the member's login, the invitee).
+    InviteRequest {
+        org: String,
+        from: String,
+        invitee: String,
+    },
+    /// An invitation this account asked for was decided: what came of it,
+    /// in words.
+    InviteDecided(String),
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {

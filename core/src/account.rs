@@ -119,15 +119,24 @@ pub struct State {
     pub me: Option<DeviceInfo>,
     pub devices: Vec<DeviceInfo>,
     pub contacts: Contacts,
-    /// The accounts tagged as the server's admins.
-    pub admins: Vec<Account>,
+    /// The accounts tagged as the server's owners.
+    pub owners: Vec<Account>,
     /// The organizations this account belongs to, with its role and their
     /// settings (protocol 1.6).
     pub orgs: Vec<remotesync_coord::proto::Org>,
     /// Directory searches waiting for their page, by request ID.
     directory_waiting: HashMap<u64, tokio::sync::oneshot::Sender<DirectoryPage>>,
     next_directory: u64,
-    /// To an admin: every managed device on the server, by account (see
+    /// Invitations waiting for the server's answer (`true`: a request
+    /// waiting for vetting; `Err`: refused, why), by ID.
+    invite_waiting: HashMap<u64, tokio::sync::oneshot::Sender<std::result::Result<bool, String>>>,
+    /// Invitation requests this account decides (pending), and those it
+    /// asked for (protocol 1.6).
+    pub to_decide: Vec<remotesync_coord::proto::InviteRequest>,
+    pub my_requests: Vec<remotesync_coord::proto::InviteRequest>,
+    /// The first lists arrived (the ones already there aren't notified).
+    requests_loaded: bool,
+    /// To an owner: every managed device on the server, by account (see
     /// `ServerMsg::Managed`).
     pub managed: Vec<remotesync_coord::proto::Contact>,
     /// The account's away time, in minutes, as the server said (none from
@@ -494,18 +503,91 @@ impl Node {
         org: u64,
         settings: remotesync_coord::proto::OrgSettings,
     ) -> Result<()> {
-        let owner = self
+        let admin = self
             .account
             .locked()
             .orgs
             .iter()
             .find(|o| o.id == org)
-            .map(|o| o.owner);
-        match owner {
+            .map(|o| o.admin);
+        match admin {
             None => bail!("not a member of that organization"),
-            Some(false) => bail!("only its owners change an organization's settings"),
+            Some(false) => bail!("only its Admins change an organization's settings"),
             Some(true) => self.send_server(ClientMsg::OrgSettings { org, settings }),
         }
+    }
+
+    /// Gives `account` a role in organization `org`, or none (its Admins
+    /// only; the server checks too).
+    pub fn set_role(
+        &self,
+        org: u64,
+        account: u64,
+        role: Option<remotesync_coord::proto::OrgRole>,
+    ) -> Result<()> {
+        let admin = self
+            .account
+            .locked()
+            .orgs
+            .iter()
+            .any(|o| o.id == org && o.admin);
+        if !admin {
+            bail!("only its Admins change an organization's roles");
+        }
+        self.send_server(ClientMsg::SetRole { org, account, role })
+    }
+
+    /// Invites `invitee` (a GitHub login or an email address) to
+    /// organization `org`: `false` once sent to GitHub, `true` when it
+    /// waits for an Admin's or Inviter's approval.
+    pub async fn invite_member(&self, org: u64, invitee: &str) -> Result<bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let id = {
+            let mut st = self.account.locked();
+            if !st.orgs.iter().any(|o| o.id == org && o.invites) {
+                bail!("this organization doesn't take invitations from RemoteSync");
+            }
+            st.next_directory += 1;
+            let id = st.next_directory;
+            st.invite_waiting.insert(id, tx);
+            id
+        };
+        if let Err(e) = self.send_server(ClientMsg::InviteMember {
+            id,
+            org,
+            invitee: invitee.trim().to_string(),
+        }) {
+            self.account.locked().invite_waiting.remove(&id);
+            return Err(e);
+        }
+        // GitHub may take a while.
+        let answer = tokio::time::timeout(Duration::from_secs(30), rx).await;
+        self.account.locked().invite_waiting.remove(&id);
+        match answer {
+            Ok(Ok(Ok(pending))) => Ok(pending),
+            Ok(Ok(Err(why))) => bail!("{why}"),
+            _ => bail!("the account server didn't answer"),
+        }
+    }
+
+    /// Approves or declines an invitation request. The answer arrives as
+    /// new lists of requests, or as the server's error (decided already).
+    pub async fn decide(&self, request: u64, approve: bool) -> Result<()> {
+        self.account.locked().server_error = None;
+        self.send_server(ClientMsg::Decide { request, approve })?;
+        // Done when it leaves the list, or the server says why not.
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut st = self.account.locked();
+            if let Some(e) = st.server_error.take() {
+                bail!("{e}");
+            }
+            if !st.to_decide.iter().any(|r| r.id == request) {
+                return Ok(());
+            }
+        }
+        bail!("the account server didn't answer")
     }
 
     pub(crate) fn send_server(&self, msg: ClientMsg) -> Result<()> {
@@ -586,7 +668,7 @@ impl Node {
         })
     }
 
-    /// Takes a managed device over, as an admin: it moves to this account.
+    /// Takes a managed device over, as an owner: it moves to this account.
     pub fn take_over_device(&self, key: &str) -> Result<()> {
         self.send_server(ClientMsg::TakeOver { key: key.into() })
     }
@@ -772,14 +854,24 @@ impl Node {
                     }
                 }
             }
-            ServerMsg::Admins { admins } => {
+            ServerMsg::Invited { id, pending, error } => {
+                let waiting = self.account.locked().invite_waiting.remove(&id);
+                if let Some(tx) = waiting {
+                    let _ = tx.send(match error {
+                        Some(e) => Err(e),
+                        None => Ok(pending),
+                    });
+                }
+            }
+            ServerMsg::Requests { to_decide, mine } => self.account_requests(to_decide, mine),
+            ServerMsg::Owners { owners } => {
                 {
                     let mut st = self.account.locked();
                     // This account's own tag, too.
                     if let Some(me) = st.account.as_mut() {
-                        me.admin = admins.iter().any(|a| a.id == me.id);
+                        me.owner = owners.iter().any(|a| a.id == me.id);
                     }
-                    st.admins = admins;
+                    st.owners = owners;
                 }
                 self.notify();
             }
@@ -1092,6 +1184,73 @@ impl Node {
             self.push_ui_event(UiEvent::CollaboratorRequest(login));
         }
         self.update_allow();
+    }
+
+    /// New lists of invitation requests: new ones to decide, and decisions
+    /// on this account's, are notified.
+    fn account_requests(
+        &self,
+        to_decide: Vec<remotesync_coord::proto::InviteRequest>,
+        mine: Vec<remotesync_coord::proto::InviteRequest>,
+    ) {
+        use remotesync_coord::proto::RequestState;
+        let mut events = Vec::new();
+        {
+            let mut st = self.account.locked();
+            // Those already there when the lists first arrive aren't news.
+            let first = !st.requests_loaded;
+            st.requests_loaded = true;
+            let org_login = |org: u64| {
+                st.orgs
+                    .iter()
+                    .find(|o| o.id == org)
+                    .map_or_else(|| "an organization".to_string(), |o| o.login.clone())
+            };
+            for r in &to_decide {
+                if !first && !st.to_decide.iter().any(|x| x.id == r.id) {
+                    events.push(UiEvent::InviteRequest {
+                        org: org_login(r.org),
+                        from: r.from.login.clone(),
+                        invitee: r.invitee.clone(),
+                    });
+                }
+            }
+            for r in &mine {
+                let was_pending = st
+                    .my_requests
+                    .iter()
+                    .any(|x| x.id == r.id && x.state == RequestState::Pending);
+                if !was_pending {
+                    continue;
+                }
+                let what = match &r.state {
+                    RequestState::Pending => continue,
+                    RequestState::Sent { by } => format!(
+                        "@{} approved your invitation of {}: GitHub sent it",
+                        by.login, r.invitee
+                    ),
+                    RequestState::Declined { by } => {
+                        format!("@{} declined your invitation of {}", by.login, r.invitee)
+                    }
+                    RequestState::Failed { why, .. } => {
+                        format!("Your invitation of {} was approved, but {why}", r.invitee)
+                    }
+                    RequestState::Expired => {
+                        format!(
+                            "Your invitation of {} expired without a decision",
+                            r.invitee
+                        )
+                    }
+                };
+                events.push(UiEvent::InviteDecided(what));
+            }
+            st.to_decide = to_decide;
+            st.my_requests = mine;
+        }
+        for e in events {
+            self.push_ui_event(e);
+        }
+        self.notify();
     }
 
     /// The iroh key of a device, if it can be reached through the account.

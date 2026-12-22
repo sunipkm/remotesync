@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -76,6 +76,12 @@ export const api = {
     setAwayMinutes: (minutes: number) => call<void>("set_away_minutes", { minutes }),
     /** A page (from 0) of an organization's members matching `query`. */
     directory: (org: number, query: string, page: number) => call<DirectoryPage>("org_directory", { org, query, page }),
+    /** Invites someone to an organization (GitHub username or email); `true`: waits for vetting. */
+    inviteMember: (org: number, invitee: string) => call<boolean>("org_invite", { org, invitee }),
+    /** Approves or declines an invitation request. */
+    decide: (request: number, approve: boolean) => call<void>("org_decide", { request, approve }),
+    /** An Admin gives a member a role in the organization, or none. */
+    setRole: (org: number, account: number, role: OrgRole | null) => call<void>("org_set_role", { org, account, role }),
     /** Begins a conversation with a member, without an invitation; resolves once they're a collaborator. */
     converse: (account: number, org: number) => call<void>("org_converse", { account, org }),
     /** An owner's change to the organization's settings. */

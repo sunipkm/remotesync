@@ -106,12 +106,14 @@ pub struct AccountDto {
     pub invites_out: Vec<AccountRefDto>,
     /// Accounts this one blocked.
     pub blocked: Vec<AccountRefDto>,
-    /// The accounts tagged as the server's admins (this one may be among
+    /// The accounts tagged as the server's owners (this one may be among
     /// them).
-    pub admins: Vec<AccountRefDto>,
+    pub owners: Vec<AccountRefDto>,
     /// The organizations this account belongs to (from servers with
     /// protocol 1.6).
     pub orgs: Vec<OrgDto>,
+    /// Invitation requests: to decide, and asked for.
+    pub requests: RequestsDto,
     /// Minutes unused before devices count as away (the account's; none
     /// from servers that don't keep it).
     pub away_minutes: Option<u32>,
@@ -121,7 +123,7 @@ pub struct AccountDto {
     pub busy_reason: Option<String>,
     pub dnd: bool,
     pub keys: Vec<KeyDto>,
-    /// To an admin: every managed device on the server, with its sponsor
+    /// To an owner: every managed device on the server, with its sponsor
     /// and whole capabilities (empty otherwise).
     pub managed: Vec<ManagedDto>,
     /// An enrollment key just created here: shown once, for ten minutes.
@@ -147,6 +149,13 @@ pub struct AccountDeviceDto {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct RequestsDto {
+    pub to_decide: Vec<RequestDto>,
+    pub mine: Vec<RequestDto>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountContactDto {
     pub account_id: u64,
     pub login: String,
@@ -155,6 +164,8 @@ pub struct AccountContactDto {
     /// The organization the collaboration began through, without an
     /// invitation: it ends when the two no longer share one.
     pub org: Option<String>,
+    /// An Admin of an organization both belong to.
+    pub admin: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -162,9 +173,79 @@ pub struct AccountContactDto {
 pub struct OrgDto {
     pub id: u64,
     pub login: String,
-    /// This account is one of its owners: it changes the settings.
-    pub owner: bool,
+    /// This account is one of its Admins: it changes the settings and
+    /// roles.
+    pub admin: bool,
+    /// One of its Inviters: its invitations need no vetting.
+    pub inviter: bool,
+    /// Members can invite others from the app.
+    pub invites: bool,
     pub settings: OrgSettingsDto,
+    /// To an Admin: its Admins and Inviters.
+    pub staff: Vec<MemberDto>,
+}
+
+/// An invitation request (see `remotesync_coord::proto::InviteRequest`).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestDto {
+    pub id: u64,
+    pub org_id: u64,
+    pub org: String,
+    pub from: AccountRefDto,
+    pub invitee: String,
+    pub created_ms: i64,
+    /// pending, sent, declined, failed or expired.
+    pub state: &'static str,
+    /// Who decided it.
+    pub by: Option<String>,
+    /// Why GitHub refused it.
+    pub why: Option<String>,
+}
+
+impl RequestDto {
+    pub fn new(
+        r: &remotesync_coord::proto::InviteRequest,
+        orgs: &[remotesync_coord::proto::Org],
+    ) -> Self {
+        use remotesync_coord::proto::RequestState as S;
+        let (state, by, why) = match &r.state {
+            S::Pending => ("pending", None, None),
+            S::Sent { by } => ("sent", Some(by.login.clone()), None),
+            S::Declined { by } => ("declined", Some(by.login.clone()), None),
+            S::Failed { by, why } => ("failed", Some(by.login.clone()), Some(why.clone())),
+            S::Expired => ("expired", None, None),
+        };
+        RequestDto {
+            id: r.id,
+            org_id: r.org,
+            org: orgs
+                .iter()
+                .find(|o| o.id == r.org)
+                .map_or_else(|| "an organization".into(), |o| o.login.clone()),
+            from: AccountRefDto {
+                account_id: r.from.id,
+                login: r.from.login.clone(),
+            },
+            invitee: r.invitee.clone(),
+            created_ms: r.created_ms,
+            state,
+            by,
+            why,
+        }
+    }
+}
+
+impl From<&remotesync_coord::proto::Member> for MemberDto {
+    fn from(m: &remotesync_coord::proto::Member) -> Self {
+        MemberDto {
+            account_id: m.account.id,
+            login: m.account.login.clone(),
+            name: m.account.name.clone(),
+            admin: m.admin,
+            inviter: m.inviter,
+        }
+    }
 }
 
 /// An organization's settings (see `remotesync_coord::proto::OrgSettings`).
@@ -173,8 +254,10 @@ pub struct OrgDto {
 pub struct OrgSettingsDto {
     pub direct_messages: bool,
     pub everyone_group: bool,
-    pub groups_by_owners: bool,
-    pub directory_for_owners: bool,
+    pub groups_by_admins: bool,
+    pub directory_for_admins: bool,
+    /// A member's invitation waits for an Admin's or Inviter's approval.
+    pub vetted: bool,
 }
 
 impl From<&remotesync_coord::proto::OrgSettings> for OrgSettingsDto {
@@ -182,8 +265,9 @@ impl From<&remotesync_coord::proto::OrgSettings> for OrgSettingsDto {
         OrgSettingsDto {
             direct_messages: s.direct_messages,
             everyone_group: s.everyone_group,
-            groups_by_owners: s.groups_by_owners,
-            directory_for_owners: s.directory_for_owners,
+            groups_by_admins: s.groups_by_admins,
+            directory_for_admins: s.directory_for_admins,
+            vetted: s.vetted,
         }
     }
 }
@@ -193,8 +277,9 @@ impl From<OrgSettingsDto> for remotesync_coord::proto::OrgSettings {
         remotesync_coord::proto::OrgSettings {
             direct_messages: s.direct_messages,
             everyone_group: s.everyone_group,
-            groups_by_owners: s.groups_by_owners,
-            directory_for_owners: s.directory_for_owners,
+            groups_by_admins: s.groups_by_admins,
+            directory_for_admins: s.directory_for_admins,
+            vetted: s.vetted,
         }
     }
 }
@@ -206,9 +291,9 @@ pub struct MemberDto {
     pub account_id: u64,
     pub login: String,
     pub name: Option<String>,
-    pub owner: bool,
-    /// Tagged as one of the server's admins.
+    /// One of the organization's Admins (shown with the Admin badge).
     pub admin: bool,
+    pub inviter: bool,
 }
 
 /// A page of an organization's directory.
@@ -373,6 +458,7 @@ pub fn account(node: &Node) -> AccountDto {
                 login: c.account.login.clone(),
                 devices: c.devices.len(),
                 online: c.devices.iter().filter(|d| d.online).count(),
+                admin: c.admin,
                 org: c.org.map(|id| {
                     st.orgs
                         .iter()
@@ -384,17 +470,32 @@ pub fn account(node: &Node) -> AccountDto {
         invites_in: st.contacts.invites_in.iter().map(r).collect(),
         invites_out: st.contacts.invites_out.iter().map(r).collect(),
         blocked: st.contacts.blocked.iter().map(r).collect(),
-        admins: st.admins.iter().map(r).collect(),
+        owners: st.owners.iter().map(r).collect(),
         orgs: st
             .orgs
             .iter()
             .map(|o| OrgDto {
                 id: o.id,
                 login: o.login.clone(),
-                owner: o.owner,
+                admin: o.admin,
+                inviter: o.inviter,
+                invites: o.invites,
                 settings: (&o.settings).into(),
+                staff: o.staff.iter().map(MemberDto::from).collect(),
             })
             .collect(),
+        requests: RequestsDto {
+            to_decide: st
+                .to_decide
+                .iter()
+                .map(|r| RequestDto::new(r, &st.orgs))
+                .collect(),
+            mine: st
+                .my_requests
+                .iter()
+                .map(|r| RequestDto::new(r, &st.orgs))
+                .collect(),
+        },
         away_minutes: st.away_minutes,
         busy_until_ms: busy_now(&st.busy).map(|b| b.0),
         busy_reason: busy_now(&st.busy).and_then(|b| b.1.clone()),
@@ -717,7 +818,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
     let disc = node.discovered.locked().clone();
     let port = node.listen_port.locked().unwrap_or(cfg.port);
     // The sponsor: a user device of the account (as the server
-    // checks). Admins' edits to other accounts' devices wait for a view
+    // checks). Owners' edits to other accounts' devices wait for a view
     // with their whole capabilities (collaborators see only their part).
     let (sponsor, me_key, account_devices) = {
         let st = node.account.locked();

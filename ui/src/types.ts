@@ -108,10 +108,12 @@ export interface AccountState {
   invitesOut: AccountRef[];
   /** Accounts blocked: their requests are dropped. */
   blocked: AccountRef[];
-  /** Accounts tagged as the server's admins (whom to reach out to). */
-  admins: AccountRef[];
+  /** The server's Owners (whom to reach out to; Admins of every organization). */
+  owners: AccountRef[];
   /** The GitHub organizations this account belongs to on the server. */
   orgs: Org[];
+  /** Invitation requests: to decide (pending), and asked for. */
+  requests: { toDecide: InviteRequest[]; mine: InviteRequest[] };
   /** Minutes unused before devices count as away (none: the server doesn't keep it). */
   awayMinutes?: number | null;
   /** Do not disturb: until when (Unix ms) and why; whether the server keeps it. */
@@ -144,14 +146,35 @@ export interface ManagedDevice { key: string; shortId: string; name: string; spo
 export interface Guest { account: number; login: string; ssh: boolean; ports: string[] }
 /** A collaborator; `org`: begun through that organization without an
  *  invitation, so it ends when the two no longer share one. */
-export interface AccountContact { accountId: number; login: string; devices: number; online: number; org?: string | null }
+export interface AccountContact { accountId: number; login: string; devices: number; online: number; org?: string | null; admin?: boolean }
 export interface AccountRef { accountId: number; login: string }
 /** An organization's settings; its owners change them. */
-export interface OrgSettings { directMessages: boolean; everyoneGroup: boolean; groupsByOwners: boolean; directoryForOwners: boolean }
+export interface OrgSettings { directMessages: boolean; everyoneGroup: boolean; groupsByAdmins: boolean; directoryForAdmins: boolean; vetted: boolean }
 /** A GitHub organization of the account; `owner`: this account is one of its owners. */
-export interface Org { id: number; login: string; owner: boolean; settings: OrgSettings }
+export interface Org {
+  id: number; login: string;
+  /** One of its Admins: changes its settings and roles. */
+  admin: boolean;
+  /** One of its Inviters: invitations without vetting. */
+  inviter: boolean;
+  /** Members can invite others from the app (the server has a token for it). */
+  invites: boolean;
+  settings: OrgSettings;
+  /** To an Admin: its Admins and Inviters. */
+  staff: Member[];
+}
 /** A member listed in an organization's directory. */
-export interface Member { accountId: number; login: string; name: string | null; owner: boolean; admin: boolean }
+export interface Member { accountId: number; login: string; name: string | null; admin: boolean; inviter: boolean }
+/** An invitation a member asked for, in an organization that vets them. */
+export interface InviteRequest {
+  id: number; orgId: number; org: string; from: AccountRef; invitee: string; createdMs: number;
+  state: "pending" | "sent" | "declined" | "failed" | "expired";
+  /** Who decided it. */
+  by: string | null;
+  /** Why GitHub refused it. */
+  why: string | null;
+}
+export type OrgRole = "admin" | "inviter";
 /** A page of an organization's directory; `more`: further pages follow. */
 export interface DirectoryPage { members: Member[]; more: boolean }
 /** The ways of reaching a device, in the order the test tries them. */
@@ -393,7 +416,7 @@ export type Target = { device: string } | { person: string };
 
 /** Something to tell the user, with what they can do about it. */
 export interface Notice {
-  kind: "newDevice" | "deviceWaiting" | "collaborator";
+  kind: "newDevice" | "deviceWaiting" | "collaborator" | "inviteRequest" | "inviteDecided";
   title: string;
   body: string;
   /** For a new device: its key, to remove it. */

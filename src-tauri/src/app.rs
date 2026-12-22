@@ -756,6 +756,36 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 alert(app, node, &title, &body, Action::Show, None);
             }
         }
+        UiEvent::InviteRequest { org, from, invitee } => {
+            let title = format!("@{from} asks to invite {invitee} to {org}");
+            let body = "Approve or decline under People.".to_string();
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "inviteRequest",
+                    title: title.clone(),
+                    body: body.clone(),
+                    key: None,
+                },
+            );
+            if !in_front(app) {
+                alert(app, node, &title, &body, Action::Show, None);
+            }
+        }
+        UiEvent::InviteDecided(what) => {
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "inviteDecided",
+                    title: what.clone(),
+                    body: String::new(),
+                    key: None,
+                },
+            );
+            if !in_front(app) {
+                alert(app, node, &what, "", Action::Show, None);
+            }
+        }
         UiEvent::HandOver => {
             if remotesync_core::enroll::state().enabled {
                 log::info!("RemoteSync's service is starting: handing over to it");

@@ -168,16 +168,16 @@ fn print_status(node: &Node) {
     let st = node.account.locked();
     let server = st.server.clone().unwrap_or_default();
     match &st.account {
-        Some(a) if a.admin => outln!("Signed in as @{} (admin) on {server}", a.login),
+        Some(a) if a.owner => outln!("Signed in as @{} (Owner) on {server}", a.login),
         Some(a) => outln!("Signed in as @{} on {server}", a.login),
         None => outln!("Server: {server} ({:?})", st.status),
     }
     if let Some(org) = st.info.as_ref().and_then(|i| i.github_org.clone()) {
         outln!("Limited to members of {org}");
     }
-    if !st.admins.is_empty() {
-        let names: Vec<String> = st.admins.iter().map(|a| format!("@{}", a.login)).collect();
-        outln!("Server admins: {}", names.join(", "));
+    if !st.owners.is_empty() {
+        let names: Vec<String> = st.owners.iter().map(|a| format!("@{}", a.login)).collect();
+        outln!("Server Owners: {}", names.join(", "));
     }
     let my_key = st.me.as_ref().map(|m| m.key.clone()).unwrap_or_default();
     if let Some(me) = st.me.as_ref().filter(|m| m.role != Role::Both) {
@@ -232,7 +232,11 @@ fn print_status(node: &Node) {
                 "  @{:<24} {} device(s), {online} online{}",
                 c.account.login,
                 c.devices.len(),
-                if c.account.admin { "  admin" } else { "" }
+                if c.account.owner || c.admin {
+                    "  admin"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -420,8 +424,8 @@ fn find_org(node: &Node, login: &str) -> Result<remotesync_coord::proto::Org> {
 }
 
 /// The directory's readers, as `org` prints and takes them.
-fn readers(owners: bool) -> &'static str {
-    if owners { "owners" } else { "members" }
+fn readers(admins: bool) -> &'static str {
+    if admins { "admins" } else { "members" }
 }
 
 /// `remotesync account org …`.
@@ -433,17 +437,42 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
                 outln!("This account belongs to no organization on the server.");
             }
             for o in orgs {
+                let role = if o.admin {
+                    "admin"
+                } else if o.inviter {
+                    "inviter"
+                } else {
+                    "member"
+                };
                 outln!(
-                    "{}  {}  directory seen by {}  direct messages {}",
+                    "{}  {role}  directory seen by {}  direct messages {}  invitations {}",
                     o.login,
-                    if o.owner { "owner" } else { "member" },
-                    readers(o.settings.directory_for_owners),
+                    readers(o.settings.directory_for_admins),
                     if o.settings.direct_messages {
                         "on"
                     } else {
                         "by invitation"
+                    },
+                    match (o.invites, o.settings.vetted) {
+                        (false, _) => "off",
+                        (true, true) => "vetted",
+                        (true, false) => "open",
                     }
                 );
+                if !o.staff.is_empty() {
+                    let staff: Vec<String> = o
+                        .staff
+                        .iter()
+                        .map(|m| {
+                            format!(
+                                "@{} ({})",
+                                m.account.login,
+                                if m.admin { "admin" } else { "inviter" }
+                            )
+                        })
+                        .collect();
+                    outln!("    {}", staff.join(", "));
+                }
             }
         }
         OrgCmd::Members { org, query } => {
@@ -455,11 +484,11 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
                 let p = node.directory(o.id, &query, page).await?;
                 for m in &p.members {
                     let mut tags = Vec::new();
-                    if m.owner {
-                        tags.push("owner");
+                    if m.admin {
+                        tags.push("admin");
                     }
-                    if m.account.admin {
-                        tags.push("server admin");
+                    if m.inviter {
+                        tags.push("inviter");
                     }
                     let name = m.account.name.as_deref().unwrap_or("");
                     let tags = if tags.is_empty() {
@@ -481,13 +510,7 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
         }
         OrgCmd::Converse { org, login } => {
             let o = find_org(node, &org)?;
-            let login = login.trim_start_matches('@');
-            let page = node.directory(o.id, login, 0).await?;
-            let m = page
-                .members
-                .iter()
-                .find(|m| m.account.login.eq_ignore_ascii_case(login))
-                .ok_or_else(|| anyhow!("no member @{login} of {} has signed in", o.login))?;
+            let m = find_member(node, &o, &login).await?;
             node.converse(m.account.id, o.id).await?;
             outln!(
                 "You and @{} can write to each other now: remotesync msg {} <text>",
@@ -495,29 +518,122 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
                 m.account.login
             );
         }
+        OrgCmd::Invite { org, invitee } => {
+            let o = find_org(node, &org)?;
+            if node.invite_member(o.id, &invitee).await? {
+                outln!(
+                    "Asked to invite {invitee} to {}: an Admin or Inviter approves it first.",
+                    o.login
+                );
+            } else {
+                outln!("GitHub sent {invitee} an invitation to {}.", o.login);
+            }
+        }
+        OrgCmd::Requests => {
+            let (to_decide, mine, orgs) = {
+                let st = node.account.locked();
+                (
+                    st.to_decide.clone(),
+                    st.my_requests.clone(),
+                    st.orgs.clone(),
+                )
+            };
+            let org_login = |id: u64| {
+                orgs.iter()
+                    .find(|o| o.id == id)
+                    .map_or_else(|| "?".to_string(), |o| o.login.clone())
+            };
+            if to_decide.is_empty() && mine.is_empty() {
+                outln!("No invitation requests.");
+            }
+            if !to_decide.is_empty() {
+                outln!("To decide (remotesync account org approve|decline <number>):");
+            }
+            for r in &to_decide {
+                outln!(
+                    "  {}  @{} asks to invite {} to {}",
+                    r.id,
+                    r.from.login,
+                    r.invitee,
+                    org_login(r.org)
+                );
+            }
+            if !mine.is_empty() {
+                outln!("Yours:");
+            }
+            for r in &mine {
+                use remotesync_coord::proto::RequestState as S;
+                let state = match &r.state {
+                    S::Pending => "waiting for approval".to_string(),
+                    S::Sent { by } => format!("approved by @{}, sent", by.login),
+                    S::Declined { by } => format!("declined by @{}", by.login),
+                    S::Failed { by, why } => format!("approved by @{}, but {why}", by.login),
+                    S::Expired => "expired".to_string(),
+                };
+                outln!("  {} to {}: {state}", r.invitee, org_login(r.org));
+            }
+        }
+        OrgCmd::Approve { request } => {
+            node.decide(request, true).await?;
+            outln!("Approved: GitHub sent the invitation.");
+        }
+        OrgCmd::Decline { request } => {
+            node.decide(request, false).await?;
+            outln!("Declined.");
+        }
+        OrgCmd::Role { org, login, role } => {
+            use remotesync_coord::proto::OrgRole;
+            let o = find_org(node, &org)?;
+            let m = find_member(node, &o, &login).await?;
+            let r = match role.as_str() {
+                "admin" => Some(OrgRole::Admin),
+                "inviter" => Some(OrgRole::Inviter),
+                _ => None,
+            };
+            node.set_role(o.id, m.account.id, r)?;
+            outln!("@{}: {role} of {}.", m.account.login, o.login);
+        }
         OrgCmd::Set {
             org,
             directory,
             direct,
+            invitations,
         } => {
             let o = find_org(node, &org)?;
             let mut settings = o.settings.clone();
-            if directory.is_none() && direct.is_none() {
+            if directory.is_none() && direct.is_none() && invitations.is_none() {
                 bail!(
-                    "nothing to change: give --directory members|owners or --direct on|invitation"
+                    "nothing to change: give --directory members|admins, --direct on|invitation or --invitations open|vetted"
                 );
             }
             if let Some(d) = &directory {
-                settings.directory_for_owners = d == "owners";
+                settings.directory_for_admins = d == "admins";
             }
             if let Some(d) = &direct {
                 settings.direct_messages = d == "on";
+            }
+            if let Some(i) = &invitations {
+                settings.vetted = i == "vetted";
             }
             node.set_org_settings(o.id, settings)?;
             outln!("{}: settings changed.", o.login);
         }
     }
     Ok(())
+}
+
+/// A member of `o` by login, from its directory.
+async fn find_member(
+    node: &Arc<Node>,
+    o: &remotesync_coord::proto::Org,
+    login: &str,
+) -> Result<remotesync_coord::proto::Member> {
+    let login = login.trim_start_matches('@');
+    let page = node.directory(o.id, login, 0).await?;
+    page.members
+        .into_iter()
+        .find(|m| m.account.login.eq_ignore_ascii_case(login))
+        .ok_or_else(|| anyhow!("no member @{login} of {} has signed in", o.login))
 }
 
 pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> {

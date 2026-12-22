@@ -9,11 +9,6 @@ import type { Member, Org } from "../types";
 import { AdminBadge } from "./AdminBadge";
 import { Avatar } from "./Avatar";
 
-/** Shown next to an organization owner's username. */
-function OwnerBadge() {
-  return <span className="admin-badge" title="Owner of the organization">owner</span>;
-}
-
 export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; query: string }) {
   const a = shell.snap.account;
   const [open, setOpen] = useState(false);
@@ -73,7 +68,7 @@ export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; qu
           <div key={m.accountId} className="prow">
             <Avatar id={String(m.accountId)} login={m.login} size={38} />
             <div className="body">
-              <div className="t"><span className="nm">@{m.login}</span>{m.owner && <OwnerBadge />}{m.admin && <AdminBadge />}</div>
+              <div className="t"><span className="nm">@{m.login}</span>{m.admin && <AdminBadge />}</div>
               {m.name && <div className="s">{m.name}</div>}
             </div>
             <div className="acts-r">

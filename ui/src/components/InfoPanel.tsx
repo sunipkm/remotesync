@@ -9,7 +9,7 @@ import type { Shell } from "../App";
 import type { Message } from "../types";
 import type { Convo } from "../lib/convos";
 import { bytes, plural } from "../lib/format";
-import { AdminBadge, isAdmin } from "./AdminBadge";
+import { AdminBadge, isAdmin, isOwner } from "./AdminBadge";
 import { Avatar } from "./Avatar";
 import { DevIcon, RoleBadge } from "./Bits";
 import { ConnTestButton, DeviceStatus } from "./ConnTest";
@@ -22,6 +22,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
   const lone = !convo.person;
   const accountId = convo.person ? Number(convo.person.id) : null;
   const admin = accountId !== null && isAdmin(a, accountId);
+  const owner = accountId !== null && isOwner(a, accountId);
   const contact = a.contacts.find((c) => c.accountId === accountId);
   const [files, setFiles] = useState<Message[]>([]);
   useEffect(() => {
@@ -39,7 +40,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
   const target = convo.person ? { person: convo.person.id } : { device: convo.devices[0].id };
   const subtitle = own ? `@${a.login} · ${plural(convo.devices.length + 1, "device")}`
     : lone ? (convo.devices[0].role === "both" ? "Device" : "Device · " + (convo.devices[0].role === "sender" ? "sends only" : "receives only"))
-    : admin ? "Server admin" : `${plural(convo.devices.length, "device")}`;
+    : owner ? "Server owner" : admin ? `Admin · ${plural(convo.devices.length, "device")}` : `${plural(convo.devices.length, "device")}`;
 
   return (
     <div className="vstack" style={{ flex: 1, minHeight: 0, gap: 0 }}>
@@ -125,7 +126,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
 
       {!own && !lone && accountId !== null && (
         <div className="actions-foot">
-          {!admin && (
+          {!owner && (
             <button className="btn danger" onClick={async () => {
               if (await api.confirm(`You and ${convo.name} will no longer be able to message each other or send files, and their invitations will be ignored. They won't be told.`, `Block ${convo.name}?`, "Block")) {
                 close();

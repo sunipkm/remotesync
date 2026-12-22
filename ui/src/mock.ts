@@ -156,7 +156,7 @@ function snapshot(): Snapshot {
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false, pending: false, role: "receiver" },
         { key: "ee".repeat(32), shortId: "5C2B-9E14", name: "laptop", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: true, role: "both" },
       ],
-      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1, org: "space-lab" },
+      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1, org: "space-lab", admin: true },
         ...(params.has("many") ? [{ accountId: 43, login: "noor", devices: 1, online: 0 }, { accountId: 44, login: "theo", devices: 1, online: 0 }] : [])],
       managed: [
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", sponsor: "you", sponsorId: 7, online: true, caps: { receive: true, tunnel: [[8080, 8080]] } },
@@ -165,8 +165,12 @@ function snapshot(): Snapshot {
       invitesIn: [{ accountId: 77, login: "sam" }],
       invitesOut: [],
       blocked: [{ accountId: 666, login: "spammer" }],
-      admins: [{ accountId: 42, login: "maya" }, { accountId: 4242, login: "lab-it" }, { accountId: 7, login: "you" }],
+      owners: [{ accountId: 4242, login: "lab-it" }],
       orgs,
+      requests: {
+        toDecide: [{ id: 3, orgId: 1, org: "space-lab", from: { accountId: 92, login: "lena" }, invitee: "new-student", createdMs: Date.now() - 3600e3, state: "pending", by: null, why: null }],
+        mine: [{ id: 2, orgId: 2, org: "physics-dept", from: { accountId: 7, login: "you" }, invitee: "colleague@example.org", createdMs: Date.now() - 86400e3, state: "pending", by: null, why: null }],
+      },
       awayMinutes,
       dnd: true,
       busyUntilMs: busy?.until ?? null,
@@ -201,17 +205,18 @@ let speedStart = 0;
 let awayMinutes = 5;
 /** The organizations, and their members (the mock's directory). */
 const orgs = [
-  { id: 1, login: "space-lab", owner: true, settings: { directMessages: true, everyoneGroup: false, groupsByOwners: false, directoryForOwners: false } },
-  { id: 2, login: "physics-dept", owner: false, settings: { directMessages: true, everyoneGroup: false, groupsByOwners: false, directoryForOwners: false } },
+  { id: 1, login: "space-lab", admin: true, inviter: false, invites: true, settings: { directMessages: true, everyoneGroup: false, groupsByAdmins: false, directoryForAdmins: false, vetted: true },
+    staff: [{ accountId: 7, login: "you", name: "You", admin: true, inviter: false }, { accountId: 42, login: "maya", name: "Maya Chen", admin: true, inviter: false }, { accountId: 91, login: "ravi", name: "Ravi Patel", admin: false, inviter: true }] },
+  { id: 2, login: "physics-dept", admin: false, inviter: false, invites: true, settings: { directMessages: true, everyoneGroup: false, groupsByAdmins: false, directoryForAdmins: false, vetted: true }, staff: [] },
 ];
-const members: Record<number, { accountId: number; login: string; name: string | null; owner: boolean; admin: boolean }[]> = {
+const members: Record<number, { accountId: number; login: string; name: string | null; admin: boolean; inviter: boolean }[]> = {
   1: [
-    { accountId: 7, login: "you", name: "You", owner: true, admin: true },
-    { accountId: 42, login: "maya", name: "Maya Chen", owner: true, admin: true },
-    { accountId: 91, login: "ravi", name: "Ravi Patel", owner: false, admin: false },
-    { accountId: 92, login: "lena", name: null, owner: false, admin: false },
+    { accountId: 7, login: "you", name: "You", admin: true, inviter: false },
+    { accountId: 42, login: "maya", name: "Maya Chen", admin: true, inviter: false },
+    { accountId: 91, login: "ravi", name: "Ravi Patel", admin: false, inviter: true },
+    { accountId: 92, login: "lena", name: null, admin: false, inviter: false },
   ],
-  2: Array.from({ length: 60 }, (_, i) => ({ accountId: 200 + i, login: `student${i + 1}`, name: `Student ${i + 1}`, owner: i === 0, admin: false })),
+  2: Array.from({ length: 60 }, (_, i) => ({ accountId: 200 + i, login: `student${i + 1}`, name: `Student ${i + 1}`, admin: i === 0, inviter: false })),
 };
 /** Do not disturb (`?busy` to start with it on). */
 let busy: { until: number; reason: string | null } | null =
@@ -314,7 +319,8 @@ export const mock = {
         const all = (members[args.org as number] ?? []).filter((m) => m.login.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q));
         return { members: all.slice(page * 50, page * 50 + 50), more: all.length > page * 50 + 50 } as T;
       }
-      case "org_converse": return undefined as T;
+      case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
+      case "org_invite": return true as T;
       case "set_org_settings": {
         const o = orgs.find((x) => x.id === args.org);
         if (o) o.settings = args.settings as typeof o.settings;
