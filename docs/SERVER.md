@@ -143,10 +143,14 @@ The server's organizations are records in its database, managed with `org`:
 ```sh
 remotesync-server org add my-lab           # its members may sign in, at once
 remotesync-server org list                 # each organization, with the accounts recorded as its members
+remotesync-server org check my-lab         # finds its members among the accounts here again, now
 remotesync-server org remove my-lab --yes  # signs out its members who have no other organization here
 ```
 
 `org add` looks the organization up on GitHub, and records it by its numeric ID, which renaming the organization does not change.
+It then checks the accounts already on the server, so that its members see it in their apps at once.
+`org check` repeats that check without waiting for the periodic one, keeping the organization's token, roles and settings: after its owners approve the OAuth application for it, or after people join or leave it on GitHub.
+GitHub hides membership of an organization that restricts third-party OAuth applications until its owners approve the application; the server's log then shows GitHub's answer.
 The organization in `[github] org`, from earlier versions, is added when the server starts; while GitHub cannot be reached, it limits sign-in by its login, and the lookup is repeated every 10 minutes.
 
 With organizations on the server:
@@ -265,9 +269,10 @@ Over SSH: `ssh <server> -t sudo -u remotesync remotesync-server tui`.
 | `D`     | Delete an account                                                             |
 | `b`     | Ban an account                                                                |
 | `u`     | Lift a ban                                                                    |
-| `a`     | Add or remove the administrator tag                                           |
+| `o`     | Make an account one of the server's Owners, or no longer                        |
 | `x`     | Remove a device, or an organization                                           |
 | `n`     | Add an organization, by its GitHub login                                      |
+| `c`     | Check an organization's members on GitHub again                               |
 | `q`     | Quit; the server continues running                                            |
 
 Destructive actions require confirmation with `y`.

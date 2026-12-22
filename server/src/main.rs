@@ -134,6 +134,10 @@ enum OrgCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Check every account's membership of an organization now (after its
+    /// owners approved the app, or people joined or left on GitHub), keeping
+    /// its token, roles and settings.
+    Check { login: String },
     /// Keep the token that invites members to an organization from the app,
     /// read from the standard input: a fine-grained token of one of its
     /// owners, with the organization's Members permission (write).
@@ -456,6 +460,9 @@ fn main() -> Result<()> {
             OrgCmd::Token { .. } => {
                 bail!("a token is checked with GitHub: start the server first")
             }
+            OrgCmd::Check { .. } => {
+                bail!("memberships are checked with GitHub: start the server first")
+            }
             OrgCmd::Role { org, login, role } => {
                 let o = db
                     .orgs()?
@@ -600,6 +607,9 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                 }
                 return Ok(Some(()));
             }
+            OrgCmd::Check { login } => Some(Request::CheckOrg {
+                login: login.clone(),
+            }),
             OrgCmd::Token { login, remove } => Some(Request::OrgToken {
                 login: login.clone(),
                 token: if *remove { None } else { Some(read_token()?) },

@@ -1674,6 +1674,7 @@ impl App {
             crate::admin::Request::OrgToken { login, token } => {
                 self.set_org_token(&login, token).await
             }
+            crate::admin::Request::CheckOrg { login } => self.check_org(&login).await,
             req => self.admin(req),
         }
     }
@@ -1687,7 +1688,9 @@ impl App {
             // Looked up on GitHub: see `admin_request`.
             Request::AddOrg { .. } => bail!("adding an organization needs the server's runtime"),
             Request::RemoveOrg { login } => self.remove_org(&login),
-            Request::OrgToken { .. } => bail!("checking a token needs the server's runtime"),
+            Request::OrgToken { .. } | Request::CheckOrg { .. } => {
+                bail!("asking GitHub needs the server's runtime")
+            }
             Request::OrgRole {
                 login,
                 account,
@@ -1995,6 +1998,45 @@ impl App {
 
     /// Checks, once, the accounts with no membership recorded (verified
     /// before memberships were recorded), so that the directories list them.
+    /// Checks every account's memberships now (their devices hear of any
+    /// change): how many are members of `org`.
+    async fn check_all(&self, org: u64) -> usize {
+        let mut found = 0;
+        for due in self.due_checks(Duration::ZERO) {
+            let id = due.id;
+            self.recheck_one(due).await;
+            if self
+                .db
+                .memberships(id)
+                .is_ok_and(|m| m.iter().any(|(o, _)| *o == org))
+            {
+                found += 1;
+            }
+        }
+        found
+    }
+
+    /// `org check`: an organization's members found again, now.
+    pub async fn check_org(&self, login: &str) -> Result<String> {
+        let org = self
+            .db
+            .orgs()?
+            .into_iter()
+            .find(|o| o.login.eq_ignore_ascii_case(login.trim()))
+            .ok_or_else(|| anyhow!("no organization {login} on this server"))?;
+        let before = self.db.members_of(org.id)?.len();
+        let found = self.check_all(org.id).await;
+        log::info!(
+            "admin: checked {}: {found} member(s), {before} before",
+            org.login
+        );
+        Ok(format!(
+            "Checked {}: {found} account(s) here are its members ({before} before). \
+             An account whose membership GitHub didn't show is left as it was: see the log.",
+            org.login
+        ))
+    }
+
     pub async fn recheck_unrecorded(&self) {
         for due in self.due_checks(Duration::ZERO) {
             if self.db.memberships(due.id).is_ok_and(|m| m.is_empty()) {
@@ -2140,18 +2182,7 @@ impl App {
         // Accounts already here may belong to it: their memberships are
         // checked now (not at the next periodic check), and their devices
         // hear.
-        let mut found = 0;
-        for due in self.due_checks(Duration::ZERO) {
-            let id = due.id;
-            self.recheck_one(due).await;
-            if self
-                .db
-                .memberships(id)
-                .is_ok_and(|m| m.iter().any(|(o, _)| *o == org.id))
-            {
-                found += 1;
-            }
-        }
+        let found = self.check_all(org.id).await;
         let mut msg = format!(
             "Added {} (GitHub ID {}): its members may sign in, at once; {found} account(s) here are among them.",
             org.login, org.id
