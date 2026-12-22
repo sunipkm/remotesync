@@ -240,7 +240,7 @@ JSON message names below are the values of the `t` field.
   `owner` states that the account is one of the organization's owners on GitHub.
   The server sends it after `admins` in the welcome, and again whenever the account's memberships or an organization's settings change.
 - `settings` holds `direct_messages`, `everyone_group`, `groups_by_owners` and `directory_for_owners`.
-  Of these, the server enforces `directory_for_owners` only; the others are kept for later versions.
+  The server enforces `direct_messages` and `directory_for_owners`; the others are kept for later versions.
 - `directory` from a user device asks for a page of an organization's members: `{"id", "org", "query", "page"}`, with pages counted from 0.
   The server answers with `directory` carrying the same `id`, the members as `{"account", "owner"}`, and `more` when further pages follow.
   A page holds at most 50 members, sorted by login.
@@ -250,5 +250,10 @@ JSON message names below are the values of the `t` field.
 - `invite` for a login that has not signed in is accepted as any other, if GitHub has a user with that login.
   The invitation waits for that user's first sign-in, and `contacts` lists it among `invites_out` meanwhile, with the account ID and login GitHub gives.
   The server answers the same whether or not the person has signed in, so that an invitation doesn't reveal who uses the server.
+- `converse` from a user device begins a conversation with another member of an organization, without an invitation: `{"account", "org"}`.
+  It is refused unless both accounts are members of `org` and its `direct_messages` is set.
+  The two accounts become collaborators, and both receive `contacts`.
+  If the other account blocked the sender, nothing happens, and the sender is not told.
+- A collaboration begun with `converse` ends when the two accounts no longer share an organization, unless either of them also invited the other.
 - `org_settings` from an owner's user device replaces an organization's settings: `{"org", "settings"}`.
   The server sends `orgs` to every member's devices afterwards.

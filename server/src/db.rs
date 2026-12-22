@@ -274,6 +274,11 @@ struct ContactRec {
     inviter: u64,
     accepted: bool,
     created_ms: i64,
+    /// Begun as members of this organization, without an invitation (the
+    /// first message): it ends when they no longer share an organization.
+    /// `None` once either side invited the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    org: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1863,15 +1868,100 @@ impl Db {
                         inviter: from,
                         accepted: false,
                         created_ms: now_ms(),
+                        org: None,
                     },
                 ),
                 Some(mut c) if !c.accepted && c.inviter != from => {
                     c.accepted = true;
                     put(&mut t, &key, &c)
                 }
+                // Begun through an organization: now it outlasts it.
+                Some(mut c) if c.org.is_some() => {
+                    c.org = None;
+                    put(&mut t, &key, &c)
+                }
                 Some(_) => Ok(()),
             }
         })
+    }
+
+    /// `from` writes to `to`, a member of `org` too, without an
+    /// invitation: they become collaborators, for as long as they share an
+    /// organization. Nothing happens if `to` blocked `from` (`false`; `from`
+    /// isn't told). Writing to someone `from` blocked unblocks them.
+    pub fn converse(&self, from: u64, to: u64, org: u64) -> Result<bool> {
+        if from == to {
+            bail!("that's your own account");
+        }
+        let key = pair(from, to);
+        self.write(|w| {
+            let mut blocks = w.open_table(BLOCKS)?;
+            if get::<BlockRec>(&blocks, &format!("{to}:{from}"))?.is_some() {
+                return Ok(false);
+            }
+            blocks.remove(format!("{from}:{to}").as_str())?;
+            drop(blocks);
+            let mut t = w.open_table(CONTACTS)?;
+            match get::<ContactRec>(&t, &key)? {
+                None => put(
+                    &mut t,
+                    &key,
+                    &ContactRec {
+                        inviter: from,
+                        accepted: true,
+                        created_ms: now_ms(),
+                        org: Some(org),
+                    },
+                )?,
+                // An invitation either way: accepted, and kept as one.
+                Some(mut c) if !c.accepted => {
+                    c.accepted = true;
+                    put(&mut t, &key, &c)?;
+                }
+                Some(_) => {}
+            }
+            Ok(true)
+        })
+    }
+
+    /// Ends `account`'s conversations begun through an organization with
+    /// those it no longer shares one with; the others it shares one with
+    /// are kept under that one. Returns whom it no longer collaborates with.
+    pub fn prune_org_contacts(&self, account: u64) -> Result<Vec<u64>> {
+        let members: Vec<(String, MemberRec)> = self.read_all::<MemberRec>(MEMBERSHIPS)?;
+        let orgs_of = |a: u64| -> std::collections::HashSet<u64> {
+            let prefix = format!("{a}:");
+            members
+                .iter()
+                .filter_map(|(k, _)| k.strip_prefix(&prefix)?.parse().ok())
+                .collect()
+        };
+        let mine = orgs_of(account);
+        let mut ended = Vec::new();
+        self.write(|w| {
+            let mut t = w.open_table(CONTACTS)?;
+            for (k, mut c) in all::<ContactRec>(&t)? {
+                let (Some(org), Some(other)) = (c.org, involves(&k, account)) else {
+                    continue;
+                };
+                let theirs = orgs_of(other);
+                if mine.contains(&org) && theirs.contains(&org) {
+                    continue;
+                }
+                match mine.intersection(&theirs).min() {
+                    Some(&shared) => {
+                        c.org = Some(shared);
+                        put(&mut t, &k, &c)?;
+                    }
+                    None => {
+                        t.remove(k.as_str())?;
+                        ended.push(other);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(ended)
     }
 
     /// `account` answers an invitation from `from`.
@@ -2452,6 +2542,46 @@ mod tests {
         let e = db.set_admin(svc.id, true).unwrap_err().to_string();
         assert!(e.contains("service account"), "{e}");
         assert!(db.set_admin(svc.id, false).is_ok(), "untagging is harmless");
+    }
+
+    #[test]
+    fn conversations_through_an_organization_last_while_it_is_shared() {
+        use crate::auth::{Membership, OrgCheck};
+        let db = Db::memory().unwrap();
+        for (i, l) in [(1, "ann"), (2, "bob"), (3, "cy"), (4, "dee")] {
+            db.upsert_account(&acct(i, l), None).unwrap();
+        }
+        let member = |org| OrgCheck {
+            org,
+            membership: Membership::Member,
+            owner: false,
+        };
+        let gone = |org| OrgCheck {
+            org,
+            membership: Membership::NotMember("left".into()),
+            owner: false,
+        };
+        for a in 1..=4 {
+            db.set_memberships(a, &[member(10), member(20)]).unwrap();
+        }
+        assert!(db.converse(1, 2, 10).unwrap());
+        assert!(db.converse(1, 3, 10).unwrap());
+        assert!(db.are_contacts(1, 2).unwrap() && db.are_contacts(1, 3).unwrap());
+        // Dee blocked Ann: nothing happens.
+        db.block(4, 1).unwrap();
+        assert!(!db.converse(1, 4, 10).unwrap());
+        assert!(!db.are_contacts(1, 4).unwrap());
+        // Cy invites Ann too: the collaboration outlasts the organization.
+        db.invite(3, 1).unwrap();
+        // Ann leaves 10: still sharing 20 with both.
+        db.set_memberships(1, &[gone(10), member(20)]).unwrap();
+        assert!(db.prune_org_contacts(1).unwrap().is_empty());
+        assert!(db.are_contacts(1, 2).unwrap());
+        // And 20: Bob's conversation ends, Cy's stays.
+        db.set_memberships(1, &[gone(10), gone(20)]).unwrap();
+        assert_eq!(db.prune_org_contacts(1).unwrap(), [2]);
+        assert!(!db.are_contacts(1, 2).unwrap());
+        assert!(db.are_contacts(1, 3).unwrap());
     }
 
     #[test]

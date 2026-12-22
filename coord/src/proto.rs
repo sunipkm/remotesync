@@ -475,6 +475,14 @@ pub enum ClientMsg {
         org: u64,
         settings: OrgSettings,
     },
+    /// Begins a conversation with `account`, a member of organization
+    /// `org` as this account is, without an invitation (protocol 1.6): they
+    /// become collaborators while they share an organization, if its
+    /// settings let members message each other directly.
+    Converse {
+        account: u64,
+        org: u64,
+    },
     /// A message this side doesn't know (from a newer version): ignored.
     /// Keep it last; new messages go above it.
     #[serde(other)]

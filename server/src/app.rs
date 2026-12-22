@@ -772,7 +772,7 @@ impl App {
         };
         self.db.upsert_account(&id.account, id.token.as_ref())?;
         self.db.set_memberships(id.account.id, &id.orgs)?;
-        self.push_orgs(id.account.id);
+        self.memberships_changed(id.account.id);
         let new = NewDevice {
             key,
             cert,
@@ -866,7 +866,7 @@ impl App {
     ) -> Result<Option<(String, u64)>> {
         self.db.upsert_account(&id.account, id.token.as_ref())?;
         self.db.set_memberships(id.account.id, &id.orgs)?;
-        self.push_orgs(id.account.id);
+        self.memberships_changed(id.account.id);
         // A code or a token can be phished or leaked: the device waits for
         // one of the account's devices to approve it (unless it's the first).
         self.register(ws, id.account.id, new, None, true).await
@@ -990,6 +990,10 @@ impl App {
                     let _ = c.tx.send(reply);
                 }
             }
+            ClientMsg::Converse {
+                account: other,
+                org,
+            } => self.converse(key, account, other, org)?,
             ClientMsg::OrgSettings { org, settings } => {
                 let user_device = self
                     .conns
@@ -1940,7 +1944,7 @@ impl App {
         if let Err(e) = self.db.set_memberships(id, &checks) {
             log::warn!("account {id}: recording its memberships: {e:#}");
         }
-        self.push_orgs(id);
+        self.memberships_changed(id);
         let member = checks.is_empty() || checks.iter().any(|c| c.membership == Membership::Member);
         let unknown = checks.iter().any(|c| c.membership == Membership::Unknown);
         if member {
@@ -2062,7 +2066,7 @@ impl App {
         let members = self.db.remove_org(org.id)?;
         let orgs = self.load_orgs()?;
         for &account in &members {
-            self.push_orgs(account);
+            self.memberships_changed(account);
         }
         if orgs.is_empty() {
             return Ok(format!(
@@ -2125,6 +2129,55 @@ impl App {
             self.push_contacts(a);
         }
         self.push_managed();
+    }
+
+    /// The account's memberships changed: its devices hear, and the
+    /// conversations it began through an organization it no longer shares
+    /// with the other person end.
+    fn memberships_changed(&self, account: u64) {
+        self.push_orgs(account);
+        match self.db.prune_org_contacts(account) {
+            Ok(ended) => {
+                for other in ended {
+                    log::info!(
+                        "accounts {account} and {other}: no organization in common any more"
+                    );
+                    self.collaboration_ended(account, other);
+                }
+            }
+            Err(e) => {
+                log::warn!("account {account}: its conversations through organizations: {e:#}")
+            }
+        }
+    }
+
+    /// `account` begins a conversation with `other`, both members of `org`.
+    fn converse(&self, key: &str, account: u64, other: u64, org: u64) -> Result<()> {
+        self.sponsor_device(account, key)?;
+        if Account::is_service(other) {
+            bail!("A service account isn't messaged directly");
+        }
+        let o = self
+            .db
+            .orgs_of(account)?
+            .into_iter()
+            .find(|o| o.id == org)
+            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+        if !self.db.orgs_of(other)?.iter().any(|x| x.id == org) {
+            bail!("That account isn't a member of {}", o.login);
+        }
+        if !o.settings.direct_messages {
+            bail!(
+                "In {}, members message each other by invitation only: add them as a collaborator",
+                o.login
+            );
+        }
+        // Blocked: nothing happens, and the sender isn't told.
+        if self.db.converse(account, other, org)? {
+            self.push_contacts(account);
+            self.push_contacts(other);
+        }
+        Ok(())
     }
 
     /// The account's organizations, to each of its connections.

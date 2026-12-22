@@ -1610,3 +1610,79 @@ async fn an_invitation_waits_for_someone_who_has_not_signed_in() {
         .await;
     assert_eq!(accepted.id, id);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_converse_while_they_share_an_organization() {
+    use remotesync_coord::proto::{Contacts, OrgSettings};
+    use remotesync_server::admin::Request;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (running, public) = server().await;
+    let app = &running.app;
+    app.admin_request(Request::AddOrg {
+        login: "lab".into(),
+    })
+    .await
+    .unwrap();
+    let lab = app.db.orgs().unwrap()[0].id;
+    let contacts = |m: &ServerMsg| match m {
+        ServerMsg::Contacts { contacts } => Some(contacts.clone()),
+        _ => None,
+    };
+    let error = |m: &ServerMsg| match m {
+        ServerMsg::Error { message } => Some(message.clone()),
+        _ => None,
+    };
+
+    // "ann" is an owner (see `server`); "bob" and "cy" are members.
+    let mut ann = start_device(&public, "ann-laptop");
+    sign_in(&mut ann, "6:ann").await;
+    let mut bob = start_device(&public, "bob-laptop");
+    sign_in(&mut bob, "7:bob").await;
+    let mut cy = start_device(&public, "cy-laptop");
+    sign_in(&mut cy, "8:cy").await;
+
+    // Ann writes to Bob, without an invitation: both see the other.
+    ann.client.send(ClientMsg::Converse {
+        account: 7,
+        org: lab,
+    });
+    bob.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.iter().any(|x| x.account.id == 6)))
+        .await;
+    ann.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.iter().any(|x| x.account.id == 7)))
+        .await;
+    // Not with someone outside the organization.
+    ann.client.send(ClientMsg::Converse {
+        account: 99,
+        org: lab,
+    });
+    assert!(ann.wait(error).await.contains("isn't a member"));
+
+    // By invitation only: refused.
+    ann.client.send(ClientMsg::OrgSettings {
+        org: lab,
+        settings: OrgSettings {
+            direct_messages: false,
+            ..OrgSettings::default()
+        },
+    });
+    cy.wait(|m| match m {
+        ServerMsg::Orgs { orgs } if orgs.iter().any(|o| !o.settings.direct_messages) => Some(()),
+        _ => None,
+    })
+    .await;
+    cy.client.send(ClientMsg::Converse {
+        account: 7,
+        org: lab,
+    });
+    assert!(cy.wait(error).await.contains("by invitation only"));
+
+    // The organization goes: so does the conversation.
+    app.admin_request(Request::RemoveOrg {
+        login: "lab".into(),
+    })
+    .await
+    .unwrap();
+    ann.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.is_empty()))
+        .await;
+}
