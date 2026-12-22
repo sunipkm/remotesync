@@ -14,7 +14,7 @@
 use crate::Locked;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -24,7 +24,7 @@ use remotesync_coord::proto::{
     Account, ClientMsg, Contacts, DeviceInfo, Role, ServerInfo, ServerMsg,
 };
 use remotesync_net::identity;
-use remotesync_net::remote::{PeerAddr, Remote, RemoteConfig, hex, parse_key};
+use remotesync_net::remote::{PeerAddr, Remote, hex, parse_key};
 
 use crate::config::{AccountConfig, Config, Peer, Person, Relation};
 use crate::node::{Node, UiEvent};
@@ -121,8 +121,6 @@ pub struct State {
     pub busy_kept: bool,
     client: Option<Client>,
     remote: Option<Remote>,
-    /// Keys allowed to connect over iroh (account devices, contacts).
-    allow: Arc<Mutex<HashSet<[u8; 32]>>>,
     /// Enrollment key to sign in with (terminal clients), used once.
     enroll_key: Option<String>,
     login_with: Option<remotesync_coord::proto::LoginWith>,
@@ -193,7 +191,10 @@ impl Node {
         if let Some(c) = client {
             c.stop();
         }
-        if let Some(r) = remote {
+        drop(remote);
+        // The process ends: the endpoint goes too.
+        let endpoint = self.endpoint.locked().take();
+        if let Some(r) = endpoint {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), r.close()).await;
         }
     }
@@ -274,8 +275,10 @@ impl Node {
         if let Some(c) = client {
             c.stop();
         }
+        // The endpoint stays (its local path and the connections on it);
+        // only the relay was the server's.
         if let Some(r) = remote {
-            self.rt.spawn(async move { r.close().await });
+            self.rt.spawn(async move { r.clear_relay().await });
         }
         if want.is_some() {
             self.start_account();
@@ -368,8 +371,9 @@ impl Node {
         if let Some(c) = client {
             c.send(ClientMsg::SignOut);
         }
+        self.allow.locked().clear();
         if let Some(r) = remote {
-            self.rt.spawn(async move { r.close().await });
+            self.rt.spawn(async move { r.clear_relay().await });
         }
         write_session(&self.home, None);
         let had = {
@@ -627,8 +631,9 @@ impl Node {
                     st.client = None;
                     st.remote.take()
                 };
+                self.allow.locked().clear();
                 if let Some(r) = remote {
-                    r.close().await;
+                    r.clear_relay().await;
                 }
             }
             ServerMsg::Keys { keys } => self.account.locked().keys = keys,
@@ -677,100 +682,31 @@ impl Node {
         Ok(())
     }
 
-    /// Binds the iroh endpoint once signed in, and keeps the server told
-    /// where it can be reached.
+    /// Gives the endpoint the account's relay once signed in, and keeps the
+    /// server told where this device can be reached.
     async fn ensure_remote(self: &Arc<Self>, info: &ServerInfo) -> Result<()> {
         if self.account.locked().remote.is_some() {
             return Ok(());
         }
-        let allow = self.account.locked().allow.clone();
-        let cfg = RemoteConfig {
-            relay_url: info.relay_url.clone(),
-            relay_token: read_session(&self.home),
-            relay_quic_port: info.relay_quic_port,
-            port: 0,
-            loopback: false,
-            // Testing: no direct paths at all (measures the relay alone).
-            relay_only: std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some(),
-            alpns: crate::protocol::alpns(),
-            // The local path, on a port of its own (announced by mDNS).
-            // Testing: REMOTESYNC_NO_LOCAL_PATH leaves it out.
-            local: std::env::var_os("REMOTESYNC_NO_LOCAL_PATH")
-                .is_none()
-                .then_some(0),
-            // Punched paths on the iroh connections, with devices that
-            // carry them too (see `punched.rs`).
-            punched: true,
+        let remote = self.bind_endpoint().await?;
+        match &info.relay_url {
+            Some(url) => {
+                remote
+                    .set_relay(url, read_session(&self.home), info.relay_quic_port)
+                    .await?
+            }
+            None => remote.clear_relay().await,
+        }
+        let signed_in = {
+            let mut st = self.account.locked();
+            st.remote = Some(remote.clone());
+            st.signed_in
         };
-        let remote = Remote::bind(
-            &self.identity,
-            cfg,
-            Arc::new(move |k| allow.locked().contains(k)),
-        )
-        .await?;
-        // A connection that falls back to the relay: a punched path, if one
-        // forms, takes over.
-        let me = Arc::downgrade(self);
-        remote.on_relayed(Arc::new(move |id, close| {
-            if let Some(node) = me.upgrade() {
-                node.relayed(id, close);
-            }
-        }));
-        // One that stays on it: attempts go on meanwhile.
-        let me = Arc::downgrade(self);
-        remote.while_on_relay(Arc::new(move |id| {
-            if let Some(node) = me.upgrade() {
-                node.still_relayed(id);
-            }
-        }));
-        self.account.locked().remote = Some(remote.clone());
-        // The local path: announced to the devices on the network, and
-        // theirs given to the endpoint.
-        crate::discovery::announce(self);
         self.local_paths();
 
         if self.account.locked().passive {
             return Ok(());
         }
-        // Incoming connections from anywhere: same handling as on the LAN.
-        let node = self.clone();
-        let r = remote.clone();
-        self.rt.spawn(async move {
-            while let Some(res) = r.accept().await {
-                let node = node.clone();
-                tokio::spawn(async move {
-                    let first = match res {
-                        Ok(s) => s,
-                        Err(e) => return log::debug!("remote connection: {e:#}"),
-                    };
-                    // The other device keeps the connection for its next
-                    // operations: each a stream, served as it comes.
-                    let conn = first.iroh_connection();
-                    let peer_id = first.peer_id.clone();
-                    let serve = |stream: Stream| {
-                        let node = node.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = node.handle_stream(stream).await {
-                                log::debug!("remote connection: {e:#}");
-                            }
-                        });
-                    };
-                    serve(first);
-                    if let Some(conn) = conn {
-                        loop {
-                            match remotesync_net::remote::next_stream(&conn, &peer_id).await {
-                                Ok(stream) => serve(stream),
-                                // One stream gone wrong: the next ones still come.
-                                Err(e) if conn.close_reason().is_none() => {
-                                    log::debug!("remote stream: {e:#}");
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                });
-            }
-        });
 
         // Presence: now, and whenever the address changes.
         let node = self.clone();
@@ -800,7 +736,9 @@ impl Node {
                     // Re-announce now and then (the server forgets on reconnect).
                     _ = tokio::time::sleep(Duration::from_secs(300)) => {}
                 }
-                if node.account.locked().remote.is_none() {
+                // Signed out, or signed in again (another loop for that).
+                let st = node.account.locked();
+                if st.remote.is_none() || st.signed_in != signed_in {
                     return;
                 }
             }
@@ -816,7 +754,7 @@ impl Node {
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
             .filter_map(|d| parse_key(&d.key).ok())
             .collect();
-        *st.allow.locked() = keys;
+        *self.allow.locked() = keys;
         if let Some(r) = &st.remote {
             for d in st
                 .devices
@@ -1077,51 +1015,55 @@ impl Node {
             .any(|d| d.key == key && d.online)
     }
 
-    /// Gives the account's iroh endpoint the local addresses of device `id`,
-    /// as mDNS found them with the port of its local path (none once it is
-    /// gone), so that a connection to it runs on the local path.
+    /// Gives the endpoint the local addresses of device `id`: those mDNS
+    /// finds, and those it was last reached at (where mDNS doesn't get
+    /// through), each with its listening port, where its local path is.
     pub(crate) fn local_path_for(&self, id: &str) {
-        let Some(remote) = self.account.locked().remote() else {
+        let Some(remote) = self.remote() else {
             return;
         };
         let Some(key) = self.remote_key(id).and_then(|k| parse_key(&k).ok()) else {
             return;
         };
-        let addrs = self
-            .discovered
-            .locked()
-            .get(id)
-            .and_then(|d| {
-                let port = d.local_port?;
-                Some(
-                    d.addrs
-                        .iter()
-                        .filter_map(|a| match a.ip() {
-                            std::net::IpAddr::V4(v4) => Some(std::net::SocketAddrV4::new(v4, port)),
-                            std::net::IpAddr::V6(_) => None,
-                        })
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
+        let mut addrs: Vec<std::net::SocketAddrV4> = Vec::new();
+        let found = self.discovered.locked().get(id).map(|d| d.addrs.clone());
+        let remembered = self.config.locked().peer(id).map(|p| p.last_addrs.clone());
+        for a in found.into_iter().chain(remembered).flatten() {
+            if let std::net::SocketAddr::V4(v4) = a
+                && crate::transport::is_local_ip(a.ip())
+                && !addrs.contains(&v4)
+            {
+                addrs.push(v4);
+            }
+        }
         if let Err(e) = remote.set_local(&key, addrs) {
             log::debug!("local path to {}: {e:#}", crate::identity::short_id(id));
         }
     }
 
-    /// [`Node::local_path_for`] every device mDNS found.
+    /// [`Node::local_path_for`] every device mDNS found, and every device
+    /// with an address on record.
     pub(crate) fn local_paths(&self) {
-        let ids: Vec<String> = self.discovered.locked().keys().cloned().collect();
+        let mut ids: Vec<String> = self.discovered.locked().keys().cloned().collect();
+        ids.extend(
+            self.config
+                .locked()
+                .peers
+                .iter()
+                .filter(|p| !p.last_addrs.is_empty())
+                .map(|p| p.id.clone()),
+        );
+        ids.sort();
+        ids.dedup();
         for id in ids {
             self.local_path_for(&id);
         }
     }
 
-    /// The key of device `id` if it can be reached over the local path of
-    /// the account's iroh endpoint: mDNS found it with one, and both devices
-    /// have one.
+    /// The key of device `id` if it may be reached over a local path: mDNS
+    /// found it, or it has an address on record.
     pub(crate) fn local_path_key(&self, id: &str) -> Option<String> {
-        let remote = self.account.locked().remote()?;
+        let remote = self.remote()?;
         let key = self.remote_key(id)?;
         remote.has_local(&parse_key(&key).ok()?).then_some(key)
     }
@@ -1139,13 +1081,19 @@ impl Node {
                     key: key.to_string(),
                     relay: st.info.as_ref()?.relay_url.clone(),
                     direct: Vec::new(),
+                    local_port: None,
                 })
             });
             (st.remote.clone(), addr, client)
         };
-        let remote = remote.context("not signed in to an account")?;
-        let addr = addr.ok_or_else(|| anyhow!("offline"))?;
-        remote.add_peer(&addr)?;
+        // The endpoint, with the relay or not (the server may be out of
+        // reach: local paths work without it).
+        let remote = remote
+            .or_else(|| self.remote())
+            .context("no endpoint yet")?;
+        if let Some(addr) = &addr {
+            remote.add_peer(addr)?;
+        }
         if let Some(c) = client {
             c.send(ClientMsg::Connect { key: key.into() });
         }

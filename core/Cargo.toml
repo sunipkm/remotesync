@@ -47,7 +47,6 @@ interprocess = "2.4.11"
 log = "0.4.35"
 mdns-sd = "0.22.1"
 postcard = { version = "1.2.0", features = ["use-std"] }
-quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rand = "0.10.4"
 rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "logging"] }

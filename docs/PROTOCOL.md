@@ -142,7 +142,7 @@ JSON message names below are the values of the `t` field.
 
 *NAT traversal*
 
-- `ServerInfo::punch_ports` and `punch { key | from, offer }` establish punched paths (scrambled UDP; see [DESIGN.md](DESIGN.md#paths-in-order)).
+- `ServerInfo::punch_ports` and `punch { key | from, offer }` establish punched paths (scrambled UDP; see [DESIGN.md](DESIGN.md#punched-paths)); the device announces the UDP port of its local path in `presence` (`PeerAddr::local_port`).
   A device that does not answer is reached through iroh.
 
 *Presence*

@@ -18,8 +18,8 @@ use std::any::Any;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iroh::endpoint::RttEstimator;
 use noq::congestion::{Bbr3Config, Controller, ControllerFactory, ControllerMetrics};
-use noq_proto::RttEstimator;
 
 /// How long a path must have had less to send than it could, for more to
 /// send to start Bbr3 afresh.

@@ -11,6 +11,7 @@
 
 mod chat_devices;
 mod connect;
+mod endpoint;
 mod messaging;
 mod serve;
 mod transfer;
@@ -53,9 +54,6 @@ pub struct Discovered {
     pub name: String,
     pub addrs: Vec<SocketAddr>,
     pub fullname: String,
-    /// The UDP port of its local path (see `remotesync_net::local`), if it
-    /// announces one: at its addresses, iroh reaches it on that port.
-    pub local_port: Option<u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +289,14 @@ pub struct Node {
     paths: Mutex<std::collections::HashMap<String, remotesync_net::transport::PathProbe>>,
     /// Direct paths of our own (see `punched.rs`).
     pub(crate) punched: crate::punched::State,
+    /// The iroh endpoint every connection to another device goes through,
+    /// once bound (see `endpoint.rs`).
+    pub(crate) endpoint: Mutex<Option<remotesync_net::remote::Remote>>,
+    /// One binding at a time.
+    pub(crate) binding: tokio::sync::Mutex<()>,
+    /// Keys of the devices that may connect to this one over iroh: the
+    /// account's devices and collaborators' (see `account.rs`).
+    pub(crate) allow: Arc<Mutex<std::collections::HashSet<[u8; 32]>>>,
 }
 
 /// The identity RemoteSync's Windows service handed this process (see
@@ -321,6 +327,9 @@ impl Node {
             sharing: Default::default(),
             tunnel: Default::default(),
             punched: Default::default(),
+            endpoint: Default::default(),
+            binding: Default::default(),
+            allow: Default::default(),
             asleep: Default::default(),
             away: Default::default(),
             paths: Default::default(),
@@ -623,10 +632,7 @@ pub fn describe_failure(e: &anyhow::Error, peer: &str) -> String {
                 _ => {}
             }
         }
-        if cause.downcast_ref::<quinn::ConnectionError>().is_some()
-            || cause.downcast_ref::<quinn::ReadError>().is_some()
-            || cause.downcast_ref::<quinn::WriteError>().is_some()
-        {
+        if remotesync_net::transport::is_connection_lost(cause) {
             return format!("Connection to {peer} lost");
         }
     }

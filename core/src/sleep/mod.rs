@@ -47,13 +47,11 @@ impl Node {
             log::debug!("telling the server: {e:#}");
         }
         self.pause_keyboard_mouse(asleep);
-        if asleep {
-            self.drop_punched();
-        } else if let Some(node) = self.me.upgrade() {
-            // Awake: a fresh UDP socket (a Mac's stopped answering new
-            // connections after sleep), and found and findable on the LAN
+        if !asleep && let Some(node) = self.me.upgrade() {
+            // Awake: the endpoint looks at the network again (its paths may
+            // be gone), and the device is found and findable on the LAN
             // again at once.
-            node.reopen_quic();
+            node.network_changed();
             crate::discovery::refresh(&node);
         }
         self.notify();

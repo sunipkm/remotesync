@@ -80,11 +80,6 @@ struct Policy {
     /// The computer's sound goes along (not at the login screen, which has
     /// none to send, nor its user's).
     sound: bool,
-    /// While the session runs through the relay: whether its viewer now
-    /// reaches this computer by a direct path, which a new session would
-    /// take (a running one stays on the connection it began on). The session
-    /// then ends without saying so, and the viewer connects again.
-    direct_now: Arc<dyn Fn() -> bool + Send + Sync>,
     /// None in the console agent: its node locks.
     lock: Option<Arc<LockOnEnd>>,
 }
@@ -131,7 +126,6 @@ pub fn serve(node: &Arc<Node>) {
         off: OFF,
         quietly: false,
         sound: true,
-        direct_now: Arc::new(|| false),
         lock: Some(LockOnEnd::new(
             node.rt.clone(),
             move || {
@@ -141,15 +135,8 @@ pub fn serve(node: &Arc<Node>) {
             lock_screen,
         )),
     };
-    let them = Arc::downgrade(node);
     node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
-        let (home, mut policy) = (home.clone(), policy.clone());
-        let (node, peer_id) = (them.clone(), conn.peer_id.clone());
-        policy.direct_now = Arc::new(move || {
-            node.upgrade()
-                .is_some_and(|n| n.path_to(&peer_id).is_some_and(|p| p != "relay"))
-                && move_allowed(&peer_id, Instant::now())
-        });
+        let (home, policy) = (home.clone(), policy.clone());
         async move {
             let peer = conn.peer_name.clone();
             // A node in Windows' session 0 (the service's) has no desktop:
@@ -505,10 +492,6 @@ async fn session(
                     }
                 }
                 _ = tick.tick() => {
-                    if relayed() && (policy.direct_now)() {
-                        log::info!("desktop: {peer} is reached directly now: moving the session off the relay");
-                        break;
-                    }
                     let now = Instant::now();
                     if timing.due(now) && let Some(line) = timing.line(now) {
                         let dropped = pipeline.dropped.take();
@@ -709,10 +692,6 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
                     wr.write_all(&bytes).await?;
                 }
                 _ = tick.tick() => {
-                    if relayed() && (policy.direct_now)() {
-                        log::info!("desktop: {peer} is reached directly now: moving the session off the relay");
-                        break;
-                    }
                     // (Its line closes, which ends the agent's session.)
                     if !(policy.allowed)()
                         || tx.send(wire::frame(&ToHost::Relayed(relayed()))?).is_err()
@@ -810,8 +789,6 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
             // of whoever logged in.
             quietly: cfg!(target_os = "linux"),
             sound,
-            // The node moves it (see `through_agent`).
-            direct_now: Arc::new(|| false),
             lock: None,
         },
         || None,
@@ -822,22 +799,6 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
 /// itself, as SYSTEM).
 #[cfg(windows)]
 pub static AGENT: AtomicBool = AtomicBool::new(false);
-
-/// Whether a session with device `peer` may be moved off the relay now: at
-/// most once in [`MOVE_EVERY`], so that a viewer whose new session lands on
-/// the relay again isn't moved round and round.
-fn move_allowed(peer: &str, now: Instant) -> bool {
-    static MOVED: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
-    let mut moved = MOVED.lock().unwrap_or_else(|e| e.into_inner());
-    moved.retain(|(_, at)| now.saturating_duration_since(*at) < MOVE_EVERY);
-    if moved.iter().any(|(p, _)| p == peer) {
-        return false;
-    }
-    moved.push((peer.to_string(), now));
-    true
-}
-
-const MOVE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// Time a session spent on the relay, against [`wire::RELAY_SECONDS`].
 #[derive(Default)]
@@ -1157,18 +1118,6 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_session_is_moved_off_the_relay_at_most_every_five_minutes() {
-        let t0 = Instant::now();
-        assert!(move_allowed("a-test-peer", t0));
-        assert!(!move_allowed("a-test-peer", t0 + Duration::from_secs(60)));
-        assert!(move_allowed(
-            "another-test-peer",
-            t0 + Duration::from_secs(60)
-        ));
-        assert!(move_allowed("a-test-peer", t0 + MOVE_EVERY));
-    }
 
     #[test]
     fn relay_time_adds_up_across_stretches_and_ends_the_session() {

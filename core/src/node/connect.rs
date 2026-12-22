@@ -40,20 +40,18 @@ impl Node {
         Ok(out)
     }
 
-    /// Connects and authenticates, QUIC first with TCP fallback (see
-    /// `transport.rs`). For a `Target::Device` the peer must present
-    /// exactly that certificate fingerprint.
+    /// Connects and authenticates: over the iroh endpoint (a local path
+    /// first when the device may be on this network, then a punched path or
+    /// iroh's own, or the relay), then TCP to its addresses where UDP doesn't
+    /// get through. For a `Target::Device` the peer must present exactly that
+    /// certificate fingerprint.
     ///
     /// Failures are reported as one plain sentence ("bravo is offline");
-    /// the per-address, per-transport details go to the debug log.
+    /// the per-path details go to the debug log.
     pub async fn connect(&self, target: &Target) -> Result<Stream> {
         let pref = self.config.locked().transport;
         let label = self.target_label(target);
         let mut failure = ConnectFailure::Other;
-        // Seen on the LAN: our own QUIC/TCP first. Otherwise, a device the
-        // account server says is online: a punched path of our own (see
-        // `punched.rs`), then iroh (direct or relayed), then any
-        // remembered LAN address.
         let Target::Device(id) = target else {
             bail!("connect to one device at a time");
         };
@@ -61,65 +59,64 @@ impl Node {
         if self.device_asleep(id) {
             bail!("{label} is asleep");
         }
-        // Seen on the LAN with a local path: one iroh connection, which
-        // starts on the local path and moves to the internet or the relay
-        // (and back) while it runs. Briefly, so that a local path that
-        // doesn't answer (a firewall) leaves time for the rest.
-        if lan_seen && let Some(key) = self.local_path_key(id) {
-            self.local_path_for(id);
-            match tokio::time::timeout(LOCAL_ATTEMPT, self.connect_remote(&key)).await {
-                Ok(Ok(s)) => return self.check_identity(target, s),
-                Ok(Err(e)) => log::debug!("no local path to {label}: {e:#}"),
-                Err(_) => log::debug!("no local path to {label}: timed out"),
-            }
-        }
-        let remote_key = self.remote_key(id).filter(|_| self.online_via_account(id));
+        let key = self.remote_key(id);
+        let online = key.is_some() && self.online_via_account(id);
         let addrs = match self.candidates(target).await {
             Ok(a) => a,
-            Err(e) if remote_key.is_none() => return Err(e),
+            Err(e) if !online => return Err(e),
             Err(_) => Vec::new(),
         };
-        let punched = async |key: &str| match self.me.upgrade() {
-            Some(node) => node.connect_punched(id, key).await,
-            None => Err(anyhow!("shutting down")),
-        };
-        if !lan_seen && let Some(key) = &remote_key {
-            match punched(key).await {
-                Ok(s) => return self.check_identity(target, s),
-                Err(e) => log::debug!("no punched path to {label}: {e:#}"),
+        if pref != transport::Preference::Tcp
+            && let Some(key) = &key
+            && self.remote().is_some()
+        {
+            // On this network, or once was: the local path, briefly, so that
+            // one that doesn't answer (a firewall) leaves time for the rest.
+            self.local_path_for(id);
+            if self.local_path_key(id).is_some() {
+                match tokio::time::timeout(LOCAL_ATTEMPT, self.connect_remote(key)).await {
+                    Ok(Ok(s)) => return self.connected(target, s),
+                    Ok(Err(e)) => {
+                        log::debug!("no local path to {label}: {e:#}");
+                        failure = failure.max(ConnectFailure::of(&e));
+                    }
+                    Err(_) => {
+                        log::debug!("no local path to {label}: timed out");
+                        failure = failure.max(ConnectFailure::Timeout);
+                    }
+                }
             }
-            match self.connect_remote(key).await {
-                Ok(s) => return self.check_identity(target, s),
-                Err(e) => {
-                    log::debug!("connecting to {label} through the account: {e:#}");
-                    failure = failure.max(ConnectFailure::of(&e));
+            if online {
+                // A punched path of our own (see `punched.rs`) is added to the
+                // connection; the connection itself takes any path.
+                if !lan_seen && let Some(node) = self.me.upgrade() {
+                    match node.connect_punched(id, key).await {
+                        Ok(s) => return self.connected(target, s),
+                        Err(e) => log::debug!("no punched path to {label}: {e:#}"),
+                    }
+                }
+                match self.connect_remote(key).await {
+                    Ok(s) => return self.connected(target, s),
+                    Err(e) => {
+                        log::debug!("connecting to {label} through the account: {e:#}");
+                        failure = failure.max(ConnectFailure::of(&e));
+                    }
                 }
             }
         }
-        for addr in addrs {
-            match self.transports.connect(addr, pref).await {
-                Ok(stream) => {
-                    let stream = self.check_identity(target, stream)?;
-                    log::debug!("connected to {addr} over {}", stream.kind());
-                    self.remember_addr(&stream.peer_id, addr);
-                    return Ok(stream);
-                }
-                Err(e) => {
-                    log::debug!("connecting to {label} at {addr}: {e:#}");
-                    failure = failure.max(ConnectFailure::of(&e));
-                }
-            }
-        }
-        if lan_seen && let Some(key) = &remote_key {
-            match punched(key).await {
-                Ok(s) => return self.check_identity(target, s),
-                Err(e) => log::debug!("no punched path to {label}: {e:#}"),
-            }
-            match self.connect_remote(key).await {
-                Ok(s) => return self.check_identity(target, s),
-                Err(e) => {
-                    log::debug!("connecting to {label} through the account: {e:#}");
-                    failure = failure.max(ConnectFailure::of(&e));
+        if pref != transport::Preference::Quic {
+            for addr in addrs {
+                match self.transports.connect(addr).await {
+                    Ok(stream) => {
+                        let stream = self.check_identity(target, stream)?;
+                        log::debug!("connected to {addr} over TCP");
+                        self.remember_addr(&stream.peer_id, addr);
+                        return Ok(stream);
+                    }
+                    Err(e) => {
+                        log::debug!("connecting to {label} at {addr} over TCP: {e:#}");
+                        failure = failure.max(ConnectFailure::of(&e));
+                    }
                 }
             }
         }
@@ -134,6 +131,16 @@ impl Node {
                 PROTOCOL.min_major
             ),
         })
+    }
+
+    /// An iroh connection made: checked, and the address of its local path
+    /// remembered (for when mDNS doesn't get through).
+    fn connected(&self, target: &Target, stream: Stream) -> Result<Stream> {
+        let stream = self.check_identity(target, stream)?;
+        if stream.kind() == transport::Kind::Local {
+            self.remember_addr(&stream.peer_id, stream.peer_addr);
+        }
+        Ok(stream)
     }
 
     /// The peer must present exactly the certificate the account lists for

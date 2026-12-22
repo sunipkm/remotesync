@@ -46,12 +46,46 @@ mod path_watcher;
 mod remote_info;
 
 /// RemoteSync: how long a custom transport's path may stay silent before it is
-/// abandoned (iroh's default for every path is 15 s).
+/// abandoned, unless [`set_custom_path_timers`] says otherwise for its transport
+/// (iroh's default for every path is 15 s).
 const CUSTOM_PATH_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// RemoteSync: how often a quiet custom transport's path is pinged, well within
-/// [`CUSTOM_PATH_MAX_IDLE_TIMEOUT`].
+/// [`CUSTOM_PATH_MAX_IDLE_TIMEOUT`], unless [`set_custom_path_timers`] says
+/// otherwise.
 const CUSTOM_PATH_KEEP_ALIVE: Duration = Duration::from_millis(500);
+
+/// RemoteSync: the timers of each custom transport's paths, by its ID:
+/// (keep-alive, idle timeout).
+static CUSTOM_PATH_TIMERS: std::sync::RwLock<Vec<(u64, Duration, Duration)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// RemoteSync: how often the paths of the custom transport `id` are pinged when
+/// quiet, and how long they may stay silent before they are abandoned.
+#[cfg_attr(
+    not(feature = "unstable-custom-transports"),
+    allow(dead_code, unreachable_pub)
+)]
+pub fn set_custom_path_timers(id: u64, keep_alive: Duration, idle: Duration) {
+    let mut timers = CUSTOM_PATH_TIMERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    timers.retain(|(i, _, _)| *i != id);
+    timers.push((id, keep_alive, idle));
+}
+
+/// RemoteSync: the timers of the custom transport `id`'s paths.
+fn custom_path_timers(id: u64) -> (Duration, Duration) {
+    CUSTOM_PATH_TIMERS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(i, _, _)| *i == id)
+        .map_or(
+            (CUSTOM_PATH_KEEP_ALIVE, CUSTOM_PATH_MAX_IDLE_TIMEOUT),
+            |(_, k, i)| (*k, *i),
+        )
+}
 
 /// How often to attempt holepunching.
 ///
@@ -1073,11 +1107,12 @@ impl State {
         // RemoteSync: a custom transport's path that stops answering is abandoned
         // within CUSTOM_PATH_MAX_IDLE_TIMEOUT, and its traffic moves to another path;
         // the selector cannot move it sooner, as noq keeps the data on the path.
-        if matches!(network_path.remote(), transports::Addr::Custom(_)) {
-            if let Err(e) = path.set_max_idle_timeout(Some(CUSTOM_PATH_MAX_IDLE_TIMEOUT)) {
+        if let transports::Addr::Custom(c) = network_path.remote() {
+            let (keep_alive, idle) = custom_path_timers(c.id());
+            if let Err(e) = path.set_max_idle_timeout(Some(idle)) {
                 debug!(?e, "failed to set custom path idle timeout");
             }
-            if let Err(e) = path.set_keep_alive_interval(Some(CUSTOM_PATH_KEEP_ALIVE)) {
+            if let Err(e) = path.set_keep_alive_interval(Some(keep_alive)) {
                 debug!(?e, "failed to set custom path keep-alive");
             }
         }

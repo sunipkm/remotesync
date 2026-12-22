@@ -41,6 +41,13 @@ use crate::local::{self, Local};
 use crate::punch::path::{self as punched, Punched};
 use crate::transport::{ACCEPT_WAIT, Inner, POOL_IDLE, STREAM_ACCEPTED, Stream};
 
+/// How often a quiet punched path is pinged.
+const PUNCHED_KEEP_ALIVE: Duration = Duration::from_millis(2500);
+
+/// How long a punched path may stay silent before it is abandoned and its
+/// traffic moves to another path.
+const PUNCHED_IDLE: Duration = Duration::from_secs(6);
+
 /// How long an iroh connection attempt may take, relay setup included.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -55,6 +62,10 @@ pub struct PeerAddr {
     pub relay: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct: Vec<SocketAddr>,
+    /// The UDP port of its local path: with its private addresses among
+    /// `direct`, where devices on its network reach it, mDNS or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
 }
 
 impl PeerAddr {
@@ -88,7 +99,28 @@ impl PeerAddr {
             key: hex(a.id.as_bytes()),
             relay,
             direct,
+            local_port: None,
         }
+    }
+
+    /// Its local paths: its private IPv4 addresses with the port of its
+    /// local path, if it said which.
+    fn local_paths(&self) -> Vec<SocketAddrV4> {
+        let Some(port) = self.local_port else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for a in &self.direct {
+            if let SocketAddr::V4(v4) = a
+                && crate::transport::is_local_ip(a.ip())
+            {
+                let at = SocketAddrV4::new(*v4.ip(), port);
+                if !out.contains(&at) {
+                    out.push(at);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -216,6 +248,9 @@ pub type RelayedFn = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) + Send + Sync>
 /// runs over the relay: the peer's device ID.
 pub type OnRelayFn = Arc<dyn Fn(String) + Send + Sync>;
 
+/// Serves a stream another device opened.
+pub type StreamFn = Arc<dyn Fn(Stream) + Send + Sync>;
+
 /// See [`OnRelayFn`].
 const RELAY_REMINDER: Duration = Duration::from_secs(5);
 
@@ -252,6 +287,14 @@ pub struct Remote {
     /// What is known of each device: its address from the account server
     /// and its local addresses (from mDNS), given to iroh together.
     peers: Arc<std::sync::Mutex<HashMap<[u8; 32], Known>>>,
+    /// Connections the other devices opened, by key: operations to them
+    /// open streams on these too, so two devices share one connection.
+    accepted: Arc<std::sync::Mutex<HashMap<[u8; 32], Kept>>>,
+    /// Serves the streams the other side opens (on connections either side
+    /// opened).
+    on_stream: Arc<std::sync::Mutex<Option<StreamFn>>>,
+    /// The relay in use, if any.
+    relay: Arc<std::sync::Mutex<Option<RelayUrl>>>,
     /// The runtime the endpoint was bound on, for what [`Remote::set_local`]
     /// starts (it is called from threads outside it, such as mDNS's).
     rt: tokio::runtime::Handle,
@@ -283,7 +326,8 @@ impl Remote {
                 }
                 RelayMode::Custom(RelayMap::from(rc))
             }
-            None => RelayMode::Disabled,
+            // None yet: one can be added later (`Remote::set_relay`).
+            None => RelayMode::Custom(RelayMap::empty()),
         };
         let local = match cfg.local {
             Some(port) => Some(Local::bind(port, cfg.loopback)?),
@@ -302,6 +346,15 @@ impl Remote {
             builder = builder.add_custom_transport(Arc::new(l.clone()));
         }
         let punched = cfg.punched.then(Punched::default);
+        // A punched path crosses the internet: pinged less often than a local
+        // one (each ping costs traffic while a connection stays open, and
+        // keeps the routers' mappings), and given longer before it counts as
+        // gone, as a path across the internet stalls now and then.
+        iroh::endpoint::transports::set_custom_path_timers(
+            punched::PUNCHED_ID,
+            PUNCHED_KEEP_ALIVE,
+            PUNCHED_IDLE,
+        );
         if let Some(p) = &punched {
             builder = builder.add_custom_transport(Arc::new(p.clone()));
         }
@@ -332,6 +385,13 @@ impl Remote {
             local,
             punched,
             peers: Arc::default(),
+            accepted: Arc::default(),
+            on_stream: Arc::default(),
+            relay: Arc::new(std::sync::Mutex::new(
+                cfg.relay_url
+                    .as_deref()
+                    .and_then(|u| RelayUrl::from_str(u).ok()),
+            )),
             rt: tokio::runtime::Handle::current(),
         })
     }
@@ -357,9 +417,10 @@ impl Remote {
             if known.local == addrs {
                 return Ok(());
             }
+            let before = known.local_paths();
             let added = addrs
                 .iter()
-                .filter(|a| !known.local.contains(a))
+                .filter(|a| !before.contains(a))
                 .map(|a| TransportAddr::Custom(local::addr(*a)))
                 .collect();
             known.local = addrs;
@@ -438,7 +499,7 @@ impl Remote {
         self.peers
             .locked()
             .get(key)
-            .is_some_and(|k| !k.local.is_empty())
+            .is_some_and(|k| !k.local_paths().is_empty())
     }
 
     /// What to do when a connection falls back from a direct path to the
@@ -460,7 +521,10 @@ impl Remote {
     /// This device's current address (key, home relay, direct candidates),
     /// to publish through the coordination server.
     pub fn addr(&self) -> PeerAddr {
-        PeerAddr::from_iroh(&self.ep.addr())
+        PeerAddr {
+            local_port: self.local_port(),
+            ..PeerAddr::from_iroh(&self.ep.addr())
+        }
     }
 
     /// Waits until the address changes (new relay, new public address after
@@ -469,7 +533,10 @@ impl Remote {
         use n0_watcher::Watcher;
         let mut w = self.ep.watch_addr();
         let _ = w.updated().await;
-        PeerAddr::from_iroh(&w.get())
+        PeerAddr {
+            local_port: self.local_port(),
+            ..PeerAddr::from_iroh(&w.get())
+        }
     }
 
     /// Waits until the endpoint is attached to its relay (if it has one).
@@ -484,10 +551,27 @@ impl Remote {
     pub fn add_peer(&self, addr: &PeerAddr) -> Result<()> {
         let key = addr.key_bytes()?;
         let id = endpoint_id(&key)?;
-        let mut peers = self.peers.locked();
-        let known = peers.entry(key).or_default();
-        known.addr = Some(addr.clone());
-        self.lookup.set_endpoint_info(merged(id, known)?);
+        let added: Vec<TransportAddr> = {
+            let mut peers = self.peers.locked();
+            let known = peers.entry(key).or_default();
+            let before = known.local_paths();
+            known.addr = Some(addr.clone());
+            self.lookup.set_endpoint_info(merged(id, known)?);
+            known
+                .local_paths()
+                .into_iter()
+                .filter(|a| !before.contains(a))
+                .map(|a| TransportAddr::Custom(local::addr(a)))
+                .collect()
+        };
+        // Local paths it lists, on a connection already open too.
+        if self.local.is_some() && !added.is_empty() {
+            let ep = self.ep.clone();
+            let addr = EndpointAddr::from_parts(id, added);
+            self.rt.spawn(async move {
+                let _ = tokio::time::timeout(CONNECT_TIMEOUT, ep.add_remote_addrs(addr)).await;
+            });
+        }
         Ok(())
     }
 
@@ -500,7 +584,11 @@ impl Remote {
 
     /// Connects to the device with this key, by any path iroh can find.
     pub async fn connect(&self, key: &[u8; 32]) -> Result<Stream> {
-        if let Some(s) = self.kept_stream(key).await {
+        // A connection either device opened: one per pair of devices.
+        if let Some(s) = self.kept_stream(&self.pool, key, true).await {
+            return Ok(s);
+        }
+        if let Some(s) = self.kept_stream(&self.accepted, key, false).await {
             return Ok(s);
         }
         let id = endpoint_id(key)?;
@@ -529,17 +617,91 @@ impl Remote {
                 used: Instant::now(),
             },
         );
+        // The other device opens streams on it too.
+        self.serve_streams(conn.clone(), peer_id.clone());
         Ok(stream(conn, send, recv, peer_id, self.relay_hooks()))
     }
 
-    /// A new stream on the kept connection to the device with this key, if
-    /// there is one that takes it.
-    async fn kept_stream(&self, key: &[u8; 32]) -> Option<Stream> {
+    /// Serves the streams the other device opens on a connection this one
+    /// opened, through [`Remote::on_stream`], until it closes.
+    fn serve_streams(&self, conn: Connection, peer_id: String) {
+        let on_stream = self.on_stream.clone();
+        self.rt.spawn(async move {
+            loop {
+                match next_stream(&conn, &peer_id).await {
+                    Ok(s) => {
+                        let f = on_stream.locked().clone();
+                        match f {
+                            Some(f) => f(s),
+                            None => drop(s),
+                        }
+                    }
+                    Err(_) if conn.close_reason().is_none() => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    /// Who serves the streams other devices open on connections this one
+    /// opened (those on connections they opened come through
+    /// [`Remote::accept`] and [`next_stream`]).
+    pub fn on_stream(&self, f: StreamFn) {
+        *self.on_stream.locked() = Some(f);
+    }
+
+    /// Uses `url` as the relay (with `token`, and QUIC address discovery on
+    /// `quic_port` if the relay runs it), in place of any before: once
+    /// signed in to an account.
+    pub async fn set_relay(
+        &self,
+        url: &str,
+        token: Option<String>,
+        quic_port: Option<u16>,
+    ) -> Result<()> {
+        let url = RelayUrl::from_str(url).context("bad relay URL")?;
+        let mut rc = RelayConfig::new(url.clone(), quic_port.map(iroh_relay::RelayQuicConfig::new));
+        if let Some(t) = token {
+            rc = rc.with_auth_token(t);
+        }
+        let before = self.relay.locked().replace(url.clone());
+        if let Some(b) = before.filter(|b| *b != url) {
+            self.ep.remove_relay(&b).await;
+        }
+        self.ep.insert_relay(url, Arc::new(rc)).await;
+        Ok(())
+    }
+
+    /// Stops using the relay: signed out.
+    pub async fn clear_relay(&self) {
+        let before = self.relay.locked().take();
+        if let Some(b) = before {
+            self.ep.remove_relay(&b).await;
+        }
+    }
+
+    /// The network may have changed (the computer woke up): the endpoint
+    /// looks again at once.
+    pub async fn network_change(&self) {
+        self.ep.network_change().await;
+    }
+
+    /// A new stream on a kept connection to the device with this key, from
+    /// `pool` (this device opened it, if `ours`), if there is one that takes
+    /// it.
+    async fn kept_stream(
+        &self,
+        pool: &std::sync::Mutex<HashMap<[u8; 32], Kept>>,
+        key: &[u8; 32],
+        ours: bool,
+    ) -> Option<Stream> {
         let (conn, peer_id) = {
-            let mut pool = self.pool.locked();
+            let mut pool = pool.locked();
             let now = Instant::now();
+            // The other device decides when a connection it opened has been
+            // idle long enough.
             pool.retain(|_, k| {
-                k.conn.close_reason().is_none() && now.duration_since(k.used) < POOL_IDLE
+                k.conn.close_reason().is_none() && (!ours || now.duration_since(k.used) < POOL_IDLE)
             });
             let k = pool.get_mut(key)?;
             k.used = now;
@@ -552,7 +714,7 @@ impl Remote {
                     "kept connection to {}: {e:#}; connecting again",
                     identity::short_id(&peer_id)
                 );
-                let mut pool = self.pool.locked();
+                let mut pool = pool.locked();
                 if pool
                     .get(key)
                     .is_some_and(|k| k.conn.stable_id() == conn.stable_id())
@@ -569,6 +731,7 @@ impl Remote {
     pub async fn accept(&self) -> Option<Result<Stream>> {
         let incoming = self.ep.accept().await?;
         let cert = self.cert.clone();
+        let accepted = self.accepted.clone();
         // The device that opened it looks for a better path.
         let hooks = RelayHooks {
             still_on: None,
@@ -583,6 +746,15 @@ impl Remote {
                 let (mut send, mut recv) =
                     tokio::time::timeout(Duration::from_secs(30), conn.accept_bi()).await??;
                 let peer_id = exchange_certs(&mut send, &mut recv, &cert, &conn).await?;
+                // Operations from this device to it use it too.
+                accepted.locked().insert(
+                    *conn.remote_id().as_bytes(),
+                    Kept {
+                        conn: conn.clone(),
+                        peer_id: peer_id.clone(),
+                        used: Instant::now(),
+                    },
+                );
                 Ok(stream(conn, send, recv, peer_id, hooks))
             }
             .await,
@@ -598,6 +770,19 @@ impl Remote {
     }
 }
 
+impl Known {
+    /// Its local paths: from mDNS and memory, and as the server lists it.
+    fn local_paths(&self) -> Vec<SocketAddrV4> {
+        let mut out = self.local.clone();
+        for a in self.addr.iter().flat_map(PeerAddr::local_paths) {
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        out
+    }
+}
+
 /// A device's addresses for iroh: those from the account server and its
 /// local paths.
 fn merged(id: EndpointId, known: &Known) -> Result<EndpointAddr> {
@@ -607,9 +792,9 @@ fn merged(id: EndpointId, known: &Known) -> Result<EndpointAddr> {
     };
     addrs.extend(
         known
-            .local
-            .iter()
-            .map(|a| TransportAddr::Custom(local::addr(*a))),
+            .local_paths()
+            .into_iter()
+            .map(|a| TransportAddr::Custom(local::addr(a))),
     );
     addrs.extend(
         known
@@ -635,6 +820,7 @@ fn iroh_stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: St
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
     Stream {
         alpn: conn.alpn().to_vec(),
+        peer_key: Some(*conn.remote_id().as_bytes()),
         inner: Inner::Iroh { send, recv, conn },
         peer_id,
         peer_addr,
@@ -1093,6 +1279,28 @@ mod tests {
         s.finish().await;
     }
 
+    /// A device whose address (from the server) says the port of its local
+    /// path is reached on it, without mDNS.
+    #[tokio::test]
+    async fn local_path_from_the_listed_address() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = local_endpoint(dirs[0].path()).await;
+        let (b, rb) = local_endpoint(dirs[1].path()).await;
+        sink(rb.clone());
+        let listed = rb.addr();
+        assert_eq!(listed.local_port, rb.local_port());
+        ra.add_peer(&listed).unwrap();
+        assert!(ra.has_local(&b.public_key()));
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        let on_local = |s: &Stream| s.kind() == Kind::Local;
+        assert!(
+            write_until(&mut s, Duration::from_secs(5), on_local).await,
+            "on {}",
+            s.kind()
+        );
+        s.finish().await;
+    }
+
     /// A local address learnt while a connection runs becomes its path.
     #[tokio::test]
     async fn local_path_added_to_a_running_connection() {
@@ -1100,7 +1308,12 @@ mod tests {
         let (_, ra) = local_endpoint(dirs[0].path()).await;
         let (b, rb) = local_endpoint(dirs[1].path()).await;
         sink(rb.clone());
-        ra.add_peer(&rb.addr()).unwrap();
+        // Its address without its local path's port: no local path yet.
+        ra.add_peer(&PeerAddr {
+            local_port: None,
+            ..rb.addr()
+        })
+        .unwrap();
         let mut s = ra.connect(&b.public_key()).await.unwrap();
         let direct = |s: &Stream| s.kind() == Kind::Direct;
         assert!(write_until(&mut s, Duration::from_secs(5), direct).await);
@@ -1145,6 +1358,7 @@ mod tests {
             key: hex(&b.public_key()),
             relay: None,
             direct: Vec::new(),
+            local_port: None,
         })
         .unwrap();
         // (iroh may add a loopback IP path afterwards, which is as good:
@@ -1157,12 +1371,54 @@ mod tests {
         s.finish().await;
     }
 
+    /// Two devices share one connection: an operation from the device that
+    /// accepted a connection goes on it too, and the device that opened it
+    /// serves it.
+    #[tokio::test]
+    async fn two_devices_share_one_connection() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (a, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        // A serves B's first stream; B serves what A opens on B's connection.
+        let ra2 = ra.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut tx = Some(tx);
+            while let Some(Ok(mut s)) = ra2.accept().await {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(s.iroh_connection().unwrap().stable_id());
+                }
+                let mut byte = [0u8; 1];
+                let _ = s.read_exact(&mut byte).await;
+                s.finish().await;
+            }
+        });
+        rb.on_stream(Arc::new(|mut s: Stream| {
+            tokio::spawn(async move {
+                let mut byte = [0u8; 1];
+                if s.read_exact(&mut byte).await.is_ok() {
+                    let _ = s.write_all(&[byte[0] + 1]).await;
+                }
+                s.finish().await;
+            });
+        }));
+        rb.add_peer(&ra.addr()).unwrap();
+        let mut first = rb.connect(&a.public_key()).await.unwrap();
+        first.write_all(&[0]).await.unwrap();
+        first.finish().await;
+        let theirs = rx.await.unwrap();
+        let (answer, conn) = ask(&ra, &b.public_key(), 41).await;
+        assert_eq!(answer, 42);
+        assert_eq!(conn, theirs, "on the connection B opened");
+    }
+
     #[test]
     fn peer_addr_round_trips() {
         let a = PeerAddr {
             key: "ab".repeat(32),
             relay: Some("https://relay.example.org./".into()),
             direct: vec!["192.0.2.1:5000".parse().unwrap()],
+            local_port: None,
         };
         let k = a.key_bytes().unwrap();
         assert_eq!(hex(&k), a.key);
