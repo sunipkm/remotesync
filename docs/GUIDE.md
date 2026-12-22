@@ -25,6 +25,7 @@ The server administrator may restrict sign-in to members of a GitHub organizatio
 
 Collaborators are other accounts with which you exchange messages and files.
 A collaboration request is sent by GitHub login (*People → Add a Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
+A request to someone who has not signed in to the server yet waits for their first sign-in.
 Collaborators have no access to your files, and may connect to a device only where you give them [access](#collaborator-access).
 Collaborators see you, not your devices.
 A device's name and system reach a collaborator only where the device gives them access.

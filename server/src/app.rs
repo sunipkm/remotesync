@@ -936,6 +936,13 @@ impl App {
                         self.push_keys(account);
                         continue;
                     }
+                    // Looked up on GitHub when not signed in here yet.
+                    if let ClientMsg::Invite { login } = &msg {
+                        if let Err(e) = self.invite(key, account, login).await {
+                            send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
+                        }
+                        continue;
+                    }
                     if let Err(e) = self.handle(key, account, conn_id, msg) {
                         send(ws, &ServerMsg::Error { message: format!("{e:#}") }).await?;
                     }
@@ -1188,17 +1195,8 @@ impl App {
                 }
                 self.remove_device(account, &target, "This device was removed from the account")?;
             }
-            ClientMsg::Invite { login } => {
-                self.sponsor_device(account, key)?;
-                let login = login.trim().trim_start_matches('@');
-                let other = self
-                    .db
-                    .account_by_login(login)?
-                    .ok_or_else(|| anyhow!("@{login} hasn't signed in to this server yet"))?;
-                self.db.invite(account, other.id)?;
-                self.push_contacts(account);
-                self.push_contacts(other.id);
-            }
+            // Answered with the socket (it may ask GitHub), before here.
+            ClientMsg::Invite { .. } => bail!("invitations are handled on the connection"),
             ClientMsg::Answer {
                 account: from,
                 accept,
@@ -1231,6 +1229,45 @@ impl App {
                 self.push_contacts(account);
             }
         }
+        Ok(())
+    }
+
+    /// `account` asks `login` to collaborate. Whether or not that person
+    /// has signed in here, the answer is the same: an invitation that
+    /// waits for them, so that inviting doesn't tell who uses the server.
+    async fn invite(&self, key: &str, account: u64, login: &str) -> Result<()> {
+        use anyhow::Context as _;
+        self.sponsor_device(account, key)?;
+        let login = login.trim().trim_start_matches('@');
+        if login.is_empty()
+            || login.len() > 39
+            || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            bail!("@{login} isn't a GitHub username");
+        }
+        let other = match self.db.account_by_login(login)? {
+            Some(a) => a.id,
+            None => {
+                let user = self
+                    .provider
+                    .find_user(login)
+                    .await
+                    .with_context(|| format!("couldn't look @{login} up on GitHub"))?
+                    .ok_or_else(|| anyhow!("GitHub has no user @{login}"))?;
+                // A login renamed since it signed in here: its account.
+                match self.db.account(user.id)? {
+                    Some(a) => a.id,
+                    None => {
+                        self.db.invite_unsigned(account, user.id, &user.login)?;
+                        self.push_contacts(account);
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        self.db.invite(account, other)?;
+        self.push_contacts(account);
+        self.push_contacts(other);
         Ok(())
     }
 

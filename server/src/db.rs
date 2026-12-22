@@ -58,13 +58,15 @@ const META: Def = TableDefinition::new("meta");
 const ORGS: Def = TableDefinition::new("orgs");
 /// Who is a member of which, as last found: `account:org`.
 const MEMBERSHIPS: Def = TableDefinition::new("memberships");
+/// Account ID → [`InvitedRec`]: someone invited who hasn't signed in yet.
+const INVITED: Def = TableDefinition::new("invited");
 /// The seed of the key capabilities are signed with (hex).
 const CAPS_SEED: &str = "caps_seed";
 /// The previous key's word for the current one (see `caps::Handover`).
 const CAPS_HANDOVER: &str = "caps_handover";
 /// Every handover, oldest first.
 const CAPS_HANDOVERS: &str = "caps_handovers";
-const ALL: [Def; 11] = [
+const ALL: [Def; 12] = [
     ACCOUNTS,
     DEVICES,
     SESSIONS,
@@ -76,7 +78,15 @@ const ALL: [Def; 11] = [
     META,
     ORGS,
     MEMBERSHIPS,
+    INVITED,
 ];
+
+/// A GitHub account invited before it signed in: its login, as GitHub
+/// gave it, shown to the inviter until the account signs in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct InvitedRec {
+    login: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct OrgRec {
@@ -683,7 +693,10 @@ impl Db {
             if let Some(gh) = gh {
                 set_gh(&mut rec, gh);
             }
-            put(&mut t, &key, &rec)
+            put(&mut t, &key, &rec)?;
+            drop(t);
+            w.open_table(INVITED)?.remove(key.as_str())?;
+            Ok(())
         })
     }
 
@@ -886,6 +899,7 @@ impl Db {
                 involves(k, id).is_some()
             })?;
             remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| involves(k, id).is_some())?;
+            w.open_table(INVITED)?.remove(id.to_string().as_str())?;
             let prefix = format!("{id}:");
             remove_where::<MemberRec>(&mut w.open_table(MEMBERSHIPS)?, |k, _| {
                 k.starts_with(&prefix)
@@ -1801,6 +1815,24 @@ impl Db {
     /// `from` asks `to` to collaborate. If `to` blocked `from`, nothing
     /// happens (and `from` isn't told). Asking someone `from` blocked
     /// unblocks them.
+    /// `from` invites a GitHub account that hasn't signed in yet: the
+    /// invitation waits for it, listed under `login` until then.
+    pub fn invite_unsigned(&self, from: u64, to: u64, login: &str) -> Result<()> {
+        if self.account(to)?.is_some() {
+            return self.invite(from, to);
+        }
+        self.write(|w| {
+            put(
+                &mut w.open_table(INVITED)?,
+                &to.to_string(),
+                &InvitedRec {
+                    login: login.to_string(),
+                },
+            )
+        })?;
+        self.invite(from, to)
+    }
+
     pub fn invite(&self, from: u64, to: u64) -> Result<()> {
         if from == to {
             bail!("that's your own account");
@@ -1923,6 +1955,7 @@ impl Db {
     pub fn contacts(&self, account: u64) -> Result<(Vec<Account>, Vec<Account>, Vec<Account>)> {
         let r = self.0.begin_read()?;
         let accounts = r.open_table(ACCOUNTS)?;
+        let invited = r.open_table(INVITED)?;
         let mut rows: Vec<(Account, ContactRec)> = Vec::new();
         for (k, c) in all::<ContactRec>(&r.open_table(CONTACTS)?)? {
             let Some(other) = involves(&k, account) else {
@@ -1930,6 +1963,18 @@ impl Db {
             };
             if let Some(a) = get::<AccountRec>(&accounts, &other.to_string())? {
                 rows.push((account_of(other, &a), c));
+            } else if c.inviter == account
+                && let Some(i) = get::<InvitedRec>(&invited, &other.to_string())?
+            {
+                // Invited before signing in: listed as any invitation.
+                rows.push((
+                    Account {
+                        id: other,
+                        login: i.login,
+                        ..Default::default()
+                    },
+                    c,
+                ));
             }
         }
         rows.sort_by(|x, y| x.0.login.cmp(&y.0.login));

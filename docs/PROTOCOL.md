@@ -247,5 +247,8 @@ JSON message names below are the values of the `t` field.
   The members listed are the accounts that have signed in, without service accounts, whose login or name contains `query` without regard to case.
   A query is at most 256 bytes.
 - The server answers `directory` with `error` set, and no members, when the request comes from a managed device, when the account isn't a member of the organization, or when `directory_for_owners` is set and the account isn't an owner.
+- `invite` for a login that has not signed in is accepted as any other, if GitHub has a user with that login.
+  The invitation waits for that user's first sign-in, and `contacts` lists it among `invites_out` meanwhile, with the account ID and login GitHub gives.
+  The server answers the same whether or not the person has signed in, so that an invitation doesn't reveal who uses the server.
 - `org_settings` from an owner's user device replaces an organization's settings: `{"org", "settings"}`.
   The server sends `orgs` to every member's devices afterwards.
