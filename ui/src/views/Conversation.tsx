@@ -149,8 +149,8 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
     { label: "Delete…", danger: true, onClick: () => { deleteOne(m); } },
   ];
 
-  /** Who a call rings: the conversation's device online first. */
-  const callee = convo.devices.find((d) => d.online);
+  /** Who a call rings: every device of the conversation's that is online. */
+  const callees = convo.devices.filter((d) => d.online).map((d) => d.id);
   let lastDay = "";
   return (
     <div className="main-col">
@@ -162,8 +162,8 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           <div className="faint truncate">{status}</div>
         </div>
         {!own && (
-          <button className="btn round" title="Voice Call" aria-label="Voice call" disabled={!callee || shell.inCall}
-            onClick={() => callee && shell.startCall(callee.id, convo.name)}>
+          <button className="btn round" title="Voice Call" aria-label="Voice call" disabled={callees.length === 0 || shell.inCall}
+            onClick={() => shell.startCall(callees, convo.name)}>
             <PhoneIcon size={17} />
           </button>
         )}

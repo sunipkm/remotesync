@@ -260,8 +260,10 @@ Enter sends a message, and Shift+Enter inserts a line break.
 
 Voice calls connect two people who can message each other, from device to device, encrypted as messages are.
 
-- *Voice Call*, in a conversation's header, calls the conversation's device that is online.
-  The device called rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
+- *Voice Call*, in a conversation's header, rings every online device of the person called.
+  The first device to answer takes the call, and the others stop ringing.
+  A device rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
+  The call fails only when every device has declined, is busy, or did not answer.
 - During a call, a bar shows whom you talk to, the call's length and whether they muted, with *Mute* and *Hang Up*.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:
@@ -269,7 +271,7 @@ Voice calls connect two people who can message each other, from device to device
     Without it, use headphones.
   - **macOS**: the system's voice processing; macOS asks for the microphone the first time.
   - **Windows**: the communications processing of the default communications devices, where the device provides it.
-- `remotesync call <device>` calls from a terminal, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.
+- `remotesync call <device>…` calls from a terminal, ringing each device named, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.
 
 ## SSH and Tunnels
 

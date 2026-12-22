@@ -301,14 +301,17 @@ pub mod relay {
         }
     }
 
-    /// Incoming streams waiting for a program of this computer to take them
-    /// ([`park`]), and those taken and still running, by ID.
+    /// Streams offered to a program of this computer ([`offer`]), and those
+    /// taken and still running, by ID.
     static PARKED: std::sync::Mutex<Option<Parked>> = std::sync::Mutex::new(None);
+
+    /// A program's claim: where the stream goes.
+    pub type Claim = std::sync::mpsc::Sender<crate::transport::Stream>;
 
     #[derive(Default)]
     struct Parked {
         next: u64,
-        waiting: std::collections::HashMap<u64, (&'static str, crate::transport::Stream)>,
+        offered: std::collections::HashMap<u64, (&'static str, tokio::sync::mpsc::Sender<Claim>)>,
         /// Taken and running: their kinds.
         running: std::collections::HashMap<u64, &'static str>,
     }
@@ -318,27 +321,27 @@ pub mod relay {
         f(p.get_or_insert_with(Parked::default))
     }
 
-    /// Holds an incoming `stream` (of `kind`, a call say) for a program of
-    /// this computer, which takes it with [`Link::take`] and the ID
+    /// Offers an incoming stream (of `kind`, a call say) to a program of
+    /// this computer, which claims it with [`Link::take`] and the ID
     /// returned: the program in the user's session that plays the call,
-    /// where this RemoteSync may run elsewhere (Windows' session 0).
-    pub fn park(kind: &'static str, stream: crate::transport::Stream) -> u64 {
-        parked(|p| {
+    /// where this RemoteSync may run elsewhere (Windows' session 0). The
+    /// offerer keeps the stream meanwhile (it may read a cancel on it), and
+    /// hands it over when a claim arrives on the receiver; [`withdraw`] ends
+    /// the offer.
+    pub fn offer(kind: &'static str) -> (u64, tokio::sync::mpsc::Receiver<Claim>) {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let id = parked(|p| {
             p.next += 1;
             let id = p.next;
-            p.waiting.insert(id, (kind, stream));
+            p.offered.insert(id, (kind, tx));
             id
-        })
+        });
+        (id, rx)
     }
 
-    /// Gives back a stream nobody took (the caller gave up waiting).
-    pub fn unpark(id: u64) -> Option<crate::transport::Stream> {
-        parked(|p| p.waiting.remove(&id).map(|(_, s)| s))
-    }
-
-    /// Whether stream `id` is still waiting to be taken.
-    pub fn waiting(id: u64) -> bool {
-        parked(|p| p.waiting.contains_key(&id))
+    /// Ends offer `id` (answered, given up, cancelled).
+    pub fn withdraw(id: u64) {
+        parked(|p| p.offered.remove(&id));
     }
 
     /// How many streams of `kind` were taken and still run.
@@ -363,18 +366,21 @@ pub mod relay {
             }
             let _ = conn.flush_out();
         };
-        let taken = parked(|p| {
-            let (kind, stream) = p.waiting.remove(&id)?;
-            p.running.insert(id, kind);
-            Some(stream)
-        });
-        let Some(stream) = taken else {
-            answer(
-                false,
-                format!("nothing waits as {id} (answered elsewhere, or given up)"),
-            );
+        let gone = || format!("nothing waits as {id} (answered elsewhere, or given up)");
+        let Some((kind, offerer)) = parked(|p| p.offered.remove(&id)) else {
+            answer(false, gone());
             return;
         };
+        let (claim, handed) = std::sync::mpsc::channel();
+        let stream = match offerer.try_send(claim) {
+            Ok(()) => handed.recv_timeout(std::time::Duration::from_secs(5)).ok(),
+            Err(_) => None,
+        };
+        let Some(stream) = stream else {
+            answer(false, gone());
+            return;
+        };
+        parked(|p| p.running.insert(id, kind));
         let datagrams = stream.datagrams(&node.rt);
         answer(
             true,
@@ -417,7 +423,7 @@ pub mod relay {
             Ok(Link::new(conn, &said))
         }
 
-        /// Takes the incoming stream parked as `id` (see [`park`]).
+        /// Takes the incoming stream offered as `id` (see [`offer`]).
         pub fn take(home: &Path, id: u64) -> Result<Link> {
             let mut conn =
                 crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;

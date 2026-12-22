@@ -31,7 +31,7 @@ use wire::Msg;
 /// The call service.
 pub const SERVICE: &str = "remotesync.call/1";
 
-/// What parked streams of calls are called (see `relay::park`).
+/// What offered streams of calls are called (see `relay::offer`).
 const KIND: &str = "call";
 
 /// How long a call rings before the caller hears there's no answer.
@@ -78,26 +78,46 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
         return Ok(());
     }
     put(&mut stream, &Msg::Ringing).await?;
-    let id = relay::park(KIND, stream);
+    let (id, mut claims) = relay::offer(KIND);
     log::info!("call: {peer_name} is calling: remotesync call answer {id}");
-    if let Some(n) = node.upgrade() {
-        n.push_ui_event(UiEvent::IncomingCall {
-            id,
-            from: peer_name.clone(),
-        });
+    let say = |e: UiEvent| {
+        if let Some(n) = node.upgrade() {
+            n.push_ui_event(e);
+        }
+    };
+    say(UiEvent::IncomingCall {
+        id,
+        from: peer_name.clone(),
+    });
+    // Held while it rings: the caller sends nothing more, unless it gives
+    // up (answered on another of the person's devices, say).
+    enum Then {
+        Claimed(relay::Claim),
+        Cancelled,
+        Missed,
     }
-    let until = Instant::now() + RING_FOR;
-    while Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if !relay::waiting(id) {
+    let then = tokio::select! {
+        claim = claims.recv() => match claim {
+            Some(c) => Then::Claimed(c),
+            None => Then::Cancelled,
+        },
+        _ = read_async::<Msg>(&mut stream) => Then::Cancelled,
+        _ = tokio::time::sleep(RING_FOR) => Then::Missed,
+    };
+    relay::withdraw(id);
+    match then {
+        Then::Claimed(claim) => {
+            let _ = claim.send(stream);
             return Ok(());
         }
+        Then::Cancelled => log::info!("call: {peer_name} stopped calling"),
+        Then::Missed => {
+            let _ = put(&mut stream, &Msg::NoAnswer).await;
+            let _ = stream.shutdown().await;
+            log::info!("call: missed a call from {peer_name}");
+        }
     }
-    if let Some(mut s) = relay::unpark(id) {
-        let _ = put(&mut s, &Msg::NoAnswer).await;
-        let _ = s.shutdown().await;
-        log::info!("call: missed a call from {peer_name}");
-    }
+    say(UiEvent::CallGone { id });
     Ok(())
 }
 
@@ -129,7 +149,8 @@ pub struct Control {
     /// Ended (said once).
     over: AtomicBool,
     events: Events,
-    link: Mutex<Option<Arc<Link>>>,
+    /// Every link of the call: while it rings, one for each device rung.
+    links: Mutex<Vec<Arc<Link>>>,
 }
 
 impl Control {
@@ -139,7 +160,7 @@ impl Control {
             hung_up: AtomicBool::new(false),
             over: AtomicBool::new(false),
             events,
-            link: Mutex::new(None),
+            links: Mutex::new(Vec::new()),
         })
     }
 
@@ -156,8 +177,8 @@ impl Control {
     /// unloaded).
     pub fn hang_up(&self) {
         self.hung_up.store(true, Ordering::Relaxed);
-        let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(l) = link {
+        let links = std::mem::take(&mut *self.links.lock().unwrap_or_else(|e| e.into_inner()));
+        for l in links {
             let _ = send(&l, &Msg::End);
             l.close();
         }
@@ -193,13 +214,13 @@ impl Control {
 
 /// Calls `device` (a name or ID), on a thread of its own: the call talks
 /// once answered.
-pub fn place(home: &std::path::Path, device: &str, events: Events) -> Arc<Control> {
+pub fn place(home: &std::path::Path, devices: &[String], events: Events) -> Arc<Control> {
     let control = Control::new(events);
-    let (home, device, c) = (home.to_path_buf(), device.to_string(), control.clone());
+    let (home, devices, c) = (home.to_path_buf(), devices.to_vec(), control.clone());
     let spawned = std::thread::Builder::new()
         .name("call".into())
         .spawn(move || {
-            let done = placing(&home, &device, &c);
+            let done = placing(&home, &devices, &c);
             c.finish(done);
         });
     if let Err(e) = spawned {
@@ -208,9 +229,98 @@ pub fn place(home: &std::path::Path, device: &str, events: Events) -> Arc<Contro
     control
 }
 
-fn placing(home: &std::path::Path, device: &str, c: &Arc<Control>) -> Result<()> {
+/// What became of ringing one device.
+enum Rang {
+    Ringing,
+    Accepted(Arc<Link>, remotesync_core::service::relay::LinkReader),
+    /// Not this one: why, and how much it says (declined above busy above
+    /// no answer above failures).
+    No(String, u8),
+}
+
+/// Rings each of `devices` (a person's, online), each on its own link: the
+/// first to accept takes the call, and the others stop ringing.
+fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Result<()> {
+    if devices.is_empty() {
+        bail!("none of their devices is online");
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Rang>();
+    for device in devices {
+        let (home, device, tx, c) = (home.to_path_buf(), device.clone(), tx.clone(), c.clone());
+        std::thread::Builder::new()
+            .name("call-ring".into())
+            .spawn(move || {
+                let rang = ring_one(&home, &device, &c, &|r| {
+                    let _ = tx.send(r);
+                });
+                if let Err(e) = rang {
+                    let _ = tx.send(Rang::No(format!("{e:#}"), 0));
+                }
+            })?;
+    }
+    drop(tx);
+    let mut answered = None;
+    let mut best: Option<(String, u8)> = None;
+    let mut left = devices.len();
+    let mut rang = false;
+    while left > 0 {
+        let Ok(r) = rx.recv() else { break };
+        match r {
+            Rang::Ringing => {
+                if !rang {
+                    rang = true;
+                    c.say(Event::Ringing);
+                }
+            }
+            Rang::Accepted(link, reader) => {
+                answered = Some((link, reader));
+                break;
+            }
+            Rang::No(why, rank) => {
+                left -= 1;
+                if best.as_ref().is_none_or(|(_, b)| rank > *b) {
+                    best = Some((why, rank));
+                }
+            }
+        }
+    }
+    let Some((link, reader)) = answered else {
+        bail!(
+            "{}",
+            best.map(|(w, _)| w)
+                .unwrap_or_else(|| "Nobody answered".into())
+        );
+    };
+    // The others stop ringing.
+    let others: Vec<Arc<Link>> = {
+        let mut links = c.links.lock().unwrap_or_else(|e| e.into_inner());
+        let others = links
+            .iter()
+            .filter(|l| !Arc::ptr_eq(l, &link))
+            .cloned()
+            .collect();
+        *links = vec![link.clone()];
+        others
+    };
+    for l in others {
+        let _ = send(&l, &Msg::End);
+        l.close();
+    }
+    talk(link, reader, c)
+}
+
+/// Rings one device, telling `said` what becomes of it.
+fn ring_one(
+    home: &std::path::Path,
+    device: &str,
+    c: &Arc<Control>,
+    said: &dyn Fn(Rang),
+) -> Result<()> {
     let link = Arc::new(Link::open(home, device, SERVICE)?);
-    *c.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+    c.links
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(link.clone());
     send(
         &link,
         &Msg::Offer {
@@ -220,19 +330,31 @@ fn placing(home: &std::path::Path, device: &str, c: &Arc<Control>) -> Result<()>
     let mut reader = link.reader();
     loop {
         if c.hung_up.load(Ordering::Relaxed) {
+            said(Rang::No(String::new(), 0));
             return Ok(());
         }
         match read::<Msg>(&mut reader) {
-            Ok(Msg::Ringing) => c.say(Event::Ringing),
-            Ok(Msg::Accept) => break,
-            Ok(Msg::Decline(why)) => bail!("{device} declined{}", sep(&why)),
-            Ok(Msg::Busy) => bail!("{device} is in another call"),
-            Ok(Msg::NoAnswer) => bail!("{device} didn't answer"),
+            Ok(Msg::Ringing) => said(Rang::Ringing),
+            Ok(Msg::Accept) => {
+                said(Rang::Accepted(link, reader));
+                return Ok(());
+            }
+            Ok(Msg::Decline(why)) => {
+                said(Rang::No(format!("Declined{}", sep(&why)), 3));
+                return Ok(());
+            }
+            Ok(Msg::Busy) => {
+                said(Rang::No("In another call".into(), 2));
+                return Ok(());
+            }
+            Ok(Msg::NoAnswer) => {
+                said(Rang::No("No answer".into(), 1));
+                return Ok(());
+            }
             Ok(_) => {}
-            Err(_) => bail!("the call ended before it was answered"),
+            Err(_) => bail!("{device}: the call ended before it was answered"),
         }
     }
-    talk(link, reader, c)
 }
 
 /// Takes incoming call `id`, on a thread of its own, and talks.
@@ -244,7 +366,10 @@ pub fn answer(home: &std::path::Path, id: u64, events: Events) -> Arc<Control> {
         .spawn(move || {
             let run = || -> Result<()> {
                 let link = Arc::new(Link::take(&home, id)?);
-                *c.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+                c.links
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(link.clone());
                 send(&link, &Msg::Accept)?;
                 let reader = link.reader();
                 talk(link, reader, &c)
@@ -401,10 +526,13 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
                 None => usage("remotesync call decline <id>"),
             });
         }
-        (Some(device), None) if !device.starts_with('-') => place(&home, device, events),
+        (Some(device), _) if !device.starts_with('-') => {
+            let devices: Vec<String> = args.iter().skip(2).cloned().collect();
+            place(&home, &devices, events)
+        }
         _ => {
             return Some(usage(
-                "remotesync call <device> | answer <id> | decline <id>",
+                "remotesync call <device>… (each rings; the first to answer takes it) | answer <id> | decline <id>",
             ));
         }
     };

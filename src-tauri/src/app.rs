@@ -792,6 +792,9 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             );
             alert(app, node, &title, &body, Action::Show, None);
         }
+        UiEvent::CallGone { id } => {
+            let _ = app.emit("call-gone", id);
+        }
         UiEvent::InviteDecided(what) => {
             let _ = app.emit(
                 "notice",

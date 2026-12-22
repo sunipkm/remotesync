@@ -159,7 +159,8 @@ export const api = {
   viewScreen: (device: string, name: string) => call<void>("view_screen", { device, name }),
   /** Voice calls: this app plays them (see the desktop crate's `call`). */
   calls: {
-    place: (device: string, name: string) => call<void>("call_place", { device, name }),
+    /** Rings `devices` (a person's online ones); the first to answer takes the call. */
+    place: (devices: string[], name: string) => call<void>("call_place", { devices, name }),
     answer: (id: number, from: string) => call<void>("call_answer", { id, from }),
     decline: (id: number) => call<void>("call_decline", { id }),
     mute: (muted: boolean) => call<void>("call_mute", { muted }),
@@ -242,6 +243,8 @@ export const api = {
     on("chat-message", cb),
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
   onCall: (cb: (c: CallUpdate) => void) => on<CallUpdate>("call", cb),
+  /** A call that rang here no longer does (answered elsewhere, given up). */
+  onCallGone: (cb: (id: number) => void) => on<number>("call-gone", cb),
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
