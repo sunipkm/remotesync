@@ -185,7 +185,7 @@ impl Kvm {
                 return;
             }
         };
-        let probe = stream.probe();
+        let probe = stream.path();
         match probe.reach() {
             Reach::Local => {}
             Reach::Relay => {

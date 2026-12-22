@@ -8,14 +8,14 @@ use std::time::Instant;
 use remotesync_input::Desktop;
 use tokio::sync::mpsc;
 
-use remotesync_core::transport::PathProbe;
+use remotesync_core::transport::PathWatch;
 
 use super::*;
 
 /// A link to an arranged device (the sharing side).
 pub(crate) struct Link {
     pub(crate) tx: mpsc::UnboundedSender<ToTarget>,
-    pub(crate) probe: PathProbe,
+    pub(crate) probe: PathWatch,
     /// Which link this is (a newer one may replace it).
     pub(crate) id: u64,
 }
