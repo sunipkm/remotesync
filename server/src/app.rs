@@ -2137,8 +2137,23 @@ impl App {
         }
         self.db.add_org(&org)?;
         self.load_orgs()?;
+        // Accounts already here may belong to it: their memberships are
+        // checked now (not at the next periodic check), and their devices
+        // hear.
+        let mut found = 0;
+        for due in self.due_checks(Duration::ZERO) {
+            let id = due.id;
+            self.recheck_one(due).await;
+            if self
+                .db
+                .memberships(id)
+                .is_ok_and(|m| m.iter().any(|(o, _)| *o == org.id))
+            {
+                found += 1;
+            }
+        }
         let mut msg = format!(
-            "Added {} (GitHub ID {}): its members may sign in, at once.",
+            "Added {} (GitHub ID {}): its members may sign in, at once; {found} account(s) here are among them.",
             org.login, org.id
         );
         if had.is_empty()
