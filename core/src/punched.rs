@@ -19,6 +19,11 @@
 //! so its owner connects again by it. While one this device opened stays
 //! on the relay, attempts go on in the background; it isn't cut when one
 //! succeeds, and the next operation takes the punched path.
+//!
+//! Between devices that both say so in their offers ([`Offer::iroh`]), the
+//! punched socket becomes a path of their iroh connection instead
+//! (`remotesync_net::punch::path`): a connection on the relay moves to it
+//! in place, operations under way included, and nothing is closed.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -41,6 +46,13 @@ const UNANSWERED: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(600);
 /// How long the other side has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(4);
+
+/// What a punch made: a QUIC connection of its own, or a path of the iroh
+/// connection, to the other device's address.
+enum Made {
+    Quic(quinn::Connection, quinn::Endpoint),
+    Iroh(SocketAddr),
+}
 
 struct Kept {
     conn: quinn::Connection,
@@ -156,12 +168,18 @@ impl Node {
             nat.public,
             if nat.hard { "hard NAT" } else { "easy NAT" }
         );
+        let iroh = self
+            .account
+            .locked()
+            .remote()
+            .is_some_and(|r| r.carries_punched());
         Ok((
             sock,
             Offer {
                 session,
                 addrs,
                 hard: nat.hard,
+                iroh,
             },
         ))
     }
@@ -169,18 +187,33 @@ impl Node {
     /// A stream to device `id` (key `key`) on a punched path of our own:
     /// the kept connection, or a new one.
     pub(crate) async fn connect_punched(self: &Arc<Self>, id: &str, key: &str) -> Result<Stream> {
-        let conn = self.punched_connection(id, key).await?;
-        Stream::shared(&conn, conn.remote_address()).await
+        match self.punched_connection(id, key).await? {
+            Made::Quic(conn, _) => Stream::shared(&conn, conn.remote_address()).await,
+            // The iroh connection, which runs on the punched path while it
+            // answers.
+            Made::Iroh(_) => self.connect_remote(key).await,
+        }
     }
 
-    /// The punched connection to device `id`: the kept one, or a new one.
-    async fn punched_connection(
-        self: &Arc<Self>,
-        id: &str,
-        key: &str,
-    ) -> Result<quinn::Connection> {
+    /// The punched path of the iroh connection to the device with key `key`,
+    /// if one is held and answers.
+    fn iroh_punched(&self, key: &str) -> Option<SocketAddr> {
+        let remote = self.account.locked().remote()?;
+        let k = remotesync_net::remote::parse_key(key).ok()?;
+        remote
+            .has_punched(&k)
+            .then(|| remote.punched_to(&k))
+            .flatten()
+    }
+
+    /// The punched connection to device `id`: the kept one, or a new one; or
+    /// the punched path of the iroh connection to it.
+    async fn punched_connection(self: &Arc<Self>, id: &str, key: &str) -> Result<Made> {
+        if let Some(at) = self.iroh_punched(key) {
+            return Ok(Made::Iroh(at));
+        }
         if let Some(conn) = self.kept_punched(id) {
-            return Ok(conn);
+            return Ok(Made::Quic(conn, self.kept_endpoint(id)?));
         }
         let attempt = self
             .punched
@@ -191,8 +224,11 @@ impl Node {
             .clone();
         let _one = attempt.lock().await;
         // Made meanwhile, by the attempt this one waited for.
+        if let Some(at) = self.iroh_punched(key) {
+            return Ok(Made::Iroh(at));
+        }
         if let Some(conn) = self.kept_punched(id) {
-            return Ok(conn);
+            return Ok(Made::Quic(conn, self.kept_endpoint(id)?));
         }
         if self
             .punched
@@ -224,9 +260,16 @@ impl Node {
                 failed.insert(key.to_string(), failure);
             }
         }
-        let (conn, endpoint) = r?;
-        self.keep_punched(id, key, conn.clone(), endpoint);
-        Ok(conn)
+        match r? {
+            Made::Quic(conn, endpoint) => {
+                self.keep_punched(id, key, conn.clone(), endpoint.clone());
+                Ok(Made::Quic(conn, endpoint))
+            }
+            Made::Iroh(at) => {
+                self.punched.failed.locked().remove(key);
+                Ok(Made::Iroh(at))
+            }
+        }
     }
 
     /// Whether the account server connection dropped since it was the
@@ -266,13 +309,15 @@ impl Node {
         let node = self.clone();
         self.rt.spawn(async move {
             match node.punched_connection(&id, &key).await {
-                Ok(_) => {
+                Ok(Made::Quic(..)) => {
                     log::info!(
                         "connection to {}: moving from the relay to a punched path",
                         crate::identity::short_id(&id)
                     );
                     close();
                 }
+                // A path of the relayed connection itself: it moves there.
+                Ok(Made::Iroh(_)) => {}
                 Err(e) => log::debug!("after the relay: {e:#}"),
             }
         });
@@ -321,7 +366,17 @@ impl Node {
         Some(k.conn.clone())
     }
 
-    async fn punch_to(&self, id: &str, key: &str) -> Result<(quinn::Connection, quinn::Endpoint)> {
+    /// The endpoint of the kept punched connection to `id`.
+    fn kept_endpoint(&self, id: &str) -> Result<quinn::Endpoint> {
+        self.punched
+            .kept
+            .locked()
+            .get(id)
+            .map(|k| k._endpoint.clone())
+            .context("no punched connection kept")
+    }
+
+    async fn punch_to(&self, id: &str, key: &str) -> Result<Made> {
         if self.account.locked().passive {
             bail!("a one-off command doesn't punch");
         }
@@ -343,6 +398,9 @@ impl Node {
         both_hard(&mine, &theirs)?;
         let (pool, limit) = (&self.punched.pool, within(&mine, &theirs));
         let (sock, at) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
+        if mine.iroh && theirs.iroh {
+            return self.punched_path(id, key, sock, at);
+        }
         let endpoint = self.transports.punched_endpoint(sock, false)?;
         let conn = tokio::time::timeout(
             Duration::from_secs(6),
@@ -359,7 +417,30 @@ impl Node {
             "connection to {}: punched ({at})",
             crate::identity::short_id(id)
         );
-        Ok((conn, endpoint))
+        Ok(Made::Quic(conn, endpoint))
+    }
+
+    /// Gives the socket a punch to device `id` won, met at `at`, to the iroh
+    /// endpoint: a path of the connection to it. Its peer is checked by
+    /// iroh's handshake, as on every path.
+    fn punched_path(
+        &self,
+        id: &str,
+        key: &str,
+        sock: Arc<tokio::net::UdpSocket>,
+        at: SocketAddr,
+    ) -> Result<Made> {
+        let remote = self
+            .account
+            .locked()
+            .remote()
+            .context("not signed in to an account")?;
+        remote.add_punched(&remotesync_net::remote::parse_key(key)?, sock, at)?;
+        log::info!(
+            "punched path to {} ({at}), on the iroh connection",
+            crate::identity::short_id(id)
+        );
+        Ok(Made::Iroh(at))
     }
 
     /// Device `from_key`'s half of a punch (from the account server): the
@@ -397,7 +478,12 @@ impl Node {
         })?;
         both_hard(&mine, &theirs)?;
         let (pool, limit) = (&self.punched.pool, within(&mine, &theirs));
-        let (sock, _) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
+        let (sock, at) = punch::punch(sock, pool, &mine, &theirs, limit).await?;
+        if mine.iroh && theirs.iroh {
+            self.punched_path(&id, from_key, sock, at)?;
+            self.punched.failed.locked().remove(from_key);
+            return Ok(());
+        }
         let endpoint = self.transports.punched_endpoint(sock, true)?;
         let incoming = tokio::time::timeout(Duration::from_secs(8), endpoint.accept())
             .await
@@ -495,6 +581,14 @@ impl Node {
         use crate::conntest::{Outcome, Way, step};
         let t = Instant::now();
         let ms = |t: Instant| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Some(at) = self.iroh_punched(key) {
+            return step(
+                Way::Punched,
+                Outcome::Works,
+                Some(ms(t)),
+                format!("{at}, kept, on the iroh connection"),
+            );
+        }
         if let Some(conn) = self.kept_punched(id) {
             let at = conn.remote_address();
             return step(
@@ -505,11 +599,17 @@ impl Node {
             );
         }
         match self.punch_to(id, key).await {
-            Ok((conn, endpoint)) => {
+            Ok(Made::Quic(conn, endpoint)) => {
                 let at = conn.remote_address();
                 self.keep_punched(id, key, conn, endpoint);
                 step(Way::Punched, Outcome::Works, Some(ms(t)), at.to_string())
             }
+            Ok(Made::Iroh(at)) => step(
+                Way::Punched,
+                Outcome::Works,
+                Some(ms(t)),
+                format!("{at}, on the iroh connection"),
+            ),
             Err(e) => step(Way::Punched, Outcome::Failed, None, format!("{e:#}")),
         }
     }
@@ -521,13 +621,18 @@ impl Node {
         }
     }
 
-    /// Whether a punched connection to `id` is kept now.
+    /// Whether a punched path to `id` is held now: a kept connection, or a
+    /// path of the iroh connection that answers.
     pub fn has_punched(&self, id: &str) -> bool {
-        self.punched
+        let kept = self
+            .punched
             .kept
             .locked()
             .get(id)
-            .is_some_and(|k| k.conn.close_reason().is_none())
+            .is_some_and(|k| k.conn.close_reason().is_none());
+        kept || self
+            .remote_key(id)
+            .is_some_and(|k| self.iroh_punched(&k).is_some())
     }
 }
 

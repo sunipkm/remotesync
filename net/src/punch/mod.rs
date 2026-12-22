@@ -20,9 +20,12 @@
 //!   under way ([`Pool`]), and the other tries the ports of its address,
 //!   each once and in random order, until one of them meets.
 //! - The winning socket then carries our own QUIC ([`ObfsSocket`]), the
-//!   same stack as on the LAN.
+//!   same stack as on the LAN; or, between devices that both say so in
+//!   their offers ([`Offer::iroh`]), a path of their iroh connection
+//!   ([`path`]).
 
 mod discovery;
+pub mod path;
 mod pool;
 mod rendezvous;
 mod socket;
@@ -146,11 +149,13 @@ mod tests {
             session: 7,
             addrs: addr(&a),
             hard: false,
+            iroh: false,
         };
         let ob = Offer {
             session: 7,
             addrs: addr(&b),
             hard: false,
+            iroh: false,
         };
         let pool = Pool::default();
         let (ra, rb) = tokio::join!(
@@ -177,11 +182,13 @@ mod tests {
             // ports there, and meets one of the sockets.
             addrs: vec![SocketAddr::from(([127, 0, 0, 1], 9))],
             hard: true,
+            iroh: false,
         };
         let oe = Offer {
             session: 9,
             addrs: vec![easy_at],
             hard: false,
+            iroh: false,
         };
         let pool = Pool::default();
         let (rh, re) = tokio::join!(

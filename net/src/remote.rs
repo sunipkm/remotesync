@@ -38,6 +38,7 @@ use tokio::io::AsyncReadExt;
 use crate::Locked;
 use crate::identity::{self, Identity};
 use crate::local::{self, Local};
+use crate::punch::path::{self as punched, Punched};
 use crate::transport::{ACCEPT_WAIT, Inner, POOL_IDLE, STREAM_ACCEPTED, Stream};
 
 /// How long an iroh connection attempt may take, relay setup included.
@@ -135,6 +136,8 @@ pub struct RemoteConfig {
     /// The UDP port of a local path (see [`crate::local`]), 0 for any;
     /// `None`: no local path.
     pub local: Option<u16>,
+    /// Punched paths on the connections (see [`crate::punch::path`]).
+    pub punched: bool,
 }
 
 /// Chooses a connection's path in a fixed order: a local path while one
@@ -244,6 +247,8 @@ pub struct Remote {
     pool: Arc<std::sync::Mutex<HashMap<[u8; 32], Kept>>>,
     /// The local path, if this endpoint has one.
     local: Option<Local>,
+    /// The punched paths' transport, if this endpoint carries them.
+    punched: Option<Punched>,
     /// What is known of each device: its address from the account server
     /// and its local addresses (from mDNS), given to iroh together.
     peers: Arc<std::sync::Mutex<HashMap<[u8; 32], Known>>>,
@@ -257,6 +262,8 @@ pub struct Remote {
 struct Known {
     addr: Option<PeerAddr>,
     local: Vec<SocketAddrV4>,
+    /// The other device's address on a punched path.
+    punched: Option<SocketAddr>,
 }
 
 impl Remote {
@@ -294,6 +301,10 @@ impl Remote {
         if let Some(l) = &local {
             builder = builder.add_custom_transport(Arc::new(l.clone()));
         }
+        let punched = cfg.punched.then(Punched::default);
+        if let Some(p) = &punched {
+            builder = builder.add_custom_transport(Arc::new(p.clone()));
+        }
         if cfg.relay_only {
             builder = builder.clear_ip_transports();
         } else if cfg.loopback || cfg.port != 0 {
@@ -319,6 +330,7 @@ impl Remote {
             relay_hooks: Arc::default(),
             pool: Arc::default(),
             local,
+            punched,
             peers: Arc::default(),
             rt: tokio::runtime::Handle::current(),
         })
@@ -362,6 +374,58 @@ impl Remote {
             });
         }
         Ok(())
+    }
+
+    /// Whether this endpoint carries punched paths on its connections.
+    pub fn carries_punched(&self) -> bool {
+        self.punched.is_some()
+    }
+
+    /// Adds the socket a punch to the device with this key won, met at its
+    /// address `to`: a path of the connection to it, at once if one is open
+    /// (when this device opened it), and of the next one otherwise.
+    pub fn add_punched(
+        &self,
+        key: &[u8; 32],
+        sock: Arc<tokio::net::UdpSocket>,
+        to: SocketAddr,
+    ) -> Result<()> {
+        let Some(p) = &self.punched else {
+            bail!("this endpoint carries no punched paths");
+        };
+        let id = endpoint_id(key)?;
+        p.add(sock, to);
+        {
+            let mut peers = self.peers.locked();
+            let known = peers.entry(*key).or_default();
+            known.punched = Some(to);
+            self.lookup.set_endpoint_info(merged(id, known)?);
+        }
+        let ep = self.ep.clone();
+        let addr = EndpointAddr::from_parts(id, [TransportAddr::Custom(punched::addr(to))]);
+        self.rt.spawn(async move {
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, ep.add_remote_addrs(addr)).await;
+        });
+        Ok(())
+    }
+
+    /// The other device's address on the punched path to it, if one was
+    /// added.
+    pub fn punched_to(&self, key: &[u8; 32]) -> Option<SocketAddr> {
+        self.peers.locked().get(key).and_then(|k| k.punched)
+    }
+
+    /// Whether a punched path to the device with this key is held, and has
+    /// heard from it lately.
+    pub fn has_punched(&self, key: &[u8; 32]) -> bool {
+        let Some(p) = &self.punched else {
+            return false;
+        };
+        self.peers
+            .locked()
+            .get(key)
+            .and_then(|k| k.punched)
+            .is_some_and(|to| p.has(to))
     }
 
     /// Whether a local address of the device with this key is known.
@@ -542,6 +606,11 @@ fn merged(id: EndpointId, known: &Known) -> Result<EndpointAddr> {
             .iter()
             .map(|a| TransportAddr::Custom(local::addr(*a))),
     );
+    addrs.extend(
+        known
+            .punched
+            .map(|a| TransportAddr::Custom(punched::addr(a))),
+    );
     Ok(EndpointAddr::from_parts(id, addrs))
 }
 
@@ -607,7 +676,9 @@ pub(crate) fn selected_addr(conn: &Connection) -> Option<SocketAddr> {
         .find(|p| p.is_selected())
         .and_then(|p| match p.remote_addr() {
             TransportAddr::Ip(a) => Some(*a),
-            TransportAddr::Custom(c) => local::socket_addr(c).map(SocketAddr::V4),
+            TransportAddr::Custom(c) => local::socket_addr(c)
+                .map(SocketAddr::V4)
+                .or_else(|| punched::socket_addr(c)),
             _ => None,
         })
 }
@@ -636,6 +707,11 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
             Some(match selected_addr(c) {
                 Some(a) => format!("local ({a})"),
                 None => "local".to_string(),
+            })
+        } else if is_punched(c) {
+            Some(match selected_addr(c) {
+                Some(a) => format!("punched ({a})"),
+                None => "punched".to_string(),
             })
         } else {
             Some(match selected_addr(c) {
@@ -691,6 +767,13 @@ pub(crate) fn is_relayed(conn: &Connection) -> bool {
         .iter()
         .find(|p| p.is_selected())
         .is_some_and(|p| p.is_relay())
+}
+
+/// Whether the connection currently runs over a punched path.
+pub(crate) fn is_punched(conn: &Connection) -> bool {
+    conn.paths().iter().find(|p| p.is_selected()).is_some_and(
+        |p| matches!(p.remote_addr(), TransportAddr::Custom(c) if c.id() == punched::PUNCHED_ID),
+    )
 }
 
 /// Whether iroh has selected a path for the connection: not for a moment
@@ -1015,6 +1098,49 @@ mod tests {
             "on {}",
             s.kind()
         );
+        s.finish().await;
+    }
+
+    /// Two endpoints that know each other only by a punched path (each with
+    /// a socket a punch would have won): the connection forms over it,
+    /// scrambled, and carries data.
+    #[tokio::test]
+    async fn a_connection_over_a_punched_path() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let bind = |dir: std::path::PathBuf| async move {
+            let id = Identity::load_or_create(&dir).unwrap();
+            let cfg = RemoteConfig {
+                loopback: true,
+                alpns: vec![b"test/1".to_vec()],
+                punched: true,
+                ..Default::default()
+            };
+            let r = Remote::bind(&id, cfg, Arc::new(|_| true)).await.unwrap();
+            (id, r)
+        };
+        let (a, ra) = bind(dirs[0].path().to_path_buf()).await;
+        let (b, rb) = bind(dirs[1].path().to_path_buf()).await;
+        assert!(ra.carries_punched());
+        let sa = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sb = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (at_a, at_b) = (sa.local_addr().unwrap(), sb.local_addr().unwrap());
+        ra.add_punched(&b.public_key(), sa, at_b).unwrap();
+        rb.add_punched(&a.public_key(), sb, at_a).unwrap();
+        sink(rb.clone());
+        // No IP or relay address: the punched path is the only one.
+        ra.add_peer(&PeerAddr {
+            key: hex(&b.public_key()),
+            relay: None,
+            direct: Vec::new(),
+        })
+        .unwrap();
+        // (iroh may add a loopback IP path afterwards, which is as good:
+        // the punched socket must have carried the handshake both ways.)
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        assert!(ra.has_punched(&b.public_key()), "heard on the punched path");
+        assert!(rb.has_punched(&a.public_key()));
+        write_until(&mut s, Duration::from_millis(500), |_| false).await;
+        s.write_all(b"done").await.unwrap();
         s.finish().await;
     }
 

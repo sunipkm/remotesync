@@ -35,6 +35,12 @@ pub struct Offer {
     /// Behind a hard NAT (see [`NatInfo::hard`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hard: bool,
+    /// This side carries a punched path on its iroh connection ([`super::path`])
+    /// rather than on a QUIC connection of its own. Both sides must say so;
+    /// an account server older than this field drops it, and the sides use
+    /// their own QUIC.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub iroh: bool,
 }
 
 /// A socket for a punch.

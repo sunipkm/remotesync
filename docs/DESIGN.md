@@ -67,7 +67,12 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
    - An address query without an answer is repeated at once from another socket.
      An attempt without an answer, from the address responder or from the other device, does not show that the path is blocked: it backs off for 5 seconds, doubled for each consecutive one up to 5 minutes.
    - While a connection runs over the relay, the device that opened it repeats the attempt in the background, within the same back-off.
-     The relayed connection is not interrupted when a punched path forms; the next operation uses the punched path.
+   - **On the iroh connection.**
+     When both offers say so (`Offer::iroh`), the socket that met becomes a path of the two devices' iroh connection (`net/src/punch/path.rs`), and no QUIC connection of its own is made.
+     A connection on the relay moves to the punched path in place, operations in progress included, as the path selector prefers internet paths to the relay.
+     Like a local path, a punched path is pinged every 0.5 s, which also keeps the routers' mappings open, and abandoned after 2 s without an answer; its socket is let go after 60 s without a packet from the other device.
+     The account server passes the flag only from the version that knows it; through an earlier one, and with devices that do not set it, the punched socket carries a QUIC connection of its own as before.
+     The relayed connection is then not interrupted when a punched path forms, and the next operation uses the punched path.
    - When both routers change ports, no punched path is possible.
 3. **Direct** (iroh): hole-punched QUIC to devices of the account and to collaborators' devices introduced by the server.
 4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
