@@ -98,6 +98,12 @@ pub enum Request {
     RemoveOrg {
         login: String,
     },
+    /// Checks every account's membership of an organization now (as the
+    /// periodic check does, without waiting), keeping its token, roles and
+    /// settings.
+    CheckOrg {
+        login: String,
+    },
     /// Keeps (or with `None`, forgets) the token of one of an
     /// organization's owners that invites members (checked with GitHub).
     OrgToken {

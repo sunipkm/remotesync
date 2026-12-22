@@ -233,6 +233,13 @@ impl Ui {
                 }
             }
             KeyCode::Char('n') if self.tab == Tab::Orgs => self.typing = Some(String::new()),
+            KeyCode::Char('c') if self.tab == Tab::Orgs => {
+                if let Some(o) = self.snap.orgs.get(self.sel) {
+                    return Some(Act::Send(Request::CheckOrg {
+                        login: o.login.clone(),
+                    }));
+                }
+            }
             KeyCode::Char('x') if self.tab == Tab::Orgs => {
                 self.ask = self
                     .snap
@@ -844,7 +851,14 @@ fn draw(f: &mut Frame, ui: &Ui) {
             (Tab::Log, _) => v.extend([key("↑↓"), txt(" scroll  ")]),
             (Tab::Stats, _) => {}
             (Tab::Bans, _) => v.extend([key("u"), txt(" lift ban  ")]),
-            (Tab::Orgs, _) => v.extend([key("n"), txt(" add  "), key("x"), txt(" remove  ")]),
+            (Tab::Orgs, _) => v.extend([
+                key("n"),
+                txt(" add  "),
+                key("c"),
+                txt(" check members  "),
+                key("x"),
+                txt(" remove  "),
+            ]),
         }
         v.extend([key("q"), txt(" quit")]);
         Line::from(v)
@@ -1059,6 +1073,11 @@ mod tests {
         assert!(matches!(
             ui.on_key(key(KeyCode::Enter)),
             Some(Act::Send(Request::AddOrg { login })) if login == "other-lab"
+        ));
+        // Checking members needs no question.
+        assert!(matches!(
+            ui.on_key(key(KeyCode::Char('c'))),
+            Some(Act::Send(Request::CheckOrg { login })) if login == "my-lab"
         ));
         // Removing asks first.
         ui.on_key(key(KeyCode::Char('x')));
