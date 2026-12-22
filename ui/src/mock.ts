@@ -156,7 +156,7 @@ function snapshot(): Snapshot {
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", platform: "linux aarch64", online: false, lastSeenMs: Date.now() - 3600e3, isMe: false, pending: false, role: "receiver" },
         { key: "ee".repeat(32), shortId: "5C2B-9E14", name: "laptop", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: true, role: "both" },
       ],
-      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1 },
+      contacts: [{ accountId: 42, login: "maya", devices: 2, online: 1, org: "space-lab" },
         ...(params.has("many") ? [{ accountId: 43, login: "noor", devices: 1, online: 0 }, { accountId: 44, login: "theo", devices: 1, online: 0 }] : [])],
       managed: [
         { key: "dd".repeat(32), shortId: "A17C-42E0", name: "atlas", sponsor: "you", sponsorId: 7, online: true, caps: { receive: true, tunnel: [[8080, 8080]] } },

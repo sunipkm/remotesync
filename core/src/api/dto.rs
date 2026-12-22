@@ -152,6 +152,9 @@ pub struct AccountContactDto {
     pub login: String,
     pub devices: usize,
     pub online: usize,
+    /// The organization the collaboration began through, without an
+    /// invitation: it ends when the two no longer share one.
+    pub org: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -370,6 +373,12 @@ pub fn account(node: &Node) -> AccountDto {
                 login: c.account.login.clone(),
                 devices: c.devices.len(),
                 online: c.devices.iter().filter(|d| d.online).count(),
+                org: c.org.map(|id| {
+                    st.orgs
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map_or_else(|| "an organization".into(), |o| o.login.clone())
+                }),
             })
             .collect(),
         invites_in: st.contacts.invites_in.iter().map(r).collect(),

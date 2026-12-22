@@ -22,6 +22,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
   const lone = !convo.person;
   const accountId = convo.person ? Number(convo.person.id) : null;
   const admin = accountId !== null && isAdmin(a, accountId);
+  const contact = a.contacts.find((c) => c.accountId === accountId);
   const [files, setFiles] = useState<Message[]>([]);
   useEffect(() => {
     api.messages(convo.key)
@@ -65,6 +66,13 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
             )}
           </div>
         </div>
+
+        {contact?.org && (
+          <div className="org-note">
+            <div className="hint">Through {contact.org}, without an invitation: this ends if you no longer share an organization.</div>
+            <button className="btn small" onClick={() => run(() => api.account.addCollaborator(contact.login), `@${contact.login} stays a collaborator`)}>Keep as Collaborator</button>
+          </div>
+        )}
 
         {!lone && <>
           <div className="sect">Devices · {convo.devices.length + (own ? 1 : 0)}</div>

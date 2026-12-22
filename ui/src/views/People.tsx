@@ -27,6 +27,8 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
     try { await f(); if (done) shell.toast(done); } catch (e) { shell.fail(e); }
   };
   const waiting = invitesIn.length + invitesOut.length + putOff.length;
+  /** The organization a collaboration began through, if it did. */
+  const org = (id: string) => a.contacts.find((c) => String(c.accountId) === id)?.org;
 
   return (
     <>
@@ -94,7 +96,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
                 <div className="l1"><span className="nm">@{person.name}</span>{isAdmin(a, Number(person.id)) && <AdminBadge />}</div>
                 <div className="l2">{presence === "busy"
                   ? <><span className="st-busy-text">Busy</span>{person.busyReason ? ` · ${person.busyReason}` : ""}</>
-                  : <>{PRESENCE[presence]} · {plural(devices.length, "device")}</>}</div>
+                  : <>{PRESENCE[presence]} · {plural(devices.length, "device")}{org(person.id) ? ` · ${org(person.id)}` : ""}</>}</div>
               </div>
             </div>
           );
