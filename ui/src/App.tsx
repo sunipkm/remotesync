@@ -14,6 +14,7 @@ import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Setti
 import { BrowsePage } from "./views/Browse";
 import { SendDialog } from "./components/SendDialog";
 import { PromptDialog } from "./components/PromptDialog";
+import { CallBar, type CallView } from "./components/CallBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { SignIn } from "./components/SignIn";
 import { TabBubble } from "./components/TabBubble";
@@ -44,6 +45,10 @@ export interface Shell {
   toast: (text: string, ok?: boolean) => void;
   /** Reports a failed action (its error, as a toast that stays). */
   fail: (e: unknown) => void;
+  /** Calls `device` (an ID), shown as `name`. */
+  startCall: (device: string, name: string) => void;
+  /** A call is in progress (or ringing). */
+  inCall: boolean;
   send: (paths: string[], target?: Target) => void;
   pickAndSend: (target?: Target) => void;
   /** A device's or a person's (`person:<id>`) conversation. */
@@ -91,6 +96,7 @@ export default function App() {
     params.get("dialog") === "send" ? { paths: ["/Users/you/Documents/Q3-report.pdf", "/Users/you/Photos/Vacation 2026"] } : null,
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [call, setCall] = useState<CallView | null>(null);
   const [dragging, setDragging] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [later, setLater] = useState<Set<number>>(new Set());
@@ -204,10 +210,35 @@ export default function App() {
         else if (view === "settings") go("settings");
         else go("chats");
       }),
+      api.onCall((c) => {
+        if (c.state === "ended") {
+          setCall(null);
+          if (c.why) toast(`Call with ${c.peer}: ${c.why}`, false);
+          return;
+        }
+        setCall((now) => {
+          const base: CallView = now ?? { peer: c.peer, state: "calling", since: null, muted: false, peerMuted: false };
+          if (c.state === "ringing") return { ...base, peer: c.peer, state: "ringing" };
+          if (c.state === "connected") return { ...base, peer: c.peer, state: "connected", since: Date.now() };
+          return { ...base, peerMuted: c.muted };
+        });
+      }),
       api.onNotice((n) => {
         const id = Math.random();
         const close = () => dismiss(id);
         const remove = { label: "Remove", run: () => { close(); api.account.remove(n.key!).catch(fail); } };
+        if (n.kind === "call" && n.key) {
+          const callId = Number(n.key);
+          const from = n.body;
+          setToasts((t) => [...t, {
+            id, text: n.title, ok: true, actions: [
+              { label: "Accept", run: () => { close(); setCall({ peer: from, state: "connected", since: null, muted: false, peerMuted: false }); api.calls.answer(callId, from).catch(fail); } },
+              { label: "Decline", run: () => { close(); api.calls.decline(callId).catch(fail); } },
+            ],
+          }]);
+          setTimeout(close, 45000);
+          return;
+        }
         const actions = n.kind === "deviceWaiting" && n.key
           ? [{ label: "Approve", run: () => { close(); api.account.approve(n.key!).catch(fail); } }, remove]
           : n.kind === "newDevice" && n.key
@@ -292,6 +323,11 @@ export default function App() {
   const shell: Shell = {
     snap, columns, toast, fail, send, pickAndSend, openChat, open, back, go, later, pinned, isPinned,
     browse: (peer) => open({ kind: "browse", peer }),
+    startCall: (device, name) => {
+      setCall({ peer: name, state: "calling", since: null, muted: false, peerMuted: false });
+      api.calls.place(device, name).catch((e) => { setCall(null); fail(e); });
+    },
+    inCall: call !== null,
     toggleInfo: () => setInfo((v) => !v),
     addCollaborator: () => setAdding(true),
     togglePin: (k) => setPinned(isPinned(k) ? pinned.filter((x) => x !== k) : [...pinned, k]),
@@ -390,6 +426,8 @@ export default function App() {
           <InfoPanel shell={shell} convo={convo} close={() => setInfo(false)} />
         </Modal>
       )}
+
+      {call && <CallBar call={call} setMuted={(m) => setCall((c) => (c ? { ...c, muted: m } : c))} fail={fail} />}
 
       {sending && (
         <SendDialog

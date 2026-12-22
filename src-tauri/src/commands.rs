@@ -458,3 +458,81 @@ pub fn view_screen(device: String, name: String) -> Res<()> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// The call in progress (one at a time), for muting and hanging up.
+static CALL: std::sync::Mutex<Option<Arc<remotesync_desktop::call::Control>>> =
+    std::sync::Mutex::new(None);
+
+/// A call's news, for the window: with whom, and what became of it.
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct CallUpdate {
+    peer: String,
+    #[serde(flatten)]
+    event: remotesync_desktop::call::Event,
+}
+
+/// The window hears of the call (`call` events); once it's over, it's
+/// forgotten here.
+fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call::Events {
+    use tauri::Emitter;
+    Arc::new(move |event| {
+        if matches!(event, remotesync_desktop::call::Event::Ended { .. }) {
+            *CALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        let _ = app.emit(
+            "call",
+            CallUpdate {
+                peer: peer.clone(),
+                event,
+            },
+        );
+    })
+}
+
+fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> Res<()> {
+    let mut call = CALL.lock().unwrap_or_else(|e| e.into_inner());
+    if call.as_ref().is_some_and(|c| !c.is_over()) {
+        return Err("Hang up the call in progress first".into());
+    }
+    *call = Some(make());
+    Ok(())
+}
+
+/// Calls `device` (an ID), shown as `name`: this app plays the call (it
+/// runs in the user's session, with the microphone and speakers).
+#[tauri::command]
+pub fn call_place(app: tauri::AppHandle, device: String, name: String) -> Res<()> {
+    let home = remotesync_core::config::home_dir();
+    start_call(|| remotesync_desktop::call::place(&home, &device, call_events(app, name)))
+}
+
+/// Answers incoming call `id`, from `from`.
+#[tauri::command]
+pub fn call_answer(app: tauri::AppHandle, id: u64, from: String) -> Res<()> {
+    let home = remotesync_core::config::home_dir();
+    start_call(|| remotesync_desktop::call::answer(&home, id, call_events(app, from)))
+}
+
+#[tauri::command]
+pub fn call_decline(id: u64) -> Res<()> {
+    remotesync_desktop::call::decline(&remotesync_core::config::home_dir(), id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn call_mute(muted: bool) -> Res<()> {
+    if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        c.set_muted(muted);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn call_hang_up() -> Res<()> {
+    let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(c) = call {
+        c.hang_up();
+    }
+    Ok(())
+}

@@ -415,6 +415,13 @@ export interface SearchResult {
 export type Target = { device: string } | { person: string };
 
 /** Something to tell the user, with what they can do about it. */
+/** News of a call: with whom, and what became of it. */
+export type CallUpdate =
+  | { peer: string; state: "ringing" }
+  | { peer: string; state: "connected" }
+  | { peer: string; state: "peerMuted"; muted: boolean }
+  | { peer: string; state: "ended"; why: string };
+
 export interface Notice {
   kind: "newDevice" | "deviceWaiting" | "collaborator" | "inviteRequest" | "inviteDecided" | "call";
   title: string;
