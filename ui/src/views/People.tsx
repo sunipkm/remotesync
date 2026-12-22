@@ -1,5 +1,5 @@
-// The People tab: collaborators, who's waiting for an answer, and who's
-// blocked. Opening someone opens your chat with them.
+// The People tab: collaborators, who's waiting for an answer, the
+// directories of the account's organizations, and who's blocked. Opening someone opens your chat with them.
 
 import { useState } from "react";
 import { DotsThreeIcon, UserPlusIcon } from "@phosphor-icons/react";
@@ -9,6 +9,7 @@ import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { SearchBox, matches } from "../components/Bits";
 import { Menu } from "../components/Menu";
+import { OrgDirectory } from "../components/OrgDirectory";
 import { PRESENCE, presenceOf } from "../lib/presence";
 import { bytes, plural } from "../lib/format";
 
@@ -98,6 +99,8 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             </div>
           );
         })}
+
+        {a.orgs.map((o) => <OrgDirectory key={o.id} shell={shell} org={o} query={q} />)}
 
         {blocked.length > 0 && <>
           <div className="sect">Blocked · {blocked.length}</div>

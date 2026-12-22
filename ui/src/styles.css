@@ -510,3 +510,5 @@ fieldset.plain:disabled .chip { cursor: default; }
 .caps .entry { border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .caps .entry-head { display: flex; align-items: center; justify-content: space-between; color: var(--text); }
 .chip.add { border-style: dashed; color: var(--dim); }
+.sect-toggle { width: 100%; border: 0; background: none; cursor: pointer; align-items: center; text-align: left; font-family: inherit; }
+.sect-toggle:hover { color: var(--dim); }

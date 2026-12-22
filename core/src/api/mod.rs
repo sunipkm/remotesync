@@ -21,7 +21,10 @@ use serde_json::Value;
 use crate::Locked;
 use crate::node::{Answer, Node, SyncOpts, Target, progress_key};
 use crate::{config, discovery};
-use dto::{DirEntryDto, MessageDto, SearchDto, SearchHitDto, Settings, TargetDto};
+use dto::{
+    DirEntryDto, DirectoryDto, MemberDto, MessageDto, OrgSettingsDto, SearchDto, SearchHitDto,
+    Settings, TargetDto,
+};
 
 pub type Res<T> = Result<T, String>;
 
@@ -57,6 +60,28 @@ fn set_busy(node: &Arc<Node>, minutes: Option<u32>, reason: Option<String>) -> R
 }
 
 /// Sets the account's away time (all its devices), in minutes.
+async fn org_directory(node: &Arc<Node>, org: u64, query: String, page: u32) -> Res<DirectoryDto> {
+    let p = node.directory(org, &query, page).await.map_err(plain)?;
+    Ok(DirectoryDto {
+        members: p
+            .members
+            .into_iter()
+            .map(|m| MemberDto {
+                account_id: m.account.id,
+                login: m.account.login,
+                name: m.account.name,
+                owner: m.owner,
+                admin: m.account.admin,
+            })
+            .collect(),
+        more: p.more,
+    })
+}
+
+fn set_org_settings(node: &Arc<Node>, org: u64, settings: OrgSettingsDto) -> Res<()> {
+    node.set_org_settings(org, settings.into()).map_err(plain)
+}
+
 fn set_away_minutes(node: &Arc<Node>, minutes: u32) -> Res<()> {
     node.set_away_minutes(minutes).map_err(plain)
 }
@@ -747,6 +772,8 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "speed_progress" => speed_progress(device_id: String);
         "speed_cancel" => speed_cancel(device_id: String);
         "set_away_minutes" => set_away_minutes(minutes: u32);
+        "org_directory" => org_directory(org: u64, query: String, page: u32).await;
+        "set_org_settings" => set_org_settings(org: u64, settings: OrgSettingsDto);
         "set_busy" => set_busy(minutes: Option<u32>, reason: Option<String>);
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);

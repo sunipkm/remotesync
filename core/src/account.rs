@@ -91,6 +91,14 @@ impl State {
     }
 }
 
+/// A page of an organization's directory (see [`Node::directory`]).
+#[derive(Debug, Clone, Default)]
+pub struct DirectoryPage {
+    pub members: Vec<remotesync_coord::proto::Member>,
+    /// More pages follow.
+    pub more: bool,
+}
+
 /// What the app knows about its account, for the UI and CLI.
 #[derive(Default)]
 pub struct State {
@@ -113,6 +121,12 @@ pub struct State {
     pub contacts: Contacts,
     /// The accounts tagged as the server's admins.
     pub admins: Vec<Account>,
+    /// The organizations this account belongs to, with its role and their
+    /// settings (protocol 1.6).
+    pub orgs: Vec<remotesync_coord::proto::Org>,
+    /// Directory searches waiting for their page, by request ID.
+    directory_waiting: HashMap<u64, tokio::sync::oneshot::Sender<DirectoryPage>>,
+    next_directory: u64,
     /// To an admin: every managed device on the server, by account (see
     /// `ServerMsg::Managed`).
     pub managed: Vec<remotesync_coord::proto::Contact>,
@@ -391,6 +405,70 @@ impl Node {
         }
     }
 
+    /// Page `page` (from 0) of organization `org`'s directory: its members
+    /// who have signed in whose login or name holds `query` (any, if empty).
+    pub async fn directory(&self, org: u64, query: &str, page: u32) -> Result<DirectoryPage> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let id = {
+            let mut st = self.account.locked();
+            if !st.orgs.iter().any(|o| o.id == org) {
+                bail!("not a member of that organization");
+            }
+            st.next_directory += 1;
+            let id = st.next_directory;
+            st.directory_waiting.insert(id, tx);
+            st.server_error = None;
+            id
+        };
+        let sent = self.send_server(ClientMsg::Directory {
+            id,
+            org,
+            query: query.to_string(),
+            page,
+        });
+        let answer = match sent {
+            Ok(()) => tokio::time::timeout(Duration::from_secs(10), rx).await,
+            Err(e) => {
+                self.account.locked().directory_waiting.remove(&id);
+                return Err(e);
+            }
+        };
+        let mut st = self.account.locked();
+        st.directory_waiting.remove(&id);
+        match answer {
+            Ok(Ok(page)) => Ok(page),
+            // Refused: the server said why.
+            Ok(Err(_)) => Err(anyhow!(
+                "{}",
+                st.server_error
+                    .take()
+                    .unwrap_or_else(|| "the directory isn't available".into())
+            )),
+            Err(_) => bail!("the account server didn't answer"),
+        }
+    }
+
+    /// Changes organization `org`'s settings (its owners only; the server
+    /// checks too).
+    pub fn set_org_settings(
+        &self,
+        org: u64,
+        settings: remotesync_coord::proto::OrgSettings,
+    ) -> Result<()> {
+        let owner = self
+            .account
+            .locked()
+            .orgs
+            .iter()
+            .find(|o| o.id == org)
+            .map(|o| o.owner);
+        match owner {
+            None => bail!("not a member of that organization"),
+            Some(false) => bail!("only its owners change an organization's settings"),
+            Some(true) => self.send_server(ClientMsg::OrgSettings { org, settings }),
+        }
+    }
+
     pub(crate) fn send_server(&self, msg: ClientMsg) -> Result<()> {
         let st = self.account.locked();
         let c = st.client.as_ref().ok_or_else(|| anyhow!("not signed in"))?;
@@ -630,6 +708,30 @@ impl Node {
             ServerMsg::Managed { accounts } => {
                 self.account.locked().managed = accounts;
                 self.notify();
+            }
+            ServerMsg::Orgs { orgs } => {
+                self.account.locked().orgs = orgs;
+                self.notify();
+            }
+            ServerMsg::Directory {
+                id,
+                members,
+                more,
+                error,
+            } => {
+                let waiting = self.account.locked().directory_waiting.remove(&id);
+                if let Some(tx) = waiting {
+                    let page = match error {
+                        Some(e) => {
+                            self.account.locked().server_error = Some(e);
+                            None
+                        }
+                        None => Some(DirectoryPage { members, more }),
+                    };
+                    if let Some(page) = page {
+                        let _ = tx.send(page);
+                    }
+                }
             }
             ServerMsg::Admins { admins } => {
                 {

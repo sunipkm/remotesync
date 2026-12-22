@@ -109,6 +109,9 @@ pub struct AccountDto {
     /// The accounts tagged as the server's admins (this one may be among
     /// them).
     pub admins: Vec<AccountRefDto>,
+    /// The organizations this account belongs to (from servers with
+    /// protocol 1.6).
+    pub orgs: Vec<OrgDto>,
     /// Minutes unused before devices count as away (the account's; none
     /// from servers that don't keep it).
     pub away_minutes: Option<u32>,
@@ -149,6 +152,68 @@ pub struct AccountContactDto {
     pub login: String,
     pub devices: usize,
     pub online: usize,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgDto {
+    pub id: u64,
+    pub login: String,
+    /// This account is one of its owners: it changes the settings.
+    pub owner: bool,
+    pub settings: OrgSettingsDto,
+}
+
+/// An organization's settings (see `remotesync_coord::proto::OrgSettings`).
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgSettingsDto {
+    pub direct_messages: bool,
+    pub everyone_group: bool,
+    pub groups_by_owners: bool,
+    pub directory_for_owners: bool,
+}
+
+impl From<&remotesync_coord::proto::OrgSettings> for OrgSettingsDto {
+    fn from(s: &remotesync_coord::proto::OrgSettings) -> Self {
+        OrgSettingsDto {
+            direct_messages: s.direct_messages,
+            everyone_group: s.everyone_group,
+            groups_by_owners: s.groups_by_owners,
+            directory_for_owners: s.directory_for_owners,
+        }
+    }
+}
+
+impl From<OrgSettingsDto> for remotesync_coord::proto::OrgSettings {
+    fn from(s: OrgSettingsDto) -> Self {
+        remotesync_coord::proto::OrgSettings {
+            direct_messages: s.direct_messages,
+            everyone_group: s.everyone_group,
+            groups_by_owners: s.groups_by_owners,
+            directory_for_owners: s.directory_for_owners,
+        }
+    }
+}
+
+/// A member of an organization, as its directory lists them.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberDto {
+    pub account_id: u64,
+    pub login: String,
+    pub name: Option<String>,
+    pub owner: bool,
+    /// Tagged as one of the server's admins.
+    pub admin: bool,
+}
+
+/// A page of an organization's directory.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryDto {
+    pub members: Vec<MemberDto>,
+    pub more: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -311,6 +376,16 @@ pub fn account(node: &Node) -> AccountDto {
         invites_out: st.contacts.invites_out.iter().map(r).collect(),
         blocked: st.contacts.blocked.iter().map(r).collect(),
         admins: st.admins.iter().map(r).collect(),
+        orgs: st
+            .orgs
+            .iter()
+            .map(|o| OrgDto {
+                id: o.id,
+                login: o.login.clone(),
+                owner: o.owner,
+                settings: (&o.settings).into(),
+            })
+            .collect(),
         away_minutes: st.away_minutes,
         busy_until_ms: busy_now(&st.busy).map(|b| b.0),
         busy_reason: busy_now(&st.busy).and_then(|b| b.1.clone()),
