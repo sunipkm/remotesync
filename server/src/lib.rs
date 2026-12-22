@@ -116,6 +116,10 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
             while app.resolve_orgs().await {
                 tokio::time::sleep(Duration::from_secs(600)).await;
             }
+            // Memberships not recorded yet: now, for the directories.
+            if !app.provider.orgs().is_empty() {
+                app.recheck_unrecorded().await;
+            }
         });
     }
     // Memberships, re-checked (while there are organizations).

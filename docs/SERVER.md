@@ -158,6 +158,10 @@ With organizations on the server:
 - Removing an organization signs out the accounts left without any membership; removing the last one lets any GitHub user sign in.
 - Adding the first organization to a server that had none limits sign-in from then on; accounts that signed in before have no token to verify, so revoke those that should not stay (`revoke LOGIN`), and they sign in again.
 
+Members of an organization find each other in the app, in a directory of the organization's accounts that have signed in, with their logins and names.
+They do not learn which other organizations an account belongs to.
+The owners of an organization on GitHub may limit its directory to owners.
+
 The server stores each account's GitHub token (scope `read:org` only) to verify membership.
 If the OAuth application issues expiring tokens (8 hours, with a refresh token), the server renews them.
 If GitHub rejects a token that cannot be renewed, membership cannot be verified, and the account's sessions end with a request to sign in again.

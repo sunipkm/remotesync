@@ -82,7 +82,12 @@ const ALL: [Def; 11] = [
 struct OrgRec {
     login: String,
     added_ms: i64,
+    #[serde(default)]
+    settings: remotesync_coord::proto::OrgSettings,
 }
+
+/// Members listed on one page of a directory.
+pub const DIRECTORY_PAGE: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MemberRec {
@@ -908,13 +913,14 @@ impl Db {
         self.write(|w| {
             let mut t = w.open_table(ORGS)?;
             let key = org.id.to_string();
-            let added_ms = get::<OrgRec>(&t, &key)?.map_or_else(now_ms, |o| o.added_ms);
+            let old = get::<OrgRec>(&t, &key)?;
             put(
                 &mut t,
                 &key,
                 &OrgRec {
                     login: org.login.clone(),
-                    added_ms,
+                    added_ms: old.as_ref().map_or_else(now_ms, |o| o.added_ms),
+                    settings: old.map(|o| o.settings).unwrap_or_default(),
                 },
             )
         })
@@ -979,6 +985,99 @@ impl Db {
             .into_iter()
             .filter_map(|(k, m)| Some((k.strip_prefix(&prefix)?.parse().ok()?, m.owner)))
             .collect())
+    }
+
+    /// Changes an organization's settings.
+    pub fn set_org_settings(
+        &self,
+        id: u64,
+        settings: &remotesync_coord::proto::OrgSettings,
+    ) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(ORGS)?;
+            let key = id.to_string();
+            let Some(mut o) = get::<OrgRec>(&t, &key)? else {
+                bail!("no such organization");
+            };
+            o.settings = settings.clone();
+            put(&mut t, &key, &o)
+        })
+    }
+
+    /// The organizations the account belongs to, with its role and their
+    /// settings, by login.
+    pub fn orgs_of(&self, account: u64) -> Result<Vec<remotesync_coord::proto::Org>> {
+        let orgs: HashMap<String, OrgRec> = self.read_all::<OrgRec>(ORGS)?.into_iter().collect();
+        let mut out: Vec<remotesync_coord::proto::Org> = self
+            .memberships(account)?
+            .into_iter()
+            .filter_map(|(id, owner)| {
+                let o = orgs.get(&id.to_string())?;
+                Some(remotesync_coord::proto::Org {
+                    id,
+                    login: o.login.clone(),
+                    owner,
+                    settings: o.settings.clone(),
+                })
+            })
+            .collect();
+        out.sort_by_key(|o| o.login.to_lowercase());
+        Ok(out)
+    }
+
+    /// The accounts recorded as members of organization `org`.
+    pub fn members_of(&self, org: u64) -> Result<Vec<u64>> {
+        let suffix = format!(":{org}");
+        Ok(self
+            .read_all::<MemberRec>(MEMBERSHIPS)?
+            .into_iter()
+            .filter_map(|(k, _)| k.strip_suffix(&suffix)?.parse().ok())
+            .collect())
+    }
+
+    /// Page `page` of organization `org`'s directory: its members (service
+    /// accounts aside) whose login or name holds `query`, by login; and
+    /// whether more follow.
+    pub fn directory(
+        &self,
+        org: u64,
+        query: &str,
+        page: u32,
+    ) -> Result<(Vec<remotesync_coord::proto::Member>, bool)> {
+        let suffix = format!(":{org}");
+        let query = query.trim().to_lowercase();
+        let owners: HashMap<u64, bool> = self
+            .read_all::<MemberRec>(MEMBERSHIPS)?
+            .into_iter()
+            .filter_map(|(k, m)| Some((k.strip_suffix(&suffix)?.parse().ok()?, m.owner)))
+            .collect();
+        let mut found: Vec<remotesync_coord::proto::Member> = self
+            .read_all::<AccountRec>(ACCOUNTS)?
+            .into_iter()
+            .filter_map(|(k, a)| {
+                let id: u64 = k.parse().ok()?;
+                let owner = *owners.get(&id)?;
+                if Account::is_service(id) {
+                    return None;
+                }
+                let matches = query.is_empty()
+                    || a.login.to_lowercase().contains(&query)
+                    || a.name
+                        .as_deref()
+                        .is_some_and(|n| n.to_lowercase().contains(&query));
+                matches.then(|| remotesync_coord::proto::Member {
+                    account: account_of(id, &a),
+                    owner,
+                })
+            })
+            .collect();
+        found.sort_by_key(|m| m.account.login.to_lowercase());
+        let skip = (page as usize).saturating_mul(DIRECTORY_PAGE);
+        let more = found.len() > skip.saturating_add(DIRECTORY_PAGE);
+        Ok((
+            found.into_iter().skip(skip).take(DIRECTORY_PAGE).collect(),
+            more,
+        ))
     }
 
     /// How many accounts are members of each organization, by its ID.

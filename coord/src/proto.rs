@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 5),
+    current: Version::new(1, 6),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -457,10 +457,85 @@ pub enum ClientMsg {
     Guests {
         guests: Vec<Guest>,
     },
+    /// Searches the directory of organization `org` (protocol 1.6): its
+    /// members who have signed in to the server whose login or name holds
+    /// `query` (any, if empty), page `page` (from 0). Answered with
+    /// [`ServerMsg::Directory`], with the same `id`.
+    Directory {
+        id: u64,
+        org: u64,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        page: u32,
+    },
+    /// Changes the settings of organization `org` (protocol 1.6): from a
+    /// user device of one of its owners.
+    OrgSettings {
+        org: u64,
+        settings: OrgSettings,
+    },
     /// A message this side doesn't know (from a newer version): ignored.
     /// Keep it last; new messages go above it.
     #[serde(other)]
     Unknown,
+}
+
+/// An organization on the server that this account belongs to (protocol
+/// 1.6), by GitHub's ID for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Org {
+    pub id: u64,
+    pub login: String,
+    /// This account is one of its owners (GitHub's role `admin`), who
+    /// change its settings.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner: bool,
+    #[serde(default)]
+    pub settings: OrgSettings,
+}
+
+/// An organization's settings (protocol 1.6), changed by its owners and
+/// enforced by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgSettings {
+    /// Members message each other without an invitation.
+    #[serde(default = "yes")]
+    pub direct_messages: bool,
+    /// A group of all the members.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub everyone_group: bool,
+    /// Only owners create groups (else any member).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub groups_by_owners: bool,
+    /// Only owners see the directory (else any member).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub directory_for_owners: bool,
+}
+
+impl Default for OrgSettings {
+    fn default() -> Self {
+        OrgSettings {
+            direct_messages: true,
+            everyone_group: false,
+            groups_by_owners: false,
+            directory_for_owners: false,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A member of an organization, as its directory lists them (protocol 1.6):
+/// the account, never its devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub account: Account,
+    /// One of the organization's owners.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner: bool,
 }
 
 /// An enrollment key as listed (never the secret).
@@ -562,6 +637,23 @@ pub enum ServerMsg {
     /// whenever that changes).
     Admins {
         admins: Vec<Account>,
+    },
+    /// The organizations this account belongs to, with their settings
+    /// (protocol 1.6): after `Welcome`, and whenever they change.
+    Orgs {
+        orgs: Vec<Org>,
+    },
+    /// A page of an organization's directory, answering
+    /// [`ClientMsg::Directory`] with the same `id` (protocol 1.6): its
+    /// members, by login, and whether more follow; or why not.
+    Directory {
+        id: u64,
+        #[serde(default)]
+        members: Vec<Member>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        more: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// To an admin's user devices: every managed device on the server
     /// (with capabilities), by account, its capabilities whole (protocol
@@ -729,7 +821,7 @@ mod tests {
                 current: info.protocol,
                 min_major: 1
             }),
-            Ok(PROTOCOL.current)
+            Ok(Version::new(1, 5))
         );
     }
 }
