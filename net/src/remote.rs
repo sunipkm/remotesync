@@ -41,6 +41,10 @@ use crate::local::{self, Local};
 use crate::punch::path::{self as punched, Punched};
 use crate::transport::{ACCEPT_WAIT, Inner, POOL_IDLE, STREAM_ACCEPTED, Stream};
 
+/// Paths open at once on one connection (each side allows the other this
+/// many; iroh's own is 8).
+const MAX_PATHS: u32 = 32;
+
 /// How often a quiet punched path is pinged.
 const PUNCHED_KEEP_ALIVE: Duration = Duration::from_millis(2500);
 
@@ -1029,7 +1033,13 @@ fn transport_config() -> QuicTransportConfig {
     let mut b = QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(32 << 20))
         .receive_window(VarInt::from_u32(64 << 20))
-        .send_window(64 << 20);
+        .send_window(64 << 20)
+        // Room for paths: iroh's hole punching tries each of the other
+        // device's addresses, and on a connection between two networks those
+        // that never answer hold their place until they time out, round after
+        // round. With iroh's 8, a punched or local path added to a running
+        // connection found no place to open.
+        .max_concurrent_multipath_paths(MAX_PATHS);
     b = match std::env::var("REMOTESYNC_CC").as_deref() {
         Ok("cubic") => b,
         Ok("newreno") => {
