@@ -16,6 +16,7 @@ use remotesync_coord::caps::{self, Caps};
 use remotesync_coord::proto::{Account, DeviceInfo, DeviceStatus, KeyInfo, Role, SERVICE_BASE};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// The database, the key capabilities are signed with (kept in it), and
 /// the previous key's word for it, if it was changed.
@@ -53,15 +54,47 @@ const BLOCKS: Def = TableDefinition::new("blocks");
 const BANS: Def = TableDefinition::new("bans");
 /// The server's own values: [`CAPS_SEED`].
 const META: Def = TableDefinition::new("meta");
+/// The organizations whose members may sign in, by GitHub ID.
+const ORGS: Def = TableDefinition::new("orgs");
+/// Who is a member of which, as last found: `account:org`.
+const MEMBERSHIPS: Def = TableDefinition::new("memberships");
 /// The seed of the key capabilities are signed with (hex).
 const CAPS_SEED: &str = "caps_seed";
 /// The previous key's word for the current one (see `caps::Handover`).
 const CAPS_HANDOVER: &str = "caps_handover";
 /// Every handover, oldest first.
 const CAPS_HANDOVERS: &str = "caps_handovers";
-const ALL: [Def; 9] = [
-    ACCOUNTS, DEVICES, SESSIONS, KEYS, CONTACTS, STATS, BLOCKS, BANS, META,
+const ALL: [Def; 11] = [
+    ACCOUNTS,
+    DEVICES,
+    SESSIONS,
+    KEYS,
+    CONTACTS,
+    STATS,
+    BLOCKS,
+    BANS,
+    META,
+    ORGS,
+    MEMBERSHIPS,
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OrgRec {
+    login: String,
+    added_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MemberRec {
+    /// An owner of the organization.
+    owner: bool,
+    /// When the membership was last found.
+    checked_ms: i64,
+}
+
+fn membership_key(account: u64, org: u64) -> String {
+    format!("{account}:{org}")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AccountRec {
@@ -848,8 +881,115 @@ impl Db {
                 involves(k, id).is_some()
             })?;
             remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| involves(k, id).is_some())?;
+            let prefix = format!("{id}:");
+            remove_where::<MemberRec>(&mut w.open_table(MEMBERSHIPS)?, |k, _| {
+                k.starts_with(&prefix)
+            })?;
             Ok(())
         })
+    }
+
+    /// The organizations on this server.
+    pub fn orgs(&self) -> Result<Vec<crate::auth::Org>> {
+        Ok(self
+            .read_all::<OrgRec>(ORGS)?
+            .into_iter()
+            .filter_map(|(k, o)| {
+                Some(crate::auth::Org {
+                    id: k.parse().ok()?,
+                    login: o.login,
+                })
+            })
+            .collect())
+    }
+
+    /// Adds an organization (or renames it, if its ID is there already).
+    pub fn add_org(&self, org: &crate::auth::Org) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(ORGS)?;
+            let key = org.id.to_string();
+            let added_ms = get::<OrgRec>(&t, &key)?.map_or_else(now_ms, |o| o.added_ms);
+            put(
+                &mut t,
+                &key,
+                &OrgRec {
+                    login: org.login.clone(),
+                    added_ms,
+                },
+            )
+        })
+    }
+
+    /// Removes an organization and its memberships. Returns the accounts that
+    /// were its members.
+    pub fn remove_org(&self, id: u64) -> Result<Vec<u64>> {
+        let members: Vec<u64> = self
+            .read_all::<MemberRec>(MEMBERSHIPS)?
+            .into_iter()
+            .filter_map(|(k, _)| {
+                let (account, org) = k.split_once(':')?;
+                (org.parse::<u64>().ok()? == id).then(|| account.parse().ok())?
+            })
+            .collect();
+        self.write(|w| {
+            w.open_table(ORGS)?.remove(id.to_string().as_str())?;
+            let suffix = format!(":{id}");
+            remove_where::<MemberRec>(&mut w.open_table(MEMBERSHIPS)?, |k, _| {
+                k.ends_with(&suffix)
+            })?;
+            Ok(())
+        })?;
+        Ok(members)
+    }
+
+    /// Records what checking an account's memberships found: a membership is
+    /// kept or added where found, and removed where GitHub says it ended; one
+    /// that couldn't be checked stays as it was.
+    pub fn set_memberships(&self, account: u64, checks: &[crate::auth::OrgCheck]) -> Result<()> {
+        use crate::auth::Membership;
+        self.write(|w| {
+            let mut t = w.open_table(MEMBERSHIPS)?;
+            for c in checks.iter().filter(|c| c.org != 0) {
+                let key = membership_key(account, c.org);
+                match &c.membership {
+                    Membership::Member => put(
+                        &mut t,
+                        &key,
+                        &MemberRec {
+                            owner: c.owner,
+                            checked_ms: now_ms(),
+                        },
+                    )?,
+                    Membership::NotMember(_) => {
+                        t.remove(key.as_str())?;
+                    }
+                    Membership::BadToken | Membership::Unknown => {}
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// An account's memberships: each organization's ID, and whether it is
+    /// an owner there.
+    pub fn memberships(&self, account: u64) -> Result<Vec<(u64, bool)>> {
+        let prefix = format!("{account}:");
+        Ok(self
+            .read_all::<MemberRec>(MEMBERSHIPS)?
+            .into_iter()
+            .filter_map(|(k, m)| Some((k.strip_prefix(&prefix)?.parse().ok()?, m.owner)))
+            .collect())
+    }
+
+    /// How many accounts are members of each organization, by its ID.
+    pub fn org_members(&self) -> Result<HashMap<u64, usize>> {
+        let mut out = HashMap::new();
+        for (k, _) in self.read_all::<MemberRec>(MEMBERSHIPS)? {
+            if let Some(org) = k.split_once(':').and_then(|(_, o)| o.parse::<u64>().ok()) {
+                *out.entry(org).or_insert(0) += 1;
+            }
+        }
+        Ok(out)
     }
 
     // ── admin tags ──

@@ -105,12 +105,28 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
     web::serve(listener, api_tls, router, embedded);
     stats::spawn_sampler(app.clone());
     update::spawn_checks(app.clone());
-    if app.provider.org().is_some() {
+    // The organizations: the records, and the one in `[github] org`, looked
+    // up on GitHub (again every 10 minutes, if it can't be reached).
+    if let Err(e) = app.load_orgs() {
+        log::warn!("organizations: {e:#}");
+    }
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            while app.resolve_orgs().await {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+        });
+    }
+    // Memberships, re-checked (while there are organizations).
+    {
         let app = app.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
-                app.recheck_members(Duration::from_secs(6 * 3600)).await;
+                if !app.provider.orgs().is_empty() {
+                    app.recheck_members(Duration::from_secs(6 * 3600)).await;
+                }
             }
         });
     }

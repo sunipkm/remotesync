@@ -49,6 +49,7 @@ async fn api_serves_https_and_slow_clients_dont_block() {
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
         refuse: vec![],
+        ..Default::default()
     });
     let _running = remotesync_server::start(App::new(cfg, Db::memory().unwrap(), provider))
         .await

@@ -26,7 +26,7 @@ The server listens on IPv4 and, if available, IPv6.
 | Resources        | 1 vCPU and 1 GB of memory are sufficient; the server process uses approximately 20 MB                         |
 | Network          | A public IPv4 address, and preferably a public IPv6 address, with the ports above reachable from the internet |
 | DNS              | A hostname with an A record, and an AAAA record if the server has an IPv6 address                             |
-| GitHub           | A GitHub OAuth application, and optionally a GitHub organization to restrict sign-in                          |
+| GitHub           | A GitHub OAuth application, and optionally GitHub organizations to restrict sign-in                           |
 
 > [!NOTE]
 > Oracle Cloud's *Always Free* tier is used as the example platform in this document (shape VM.Standard.A1.Flex, Ubuntu 24.04).
@@ -136,13 +136,27 @@ The server rejects an enrollment key from the app.
 Devices signed in with a device code or a token require approval on an existing device of the account.
 
 Without an organization, any GitHub user may sign in.
-Restricting sign-in to a [GitHub organization](https://docs.github.com/en/organizations) is recommended.
+Restricting sign-in to one or more [GitHub organizations](https://docs.github.com/en/organizations) is recommended.
 
-With an organization set (`[github] org`):
+The server's organizations are records in its database, managed with `org`:
 
-- Only active members of the organization may sign in.
-- Membership is verified at every sign-in and again every 6 hours.
-- When a member leaves the organization, all sessions of their devices end.
+```sh
+remotesync-server org add my-lab           # its members may sign in, at once
+remotesync-server org list                 # each organization, with the accounts recorded as its members
+remotesync-server org remove my-lab --yes  # signs out its members who have no other organization here
+```
+
+`org add` looks the organization up on GitHub, and records it by its numeric ID, which renaming the organization does not change.
+The organization in `[github] org`, from earlier versions, is added when the server starts; while GitHub cannot be reached, it limits sign-in by its login, and the lookup is repeated every 10 minutes.
+
+With organizations on the server:
+
+- Only active members of at least one of them may sign in.
+- Membership of each is verified at every sign-in and again every 6 hours, and recorded with the member's role (owners are GitHub's `admin` role).
+- When a member leaves one organization, its record goes; when no membership is left, all sessions of their devices end.
+- A verification of one organization that fails (GitHub unreachable) leaves its record as it was.
+- Removing an organization signs out the accounts left without any membership; removing the last one lets any GitHub user sign in.
+- Adding the first organization to a server that had none limits sign-in from then on; accounts that signed in before have no token to verify, so revoke those that should not stay (`revoke LOGIN`), and they sign in again.
 
 The server stores each account's GitHub token (scope `read:org` only) to verify membership.
 If the OAuth application issues expiring tokens (8 hours, with a refresh token), the server renews them.
@@ -227,7 +241,7 @@ Destructive actions require confirmation with `y`.
 
 `revoke` and `delete-account` do not prevent the user from signing in again.
 To exclude a user permanently, use `ban`: the account is deleted, associated devices are disconnected, and sign-in is rejected by GitHub ID, which is unaffected by renaming.
-On a server restricted to an organization, removing the user from the organization has the same effect at the next membership verification: hourly for accounts not verified within 6 hours, or when one of their devices reconnects.
+On a server restricted to organizations, removing the user from all of them has the same effect at the next membership verification: hourly for accounts not verified within 6 hours, or when one of their devices reconnects.
 A single device is removed from one of the account's other devices.
 
 ### Administrator Tags
@@ -343,7 +357,7 @@ sudo systemctl start remotesync-server
 Use the following checklist to ensure the RemoteSync deployment is secure and robust:
 
 - [ ] Inbound traffic is limited to TCP 80 and 443, UDP 7842, 3478 and 3479, and SSH from administrators' addresses, over both IPv4 and IPv6.
-- [ ] `[github] org` is set if the server serves one organization, and the OAuth application is approved there.
+- [ ] The server's organizations (`org list`) are the ones it serves, and the OAuth application is approved in each that restricts third-party applications.
 - [ ] Token expiration is disabled on the OAuth application.
 - [ ] Secret files are `0640 root:remotesync` and the database is `0600` (set by the package and `setup`).
 - [ ] Certificate renewal succeeds: `sudo certbot renew --dry-run`.
