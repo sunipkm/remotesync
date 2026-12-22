@@ -178,6 +178,11 @@ impl Capture {
         let card = Card(file);
         card.set_client_capability(drm::ClientCapability::UniversalPlanes, true)
             .context("DRM universal planes")?;
+        // The planes' positions (the cursor's) are atomic properties, shown
+        // only to clients that say they know them. Nothing is committed.
+        if let Err(e) = card.set_client_capability(drm::ClientCapability::Atomic, true) {
+            log::info!("desktop: no atomic KMS ({e}): the cursor shows at the top left");
+        }
         let heads = heads(&card)?;
         let index = match index {
             Some(i) if i < heads.len() => i,
