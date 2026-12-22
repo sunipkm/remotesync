@@ -24,6 +24,8 @@ tokio = { version = "1.54.1", features = ["full"] }
 winit = "0.30"
 # The viewer's session menu (remote/menu.rs).
 muda = { version = "0.22", default-features = false }
+# Calls' Opus where GStreamer isn't (call/opus.rs): libopus in Rust.
+unsafe-libopus = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The login-screen helper's peer credentials (console/login.rs).
@@ -98,7 +100,7 @@ objc2-core-foundation = "0.3"
 objc2-quartz-core = "0.3"
 # Its sound (remote/playback.rs): decoded by AVAudioConverter, played by
 # AVAudioEngine.
-objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVAudioEngine", "AVAudioPlayerNode", "AVAudioNode", "AVAudioMixerNode", "AVAudioFormat", "AVAudioBuffer", "AVAudioConverter", "AVAudioTypes", "AVAudioChannelLayout", "AVAudioMixing", "AVAudioTime", "AVAudioPlayer"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVAudioEngine", "AVAudioPlayerNode", "AVAudioNode", "AVAudioMixerNode", "AVAudioFormat", "AVAudioBuffer", "AVAudioConverter", "AVAudioTypes", "AVAudioChannelLayout", "AVAudioMixing", "AVAudioTime", "AVAudioPlayer", "AVAudioIONode", "AVAudioSourceNode"] }
 objc2-core-audio-types = "0.3"
 block2 = "0.6"
 # Its host: the screen and sound through ScreenCaptureKit

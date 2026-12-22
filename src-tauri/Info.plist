@@ -4,6 +4,8 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>RemoteSync finds and connects to your other devices on the local network.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>RemoteSync sends your voice in the calls you make and answer.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_remotesync._tcp</string>

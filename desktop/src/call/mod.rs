@@ -7,6 +7,11 @@
 //! RTP packets ([`audio`]).
 
 mod audio;
+mod jitter;
+#[cfg(any(target_os = "macos", windows))]
+mod native;
+mod opus;
+mod rtp;
 mod wire;
 
 use std::sync::Arc;
