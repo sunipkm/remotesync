@@ -271,8 +271,29 @@ pub fn screen_size() -> (u32, u32) {
 }
 
 /// Says `message` in a dialog (the viewer has no terminal when the app
-/// starts it).
+/// starts it). Once the windows' event loop has run, AppKit's dialog would
+/// abort the process ([`super::viewer::LOOP_RAN`]): another program shows
+/// it then.
 pub fn alert(title: &str, message: &str) {
+    if super::viewer::LOOP_RAN.load(std::sync::atomic::Ordering::Relaxed) {
+        // The texts as arguments: nothing in them is read as AppleScript.
+        let shown = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display alert (item 1 of argv) message (item 2 of argv)",
+                "-e",
+                "end run",
+                title,
+                message,
+            ])
+            .status();
+        if let Err(e) = shown {
+            log::warn!("viewer: {title}: {message} (not shown: {e})");
+        }
+        return;
+    }
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
