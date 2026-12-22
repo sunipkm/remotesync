@@ -20,10 +20,30 @@ use super::{Cursor, Rect, draw_cursor, pick};
 /// shows nothing until input wakes it: it is woken, as input would (a login
 /// screen turns its display off after a minute).
 pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any + Send>>> {
-    if let Err(e) = wake() {
+    // Without X (KMS capture, from the login-screen helper), a key tap
+    // through its virtual keyboard wakes the display, as a person would.
+    let woken = if std::env::var_os("DISPLAY").is_none() {
+        wake_by_key()
+    } else {
+        wake()
+    };
+    if let Err(e) = woken {
         log::info!("desktop: the display wasn't woken: {e:#}");
     }
     Ok(None)
+}
+
+/// Taps Shift through a virtual keyboard (uinput), and lets the compositor
+/// turn the display on.
+fn wake_by_key() -> Result<()> {
+    use remotesync_input::Desktop as _;
+    let keyboard = remotesync_input::login::LoginScreen::open()?;
+    // Left Shift (a USB HID usage): does nothing by itself.
+    for down in [true, false] {
+        keyboard.inject(&remotesync_input::Event::Key { usage: 0xE1, down })?;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
 }
 
 /// Resets the idle time (what the desktop blanks the screen by) and turns

@@ -455,10 +455,12 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
 - On Linux under Wayland, the window has no button, and the shortcut opens the menu.
 
-Windows computers, Macs with macOS 15 or later and Linux computers running X11 share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
+Windows computers, Macs with macOS 15 or later and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
+A Linux computer running Wayland shares its screen through the login-screen helper, which requires *Type at the login screen*, turned on by an administrator whose RemoteSync runs from boot, and shows only that administrator's own session.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
-On Linux, with *Type at the login screen*, a session shows the login screen before anyone logs in, and accepts input there, when the login screen runs on X11.
+On Linux, with *Type at the login screen*, a session shows the login screen before anyone logs in, and accepts input there, on X11 and on Wayland.
+On Wayland, the screen is read from the graphics hardware (KMS) and encoded by its H.264 encoder through VA-API, or by x264 where VA-API has none that holds a bitrate (Intel's low-power encoder requires the kernel option `i915.enable_guc=2`).
 When someone logs in, the window continues with their desktop once RemoteSync has started again for it, a few seconds later.
 A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.

@@ -64,17 +64,29 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   It creates a virtual keyboard and an absolute pointer (uinput) over the display that DRM shows (the one at the top left, with several).
   It serves each connection on a thread of its own, so keyboard and mouse sharing and a remote desktop session run at the same time.
 - **Remote desktop at the login screen.**
-  A connection that requests the screen becomes a session in a process of its own (`remotesync login-screen screen`), which captures the login screen's X display, encodes it and takes input through XTest, as for a user's session.
-  The process receives the display and its access file (GDM's `Xauthority`, in its user's runtime directory), and nothing else of the helper's environment.
+  A connection that requests the screen becomes a session in a process of its own (`remotesync login-screen screen`).
+  On an X11 login screen, the process captures the login screen's X display, encodes it and takes input through XTest, as for a user's session.
+  It receives the display and its access file (GDM's `Xauthority`, in its user's runtime directory), and nothing else of the helper's environment.
   The display number is read from the access file, or, when GDM leaves it out, from the listening socket of the X server started with that file.
+  On a Wayland login screen, the process captures through KMS (below), and takes input through the helper's virtual devices.
   The session wakes a display that power management turned off, and carries no sound.
   When someone logs in, it ends without a message, and the owner's node, until it has started again for their session, answers no new session: the viewer connects again, and continues with that session.
-  A login screen that runs on Wayland, GNOME's default, cannot be shown yet: that requires capture through DRM (KMS).
+- **The owner's Wayland session.**
+  X11 cannot capture a Wayland desktop, so the owner's node, running in a Wayland session, also requests its screen from the helper.
+  The helper shows it, through KMS and with input through its virtual devices, while that session is the active one on `seat0`.
+- **KMS capture** (`desktop/src/remote/capture_kms.rs`).
+  The process reads the monitor's scanout framebuffer from DRM, which requires root, and exports its planes as DMA-BUFs.
+  It imports them through EGL (Mesa's surfaceless platform) with their layout (format modifier), including the compressed layouts of AMD (DCC) and Intel (CCS), which GStreamer's own import does not handle.
+  It draws the picture, scaled to the session's size, with the cursor plane over it, straight into the VA-API encoder's own NV12 frames, so nothing passes through the CPU.
+  Without a VA-API encoder that holds a bitrate, it draws an RGB picture, reads it back, and encodes it with x264.
+  Intel's low-power encoder holds a bitrate only with its HuC firmware loaded (the kernel option `i915.enable_guc=2`).
+  A sleeping display is woken by a Shift key tap through the virtual keyboard.
 - **The unit's sandbox.**
   Unix sockets only, no network.
-  A read-only file system except `/etc/remotesync` and the runtime directory, homes hidden, the users' runtime directories readable, a private `/tmp` with the X servers' sockets (`/tmp/.X11-unix`), and access to `/dev/uinput` and to DRM, read and write for the GPU's encoder.
+  A read-only file system except `/etc/remotesync` and the runtime directory, homes hidden, the users' runtime directories readable, a private `/tmp` with the X servers' sockets (`/tmp/.X11-unix`), and access to `/dev/uinput` and to DRM, read and write for KMS capture, EGL and the GPU's encoder.
   `PrivateNetwork` is not set, because the X server's abstract Unix socket belongs to the network namespace.
-- **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's.
+- **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's or the owner's own Wayland session.
+  Another user's session is never shown.
 - **Logging in**: the helper releases every key and button, removes its virtual devices and ends the connection.
   The owner's node takes the user's session over when the app hands it over, as after any boot.
 - The node uses the helper while the login screen is active, or before its user's session exists (`console::at_login_screen`), and only as a daemon: the helper serves no other process.
