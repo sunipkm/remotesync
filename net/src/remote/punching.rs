@@ -5,13 +5,17 @@
 //! An attempt is made when a device online through the account server, and
 //! not found on this network, is connected to; when a connection falls back
 //! from a direct path to the relay; and, while a connection this device
-//! opened stays on the relay, again and again within the back-off. A failed
-//! attempt isn't repeated for [`BACK_OFF`]. One that got no answer (from the
-//! address responder or the other device) says nothing about the path: it's
-//! repeated after [`UNANSWERED`], twice as long each time in a row. An attempt
-//! that failed only because the account server was unreachable doesn't
-//! count; nor do attempts from before the other device's address changed,
-//! or before this one signed in again.
+//! opened stays on the relay, again and again within the back-off. After the
+//! n-th failed attempt in a row, the next waits [`FIRST_WAIT`] +
+//! [`GROWTH`] × (n − 1)^1.5, up to [`BACK_OFF`] (5, 7, 11, 15, 21, 27, 34,
+//! 42 s…, each at most about one and a half times the one before): soon at
+//! first, as a device that was starting or moving answers again soon, and
+//! less often the longer attempts fail. An attempt that cannot work however often it is made (both
+//! routers change ports per destination, or the other device is an earlier
+//! version) waits [`BACK_OFF`] at once. An attempt that failed only because
+//! the account server was unreachable doesn't count; nor do attempts from
+//! before the other device's address changed, or before this one signed in
+//! again.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,10 +30,13 @@ use super::{Attempt, Remote};
 use crate::Locked;
 use crate::punch::{self, Offer, Pool};
 
-/// No new attempt to a device for this long after one failed.
+/// The longest wait between attempts to a device, and the wait after one
+/// that cannot work however often it is made.
 const BACK_OFF: Duration = Duration::from_secs(300);
-/// The same after one that got no answer, the first time.
-const UNANSWERED: Duration = Duration::from_secs(5);
+/// The wait after a first failed attempt, in seconds (see the module's notes).
+const FIRST_WAIT: f64 = 5.0;
+/// How fast the wait grows with each failed attempt in a row, in seconds.
+const GROWTH: f64 = 2.0;
 /// How long the other side has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(4);
 
@@ -57,23 +64,24 @@ struct Failure {
     at: Instant,
     /// No new attempt for this long.
     wait: Duration,
-    /// It got no answer (see [`Unanswered`]).
-    unanswered: bool,
+    /// Failed attempts in a row, this one included.
+    count: u32,
 }
 
 impl Failure {
     /// `before`: the failure this one follows, if any.
     fn after(e: &anyhow::Error, before: Option<&Failure>) -> Failure {
-        let unanswered = e.downcast_ref::<Unanswered>().is_some();
-        let wait = match before.filter(|b| b.unanswered) {
-            _ if !unanswered => BACK_OFF,
-            Some(b) => (b.wait * 2).min(BACK_OFF),
-            None => UNANSWERED,
+        let count = before.map_or(1, |b| b.count.saturating_add(1));
+        let wait = if e.downcast_ref::<Hopeless>().is_some() {
+            BACK_OFF
+        } else {
+            let n = f64::from(count.saturating_sub(1));
+            Duration::from_secs_f64(FIRST_WAIT + GROWTH * n.powf(1.5)).min(BACK_OFF)
         };
         Failure {
             at: Instant::now(),
             wait,
-            unanswered,
+            count,
         }
     }
 
@@ -93,6 +101,19 @@ impl std::fmt::Display for Unanswered {
 }
 
 impl std::error::Error for Unanswered {}
+
+/// An attempt that cannot work however often it is made, until something
+/// changes (a device moves, or is updated).
+#[derive(Debug)]
+struct Hopeless(String);
+
+impl std::fmt::Display for Hopeless {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Hopeless {}
 
 /// The state of punching, shared by the endpoint's clones.
 #[derive(Default)]
@@ -357,7 +378,7 @@ impl Drop for Forget<'_> {
 /// of its own (an earlier version): no path in common.
 fn older(theirs: &Offer) -> Result<()> {
     if !theirs.iroh {
-        bail!("an older RemoteSync, with punched paths of its own");
+        return Err(Hopeless("an older RemoteSync, with punched paths of its own".into()).into());
     }
     Ok(())
 }
@@ -366,7 +387,7 @@ fn older(theirs: &Offer) -> Result<()> {
 /// be found (the relay it is).
 fn both_hard(mine: &Offer, theirs: &Offer) -> Result<()> {
     if mine.hard && theirs.hard {
-        bail!("both routers change ports per destination");
+        return Err(Hopeless("both routers change ports per destination".into()).into());
     }
     Ok(())
 }
@@ -384,25 +405,38 @@ fn within(mine: &Offer, theirs: &Offer) -> Duration {
 mod tests {
     use super::*;
 
-    /// No answer: tried again soon, less and less so; a path that was
-    /// tried and failed waits the full time at once.
+    /// Failed attempts in a row wait 5 s + 2 s × (n − 1)^1.5, each at most
+    /// about one and a half times the one before, up to 5 minutes; one that
+    /// cannot work waits 5 minutes at once.
     #[test]
-    fn an_attempt_without_an_answer_is_repeated_soon() {
-        let silent = || anyhow::Error::from(Unanswered("no answer".into()));
+    fn failures_wait_longer_and_longer_up_to_five_minutes() {
         let mut last: Option<Failure> = None;
-        let waits: Vec<u64> = (0..8)
-            .map(|_| {
-                let f = Failure::after(&silent().context("the attempt"), last.as_ref());
-                let secs = f.wait.as_secs();
+        let waits: Vec<f64> = (0..40)
+            .map(|i| {
+                let e = if i % 2 == 0 {
+                    anyhow::Error::from(Unanswered("no answer".into()))
+                } else {
+                    anyhow!("no path through (punching timed out)")
+                };
+                let f = Failure::after(&e.context("the attempt"), last.as_ref());
+                let secs = f.wait.as_secs_f64();
                 last = Some(f);
                 secs
             })
             .collect();
-        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
-        let f = Failure::after(&anyhow!("no path through"), None);
+        let whole: Vec<u64> = waits.iter().map(|w| w.round() as u64).collect();
+        assert_eq!(
+            whole.get(..8),
+            Some(&[5, 7, 11, 15, 21, 27, 34, 42][..]),
+            "{whole:?}"
+        );
+        assert!(
+            waits.windows(2).all(|w| w[0] <= w[1] && w[1] <= w[0] * 1.55),
+            "{whole:?}"
+        );
+        assert_eq!(whole.last(), Some(&300), "{whole:?}");
+        let f = Failure::after(&Hopeless("both routers change ports".into()).into(), None);
         assert_eq!(f.wait, BACK_OFF);
         assert!(f.holds());
-        let f = Failure::after(&silent(), Some(&f));
-        assert_eq!(f.wait, UNANSWERED, "not twice the path's wait");
     }
 }
