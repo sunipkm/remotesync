@@ -1,5 +1,6 @@
 # Input at the login screen (remotesync login-screen on|off): lets the
-# owner's other devices type at the login screen, before anyone logs in,
+# owner's other devices type at the login screen, and see it (remote
+# desktop, on an X11 login screen), before anyone logs in,
 # through the owner's RemoteSync (an administrator's, running from boot as
 # remotesync@<owner>). Disabled until an administrator turns it on.
 [Unit]
@@ -13,14 +14,21 @@ Restart=on-failure
 RestartSec=5
 RuntimeDirectory=remotesync
 NoNewPrivileges=yes
-PrivateNetwork=yes
+# No network: Unix sockets only. Not PrivateNetwork: the login screen's X
+# server listens on an abstract Unix socket, which that would hide.
 RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
 ReadWritePaths=/etc/remotesync
-ProtectHome=yes
+# Homes hidden; the users' runtime directories readable, for the login
+# screen's X access file (GDM's, in its user's).
+ProtectHome=tmpfs
+BindReadOnlyPaths=-/run/user
 PrivateTmp=yes
+# Its own /tmp, but the X servers' sockets: the login screen's display.
+BindPaths=-/tmp/.X11-unix
 DeviceAllow=/dev/uinput rw
-DeviceAllow=char-drm r
+# Displays (read), and the GPU's encoder for the login screen's picture.
+DeviceAllow=char-drm rw
 
 [Install]
 WantedBy=multi-user.target

@@ -75,6 +75,92 @@ fn greeter_active_in(run: &Path) -> bool {
         .is_ok_and(|s| parse(&s).get("CLASS").is_some_and(|c| c == "greeter"))
 }
 
+/// The login screen's X display, when it runs on X11 (GDM with Wayland
+/// disabled): its name (`:0`) and the file holding its access cookie; why
+/// not, for the viewer, otherwise.
+pub fn greeter_x11() -> Result<(String, std::path::PathBuf)> {
+    greeter_x11_in(Path::new("/run/systemd"), Path::new("/run/user"))
+}
+
+fn greeter_x11_in(run: &Path, users: &Path) -> Result<(String, std::path::PathBuf)> {
+    let seat = parse(&std::fs::read_to_string(run.join("seats/seat0"))?);
+    let active = seat.get("ACTIVE").context("no session on the display")?;
+    let session = parse(&std::fs::read_to_string(run.join("sessions").join(active))?);
+    let field = |k: &str| session.get(k).map(String::as_str).unwrap_or_default();
+    if field("CLASS") != "greeter" {
+        bail!("the login screen isn't on the display");
+    }
+    if field("TYPE") != "x11" {
+        bail!("this computer's login screen can't be shown yet (it runs on Wayland)");
+    }
+    // GDM keeps the login screen's cookie in its runtime directory.
+    let auth = users.join(field("UID")).join("gdm/Xauthority");
+    let file = std::fs::read(&auth)
+        .with_context(|| format!("the login screen's access: {}", auth.display()))?;
+    // The file names the display, or doesn't (GDM's matches any): then the
+    // X server started with it says which it is.
+    let number = xauth_display(&file)
+        .or_else(|| x_server_display(&auth))
+        .context("the login screen's display wasn't found")?;
+    Ok((format!(":{number}"), auth))
+}
+
+/// The display number of the X server started with the access file `auth`
+/// (`Xorg … -auth <auth>`): the one its listening socket has.
+fn x_server_display(auth: &Path) -> Option<u32> {
+    let auth = auth.as_os_str().as_encoded_bytes();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        if !args.windows(2).any(|w| w == [b"-auth".as_slice(), auth]) {
+            continue;
+        }
+        let sockets: std::collections::HashSet<u64> = std::fs::read_dir(entry.path().join("fd"))
+            .ok()?
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter_map(|l| {
+                let l = l.to_string_lossy().into_owned();
+                l.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+            })
+            .collect();
+        return listening_display(&std::fs::read_to_string("/proc/net/unix").ok()?, &sockets);
+    }
+    None
+}
+
+/// In `/proc/net/unix`'s lines (Num RefCount Protocol Flags Type St Inode
+/// Path), the display number of an X server's listening socket among
+/// `sockets` (inodes).
+fn listening_display(table: &str, sockets: &std::collections::HashSet<u64>) -> Option<u32> {
+    const LISTENING: u32 = 0x0001_0000;
+    table.lines().skip(1).find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let flags = u32::from_str_radix(f.get(3)?, 16).ok()?;
+        let inode: u64 = f.get(6)?.parse().ok()?;
+        let path = f.get(7)?.trim_start_matches('@');
+        if flags & LISTENING == 0 || !sockets.contains(&inode) {
+            return None;
+        }
+        path.strip_prefix("/tmp/.X11-unix/X")?.parse().ok()
+    })
+}
+
+/// The display number of the first entry of an Xauthority file: (family,
+/// address, number, name, data), each but the family after its 16-bit
+/// length, big-endian.
+fn xauth_display(file: &[u8]) -> Option<u32> {
+    let field = |at: usize| -> Option<(&[u8], usize)> {
+        let len = usize::from(u16::from_be_bytes(*file.get(at..at + 2)?.as_array::<2>()?));
+        Some((file.get(at + 2..at + 2 + len)?, at + 2 + len))
+    };
+    let (_address, next) = field(2)?;
+    let (number, _) = field(next)?;
+    std::str::from_utf8(number).ok()?.parse().ok()
+}
+
 /// Whether the process `pid` runs in `user`'s RemoteSync unit
 /// (`remotesync@<user>.service`): only root and systemd move processes
 /// between the system's units, so no other program of `user`'s does.
@@ -283,6 +369,57 @@ pub fn status() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_x_servers_display_is_its_listening_sockets() {
+        let table = "Num       RefCount Protocol Flags    Type St Inode Path
+ffff8a16e1e38480: 00000003 00000000 00000000 0001 03 12224 @/tmp/.X11-unix/X0
+ffff8a168b330900: 00000002 00000000 00010000 0001 01 21747 /tmp/.X11-unix/X1
+ffff8a16ba335a00: 00000002 00000000 00010000 0001 01 21746 @/tmp/.X11-unix/X1
+ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
+";
+        let of = |inodes: &[u64]| listening_display(table, &inodes.iter().copied().collect());
+        assert_eq!(of(&[21746, 12224]), Some(1), "the listening one");
+        assert_eq!(of(&[12224]), None, "a connection, not listening");
+        assert_eq!(of(&[30000]), None, "not an X socket");
+    }
+
+    #[test]
+    fn the_login_screens_x_display_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, users) = (dir.path().join("systemd"), dir.path().join("user"));
+        std::fs::create_dir_all(run.join("seats")).unwrap();
+        std::fs::create_dir_all(run.join("sessions")).unwrap();
+        std::fs::create_dir_all(users.join("120/gdm")).unwrap();
+        std::fs::write(run.join("seats/seat0"), "ACTIVE=c1\n").unwrap();
+        let session = |kind: &str, class: &str| {
+            std::fs::write(
+                run.join("sessions/c1"),
+                format!("UID=120\nTYPE={kind}\nCLASS={class}\n"),
+            )
+            .unwrap()
+        };
+        // FamilyLocal, host "dragonfly", display 0, MIT-MAGIC-COOKIE-1.
+        let mut auth = vec![1, 0, 0, 9];
+        auth.extend(b"dragonfly");
+        auth.extend([0, 1, b'0', 0, 18]);
+        auth.extend(b"MIT-MAGIC-COOKIE-1");
+        auth.extend([0, 2, 7, 7]);
+        std::fs::write(users.join("120/gdm/Xauthority"), &auth).unwrap();
+        session("x11", "greeter");
+        let (display, file) = greeter_x11_in(&run, &users).unwrap();
+        assert_eq!(display, ":0");
+        assert_eq!(file, users.join("120/gdm/Xauthority"));
+        session("wayland", "greeter");
+        let why = |r: Result<(String, std::path::PathBuf)>| format!("{:#}", r.unwrap_err());
+        assert!(why(greeter_x11_in(&run, &users)).contains("Wayland"));
+        session("x11", "user");
+        assert!(why(greeter_x11_in(&run, &users)).contains("isn't on the display"));
+        session("x11", "greeter");
+        std::fs::remove_file(users.join("120/gdm/Xauthority")).unwrap();
+        assert!(why(greeter_x11_in(&run, &users)).contains("access"));
+        assert_eq!(xauth_display(&auth[..10]), None, "cut short");
+    }
 
     #[test]
     fn the_owner_is_read_back() {

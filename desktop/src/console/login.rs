@@ -4,6 +4,10 @@
 //! (`remotesync_input::login`) to the setting's owner's node only, and only
 //! while the login screen is on the display. See
 //! `remotesync_core::loginscreen` and docs/SERVICE.md ("Login Screen (Linux)").
+//!
+//! A connection that asks for the screen (`Call::Screen`) becomes a remote
+//! desktop session, in a process of its own ([`SCREEN_COMMAND`]) with
+//! access to the login screen's X display.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +18,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use remotesync_core::loginscreen::{self, Owner};
+
+/// The helper's command for a remote desktop session at the login screen,
+/// on its standard input and output (see `remote::host_at_login_screen`).
+pub const SCREEN_COMMAND: [&str; 2] = ["login-screen", "screen"];
 
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -71,7 +79,8 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
 }
 
 /// Serves the owner's node on a login-screen desktop until it goes away or
-/// the login screen does; the virtual devices go with it.
+/// the login screen does; the virtual devices go with it. A request for the
+/// screen hands the connection to a session of its own.
 fn serve_owner(s: UnixStream) -> Result<()> {
     let desktop = remotesync_input::login::LoginScreen::open()?;
     let done = Arc::new(AtomicBool::new(false));
@@ -87,15 +96,65 @@ fn serve_owner(s: UnixStream) -> Result<()> {
             }
         }
     });
-    // No remote desktop at the login screen yet: a screen request ends it.
-    let r = super::serve(&desktop, s.try_clone()?, s).map(|_| ());
+    let session = s.try_clone()?;
+    let r = super::serve(&desktop, s.try_clone()?, s);
     done.store(true, Ordering::Relaxed);
     let _ = watcher.join();
-    r
+    drop(desktop);
+    match r? {
+        Some(peer) => screen(session, &peer),
+        None => Ok(()),
+    }
 }
 
+/// A remote desktop session at the login screen, for the viewer `peer`, on
+/// `s`: in a process of its own, with the login screen's X display (its own
+/// environment, and nothing of this helper's left behind if it fails).
+fn screen(s: UnixStream, peer: &str) -> Result<()> {
+    let (display, auth) = match loginscreen::greeter_x11() {
+        Ok(found) => found,
+        Err(e) => {
+            // Said on the line: the session's process isn't there to say it.
+            let why = format!("{e:#}");
+            let refused = crate::remote::wire::ToViewer::Refused(why.clone());
+            let _ = std::io::Write::write_all(&mut &s, &crate::remote::wire::frame(&refused)?);
+            bail!("{why}");
+        }
+    };
+    log::info!("login screen: showing {display} to {peer}");
+    let exe = std::env::current_exe()?;
+    let input = std::process::Stdio::from(std::os::fd::OwnedFd::from(s.try_clone()?));
+    let output = std::process::Stdio::from(std::os::fd::OwnedFd::from(s));
+    let mut child = std::process::Command::new(exe)
+        .args(SCREEN_COMMAND)
+        .arg(peer)
+        .env_clear()
+        .env("DISPLAY", &display)
+        .env("XAUTHORITY", &auth)
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        // The unit's runtime directory: the one place it may write.
+        .env("HOME", RUNTIME)
+        .env("GST_REGISTRY", format!("{RUNTIME}/gstreamer-registry.bin"))
+        .stdin(input)
+        .stdout(output)
+        .spawn()
+        .context("starting the login screen's session")?;
+    // Waited for on a thread: the helper serves other connections meanwhile.
+    std::thread::Builder::new()
+        .name("login-screen-session".into())
+        .spawn(move || match child.wait() {
+            Ok(status) => log::info!("login screen: the session ended ({status})"),
+            Err(e) => log::warn!("login screen: the session: {e}"),
+        })?;
+    Ok(())
+}
+
+/// The helper's runtime directory (`RuntimeDirectory=` in its unit).
+const RUNTIME: &str = "/run/remotesync";
+
 /// The helper: listens on the socket and serves the setting's owner's node
-/// at the login screen, one connection at a time; exits, removing the
+/// at the login screen, each connection on a thread of its own (keyboard
+/// and mouse sharing holds one, a remote desktop session another); exits, removing the
 /// setting, once its owner no longer exists or no longer runs RemoteSync
 /// from boot.
 pub fn run_login_helper() -> Result<()> {
@@ -152,10 +211,17 @@ pub fn run_login_helper() -> Result<()> {
             continue;
         }
         log::info!("login screen: {}'s RemoteSync connected", owner.user);
-        if let Err(e) = serve_owner(s) {
-            log::warn!("login screen: {e:#}");
+        let spawned = std::thread::Builder::new()
+            .name("login-screen".into())
+            .spawn(|| {
+                if let Err(e) = serve_owner(s) {
+                    log::warn!("login screen: {e:#}");
+                }
+                log::info!("login screen: done");
+            });
+        if let Err(e) = spawned {
+            log::warn!("login screen: {e}");
         }
-        log::info!("login screen: done");
     }
     Ok(())
 }

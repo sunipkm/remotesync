@@ -71,11 +71,20 @@ impl Refresh {
 struct Policy {
     /// Whether remote desktop is on (a session ends when it's switched off).
     allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Why a session isn't allowed, or ends, when `allowed` says no.
+    off: &'static str,
+    /// The computer's sound goes along (not at the login screen, which has
+    /// none to send, nor its user's).
+    sound: bool,
     /// None in the console agent: its node locks.
     lock: Option<Arc<LockOnEnd>>,
 }
 
 const OFF: &str = "Remote Desktop is off on this computer";
+/// The login screen's session ends when someone logs in: their own session
+/// is shown once RemoteSync has started again for it.
+#[cfg(target_os = "linux")]
+const LOGGED_IN: &str = "Someone logged in on this computer: connect again in a minute";
 
 /// Locks this computer's screen, on a thread of its own.
 fn lock_screen() {
@@ -110,6 +119,8 @@ pub fn serve(node: &Arc<Node>) {
             me.upgrade()
                 .is_some_and(|n| n.config.locked().remote_desktop.allow)
         }),
+        off: OFF,
+        sound: true,
         lock: Some(LockOnEnd::new(
             node.rt.clone(),
             move || {
@@ -124,14 +135,29 @@ pub fn serve(node: &Arc<Node>) {
         async move {
             let peer = conn.peer_name.clone();
             // A node in Windows' session 0 (the service's) has no desktop:
-            // the console agent hosts the session, through this node.
+            // the console agent hosts the session, through this node. At
+            // Linux's login screen, the login-screen helper does.
             #[cfg(windows)]
             let done = if remotesync_core::winservice::in_session_zero() {
                 through_agent(conn, policy).await
             } else {
                 direct(conn, home, policy).await
             };
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            let done = if crate::console::at_login_screen() {
+                // Nothing to lock there.
+                through_agent(
+                    conn,
+                    Policy {
+                        lock: None,
+                        ..policy
+                    },
+                )
+                .await
+            } else {
+                direct(conn, home, policy).await
+            };
+            #[cfg(not(any(windows, target_os = "linux")))]
             let done = direct(conn, home, policy).await;
             match done {
                 Ok(()) => log::info!("desktop: {peer} stopped viewing this screen"),
@@ -239,8 +265,8 @@ enum Route {
     /// From its connection's path.
     Probe(remotesync_core::transport::PathProbe),
     /// As the node tells it (the console agent: see `through_agent`).
-    // Made by the Windows console agent only.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    // Made by Windows' console agent and Linux's login-screen helper only.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     Told(Arc<AtomicBool>),
 }
 
@@ -276,7 +302,7 @@ async fn session(
         .context("no hello from the viewer")??;
     let refuse = |why: String| ToViewer::Refused(why);
     if !(policy.allowed)() {
-        put(&mut wr, &refuse(OFF.into())).await?;
+        put(&mut wr, &refuse(policy.off.into())).await?;
         return Ok(());
     }
     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
@@ -375,7 +401,7 @@ async fn session(
         0 => 128,
         k => k.clamp(32, 256),
     };
-    let mut sound = match super::audio::choose(&hello.audio, relayed()) {
+    let mut sound = match super::audio::choose(&hello.audio, relayed()).filter(|_| policy.sound) {
         Some(codec) => open_sound(codec, audio_kbps, &home, &mut wr).await?,
         None => None,
     };
@@ -460,12 +486,12 @@ async fn session(
                         log::info!("desktop: sent {peer} {line}; {dropped} dropped{path}");
                     }
                     if !(policy.allowed)() {
-                        put(&mut wr, &ToViewer::Ended(OFF.into())).await?;
+                        put(&mut wr, &ToViewer::Ended(policy.off.into())).await?;
                         break;
                     }
                     let relayed = relayed();
                     if let Some(s) = &sound
-                        && let Some(want) = super::audio::choose(&hello.audio, relayed)
+                        && let Some(want) = super::audio::choose(&hello.audio, relayed).filter(|_| policy.sound)
                         && want != s.codec
                     {
                         switch_to = Some(want);
@@ -536,10 +562,10 @@ async fn session(
 }
 
 /// A session hosted by the console agent (this node runs in Windows'
-/// session 0, which has no desktop): a line to the agent through the
-/// service, then the viewer's messages relayed to it one by one (with the
+/// session 0, which has no desktop), or at Linux's login screen by the
+/// login-screen helper: a line to it, then the viewer's messages relayed to it one by one (with the
 /// route, which only this node knows) and the agent's bytes back.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     use std::io::{Read as _, Write as _};
     let peer = conn.peer_name.clone();
@@ -551,9 +577,10 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
         .await
         .context("no hello from the viewer")??;
     if !(policy.allowed)() {
-        put(&mut wr, &ToViewer::Refused(OFF.into())).await?;
+        put(&mut wr, &ToViewer::Refused(policy.off.into())).await?;
         return Ok(());
     }
+    log::info!("desktop: {who} is viewing this screen, through the console's helper");
     let line =
         tokio::task::spawn_blocking(move || ask_agent(crate::console::Call::Screen { peer: who }))
             .await?;
@@ -667,9 +694,9 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     }
 }
 
-/// A line to the console agent, through the service, on which it has
-/// answered `call`.
-#[cfg(windows)]
+/// A line to the console agent, through the service (Windows), or to the
+/// login-screen helper (Linux), on which it has answered `call`.
+#[cfg(any(windows, target_os = "linux"))]
 fn ask_agent(
     call: crate::console::Call,
 ) -> Result<(
@@ -677,7 +704,17 @@ fn ask_agent(
     Box<dyn std::io::Write + Send>,
 )> {
     use crate::console::{Call, Msg, VERSION, read_frame, write_frame};
+    #[cfg(windows)]
     let (mut r, mut w) = remotesync_core::winservice::connect_console()?;
+    #[cfg(target_os = "linux")]
+    let (mut r, mut w): (
+        Box<dyn std::io::Read + Send>,
+        Box<dyn std::io::Write + Send>,
+    ) = {
+        let s = std::os::unix::net::UnixStream::connect(remotesync_core::loginscreen::SOCKET)
+            .context("the login-screen helper")?;
+        (Box::new(s.try_clone()?), Box::new(s))
+    };
     for call in [Call::Hello { version: VERSION }, call] {
         write_frame(&mut w, &call)?;
         match read_frame::<Msg>(&mut r)? {
@@ -689,21 +726,37 @@ fn ask_agent(
     Ok((r, w))
 }
 
-/// The console agent's side of [`through_agent`]: the session on its own
-/// standard input and output (the service's line to the node), until the
-/// node goes away. Runs as SYSTEM in the console session, on whichever
-/// desktop has the input (the lock screen and UAC prompts included).
-#[cfg(windows)]
-pub fn serve_in_agent(peer: String) -> Result<()> {
+/// The console agent's (Windows) or the login-screen helper's (Linux) side
+/// of [`through_agent`]: the session on this process's standard input and
+/// output (the line to the node), until the node goes away. On Windows it
+/// runs as SYSTEM in the console session, on whichever desktop has the
+/// input (the lock screen and UAC prompts included), with the sound; on
+/// Linux as root at the login screen's X display, until someone logs in.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
+    #[cfg(windows)]
     AGENT.store(true, Ordering::Relaxed);
     // SYSTEM's: the speakers' mute marker goes where only it and
     // administrators write.
+    #[cfg(windows)]
     let home = std::path::PathBuf::from(
         std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()),
     )
     .join("RemoteSync");
+    #[cfg(target_os = "linux")]
+    let home = std::path::PathBuf::from("/run/remotesync");
     let _ = std::fs::create_dir_all(&home);
-    super::audio::restore_after_crash(&home);
+    if sound {
+        super::audio::restore_after_crash(&home);
+    }
+    // The node's to decide; at the login screen, until someone logs in.
+    #[cfg(windows)]
+    let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (Arc::new(|| true), OFF);
+    #[cfg(target_os = "linux")]
+    let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (
+        Arc::new(remotesync_core::loginscreen::greeter_active),
+        LOGGED_IN,
+    );
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -714,9 +767,10 @@ pub fn serve_in_agent(peer: String) -> Result<()> {
         peer,
         Route::Told(Arc::new(AtomicBool::new(false))),
         home,
-        // The node's to decide.
         Policy {
-            allowed: Arc::new(|| true),
+            allowed,
+            off,
+            sound,
             lock: None,
         },
         || None,

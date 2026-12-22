@@ -440,6 +440,20 @@ impl Drop for AgentCapture {
     }
 }
 
+/// Whether this node shows the Linux login screen through its helper (see
+/// [`agent_desktop`]): a daemon (the helper serves only the one running
+/// from boot) whose user owns the setting, while the login screen is on the
+/// display or before its user's session came.
+#[cfg(target_os = "linux")]
+pub fn at_login_screen() -> bool {
+    use remotesync_core::loginscreen;
+    let no_session =
+        std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();
+    remotesync_core::desktop::is_daemon()
+        && loginscreen::mine()
+        && (loginscreen::greeter_active() || no_session)
+}
+
 /// The console's desktop when this node can't reach one itself: on Windows,
 /// a node in session 0 (run as a service) goes through the console agent;
 /// on Linux, the node of the login screen setting's owner goes through the
@@ -459,9 +473,7 @@ pub fn agent_desktop() -> Option<AgentDesktop> {
             #[cfg(target_os = "linux")]
             {
                 use remotesync_core::loginscreen;
-                let no_session = std::env::var_os("WAYLAND_DISPLAY").is_none()
-                    && std::env::var_os("DISPLAY").is_none();
-                (loginscreen::mine() && (loginscreen::greeter_active() || no_session)).then(|| {
+                at_login_screen().then(|| {
                     log::info!("keyboard and mouse: at the login screen, through its helper");
                     AgentDesktop::new(|| {
                         let s = std::os::unix::net::UnixStream::connect(loginscreen::SOCKET)?;

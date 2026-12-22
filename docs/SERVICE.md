@@ -55,18 +55,28 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
 
 `core/src/loginscreen.rs`, `desktop/src/console/login.rs` and `input/src/login.rs`.
 
-- **The setting** (*Type at the login screen*, or `remotesync login-screen on|off|status`) permits one node to control the login screen with input from the account's other devices, before anyone logs in.
+- **The setting** (*Type at the login screen*, or `remotesync login-screen on|off|status`) permits one node to control the login screen with input from the account's other devices, before anyone logs in, and to show it through remote desktop.
   It is offered to an administrator (a member of `sudo`, `wheel` or `admin`) whose node runs from boot, and is enabled and disabled through `pkexec`.
   The administrator who enables it owns it (`/etc/remotesync/login-screen.toml`).
   Only the owner disables it in RemoteSync, and other administrators see who owns it.
   It ends when the owner's account is deleted or their node no longer runs from boot.
 - **The helper** (`remotesync login-screen helper`, the system unit `remotesync-login-screen.service`, root) listens on `/run/remotesync/login-screen.sock` and serves the console agent's protocol, so the owner's node uses it as a desktop.
-  It creates a virtual keyboard and an absolute pointer (uinput) over the display that DRM shows (the one at the top left, with several), and captures nothing.
-  The unit runs without a network (`PrivateNetwork`), with Unix sockets only, a read-only file system except `/etc/remotesync`, and access to `/dev/uinput` and to DRM for reading.
+  It creates a virtual keyboard and an absolute pointer (uinput) over the display that DRM shows (the one at the top left, with several).
+  It serves each connection on a thread of its own, so keyboard and mouse sharing and a remote desktop session run at the same time.
+- **Remote desktop at the login screen.**
+  A connection that requests the screen becomes a session in a process of its own (`remotesync login-screen screen`), which captures the login screen's X display, encodes it and takes input through XTest, as for a user's session.
+  The process receives the display and its access file (GDM's `Xauthority`, in its user's runtime directory), and nothing else of the helper's environment.
+  The display number is read from the access file, or, when GDM leaves it out, from the listening socket of the X server started with that file.
+  The session wakes a display that power management turned off, carries no sound, and ends when someone logs in ("connect again in a minute"), as the owner's node then starts again for that session.
+  A login screen that runs on Wayland, GNOME's default, cannot be shown yet: that requires capture through DRM (KMS).
+- **The unit's sandbox.**
+  Unix sockets only, no network.
+  A read-only file system except `/etc/remotesync` and the runtime directory, homes hidden, the users' runtime directories readable, a private `/tmp` with the X servers' sockets (`/tmp/.X11-unix`), and access to `/dev/uinput` and to DRM, read and write for the GPU's encoder.
+  `PrivateNetwork` is not set, because the X server's abstract Unix socket belongs to the network namespace.
 - **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's.
 - **Logging in**: the helper releases every key and button, removes its virtual devices and ends the connection.
   The owner's node takes the user's session over when the app hands it over, as after any boot.
-- The node uses the helper while the login screen is active, or before its user's session exists (`console::agent_desktop`).
+- The node uses the helper while the login screen is active, or before its user's session exists (`console::at_login_screen`), and only as a daemon: the helper serves no other process.
 - Removing the package disables the setting.
 
 ### Windows

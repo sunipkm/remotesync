@@ -70,10 +70,10 @@ pub fn request_permission() {
 }
 
 /// `remotesync agent` asked for a remote desktop session: hosts it on the
-/// agent's line (see `host::serve_in_agent`).
+/// agent's line (see `host::serve_on_stdio`), with the console's sound.
 #[cfg(windows)]
 pub fn host_in_agent(peer: String) -> anyhow::Result<()> {
-    host::serve_in_agent(peer)
+    host::serve_on_stdio(peer, true)
 }
 
 /// A rectangle of the desktop, in pixels.
@@ -136,6 +136,25 @@ pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u3
 /// ran one, None otherwise.
 pub fn main_if_view() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+    // The login-screen helper's session (see `console::login`).
+    #[cfg(target_os = "linux")]
+    if args
+        .get(1..3)
+        .is_some_and(|a| a == crate::console::SCREEN_COMMAND)
+    {
+        let peer = args.get(3).cloned().unwrap_or_default();
+        remotesync_core::cli::log_to(
+            std::path::Path::new("/run/remotesync"),
+            "login-screen-desktop.log",
+        );
+        return Some(match host::serve_on_stdio(peer, false) {
+            Ok(()) => 0,
+            Err(e) => {
+                log::warn!("login screen: the session: {e:#}");
+                1
+            }
+        });
+    }
     if args.get(1).map(String::as_str) == Some("virtual-display") {
         return Some(virtual_display_command(args.get(2..).unwrap_or_default()));
     }

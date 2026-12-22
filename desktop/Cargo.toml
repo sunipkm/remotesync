@@ -28,7 +28,7 @@ winit = "0.30"
 libc = "0.2"
 # Remote desktop's host: the screen over X11 shared memory, with the
 # cursor (remote/capture.rs), and H.264 from GStreamer (remote/encode.rs).
-x11rb = { version = "0.14", features = ["shm", "xfixes", "randr"] }
+x11rb = { version = "0.14", features = ["shm", "xfixes", "randr", "dpms"] }
 rustix = { version = "1.1.6", features = ["fs", "mm"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
