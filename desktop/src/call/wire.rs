@@ -4,8 +4,10 @@
 //! 1. The caller sends [`Msg::Offer`]; the device called answers
 //!    [`Msg::Ringing`] (or [`Msg::Busy`]), then, when the user answers,
 //!    [`Msg::Accept`] or [`Msg::Decline`], or after a while [`Msg::NoAnswer`].
-//! 2. Both send [`Msg::Media`] and [`Msg::Muted`], until either sends
-//!    [`Msg::End`] or the stream ends.
+//! 2. Both send media and [`Msg::Muted`], until either sends [`Msg::End`]
+//!    or the stream ends. Media are RTP packets as datagrams of the stream
+//!    where its path carries them (QUIC), else [`Msg::Media`] on the stream
+//!    (TCP); either side takes both.
 
 use serde::{Deserialize, Serialize};
 
