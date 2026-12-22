@@ -9,7 +9,7 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.5     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.6     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
@@ -231,3 +231,21 @@ JSON message names below are the values of the `t` field.
   The server keeps the entries for collaborators of the device's account only, at most 256, each with at most 1024 bytes of ports.
   The server rejects `guests` from a managed device, whose capabilities state whom it lets in.
 - The server sends `contacts` to a collaborator only when what that collaborator receives has changed.
+
+**1.6**
+
+*Organizations*
+
+- `orgs` lists the GitHub organizations of the device's account on the server, each as `{"id", "login", "owner", "settings"}`, sorted by login.
+  `owner` states that the account is one of the organization's owners on GitHub.
+  The server sends it after `admins` in the welcome, and again whenever the account's memberships or an organization's settings change.
+- `settings` holds `direct_messages`, `everyone_group`, `groups_by_owners` and `directory_for_owners`.
+  Of these, the server enforces `directory_for_owners` only; the others are kept for later versions.
+- `directory` from a user device asks for a page of an organization's members: `{"id", "org", "query", "page"}`, with pages counted from 0.
+  The server answers with `directory` carrying the same `id`, the members as `{"account", "owner"}`, and `more` when further pages follow.
+  A page holds at most 50 members, sorted by login.
+  The members listed are the accounts that have signed in, without service accounts, whose login or name contains `query` without regard to case.
+  A query is at most 256 bytes.
+- The server answers `directory` with `error` set, and no members, when the request comes from a managed device, when the account isn't a member of the organization, or when `directory_for_owners` is set and the account isn't an owner.
+- `org_settings` from an owner's user device replaces an organization's settings: `{"org", "settings"}`.
+  The server sends `orgs` to every member's devices afterwards.

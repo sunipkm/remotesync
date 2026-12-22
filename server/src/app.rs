@@ -558,6 +558,13 @@ impl App {
         .await?;
         send(
             ws,
+            &ServerMsg::Orgs {
+                orgs: self.db.orgs_of(account)?,
+            },
+        )
+        .await?;
+        send(
+            ws,
             &ServerMsg::AwayMinutes {
                 minutes: self.db.away_minutes(account)?,
             },
@@ -765,6 +772,7 @@ impl App {
         };
         self.db.upsert_account(&id.account, id.token.as_ref())?;
         self.db.set_memberships(id.account.id, &id.orgs)?;
+        self.push_orgs(id.account.id);
         let new = NewDevice {
             key,
             cert,
@@ -858,6 +866,7 @@ impl App {
     ) -> Result<Option<(String, u64)>> {
         self.db.upsert_account(&id.account, id.token.as_ref())?;
         self.db.set_memberships(id.account.id, &id.orgs)?;
+        self.push_orgs(id.account.id);
         // A code or a token can be phished or leaked: the device waits for
         // one of the account's devices to approve it (unless it's the first).
         self.register(ws, id.account.id, new, None, true).await
@@ -952,6 +961,36 @@ impl App {
             ClientMsg::Hello { .. } | ClientMsg::SignOut => bail!("unexpected message"),
             // From a newer device: nothing this server can do with it.
             ClientMsg::Unknown => {}
+            ClientMsg::Directory {
+                id,
+                org,
+                query,
+                page,
+            } => {
+                if query.len() > 256 {
+                    bail!("search too long");
+                }
+                let user_device = self
+                    .conns
+                    .locked()
+                    .get(&conn_id)
+                    .is_some_and(|c| c.user_device);
+                let mut reply = self.directory(account, user_device, org, &query, page);
+                if let ServerMsg::Directory { id: reply_id, .. } = &mut reply {
+                    *reply_id = id;
+                }
+                if let Some(c) = self.conns.locked().get(&conn_id) {
+                    let _ = c.tx.send(reply);
+                }
+            }
+            ClientMsg::OrgSettings { org, settings } => {
+                let user_device = self
+                    .conns
+                    .locked()
+                    .get(&conn_id)
+                    .is_some_and(|c| c.user_device);
+                self.set_org_settings(account, user_device, org, &settings)?;
+            }
             ClientMsg::Presence { addr } => {
                 if addr.key != key {
                     bail!("presence for another key");
@@ -1807,6 +1846,16 @@ impl App {
         }
     }
 
+    /// Checks, once, the accounts with no membership recorded (verified
+    /// before memberships were recorded), so that the directories list them.
+    pub async fn recheck_unrecorded(&self) {
+        for due in self.due_checks(Duration::ZERO) {
+            if self.db.memberships(due.id).is_ok_and(|m| m.is_empty()) {
+                self.recheck_one(due).await;
+            }
+        }
+    }
+
     /// Re-checks one account, if it wasn't checked within `older_than`.
     pub async fn recheck_account(&self, account: u64, older_than: Duration) {
         if let Some(due) = self
@@ -1853,6 +1902,7 @@ impl App {
         if let Err(e) = self.db.set_memberships(id, &checks) {
             log::warn!("account {id}: recording its memberships: {e:#}");
         }
+        self.push_orgs(id);
         let member = checks.is_empty() || checks.iter().any(|c| c.membership == Membership::Member);
         let unknown = checks.iter().any(|c| c.membership == Membership::Unknown);
         if member {
@@ -1973,6 +2023,9 @@ impl App {
             .ok_or_else(|| anyhow!("no organization {login} on this server"))?;
         let members = self.db.remove_org(org.id)?;
         let orgs = self.load_orgs()?;
+        for &account in &members {
+            self.push_orgs(account);
+        }
         if orgs.is_empty() {
             return Ok(format!(
                 "Removed {}. No organization is left: any GitHub user may sign in.",
@@ -2034,6 +2087,87 @@ impl App {
             self.push_contacts(a);
         }
         self.push_managed();
+    }
+
+    /// The account's organizations, to each of its connections.
+    fn push_orgs(&self, account: u64) {
+        match self.db.orgs_of(account) {
+            Ok(orgs) => self.send_account(account, &ServerMsg::Orgs { orgs }),
+            Err(e) => log::warn!("account {account}: its organizations: {e:#}"),
+        }
+    }
+
+    /// Answers a directory search from `account` (see
+    /// [`ClientMsg::Directory`]): for its members, or only its owners if so
+    /// set; never from a managed device.
+    fn directory(
+        &self,
+        account: u64,
+        user_device: bool,
+        org: u64,
+        query: &str,
+        page: u32,
+    ) -> ServerMsg {
+        let answer = (|| {
+            if !user_device {
+                bail!("A managed device has no directory");
+            }
+            let o = self
+                .db
+                .orgs_of(account)?
+                .into_iter()
+                .find(|o| o.id == org)
+                .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+            if o.settings.directory_for_owners && !o.owner {
+                bail!("Only the owners of {} see its directory", o.login);
+            }
+            self.db.directory(org, query, page)
+        })();
+        match answer {
+            Ok((members, more)) => ServerMsg::Directory {
+                id: 0,
+                members,
+                more,
+                error: None,
+            },
+            Err(e) => ServerMsg::Directory {
+                id: 0,
+                members: Vec::new(),
+                more: false,
+                error: Some(format!("{e:#}")),
+            },
+        }
+    }
+
+    /// An owner changes an organization's settings: its members' devices hear.
+    fn set_org_settings(
+        &self,
+        account: u64,
+        user_device: bool,
+        org: u64,
+        settings: &remotesync_coord::proto::OrgSettings,
+    ) -> Result<()> {
+        if !user_device {
+            bail!("A managed device doesn't change an organization's settings");
+        }
+        let o = self
+            .db
+            .orgs_of(account)?
+            .into_iter()
+            .find(|o| o.id == org)
+            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+        if !o.owner {
+            bail!("Only the owners of {} change its settings", o.login);
+        }
+        self.db.set_org_settings(org, settings)?;
+        log::info!(
+            "organization {}: settings changed by account {account}",
+            o.login
+        );
+        for member in self.db.members_of(org)? {
+            self.push_orgs(member);
+        }
+        Ok(())
     }
 
     fn send_account(&self, account: u64, msg: &ServerMsg) {

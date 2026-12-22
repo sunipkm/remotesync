@@ -66,6 +66,7 @@ async fn server_with(
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
         refuse: vec!["mallory".into()],
+        owners: vec!["ann".into()],
         ..Default::default()
     });
     let app = App::new(cfg, db, provider);
@@ -1047,6 +1048,109 @@ async fn several_organizations() {
     app.db.set_checked_ms(6, 0).unwrap();
     app.recheck_members(Duration::ZERO).await;
     assert!(app.db.session(&session).unwrap().is_none());
+}
+
+/// The directory lists an organization's members who signed in, to its
+/// members, searched page by page; an owner's settings reach the members'
+/// devices and are enforced (here: the directory for owners only).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_directory_and_an_owners_settings() {
+    use remotesync_coord::proto::OrgSettings;
+    use remotesync_server::admin::Request;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (running, public) = server().await;
+    let app = &running.app;
+    app.admin_request(Request::AddOrg {
+        login: "lab".into(),
+    })
+    .await
+    .unwrap();
+    let lab = app.db.orgs().unwrap()[0].id;
+
+    // "ann" is an owner (see `server`), "bob" a member.
+    let mut ann = start_device(&public, "ann-laptop");
+    sign_in(&mut ann, "6:ann").await;
+    let mut bob = start_device(&public, "bob-laptop");
+    sign_in(&mut bob, "7:bob").await;
+    let orgs = |owner: bool| {
+        move |m: &ServerMsg| match m {
+            ServerMsg::Orgs { orgs } if orgs.iter().any(|o| o.id == lab && o.owner == owner) => {
+                Some(orgs.clone())
+            }
+            _ => None,
+        }
+    };
+    ann.wait(orgs(true)).await;
+    bob.wait(orgs(false)).await;
+
+    let search = |id: u64, query: &str| ClientMsg::Directory {
+        id,
+        org: lab,
+        query: query.into(),
+        page: 0,
+    };
+    let reply = |want: u64| {
+        move |m: &ServerMsg| match m {
+            ServerMsg::Directory {
+                id,
+                members,
+                more,
+                error,
+            } if *id == want => Some((members.clone(), *more, error.clone())),
+            _ => None,
+        }
+    };
+    bob.client.send(search(1, ""));
+    let (members, more, error) = bob.wait(reply(1)).await;
+    assert_eq!(error, None);
+    assert!(!more);
+    let listed: Vec<(&str, bool)> = members
+        .iter()
+        .map(|m| (m.account.login.as_str(), m.owner))
+        .collect();
+    assert_eq!(listed, [("ann", true), ("bob", false)]);
+    bob.client.send(search(2, "AN"));
+    let (members, _, _) = bob.wait(reply(2)).await;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].account.login, "ann");
+
+    // A member doesn't change the settings.
+    let owners_only = OrgSettings {
+        directory_for_owners: true,
+        ..OrgSettings::default()
+    };
+    bob.client.send(ClientMsg::OrgSettings {
+        org: lab,
+        settings: owners_only.clone(),
+    });
+    let refused = bob
+        .wait(|m| match m {
+            ServerMsg::Error { message } => Some(message.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(refused.contains("Only the owners"), "{refused}");
+
+    // An owner does: the members' devices hear, and the rule holds.
+    ann.client.send(ClientMsg::OrgSettings {
+        org: lab,
+        settings: owners_only,
+    });
+    bob.wait(|m| match m {
+        ServerMsg::Orgs { orgs } if orgs.iter().any(|o| o.settings.directory_for_owners) => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    bob.client.send(search(3, ""));
+    let (members, _, error) = bob.wait(reply(3)).await;
+    assert!(members.is_empty());
+    assert!(error.unwrap_or_default().contains("Only the owners"));
+    ann.client.send(search(4, ""));
+    let (members, _, error) = ann.wait(reply(4)).await;
+    assert_eq!((members.len(), error), (2, None));
 }
 
 /// The organization in `[github] org` becomes a record when the server

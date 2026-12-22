@@ -672,6 +672,8 @@ pub struct Fake {
     pub refuse: Vec<String>,
     /// The server's organizations; none: as if one.
     pub orgs: std::sync::RwLock<Vec<Org>>,
+    /// Logins signed in as owners of every organization.
+    pub owners: Vec<String>,
 }
 
 impl Fake {
@@ -725,7 +727,7 @@ impl Provider for Fake {
                     .map(|o| OrgCheck {
                         org: o.id,
                         membership: Membership::Member,
-                        owner: false,
+                        owner: self.owners.iter().any(|w| w == login),
                     })
                     .collect(),
             })
