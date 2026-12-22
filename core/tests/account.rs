@@ -727,7 +727,8 @@ async fn signs_in_with_a_code_or_a_github_token() {
 
 /// A direct path of our own (see `punched.rs`), punched with the server's
 /// address responder and offers (on one host, both "routers" keep their
-/// ports), carries operations both ways and is kept for the next ones.
+/// ports), carries operations both ways and is kept for the next ones: as
+/// a path of the iroh connection, since both devices carry them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn devices_punch_a_path_of_their_own() {
     let _ = env_logger::builder().is_test(true).try_init();
@@ -751,7 +752,7 @@ async fn devices_punch_a_path_of_their_own() {
         .await
         .unwrap();
     assert_eq!(s.kind(), remotesync_net::transport::Kind::Punched);
-    assert!(a.node.has_punched(&b_id), "over a punched path, not iroh");
+    assert!(a.node.has_punched(&b_id), "over a punched path");
     s.finish().await;
     // Operations on the kept connection, from either side.
     a.node.list(&b_id, "").await.unwrap();

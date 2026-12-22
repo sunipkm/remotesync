@@ -107,7 +107,8 @@ pub enum Kind {
     Local,
     /// iroh, through the relay.
     Relay,
-    /// A direct path of our own (see `punch.rs`): scrambled UDP.
+    /// A direct path of our own (see `punch.rs`): scrambled UDP, on a
+    /// QUIC connection of its own or as a path of an iroh connection.
     Punched,
 }
 
@@ -242,6 +243,8 @@ fn iroh_path(c: &iroh::endpoint::Connection) -> (Kind, Reach) {
         (Kind::Relay, Reach::Relay)
     } else if crate::remote::is_local(c) {
         (Kind::Local, Reach::Local)
+    } else if crate::remote::is_punched(c) {
+        (Kind::Punched, reach_of(crate::remote::selected_addr(c)))
     } else {
         (Kind::Direct, reach_of(crate::remote::selected_addr(c)))
     }

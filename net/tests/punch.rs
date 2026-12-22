@@ -196,11 +196,13 @@ async fn run() {
                     session,
                     addrs: vec![format!("{OUTSIDE}:9").parse().unwrap()],
                     hard: true,
+                    iroh: false,
                 };
                 let theirs = Offer {
                     session,
                     addrs: vec![inside],
                     hard: false,
+                    iroh: false,
                 };
                 let own = UdpSocket::bind("127.0.0.1:0").await.unwrap();
                 // Either side may be the one that connects.
@@ -249,6 +251,7 @@ async fn run() {
             session,
             addrs: vec!["127.0.0.1:9".parse().unwrap()],
             hard: false,
+            iroh: false,
         };
         let mine = Offer {
             hard: true,

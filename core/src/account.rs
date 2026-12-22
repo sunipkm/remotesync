@@ -698,6 +698,9 @@ impl Node {
             local: std::env::var_os("REMOTESYNC_NO_LOCAL_PATH")
                 .is_none()
                 .then_some(0),
+            // Punched paths on the iroh connections, with devices that
+            // carry them too (see `punched.rs`).
+            punched: true,
         };
         let remote = Remote::bind(
             &self.identity,
