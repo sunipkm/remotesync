@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowUpIcon, ArrowsClockwiseIcon, CaretRightIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon,
   FilmStripIcon, FolderSimpleIcon, HardDrivesIcon, ImageIcon, MagnifyingGlassIcon, MusicNotesIcon, XIcon,
@@ -7,6 +7,7 @@ import { api } from "../api";
 import type { DirEntry, SearchResult } from "../types";
 import { arrange, kindLabel, kindOf, type GroupBy, type Kind, type Row, type SortKey, type ViewOpts } from "../lib/arrange";
 import { bytes, modified, plural } from "../lib/format";
+import { useStored } from "../lib/prefs";
 
 const KIND_ICON: Record<Kind, typeof FileIcon> = {
   folder: FolderSimpleIcon, image: ImageIcon, video: FilmStripIcon, audio: MusicNotesIcon,
@@ -29,7 +30,44 @@ export interface RemoteBrowserProps {
 
 type Load<T> = { state: "loading" } | { state: "error"; error: string } | { state: "ok"; data: T };
 
+/** The columns after the name, in pixels: kind, size, modified. */
+type Widths = [number, number, number];
+const WIDTHS: Widths = [90, 84, 132];
+const MIN_WIDTH = 48;
+const MAX_WIDTH = 420;
+
+/** A column's resize handle, on its left edge: dragging it left widens the
+ *  column (the name gives the room), right narrows it. */
+function ResizeHandle({ widths, index, set }: { widths: Widths; index: number; set: (w: Widths) => void }) {
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  const down = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, width: widths[index] };
+  };
+  const move = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (!drag.current) return;
+    const width = Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, drag.current.width - (e.clientX - drag.current.x))));
+    if (width !== widths[index]) {
+      const next = [...widths] as Widths;
+      next[index] = width;
+      set(next);
+    }
+  };
+  const up = () => { drag.current = null; };
+  return (
+    <span className="col-resize" role="separator" aria-orientation="vertical" title="Drag to resize; double-click for the usual width"
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+      onDoubleClick={() => { const next = [...widths] as Widths; next[index] = WIDTHS[index]; set(next); }}
+      onClick={(e) => e.stopPropagation()} />
+  );
+}
+
 export function RemoteBrowser(p: RemoteBrowserProps) {
+  const [widths, setWidths] = useStored<Widths>("ui.browserColumns", WIDTHS);
+  /** The table's columns, with the widths set by dragging. */
+  const columns = { "--cols": `24px 22px minmax(0, 1fr) ${widths[0]}px ${widths[1]}px ${widths[2]}px`, "--cols-narrow": `24px 22px minmax(0, 1fr) ${widths[0]}px` } as CSSProperties;
   const [path, setPath] = useState("");
   const [listing, setListing] = useState<Load<DirEntry[]>>({ state: "loading" });
   const [filter, setFilter] = useState("");
@@ -161,13 +199,22 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
       )}
 
       {!picking && (
-        <div className="thead">
+        <div className="thead" style={columns}>
           <span />
           <span />
           <button className={p.opts.sort === "name" ? "active" : ""} onClick={() => sortBy("name")}>NAME{arrow("name")}</button>
-          <button className={p.opts.sort === "kind" ? "active" : ""} onClick={() => sortBy("kind")}>KIND{arrow("kind")}</button>
-          <button className={p.opts.sort === "size" ? "active" : ""} onClick={() => sortBy("size")}>SIZE{arrow("size")}</button>
-          <button className={p.opts.sort === "modified" ? "active" : ""} onClick={() => sortBy("modified")}>MODIFIED{arrow("modified")}</button>
+          <span className="col">
+            <ResizeHandle widths={widths} index={0} set={setWidths} />
+            <button className={p.opts.sort === "kind" ? "active" : ""} onClick={() => sortBy("kind")}>KIND{arrow("kind")}</button>
+          </span>
+          <span className="col">
+            <ResizeHandle widths={widths} index={1} set={setWidths} />
+            <button className={p.opts.sort === "size" ? "active" : ""} onClick={() => sortBy("size")}>SIZE{arrow("size")}</button>
+          </span>
+          <span className="col">
+            <ResizeHandle widths={widths} index={2} set={setWidths} />
+            <button className={p.opts.sort === "modified" ? "active" : ""} onClick={() => sortBy("modified")}>MODIFIED{arrow("modified")}</button>
+          </span>
         </div>
       )}
       <div className="scroll">
@@ -185,7 +232,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
                 const Icon = atRoot ? HardDrivesIcon : KIND_ICON[kind];
                 const sel = p.selected?.has(r.full) ?? false;
                 return (
-                  <div key={r.full} className={`trow ${r.location ? "tall" : ""}`} style={picking ? { gridTemplateColumns: "22px minmax(0,1fr)" } : undefined}>
+                  <div key={r.full} className={`trow ${r.location ? "tall" : ""}`} style={picking ? { gridTemplateColumns: "22px minmax(0,1fr)" } : columns}>
                     {!picking && (
                       <input type="checkbox" checked={sel} onChange={() => {
                         const s = new Set(p.selected);
@@ -197,16 +244,17 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
                     <div className="vstack">
                       <span
                         className={`name truncate ${r.entry.isDir ? "dir" : ""} ${r.entry.hidden ? "hidden-entry" : ""}`}
+                        title={r.entry.name}
                         onClick={() => r.entry.isDir && cd(r.full)}
                       >
                         {r.entry.name}
                       </span>
-                      {r.location && <span className="faint truncate">{r.location}</span>}
+                      {r.location && <span className="faint truncate" title={r.location}>{r.location}</span>}
                     </div>
                     {!picking && <>
-                      <span className="meta">{atRoot ? "Shared folder" : kindLabel(kind)}</span>
-                      <span className="meta">{r.entry.isDir ? "—" : bytes(r.entry.size)}</span>
-                      <span className="meta">{atRoot ? "" : modified(r.entry.mtime)}</span>
+                      <span className="meta truncate" title={atRoot ? "Shared folder" : kindLabel(kind)}>{atRoot ? "Shared folder" : kindLabel(kind)}</span>
+                      <span className="meta truncate" title={r.entry.isDir ? undefined : `${bytes(r.entry.size)} (${r.entry.size.toLocaleString()} bytes)`}>{r.entry.isDir ? "—" : bytes(r.entry.size)}</span>
+                      <span className="meta truncate" title={atRoot || r.entry.mtime <= 0 ? undefined : new Date(r.entry.mtime * 1000).toLocaleString()}>{atRoot ? "" : modified(r.entry.mtime)}</span>
                     </>}
                   </div>
                 );
