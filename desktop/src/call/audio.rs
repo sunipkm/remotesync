@@ -4,7 +4,7 @@
 //! On Linux, GStreamer, with PipeWire's echo canceller (WebRTC's audio
 //! processing, `module-echo-cancel` through PipeWire's PulseAudio server)
 //! loaded for the call: without it, each side hears itself back through
-//! the other's speakers. macOS and Windows come later.
+//! the other's speakers. macOS and Windows: [`super::native`].
 //!
 //! For tests without people: `REMOTESYNC_CALL_TONE=1` sends a tone instead
 //! of the microphone, and `REMOTESYNC_CALL_RECORD=<file.wav>` records what
@@ -13,7 +13,10 @@
 #[cfg(target_os = "linux")]
 pub use linux::Audio;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", windows))]
+pub use super::native::Audio;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub use other::Audio;
 
 #[cfg(target_os = "linux")]
@@ -256,7 +259,7 @@ mod linux {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod other {
     use std::time::Duration;
 
