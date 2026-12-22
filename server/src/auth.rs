@@ -140,6 +140,11 @@ pub trait Provider: Send + Sync + 'static {
     fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
         Box::pin(async move { bail!("can't look up {login} on this server") })
     }
+    /// Looks a GitHub user up by login: its ID and login as GitHub spells
+    /// it; `None` if GitHub has no such user.
+    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+        Box::pin(async move { bail!("can't look up @{login} on this server") })
+    }
     /// Starts a device sign-in (a code to enter on GitHub).
     fn device_start(&self) -> BoxFuture<'_, Result<DeviceCode>> {
         Box::pin(async { bail!("signing in with a code isn't available on this server") })
@@ -628,6 +633,34 @@ impl Provider for GitHub {
             })
         })
     }
+
+    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct U {
+                id: u64,
+                login: String,
+                #[serde(rename = "type")]
+                kind: String,
+            }
+            let r = self
+                .http
+                .get(format!("{}/users/{login}", self.api))
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send()
+                .await?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let u: U = r.error_for_status()?.json().await?;
+            // Organizations are listed as users too.
+            Ok((u.kind == "User").then_some(Org {
+                id: u.id,
+                login: u.login,
+            }))
+        })
+    }
 }
 
 /// The token was rejected (expired or revoked): GitHub says so for every
@@ -791,6 +824,17 @@ impl Provider for Fake {
     }
 
     /// Any login: its ID is the sum of its bytes.
+    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+        Box::pin(async move {
+            // Logins starting with "nobody" don't exist; others get an ID
+            // from their bytes, above those the tests sign in with.
+            Ok((!login.starts_with("nobody")).then(|| Org {
+                id: 1_000_000 + login.bytes().map(u64::from).sum::<u64>(),
+                login: login.into(),
+            }))
+        })
+    }
+
     fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
         Box::pin(async move {
             Ok(Org {

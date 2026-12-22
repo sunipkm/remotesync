@@ -299,7 +299,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         AccountCmd::Add { login } => {
             node.invite_contact(&login)?;
             outln!(
-                "Asked @{} to collaborate; they'll see it next time they're online.",
+                "Asked @{} to collaborate; they'll see it when they're next online, or when they first sign in.",
                 login.trim_start_matches('@')
             );
         }

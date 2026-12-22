@@ -1557,3 +1557,56 @@ async fn collaborators_see_only_the_devices_that_let_them_in() {
         .await;
     assert_eq!(seen.name, "");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_waits_for_someone_who_has_not_signed_in() {
+    use remotesync_coord::proto::Contacts;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_running, public) = server().await;
+    let contacts = |m: &ServerMsg| match m {
+        ServerMsg::Contacts { contacts } => Some(contacts.clone()),
+        _ => None,
+    };
+    let mut a = start_device(&public, "alice-laptop");
+    sign_in(&mut a, "11:alice").await;
+
+    // Carol hasn't signed in: Alice sees the invitation as any other.
+    a.client.send(ClientMsg::Invite {
+        login: "@carol".into(),
+    });
+    let carol = a
+        .wait(|m| contacts(m).and_then(|c: Contacts| c.invites_out.first().cloned()))
+        .await;
+    assert_eq!(carol.login, "carol");
+    let id = 1_000_000 + "carol".bytes().map(u64::from).sum::<u64>();
+    assert_eq!(carol.id, id);
+
+    // A login GitHub doesn't have is refused.
+    a.client.send(ClientMsg::Invite {
+        login: "nobody-here".into(),
+    });
+    let refused = a
+        .wait(|m| match m {
+            ServerMsg::Error { message } => Some(message.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(refused.contains("GitHub has no user"), "{refused}");
+
+    // Carol signs in: the invitation is there.
+    let mut c = start_device(&public, "carol-desktop");
+    sign_in(&mut c, &format!("{id}:carol")).await;
+    let from = c
+        .wait(|m| contacts(m).and_then(|c: Contacts| c.invites_in.first().cloned()))
+        .await;
+    assert_eq!(from.login, "alice");
+    c.client.send(ClientMsg::Answer {
+        account: from.id,
+        accept: true,
+    });
+    let accepted = a
+        .wait(|m| contacts(m).and_then(|c| c.accepted.first().map(|x| x.account.clone())))
+        .await;
+    assert_eq!(accepted.id, id);
+}
