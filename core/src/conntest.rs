@@ -2,8 +2,9 @@
 //! user to see. The ways are tried in order, best first, and the test stops
 //! at the first that works:
 //!
-//! 1. this network over UDP (our QUIC), 2. this network over TCP,
-//! 3. the internet on a direct, hole-punched path, 4. the relay.
+//! this network over UDP (the local path of the iroh connection); this
+//! network over TCP; a punched path of our own; the internet on iroh's
+//! direct, hole-punched path; the relay.
 //!
 //! The internet ways are tried only for a device the server lists as online
 //! (the green dot: it's connected to the server, so the relay can reach
@@ -15,7 +16,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use remotesync_net::transport::{Kind, Preference, Stream};
+use remotesync_net::transport::{Kind, Stream};
 use serde::Serialize;
 
 use crate::Locked;
@@ -30,8 +31,11 @@ pub const COOLDOWN: Duration = Duration::from_secs(60);
 /// How long the test waits for hole punching to turn a relayed connection
 /// into a direct one (within the cap).
 const DIRECT_WAIT: Duration = Duration::from_secs(10);
-/// Per local address and transport.
+/// Per local address over TCP, and for the local path.
 const LAN_ATTEMPT: Duration = Duration::from_secs(3);
+/// How long a connection made over the local path's addresses has to
+/// settle on the local path (it may start on another).
+const LOCAL_SETTLE: Duration = Duration::from_millis(1500);
 
 /// The ways, in the order they're tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,24 +118,31 @@ impl Node {
         let mut best = None;
 
         let addrs = self.candidates(&target).await.unwrap_or_default();
-        for (way, pref) in [
-            (Way::LanUdp, Preference::Quic),
-            (Way::LanTcp, Preference::Tcp),
-        ] {
-            let s = if best.is_some() {
-                step(way, Outcome::NotNeeded, None, "")
-            } else if addrs.is_empty() {
-                step(way, Outcome::Unavailable, None, "not seen on this network")
-            } else {
-                capped(deadline, self.lan_attempt(&target, &addrs, way, pref))
-                    .await
-                    .unwrap_or_else(|| step(way, Outcome::Failed, None, "no answer in time"))
-            };
-            if s.outcome == Outcome::Works {
-                best = Some(way);
-            }
-            steps.push(s);
+        let s = capped(deadline, self.local_attempt(&target, id))
+            .await
+            .unwrap_or_else(|| step(Way::LanUdp, Outcome::Failed, None, "no answer in time"));
+        if s.outcome == Outcome::Works {
+            best = Some(Way::LanUdp);
         }
+        steps.push(s);
+        let s = if best.is_some() {
+            step(Way::LanTcp, Outcome::NotNeeded, None, "")
+        } else if addrs.is_empty() {
+            step(
+                Way::LanTcp,
+                Outcome::Unavailable,
+                None,
+                "not seen on this network",
+            )
+        } else {
+            capped(deadline, self.tcp_attempt(&target, &addrs))
+                .await
+                .unwrap_or_else(|| step(Way::LanTcp, Outcome::Failed, None, "no answer in time"))
+        };
+        if s.outcome == Outcome::Works {
+            best = Some(Way::LanTcp);
+        }
+        steps.push(s);
 
         // A path of our own, through the account server.
         let online_key = self.remote_key(id).filter(|_| self.online_via_account(id));
@@ -189,22 +200,57 @@ impl Node {
         })
     }
 
-    async fn lan_attempt(
-        &self,
-        target: &Target,
-        addrs: &[SocketAddr],
-        way: Way,
-        pref: Preference,
-    ) -> Step {
+    /// The local path: the iroh connection, given the device's local
+    /// addresses, must run on it.
+    async fn local_attempt(&self, target: &Target, id: &str) -> Step {
+        let way = Way::LanUdp;
+        let Some(key) = self.remote_key(id) else {
+            return step(way, Outcome::Unavailable, None, "no key on record");
+        };
+        if self.remote().is_none() {
+            return step(way, Outcome::Unavailable, None, "no endpoint");
+        }
+        self.local_path_for(id);
+        if self.local_path_key(id).is_none() {
+            return step(way, Outcome::Unavailable, None, "not seen on this network");
+        }
+        let t = Instant::now();
+        let res = async {
+            let s = tokio::time::timeout(LAN_ATTEMPT, self.connect_remote(&key))
+                .await
+                .map_err(|_| anyhow::anyhow!("timed out"))??;
+            let mut s = self.check_identity(target, s)?;
+            let probe = s.probe();
+            let settle = Instant::now() + LOCAL_SETTLE;
+            while probe.kind() != Kind::Local && Instant::now() < settle {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            self.answer_hello(&mut s).await?;
+            let (kind, at) = (probe.kind(), s.peer_addr);
+            s.finish().await;
+            Ok::<_, anyhow::Error>((kind, at))
+        }
+        .await;
+        match res {
+            Ok((Kind::Local, at)) => step(way, Outcome::Works, Some(ms(t)), at.to_string()),
+            Ok((kind, _)) => step(
+                way,
+                Outcome::Failed,
+                None,
+                format!("connected, but over {kind}, not the local path"),
+            ),
+            Err(e) => step(way, Outcome::Failed, None, short(&e)),
+        }
+    }
+
+    /// TCP to each of the device's addresses on this network.
+    async fn tcp_attempt(&self, target: &Target, addrs: &[SocketAddr]) -> Step {
+        let way = Way::LanTcp;
         let mut last = String::from("no answer");
         for addr in addrs {
-            // Our QUIC is bound to IPv4 only.
-            if pref == Preference::Quic && addr.is_ipv6() {
-                continue;
-            }
             let t = Instant::now();
             let res = async {
-                let s = tokio::time::timeout(LAN_ATTEMPT, self.transports.connect(*addr, pref))
+                let s = tokio::time::timeout(LAN_ATTEMPT, self.transports.connect(*addr))
                     .await
                     .map_err(|_| anyhow::anyhow!("timed out"))??;
                 let mut s = self.check_identity(target, s)?;

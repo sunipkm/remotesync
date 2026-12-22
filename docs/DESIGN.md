@@ -12,7 +12,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 | Crate                | Path         | Role                                                                                                                                                                                                                                                          |
 | -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `remotesync-iroh`    | `iroh/`      | A copy of iroh 1.7.0 with RemoteSync's changes to path handling (`iroh/README.md`), published under its own name; its library is `iroh`. It is outside the workspace.                                                                                         |
-| `remotesync-net`     | `net/`       | Transport: device identity, QUIC (quinn) and TCP/TLS for the local network and explicit `host:port` addresses, an iroh endpoint for all other paths, and NAT traversal (`punch`). Every connection yields one `Stream` type, carrying the `PathKind` it used. |
+| `remotesync-net`     | `net/`       | Transport: device identity, the iroh endpoint every connection goes through (its local path, punched paths and the relay), TCP/TLS where UDP is blocked, and NAT traversal (`punch`). Every connection yields one `Stream` type, which reports its path.      |
 | `remotesync-coord`   | `coord/`     | Coordination protocol: wire types shared by server and client, device ID checks, capabilities, and the client that maintains a session with the server. Contains no application logic.                                                                        |
 | `remotesync-core`    | `core/`      | Application engine, including `account.rs` (sign-in, devices and collaborators from the server).                                                                                                                                                              |
 | `remotesync-input`   | `input/`     | Platform keyboard and mouse input.                                                                                                                                                                                                                            |
@@ -41,96 +41,97 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 
 ## Paths, in Order
 
-1. **Local** (LAN): addresses discovered by mDNS, then remembered addresses.
-   - Between two devices signed in to the account, a device that mDNS finds with a local path is reached through the local path of an iroh connection first (see [Local Path of iroh Connections](#local-path-of-iroh-connections)).
-     If that connection does not form within 3 s, the other paths follow, in this order.
-   - Otherwise over quinn (QUIC) with TCP fallback.
-   - The QUIC connection is kept per address, with one stream per operation, until it fails or is unused for 90 seconds (`POOL_IDLE` in `net/src/transport.rs`), so periodic exchanges do not repeat the handshake.
-   - On each later stream of a kept connection, the two peers first exchange one byte.
-     A peer that accepts only one stream per connection never answers, and the operation goes on a new connection within 1.5 s, before anything is sent.
-   - A TCP connection carries one operation.
-2. **Punched** (`remotesync_net::punch`, `core/src/punched.rs`): quinn over a scrambled UDP socket, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
-   - Scrambling prefixes 4 random bytes and masks the first 32 bytes of the packet with a keyed hash of them.
-   - The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address.
-     Comparing the two answers shows whether the router keeps one port for all destinations.
-   - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
-     Both peers then probe each other.
-   - When one router changes ports, that peer opens 64 sockets towards the other peer's address, while the other peer sends to the ports of its IP address, each once and in random order, at about 3000 per second.
-     A match occurs in 99% of attempts within 1.5 s (birthday paradox).
-     An attempt lasts up to 8 s.
-   - All attempts of a device share the 64 sockets (`punch::Pool`), because each probe names its attempt.
-     The socket that meets leaves the pool to carry the connection, and a new one replaces it.
-     The pool opens only after the offers show that a match is possible, and closes with the last attempt.
-   - The app and the daemon raise their limit on open files at startup, as a margin above the macOS default of 256.
-   - The connection is kept per device, with one stream per operation, until it fails or is idle for 10 minutes.
-     A failure backs off for 5 minutes.
-   - An address query without an answer is repeated at once from another socket.
-     An attempt without an answer, from the address responder or from the other device, does not show that the path is blocked: it backs off for 5 seconds, doubled for each consecutive one up to 5 minutes.
-   - While a connection runs over the relay, the device that opened it repeats the attempt in the background, within the same back-off.
-   - **On the iroh connection.**
-     When both offers say so (`Offer::iroh`), the socket that met becomes a path of the two devices' iroh connection (`net/src/punch/path.rs`), and no QUIC connection of its own is made.
-     A connection on the relay moves to the punched path in place, operations in progress included, as the path selector prefers internet paths to the relay.
-     Like a local path, a punched path is pinged every 0.5 s, which also keeps the routers' mappings open, and abandoned after 2 s without an answer; its socket is let go after 60 s without a packet from the other device.
-     The account server passes the flag only from the version that knows it; through an earlier one, and with devices that do not set it, the punched socket carries a QUIC connection of its own as before.
-     The relayed connection is then not interrupted when a punched path forms, and the next operation uses the punched path.
-   - When both routers change ports, no punched path is possible.
-3. **Direct** (iroh): hole-punched QUIC to devices of the account and to collaborators' devices introduced by the server.
-4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
-   A relayed connection is upgraded to a direct one in place if NAT traversal later succeeds.
+Every connection to another device is one iroh connection, which moves between paths while it runs: a transfer, a remote desktop session or a tunnel continues across a change of path.
+Its paths, in the order the path selector prefers them (`Order` in `net/src/remote.rs`):
 
-The path in use (`Kind` in `net/src/transport.rs`: QUIC, TCP, punched, local, direct or relay) is recorded with every transfer.
+1. **Local**: the local path of RemoteSync's own (see [Local Path](#local-path)), to the device's addresses on this network.
+2. **Internet**: a punched path of our own (see [Punched Paths](#punched-paths)), or iroh's direct, hole-punched path; the faster of them when there are several.
+3. **Relay** (iroh relay over HTTPS, TCP 443): only when no other path answers.
+
+Round-trip times are compared only within a class: a momentary delay on the local network never moves traffic onto the internet, and the relay, which every device shares, carries traffic only when nothing else answers.
+
+**TCP+TLS** (`net/src/transport.rs`) remains apart from the iroh connection, for networks that block UDP: it is tried last, to the device's addresses on this network, and carries one operation.
+
+**Connecting** (`Node::connect` in `core/src/node/connect.rs`):
+
+- A device found by mDNS, or with an address on record or listed with a local path, is tried over the local path first, for up to 3 s, so that one that does not answer (a firewall) leaves time for the rest.
+- A device online through the account server is then reached through the account: a punched path first when it is not on this network, then iroh's own paths and the relay.
+- TCP to the device's addresses follows.
+
+**The endpoint** (`core/src/node/endpoint.rs`) is bound once, when RemoteSync starts: its local path takes the listening port over UDP, beside TCP on the same port.
+Signing in gives it the account's relay (`Remote::set_relay`), and signing out, a refusal or a change of server takes the relay away again; the endpoint and its local paths stay.
+It admits the devices of the account and collaborators' devices, as the server lists them or as recorded from before, so that devices on one network reach each other while the server is out of reach.
+A one-off command binds its own endpoint on an OS-assigned port, and serves no connections.
+
+**One connection per pair of devices.**
+Each operation opens a stream on a connection either device opened (`Remote::connect` looks for one of each), so two devices share one connection.
+The device that opened a connection serves the streams the other opens on it, as the other serves those it accepted.
+A connection is kept until it fails or is unused for 90 seconds (`POOL_IDLE`); on each stream after the first, the two devices first exchange one byte.
+
+The path in use (`Kind` in `net/src/transport.rs`: local, punched, direct, relay or TCP) is recorded with every transfer.
 The UI shows where the other device is: local, internet or relay.
-The selected path is available from iroh's `Connection::paths()` and `is_relay()`.
+A connection that falls back from a direct path to the relay brings a punch attempt at once, and the relayed connection moves to the punched path in place if one forms.
 
-Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only (`RelayMode::Custom`), and an in-memory address lookup filled by the coordination client.
+Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only, and an in-memory address lookup filled by the coordination client.
 No n0 DNS, pkarr or public relays are used.
 
-**Tuning on iroh paths.**
-Window and MTU settings apply through iroh's `QuicTransportConfig`.
-Congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic` reverts to Cubic).
-Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
-After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and sunip-compute started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.
-The application cannot size iroh's UDP socket buffers.
-This limitation matters less on internet paths than on fast local networks, for which iroh connections have a local path of RemoteSync's own.
+### Local Path
 
-### Local Path of iroh Connections
-
-The local path (`net/src/local.rs`) is a custom transport of iroh, on a UDP socket of its own with buffers of 8 MB.
+The local path (`net/src/local.rs`) is a custom transport of iroh, on a UDP socket of RemoteSync's own with buffers of 8 MB: iroh's own sockets cannot be sized, and fast local links overflow the operating systems' defaults (768 KB/9 KB on macOS, 64 KB on Windows).
 iroh is used through `remotesync-iroh`, which opens such paths after the handshake as well (`iroh/README.md`).
 
-- **Announcement.**
-  The account's iroh endpoint binds the socket on a free port, and mDNS announces that port in the TXT record `lp`.
-  The addresses mDNS finds for a device, with its `lp` port, become custom addresses of iroh for that device (IPv4 only).
-  A device found while a connection runs gets a local path on that connection, when this device opened it.
-- **Order.**
-  The path selector (`Order` in `net/src/remote.rs`) chooses a local path while one answers, then a direct path, the fastest of them, then the relay.
-  Round-trip times are compared only within a class: a momentary delay on the local network never moves traffic onto the internet, and the relay carries traffic only when no other path answers.
+- **Addresses.**
+  A device's local paths are its private IPv4 addresses with its listening port, from three sources:
+  the addresses mDNS finds for it (the port mDNS announces is the listening port);
+  the addresses it was last reached at, over a local path or TCP (up to 4, kept with its record);
+  and its private addresses among those the account server lists for it, with the port of its local path, which the device announces with its presence (`PeerAddr::local_port`).
+  The second and third serve networks where mDNS does not get through.
+- **On a running connection.**
+  A local address learnt while a connection runs becomes a path of that connection, on the device that opened it.
 - **Change of path.**
   A local path is pinged every 0.5 s, and abandoned after 2 s without an answer.
   Its traffic then moves to another path of the same connection, and an operation in progress continues.
   The abandoned path is opened again every second, and traffic returns to it once it answers.
   iroh keeps one IP path open beside the local path, so that a direct path remains to move to.
-- **Compatibility.**
-  A device without the `lp` record (an earlier version, or one not signed in) is reached as before.
-  `REMOTESYNC_NO_LOCAL_PATH=1` leaves the local path out, for comparison.
+- **Measured** between dragonfly and sunip-compute on gigabit Ethernet: 116 MB/s, the link's limit; a local path cut during a transfer moved it to the direct path within about 2 s, and back to the local path about 0.5 s after the cut ended.
+- `REMOTESYNC_NO_LOCAL_PATH=1` leaves the local path out, for comparison.
 
-## Transport on the Local Network
+### Punched Paths
 
-- **QUIC with TCP fallback.**
-  Both carry the same TLS 1.3 identity and protocol.
-  If a QUIC handshake does not complete within 2.5 s, the connection falls back to TCP, and that address uses TCP for the following 10 minutes.
-  *Settings → Network → Transport* permits forcing either protocol.
-  A device set to TCP only rejects incoming QUIC, and the caller switches immediately.
-- **Tuning for lossy links** such as Wi-Fi: 8 MB UDP socket buffers and BBR congestion control.
-  The window of BBR has a floor (`net/src/congestion.rs`): without it, a connection that carried little for a while needed up to several seconds to reach the speed of video again.
-  The operating system defaults (768 KB/9 KB on macOS, 64 KB on Windows) drop bursts.
-  The buffer sizes granted by the operating system are logged.
-- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` and `REMOTESYNC_MTU=<bytes>`.
+Punched paths (`remotesync_net::punch`, `core/src/punched.rs`) are paths of our own across the internet, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
+
+- Packets are scrambled: 4 random bytes first, and the first 32 bytes of the packet masked with a keyed hash of them.
+- The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address.
+  Comparing the two answers shows whether the router keeps one port for all destinations.
+- Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
+  Both peers then probe each other.
+  An offer that does not say it carries punched paths on the iroh connection (`Offer::iroh`, from an earlier version) is declined.
+- When one router changes ports, that peer opens 64 sockets towards the other peer's address, while the other peer sends to the ports of its IP address, each once and in random order, at about 3000 per second.
+  A match occurs in 99% of attempts within 1.5 s (birthday paradox).
+  An attempt lasts up to 8 s.
+- All attempts of a device share the 64 sockets (`punch::Pool`), because each probe names its attempt.
+  The socket that meets leaves the pool, and a new one replaces it.
+  The pool opens only after the offers show that a match is possible, and closes with the last attempt.
+- The socket that meets becomes a path of the two devices' iroh connection, on both sides (`net/src/punch/path.rs`): all punched sockets are one custom transport of iroh, registered when the endpoint is built.
+  A newer punch to the same device replaces the earlier socket.
+- A punched path is pinged every 2.5 s, which also keeps the routers' mappings open, and abandoned after 6 s without an answer; its socket is let go after 60 s without a packet from the other device.
+- The app and the daemon raise their limit on open files at startup, as a margin above the macOS default of 256.
+- A failure backs off for 5 minutes.
+  An address query without an answer is repeated at once from another socket.
+  An attempt without an answer, from the address responder or from the other device, does not show that the path is blocked: it backs off for 5 seconds, doubled for each consecutive one up to 5 minutes.
+- While a connection this device opened runs over the relay, it repeats the attempt in the background, within the same back-off.
+- When both routers change ports, no punched path is possible.
+
+### Tuning on iroh Paths
+
+- Window and MTU settings apply through iroh's `QuicTransportConfig`: windows of 32 MB per stream and 64 MB per connection.
+- Congestion control is noq's experimental Bbr3.
+  Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
+  After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and sunip-compute started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.
+- *Settings → Network → Local Connection* chooses Automatic (iroh, then TCP), UDP only (iroh) or TCP only.
+- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
   `REMOTESYNC_RELAY_ONLY=1` disables direct paths, for relay measurements.
-- **Performance.**
-  QUIC avoids head-of-line blocking and survives network changes, at a higher CPU cost per byte: on loopback on an Apple-silicon Mac, approximately 260 MB/s, against 1.1 GB/s over TCP.
-  TCP is preferable on 10 GbE links.
-- **Peer loss** is reported as "Connection lost" within approximately 12 s over QUIC (keep-alive and idle timeout) and 30 s over TCP (keepalive probes).
+- **Peer loss** is noticed once none of a connection's paths answers, and over TCP within about 30 s (keepalive probes).
   Cancellation is signalled to the peer.
 
 ## Coordination Server
@@ -191,7 +192,7 @@ iroh is used through `remotesync-iroh`, which opens such paths after the handsha
 - **QUIC address discovery** (UDP 7842) must be directly reachable.
   Without it, devices cannot learn their public UDP address, and most NAT combinations remain relayed.
   The server tells clients whether it runs, and on which port (`ServerInfo::relay_quic_port`).
-- **Address responder** (UDP 3478 and 3479), for punched paths (see [Paths, in Order](#paths-in-order)).
+- **Address responder** (UDP 3478 and 3479), for punched paths (see [Punched Paths](#punched-paths)).
 - **No proxied mode.**
   The relay, QUIC address discovery and the address responder must be reached directly, so a proxy in front of the API would not conceal the server.
   Without a proxy, no intermediary can read API traffic.

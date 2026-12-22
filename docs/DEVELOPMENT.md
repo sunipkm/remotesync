@@ -9,7 +9,7 @@ RemoteSync is a [Tauri](https://tauri.app) application with a Rust backend and a
 
 | Path         | Contents                                                                                           |
 | ------------ | -------------------------------------------------------------------------------------------------- |
-| `net/`       | Transport: device identity, QUIC and TCP on the local network, iroh across networks, NAT traversal |
+| `net/`       | Transport: device identity, the iroh endpoint (local and punched paths, relay), TCP, NAT traversal |
 | `coord/`     | Coordination protocol: messages, device IDs, capabilities, client                                  |
 | `core/`      | Engine: discovery, synchronization, chat, accounts, tunnels, command-line interface                |
 | `input/`     | Platform keyboard and mouse input                                                                  |

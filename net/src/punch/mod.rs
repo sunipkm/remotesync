@@ -19,22 +19,18 @@
 //!   opens [`POOL`] sockets towards the other, shared by every attempt
 //!   under way ([`Pool`]), and the other tries the ports of its address,
 //!   each once and in random order, until one of them meets.
-//! - The winning socket then carries our own QUIC ([`ObfsSocket`]), the
-//!   same stack as on the LAN; or, between devices that both say so in
-//!   their offers ([`Offer::iroh`]), a path of their iroh connection
-//!   ([`path`]).
+//! - The winning socket then becomes a path of the two devices' iroh
+//!   connection ([`path`]).
 
 mod discovery;
 pub mod path;
 mod pool;
 mod rendezvous;
-mod socket;
 mod wire;
 
 pub use discovery::{NatInfo, learn, local_ip_towards, nat_info, serve_whoami, whoami};
 pub use pool::{POOL, Pool, Won};
 pub use rendezvous::{Offer, punch, socket};
-pub use socket::ObfsSocket;
 use wire::*;
 pub use wire::{scramble, unscramble};
 
@@ -199,61 +195,5 @@ mod tests {
         let (_, h_to) = rh.unwrap();
         assert_eq!(h_to, easy_at);
         re.unwrap();
-    }
-
-    /// QUIC runs over the scrambled sockets.
-    #[tokio::test]
-    async fn quic_over_scrambled_sockets() {
-        use crate::identity::Identity;
-        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let a = Identity::load_or_create(da.path()).unwrap();
-        let b = Identity::load_or_create(db.path()).unwrap();
-        let alpns = [b"test/1".to_vec()];
-        let ta = crate::transport::Transports::new(
-            a.server_config(&alpns).unwrap(),
-            a.client_config(&alpns).unwrap(),
-        )
-        .unwrap();
-        let tb = crate::transport::Transports::new(
-            b.server_config(&alpns).unwrap(),
-            b.client_config(&alpns).unwrap(),
-        )
-        .unwrap();
-        let sa = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let sb = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let b_at = sb.local_addr().unwrap();
-        let server = tb.punched_endpoint(sb.into(), true).unwrap();
-        let client = ta.punched_endpoint(sa.into(), false).unwrap();
-        let b_id = b.id.clone();
-        let accept = tokio::spawn(async move {
-            let conn = server.accept().await.unwrap().await.unwrap();
-            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-            let mut buf = [0u8; 4];
-            tokio::io::AsyncReadExt::read_exact(&mut recv, &mut buf)
-                .await
-                .unwrap();
-            tokio::io::AsyncWriteExt::write_all(&mut send, &buf)
-                .await
-                .unwrap();
-            send.finish().unwrap();
-            conn.closed().await;
-        });
-        let conn = client
-            .connect(b_at, crate::identity::SERVER_NAME)
-            .unwrap()
-            .await
-            .unwrap();
-        let mut s = crate::transport::Stream::shared(&conn, b_at).await.unwrap();
-        assert_eq!(s.peer_id, b_id);
-        tokio::io::AsyncWriteExt::write_all(&mut s, b"ping")
-            .await
-            .unwrap();
-        let mut buf = [0u8; 4];
-        tokio::io::AsyncReadExt::read_exact(&mut s, &mut buf)
-            .await
-            .unwrap();
-        assert_eq!(&buf, b"ping");
-        conn.close(0u32.into(), b"done");
-        accept.await.unwrap();
     }
 }

@@ -21,13 +21,13 @@ pub use self::remote_state::{
     Path, PathEvent, PathEventStream, PathList, PathListIter, PathListStream, RemoteInfo,
     TransportAddrInfo, TransportAddrUsage,
 };
-#[cfg(feature = "unstable-custom-transports")]
-pub use self::remote_state::{
-    PathSelection, PathSelectionContext, PathSelectionData, PathSelector,
-};
 #[cfg(not(feature = "unstable-custom-transports"))]
 pub(crate) use self::remote_state::{
     PathSelection, PathSelectionContext, PathSelectionData, PathSelector,
+};
+#[cfg(feature = "unstable-custom-transports")]
+pub use self::remote_state::{
+    PathSelection, PathSelectionContext, PathSelectionData, PathSelector, set_custom_path_timers,
 };
 use super::{
     DirectAddr, Metrics as SocketMetrics,

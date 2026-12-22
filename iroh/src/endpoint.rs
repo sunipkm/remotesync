@@ -39,7 +39,10 @@ pub mod transports {
     //! </div>
 
     pub use super::socket::{
-        remote_map::{PathSelection, PathSelectionContext, PathSelectionData, PathSelector},
+        remote_map::{
+            PathSelection, PathSelectionContext, PathSelectionData, PathSelector,
+            set_custom_path_timers,
+        },
         transports::{
             Addr, AddrKind, FourTuple, RecvInfo, Transmit,
             custom::{CustomEndpoint, CustomSender, CustomTransport},
