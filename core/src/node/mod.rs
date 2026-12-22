@@ -284,11 +284,6 @@ pub struct Node {
     /// Away (see `away.rs`); shared with the account client, which says so
     /// again as it reconnects.
     pub(crate) away: Arc<std::sync::atomic::AtomicBool>,
-    /// The path of the last connection with each device, either way
-    /// (followed live while it's open): how it's reached, for its status.
-    paths: Mutex<std::collections::HashMap<String, remotesync_net::transport::PathWatch>>,
-    /// Direct paths of our own (see `punched.rs`).
-    pub(crate) punched: crate::punched::State,
     /// The iroh endpoint every connection to another device goes through,
     /// once bound (see `endpoint.rs`).
     pub(crate) endpoint: Mutex<Option<remotesync_net::remote::Remote>>,
@@ -326,13 +321,11 @@ impl Node {
             chat_swept: Mutex::new(None),
             sharing: Default::default(),
             tunnel: Default::default(),
-            punched: Default::default(),
             endpoint: Default::default(),
             binding: Default::default(),
             allow: Default::default(),
             asleep: Default::default(),
             away: Default::default(),
-            paths: Default::default(),
             cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),
             conn_tests: Default::default(),
             transports,

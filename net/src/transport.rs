@@ -211,7 +211,7 @@ impl PathWatch {
 
     /// The path of an iroh connection, kept up to date from its path events
     /// while anyone watches and the connection lasts.
-    fn iroh(conn: &iroh::endpoint::Connection) -> PathWatch {
+    pub(crate) fn of(conn: &iroh::endpoint::Connection) -> PathWatch {
         use n0_future::StreamExt;
         let (tx, rx) = tokio::sync::watch::channel(iroh_path(conn));
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
@@ -242,7 +242,7 @@ impl PathWatch {
     }
 }
 
-fn iroh_path(c: &iroh::endpoint::Connection) -> Path {
+pub(crate) fn iroh_path(c: &iroh::endpoint::Connection) -> Path {
     let addr = crate::remote::selected_addr(c);
     let (kind, reach) = if crate::remote::is_relayed(c) {
         (Kind::Relay, Reach::Relay)
@@ -302,7 +302,7 @@ impl Stream {
     /// The path, now and as it changes (see [`PathWatch`]).
     pub fn path(&self) -> PathWatch {
         match &self.inner {
-            Inner::Iroh { conn, .. } => PathWatch::iroh(conn),
+            Inner::Iroh { conn, .. } => PathWatch::of(conn),
             Inner::Tcp(_) => PathWatch::fixed(Path {
                 kind: Kind::Tcp,
                 reach: reach_of(Some(self.peer_addr)),

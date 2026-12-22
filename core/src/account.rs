@@ -24,7 +24,7 @@ use remotesync_coord::proto::{
     Account, ClientMsg, Contacts, DeviceInfo, Role, ServerInfo, ServerMsg,
 };
 use remotesync_net::identity;
-use remotesync_net::remote::{PeerAddr, Remote, hex, parse_key};
+use remotesync_net::remote::{Remote, hex, parse_key};
 
 use crate::config::{AccountConfig, Config, Peer, Person, Relation};
 use crate::node::{Node, UiEvent};
@@ -143,15 +143,6 @@ pub struct State {
 impl State {
     pub fn remote(&self) -> Option<Remote> {
         self.remote.clone()
-    }
-
-    /// Where a device (by key) can be reached now, as the server last said.
-    fn addr_of(&self, key: &str) -> Option<PeerAddr> {
-        self.devices
-            .iter()
-            .chain(self.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
-            .find(|d| d.key == key)
-            .and_then(|d| d.addr.clone())
     }
 }
 
@@ -592,17 +583,9 @@ impl Node {
                 }
                 self.log(format!("Signed in as @{}", account.login));
                 self.publish_guests();
-                self.punch_signed_in();
                 self.ensure_remote(&info).await?;
             }
             ServerMsg::Devices { devices } => {
-                for d in &devices {
-                    let at = match (&d.addr, d.online) {
-                        (Some(a), true) => serde_json::to_string(a).unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                    self.punch_seen(&d.key, at);
-                }
                 self.account_devices(devices);
                 self.tunnel_rules_changed();
             }
@@ -755,14 +738,15 @@ impl Node {
             .filter_map(|d| parse_key(&d.key).ok())
             .collect();
         *self.allow.locked() = keys;
-        if let Some(r) = &st.remote {
+        // The transport, told what the server lists: who is online, and where.
+        if let Some(r) = self.remote() {
             for d in st
                 .devices
                 .iter()
                 .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
             {
-                if let Some(a) = &d.addr {
-                    let _ = r.add_peer(a);
+                if let Ok(k) = parse_key(&d.key) {
+                    let _ = r.set_listed(&k, d.online, d.addr.clone().filter(|_| d.online));
                 }
             }
         }
@@ -1015,9 +999,9 @@ impl Node {
             .any(|d| d.key == key && d.online)
     }
 
-    /// Gives the endpoint the local addresses of device `id`: those mDNS
-    /// finds, and those it was last reached at (where mDNS doesn't get
-    /// through), each with its listening port, where its local path is.
+    /// Tells the transport where device `id` may be on this network: the
+    /// addresses mDNS finds for it, and those it was last reached at (where
+    /// mDNS doesn't get through), each with its listening port.
     pub(crate) fn local_path_for(&self, id: &str) {
         let Some(remote) = self.remote() else {
             return;
@@ -1025,19 +1009,20 @@ impl Node {
         let Some(key) = self.remote_key(id).and_then(|k| parse_key(&k).ok()) else {
             return;
         };
-        let mut addrs: Vec<std::net::SocketAddrV4> = Vec::new();
-        let found = self.discovered.locked().get(id).map(|d| d.addrs.clone());
-        let remembered = self.config.locked().peer(id).map(|p| p.last_addrs.clone());
-        for a in found.into_iter().chain(remembered).flatten() {
-            if let std::net::SocketAddr::V4(v4) = a
-                && crate::transport::is_local_ip(a.ip())
-                && !addrs.contains(&v4)
-            {
-                addrs.push(v4);
-            }
-        }
-        if let Err(e) = remote.set_local(&key, addrs) {
-            log::debug!("local path to {}: {e:#}", crate::identity::short_id(id));
+        let found = self
+            .discovered
+            .locked()
+            .get(id)
+            .map(|d| d.addrs.clone())
+            .unwrap_or_default();
+        let remembered = self
+            .config
+            .locked()
+            .peer(id)
+            .map(|p| p.last_addrs.clone())
+            .unwrap_or_default();
+        if let Err(e) = remote.set_lan(&key, found, remembered) {
+            log::debug!("addresses of {}: {e:#}", crate::identity::short_id(id));
         }
     }
 
@@ -1068,35 +1053,22 @@ impl Node {
         remote.has_local(&parse_key(&key).ok()?).then_some(key)
     }
 
-    /// Connects to a device by key through iroh: asks the server to
-    /// introduce both sides (so both start punching), then connects.
-    pub(crate) async fn connect_remote(&self, key: &str) -> Result<Stream> {
-        let (remote, addr, client) = {
+    /// Asks the server to introduce this device and device `key`, so that
+    /// both start iroh's hole punching (not from a one-off command).
+    pub(crate) fn introduce(&self, key: String) {
+        let client = {
             let st = self.account.locked();
-            let client = if st.passive { None } else { st.client.clone() };
-            // Not announced yet: every device attaches to the server's
-            // relay, so the key and that relay are enough to reach it.
-            let addr = st.addr_of(key).or_else(|| {
-                Some(PeerAddr {
-                    key: key.to_string(),
-                    relay: st.info.as_ref()?.relay_url.clone(),
-                    direct: Vec::new(),
-                    local_port: None,
-                })
-            });
-            (st.remote.clone(), addr, client)
+            if st.passive { None } else { st.client.clone() }
         };
-        // The endpoint, with the relay or not (the server may be out of
-        // reach: local paths work without it).
-        let remote = remote
-            .or_else(|| self.remote())
-            .context("no endpoint yet")?;
-        if let Some(addr) = &addr {
-            remote.add_peer(addr)?;
-        }
         if let Some(c) = client {
-            c.send(ClientMsg::Connect { key: key.into() });
+            c.send(ClientMsg::Connect { key });
         }
+    }
+
+    /// A stream to a device by key over the iroh connection, whatever its
+    /// path (the transport asks the server to introduce both sides first).
+    pub(crate) async fn connect_remote(&self, key: &str) -> Result<Stream> {
+        let remote = self.remote().context("no endpoint yet")?;
         remote.connect(&parse_key(key)?).await
     }
 }

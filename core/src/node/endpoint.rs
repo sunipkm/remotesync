@@ -54,21 +54,10 @@ impl Node {
             }),
         )
         .await?;
-        // A connection that falls back to the relay: a punched path, if one
-        // forms, is added to it.
-        let me = Arc::downgrade(self);
-        remote.on_relayed(Arc::new(move |id, close| {
-            if let Some(node) = me.upgrade() {
-                node.relayed(id, close);
-            }
-        }));
-        // One that stays on it: attempts go on meanwhile.
-        let me = Arc::downgrade(self);
-        remote.while_on_relay(Arc::new(move |id| {
-            if let Some(node) = me.upgrade() {
-                node.still_relayed(id);
-            }
-        }));
+        // The account server, for the transport's punches.
+        remote.set_signal(Arc::new(crate::punched::AccountSignal(Arc::downgrade(
+            self,
+        ))));
         // Streams the other devices open on connections this one opened.
         let me = Arc::downgrade(self);
         remote.on_stream(Arc::new(move |s: Stream| {
