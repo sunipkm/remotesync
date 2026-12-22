@@ -512,3 +512,5 @@ fieldset.plain:disabled .chip { cursor: default; }
 .chip.add { border-style: dashed; color: var(--dim); }
 .sect-toggle { width: 100%; border: 0; background: none; cursor: pointer; align-items: center; text-align: left; font-family: inherit; }
 .sect-toggle:hover { color: var(--dim); }
+.org-note { padding: 0 0 8px; }
+.org-note .btn { margin: 0 16px; }

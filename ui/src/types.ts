@@ -142,7 +142,9 @@ export interface ManagedDevice { key: string; shortId: string; name: string; spo
 /** A collaborator who may connect to a user device: over SSH, and to the
  *  ports and ranges (`5432`, `8000-8100`, `udp/53`). */
 export interface Guest { account: number; login: string; ssh: boolean; ports: string[] }
-export interface AccountContact { accountId: number; login: string; devices: number; online: number }
+/** A collaborator; `org`: begun through that organization without an
+ *  invitation, so it ends when the two no longer share one. */
+export interface AccountContact { accountId: number; login: string; devices: number; online: number; org?: string | null }
 export interface AccountRef { accountId: number; login: string }
 /** An organization's settings; its owners change them. */
 export interface OrgSettings { directMessages: boolean; everyoneGroup: boolean; groupsByOwners: boolean; directoryForOwners: boolean }

@@ -52,6 +52,7 @@ Devices are not listed.
 
 The *Message* button beside a member opens a conversation with them, without an invitation.
 The two become collaborators, for as long as they share an organization, unless either of them also invited the other.
+Such a collaborator shows the organization's name in *People* and in the conversation's details, where *Keep as Collaborator* makes the collaboration permanent.
 In an organization whose members message each other by invitation only, the button is *Add Collaborator* instead.
 
 The owners of an organization on GitHub choose, under *Settings → Organizations*, whether members message each other directly or by invitation only, and whether every member or only the owners see the directory.
