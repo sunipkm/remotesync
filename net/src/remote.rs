@@ -299,10 +299,15 @@ pub struct Remote {
     on_stream: Arc<std::sync::Mutex<Option<StreamFn>>>,
     /// The relay in use, if any.
     relay: Arc<std::sync::Mutex<Option<RelayUrl>>>,
+    /// One connection attempt per device at a time.
+    connecting: Arc<std::sync::Mutex<HashMap<[u8; 32], Attempt>>>,
     /// The runtime the endpoint was bound on, for what [`Remote::set_local`]
     /// starts (it is called from threads outside it, such as mDNS's).
     rt: tokio::runtime::Handle,
 }
+
+/// One connection attempt to a device: those starting meanwhile wait for it.
+type Attempt = Arc<tokio::sync::Mutex<()>>;
 
 /// What a [`Remote`] knows of a device's addresses.
 #[derive(Default)]
@@ -390,6 +395,7 @@ impl Remote {
             punched,
             peers: Arc::default(),
             accepted: Arc::default(),
+            connecting: Arc::default(),
             on_stream: Arc::default(),
             relay: Arc::new(std::sync::Mutex::new(
                 cfg.relay_url
@@ -493,6 +499,19 @@ impl Remote {
     /// added.
     pub fn punched_to(&self, key: &[u8; 32]) -> Option<SocketAddr> {
         self.peers.locked().get(key).and_then(|k| k.punched)
+    }
+
+    /// Whether a punched path to the device with this key was added only now,
+    /// or has heard from it lately: no new punch is needed.
+    pub fn punched_fresh(&self, key: &[u8; 32]) -> bool {
+        let Some(p) = &self.punched else {
+            return false;
+        };
+        self.peers
+            .locked()
+            .get(key)
+            .and_then(|k| k.punched)
+            .is_some_and(|to| p.fresh(to))
     }
 
     /// Whether a punched path to the device with this key is held, and has
@@ -599,6 +618,15 @@ impl Remote {
     /// Connects to the device with this key, by any path iroh can find.
     pub async fn connect(&self, key: &[u8; 32]) -> Result<Stream> {
         // A connection either device opened: one per pair of devices.
+        if let Some(s) = self.kept_stream(&self.pool, key, true).await {
+            return Ok(s);
+        }
+        if let Some(s) = self.kept_stream(&self.accepted, key, false).await {
+            return Ok(s);
+        }
+        // Operations starting together wait for one connection, and share it.
+        let one = self.connecting.locked().entry(*key).or_default().clone();
+        let _one = one.lock().await;
         if let Some(s) = self.kept_stream(&self.pool, key, true).await {
             return Ok(s);
         }
