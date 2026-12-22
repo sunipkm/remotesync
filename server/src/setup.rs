@@ -384,6 +384,44 @@ fn id(flag: &str, name: &str) -> Result<u32> {
         .parse()?)
 }
 
+/// `remotesync-server github-token`: keeps (or with `remove`, deletes)
+/// a GitHub token the server looks users up with, read from the standard
+/// input. Any token works; it needs no scope.
+pub fn github_token(cfg: &crate::config::GitHub, remove: bool) -> Result<()> {
+    if run_cmd(Command::new("id").arg("-u"))?.trim() != "0" {
+        bail!("run it as root: sudo remotesync-server github-token");
+    }
+    let path = crate::auth::lookup_token_path(cfg);
+    if remove {
+        match std::fs::remove_file(&path) {
+            Ok(()) => println!("Removed {}.", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("No token was kept."),
+            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+        }
+        return Ok(());
+    }
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        println!(
+            "Paste a GitHub token (a fine-grained token with no permissions is enough), then Enter:"
+        );
+    }
+    let mut token = String::new();
+    std::io::stdin().read_line(&mut token)?;
+    let token = token.trim();
+    if token.is_empty() {
+        bail!("no token given");
+    }
+    let login = tokio::runtime::Runtime::new()?.block_on(crate::auth::token_login(token))?;
+    let gid = id("-g", "remotesync")?;
+    write_file(&path, &format!("{token}\n"), 0o640, Some(gid))?;
+    println!(
+        "Kept a token of @{login} in {}: invitations are looked up with it when the inviter's own token can't be used.",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Writes `text` to `path` with `mode`, owned by root and `group`.
 fn write_file(path: &Path, text: &str, mode: u32, group: Option<u32>) -> Result<()> {
     use std::io::Write;

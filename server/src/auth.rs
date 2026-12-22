@@ -13,6 +13,7 @@
 //! expired or GitHub rejects it, and hands the new one back to be stored.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -142,7 +143,13 @@ pub trait Provider: Send + Sync + 'static {
     }
     /// Looks a GitHub user up by login: its ID and login as GitHub spells
     /// it; `None` if GitHub has no such user.
-    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+    /// Looks a GitHub user up by login, with `token` (the asking
+    /// account's) if given, else the server's lookup token, if any.
+    fn find_user<'a>(
+        &'a self,
+        login: &'a str,
+        _token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Org>>> {
         Box::pin(async move { bail!("can't look up @{login} on this server") })
     }
     /// Starts a device sign-in (a code to enter on GitHub).
@@ -159,6 +166,33 @@ pub trait Provider: Send + Sync + 'static {
     }
 }
 
+/// Where the server's lookup token is kept: beside the client secret.
+pub fn lookup_token_path(cfg: &crate::config::GitHub) -> PathBuf {
+    cfg.client_secret_file.with_file_name("github-lookup-token")
+}
+
+/// The login a GitHub token belongs to: checks it before it is kept.
+pub async fn token_login(token: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct U {
+        login: String,
+    }
+    let r = reqwest::Client::builder()
+        .user_agent(UA)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?
+        .get("https://api.github.com/user")
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .bearer_auth(token)
+        .send()
+        .await?;
+    if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("GitHub rejects this token");
+    }
+    Ok(r.error_for_status()?.json::<U>().await?.login)
+}
+
 pub fn pkce_challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(sha2::Sha256::digest(verifier.as_bytes()))
@@ -169,6 +203,9 @@ pub struct GitHub {
     client_secret: String,
     orgs: std::sync::RwLock<Vec<Org>>,
     callback: String,
+    /// A token the server's administrator gave for looking users up
+    /// (`remotesync-server github-token`), read at each lookup.
+    lookup_token: PathBuf,
     http: reqwest::Client,
     /// `https://github.com` and `https://api.github.com` (others in tests).
     web: String,
@@ -229,6 +266,7 @@ impl GitHub {
                     .collect(),
             ),
             callback,
+            lookup_token: lookup_token_path(cfg),
             http: reqwest::Client::builder()
                 .user_agent(UA)
                 .timeout(std::time::Duration::from_secs(20))
@@ -634,7 +672,11 @@ impl Provider for GitHub {
         })
     }
 
-    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+    fn find_user<'a>(
+        &'a self,
+        login: &'a str,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Org>>> {
         Box::pin(async move {
             #[derive(Deserialize)]
             struct U {
@@ -643,13 +685,44 @@ impl Provider for GitHub {
                 #[serde(rename = "type")]
                 kind: String,
             }
-            let r = self
-                .http
-                .get(format!("{}/users/{login}", self.api))
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .send()
-                .await?;
+            let server = std::fs::read_to_string(&self.lookup_token)
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            // The account's token, then the server's, then none (GitHub
+            // allows 60 lookups an hour without one).
+            let tokens: Vec<Option<&str>> = [token, server.as_deref(), None]
+                .into_iter()
+                .filter(|t| t.is_none_or(|t| !t.is_empty()))
+                .collect();
+            let mut answer = None;
+            for t in tokens {
+                let mut req = self
+                    .http
+                    .get(format!("{}/users/{login}", self.api))
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                if let Some(t) = t {
+                    req = req.bearer_auth(t);
+                }
+                let r = req.send().await?;
+                // A rejected or exhausted token: try the next way.
+                if t.is_some()
+                    && matches!(
+                        r.status(),
+                        reqwest::StatusCode::UNAUTHORIZED
+                            | reqwest::StatusCode::FORBIDDEN
+                            | reqwest::StatusCode::TOO_MANY_REQUESTS
+                    )
+                {
+                    continue;
+                }
+                answer = Some(r);
+                break;
+            }
+            let Some(r) = answer else {
+                bail!("GitHub refused the lookup");
+            };
             if r.status() == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);
             }
@@ -824,7 +897,11 @@ impl Provider for Fake {
     }
 
     /// Any login: its ID is the sum of its bytes.
-    fn find_user<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<Org>>> {
+    fn find_user<'a>(
+        &'a self,
+        login: &'a str,
+        _token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Org>>> {
         Box::pin(async move {
             // Logins starting with "nobody" don't exist; others get an ID
             // from their bytes, above those the tests sign in with.
@@ -942,6 +1019,31 @@ mod tests {
             .route("/user", get(user))
             .route("/login/oauth/access_token", post(token))
             .route("/user/memberships/orgs/lab", get(membership))
+            .route(
+                "/users/{login}",
+                get(
+                    |axum::extract::Path(login): axum::extract::Path<String>,
+                     h: axum::http::HeaderMap| async move {
+                        let auth = h
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        match (auth, login.as_str()) {
+                            ("", _) => (StatusCode::FORBIDDEN, "{}".to_string()),
+                            ("Bearer good", "octo") => (
+                                StatusCode::OK,
+                                r#"{"id":583231,"login":"octocat","type":"User"}"#.into(),
+                            ),
+                            ("Bearer good", "lab") => (
+                                StatusCode::OK,
+                                r#"{"id":1,"login":"lab","type":"Organization"}"#.into(),
+                            ),
+                            ("Bearer good", _) => (StatusCode::NOT_FOUND, "{}".into()),
+                            _ => (StatusCode::UNAUTHORIZED, "{}".into()),
+                        }
+                    },
+                ),
+            )
             // Another organization, of which no one is a member.
             .route(
                 "/user/memberships/orgs/other",
@@ -960,10 +1062,40 @@ mod tests {
                 login: "lab".into(),
             }]),
             callback: String::new(),
+            lookup_token: std::env::temp_dir().join(format!("rs-lookup-{}", rand_suffix())),
             http: reqwest::Client::new(),
             web: base.clone(),
             api: base,
         }
+    }
+
+    fn rand_suffix() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        u64::from(std::process::id()) * 1000 + N.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn users_are_looked_up_with_the_first_token_that_works() {
+        let gh = fake_github().await;
+        // Without a token, the mock refuses (GitHub's hourly limit).
+        assert!(gh.find_user("octo", None).await.is_err());
+        // The account's token works.
+        let u = gh.find_user("octo", Some("good")).await.unwrap().unwrap();
+        assert_eq!((u.id, u.login.as_str()), (583231, "octocat"));
+        // A rejected one falls back to the server's.
+        assert!(gh.find_user("octo", Some("bad")).await.is_err());
+        std::fs::write(&gh.lookup_token, "good\n").unwrap();
+        assert!(gh.find_user("octo", Some("bad")).await.unwrap().is_some());
+        // Unknown users and organizations are none.
+        assert!(
+            gh.find_user("nobody", Some("good"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(gh.find_user("lab", Some("good")).await.unwrap().is_none());
+        let _ = std::fs::remove_file(&gh.lookup_token);
     }
 
     fn token(access: &str, refresh: Option<&str>, expires_in_ms: Option<i64>) -> GhToken {

@@ -103,6 +103,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: OrgCmd,
     },
+    /// Keep a GitHub token (read from the standard input) for looking up
+    /// the people invited who haven't signed in, when the inviter's own
+    /// token can't be used. `--remove` deletes it.
+    GithubToken {
+        #[arg(long)]
+        remove: bool,
+    },
     /// Copy the database, as it is now, into backups/ beside it (the
     /// server keeps running).
     Backup {
@@ -259,6 +266,13 @@ fn main() -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cfg = Config::load(&cli.config)?;
+    if let Cmd::GithubToken { remove } = cli.cmd {
+        let gh = cfg
+            .github
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("this server has no [github] section"))?;
+        return remotesync_server::setup::github_token(gh, remove);
+    }
     if let Cmd::Update { check, yes } = cli.cmd {
         return tokio::runtime::Runtime::new()?.block_on(remotesync_server::update::run(
             &cfg.releases,
@@ -281,6 +295,7 @@ fn main() -> Result<()> {
         | Cmd::Tui { .. }
         | Cmd::Setup
         | Cmd::Update { .. }
+        | Cmd::GithubToken { .. }
         | Cmd::Completions { .. }
         | Cmd::GenDocs { .. } => {
             bail!("handled before opening the database")
@@ -594,6 +609,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         | Cmd::Tui { .. }
         | Cmd::Setup
         | Cmd::Update { .. }
+        | Cmd::GithubToken { .. }
         | Cmd::Completions { .. }
         | Cmd::GenDocs { .. } => return Ok(None),
         Cmd::Service { .. }
