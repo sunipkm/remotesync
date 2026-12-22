@@ -745,9 +745,16 @@ impl Node {
                             if let Err(e) = ob.ack(through) {
                                 return (rd, Err::<(), anyhow::Error>(e));
                             }
+                            // What still waits, as it shrinks (not only as the
+                            // connection began: a backlog showed as waiting
+                            // after it was delivered).
+                            let held = ob.held();
                             update(&home, &name, |s| {
                                 s.delivered = through;
                                 s.last_delivery_ms = chrono::Utc::now().timestamp_millis();
+                                s.backlog_files = held.memory_items + held.disk_records;
+                                s.backlog_bytes = held.memory_bytes + held.disk_bytes;
+                                s.dropped = held.dropped;
                             });
                             ob.arrived.notify_one();
                         }
