@@ -9,8 +9,8 @@
 mod audio;
 mod wire;
 
-use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -96,46 +96,103 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
     Ok(())
 }
 
-/// `remotesync call …`, in the app's program (the node must run): `None`
-/// when the arguments aren't a call's.
-pub fn main_if_call(args: &[String]) -> Option<i32> {
-    if args.get(1).map(String::as_str) != Some("call") {
-        return None;
+/// What becomes of a call, for whoever shows it (the app, the CLI).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Event {
+    Ringing,
+    Connected,
+    PeerMuted {
+        muted: bool,
+    },
+    /// Over: why, in words (empty when this side hung up).
+    Ended {
+        why: String,
+    },
+}
+
+/// Who learns what becomes of a call.
+pub type Events = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// A call in progress: muting, hanging up.
+pub struct Control {
+    muted: AtomicBool,
+    hung_up: AtomicBool,
+    /// Ended (said once).
+    over: AtomicBool,
+    events: Events,
+    link: Mutex<Option<Arc<Link>>>,
+}
+
+impl Control {
+    fn new(events: Events) -> Arc<Control> {
+        Arc::new(Control {
+            muted: AtomicBool::new(false),
+            hung_up: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            events,
+            link: Mutex::new(None),
+        })
     }
-    let home = remotesync_core::config::home_dir();
-    let arg = |i: usize| args.get(i).map(String::as_str);
-    let id = |i: usize| arg(i).and_then(|v| v.parse::<u64>().ok());
-    let done = match (arg(2), arg(3)) {
-        (Some("answer"), _) => match id(3) {
-            Some(id) => answer(&home, id),
-            None => Err(anyhow::anyhow!("usage: remotesync call answer <id>")),
-        },
-        (Some("decline"), _) => match id(3) {
-            Some(id) => decline(&home, id),
-            None => Err(anyhow::anyhow!("usage: remotesync call decline <id>")),
-        },
-        (Some(device), None) if !device.starts_with('-') => place(&home, device),
-        _ => Err(anyhow::anyhow!(
-            "usage: remotesync call <device> | answer <id> | decline <id>"
-        )),
-    };
-    Some(match done {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            1
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    /// Hangs up (or, while ringing, gives up).
+    pub fn hang_up(&self) {
+        self.hung_up.store(true, Ordering::Relaxed);
+        self.end(String::new());
+        let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(l) = link {
+            let _ = send(&l, &Msg::End);
+            l.close();
         }
-    })
+    }
+
+    /// The call is over: said once.
+    fn end(&self, why: String) {
+        if !self.over.swap(true, Ordering::Relaxed) {
+            (self.events)(Event::Ended { why });
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+
+    fn say(&self, e: Event) {
+        if !self.is_over() {
+            (self.events)(e);
+        }
+    }
 }
 
-fn send(link: &Link, msg: &Msg) -> Result<()> {
-    link.send(&frame(msg)?)?;
-    Ok(())
+/// Calls `device` (a name or ID), on a thread of its own: the call talks
+/// once answered.
+pub fn place(home: &std::path::Path, device: &str, events: Events) -> Arc<Control> {
+    let control = Control::new(events);
+    let (home, device, c) = (home.to_path_buf(), device.to_string(), control.clone());
+    let spawned = std::thread::Builder::new()
+        .name("call".into())
+        .spawn(move || {
+            if let Err(e) = placing(&home, &device, &c) {
+                c.end(format!("{e:#}"));
+            }
+        });
+    if let Err(e) = spawned {
+        control.end(e.to_string());
+    }
+    control
 }
 
-/// Calls `device`, and talks once it's answered.
-fn place(home: &std::path::Path, device: &str) -> Result<()> {
-    let link = Link::open(home, device, SERVICE)?;
+fn placing(home: &std::path::Path, device: &str, c: &Arc<Control>) -> Result<()> {
+    let link = Arc::new(Link::open(home, device, SERVICE)?);
+    *c.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
     send(
         &link,
         &Msg::Offer {
@@ -144,8 +201,11 @@ fn place(home: &std::path::Path, device: &str) -> Result<()> {
     )?;
     let mut reader = link.reader();
     loop {
+        if c.is_over() {
+            return Ok(());
+        }
         match read::<Msg>(&mut reader) {
-            Ok(Msg::Ringing) => println!("Ringing {device}…"),
+            Ok(Msg::Ringing) => c.say(Event::Ringing),
             Ok(Msg::Accept) => break,
             Ok(Msg::Decline(why)) => bail!("{device} declined{}", sep(&why)),
             Ok(Msg::Busy) => bail!("{device} is in another call"),
@@ -154,8 +214,44 @@ fn place(home: &std::path::Path, device: &str) -> Result<()> {
             Err(_) => bail!("the call ended before it was answered"),
         }
     }
-    println!("Connected to {device}.");
-    talk(link, reader)
+    talk(link, reader, c)
+}
+
+/// Takes incoming call `id`, on a thread of its own, and talks.
+pub fn answer(home: &std::path::Path, id: u64, events: Events) -> Arc<Control> {
+    let control = Control::new(events);
+    let (home, c) = (home.to_path_buf(), control.clone());
+    let spawned = std::thread::Builder::new()
+        .name("call".into())
+        .spawn(move || {
+            let run = || -> Result<()> {
+                let link = Arc::new(Link::take(&home, id)?);
+                *c.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+                send(&link, &Msg::Accept)?;
+                let reader = link.reader();
+                talk(link, reader, &c)
+            };
+            if let Err(e) = run() {
+                c.end(format!("{e:#}"));
+            }
+        });
+    if let Err(e) = spawned {
+        control.end(e.to_string());
+    }
+    control
+}
+
+/// Declines incoming call `id`.
+pub fn decline(home: &std::path::Path, id: u64) -> Result<()> {
+    let link = Link::take(home, id)?;
+    send(&link, &Msg::Decline(String::new()))?;
+    link.close();
+    Ok(())
+}
+
+fn send(link: &Link, msg: &Msg) -> Result<()> {
+    link.send(&frame(msg)?)?;
+    Ok(())
 }
 
 fn sep(why: &str) -> String {
@@ -166,97 +262,149 @@ fn sep(why: &str) -> String {
     }
 }
 
-/// Takes the incoming call `id`, and talks.
-fn answer(home: &std::path::Path, id: u64) -> Result<()> {
-    let link = Link::take(home, id)?;
-    send(&link, &Msg::Accept)?;
-    println!("Connected.");
-    let reader = link.reader();
-    talk(link, reader)
-}
-
-/// Declines the incoming call `id`.
-fn decline(home: &std::path::Path, id: u64) -> Result<()> {
-    let link = Link::take(home, id)?;
-    send(&link, &Msg::Decline(String::new()))?;
-    link.close();
-    println!("Declined.");
-    Ok(())
-}
-
 /// The call itself: the microphone to the other side, theirs to the
-/// speakers, until either ends it. Type `m` and Enter to mute or unmute,
-/// Enter alone to hang up.
-fn talk(link: Link, mut reader: remotesync_core::service::relay::LinkReader) -> Result<()> {
+/// speakers, until either ends it.
+fn talk(
+    link: Arc<Link>,
+    mut reader: remotesync_core::service::relay::LinkReader,
+    c: &Arc<Control>,
+) -> Result<()> {
     let audio = Arc::new(audio::Audio::start()?);
-    let link = Arc::new(link);
-    let done = Arc::new(AtomicBool::new(false));
-    let started = Instant::now();
+    c.say(Event::Connected);
+    let lost = Arc::new(AtomicBool::new(false));
     {
-        let (audio, done) = (audio.clone(), done.clone());
+        let (audio, lost, c) = (audio.clone(), lost.clone(), c.clone());
         std::thread::Builder::new()
             .name("call-receive".into())
             .spawn(move || {
                 loop {
                     match read::<Msg>(&mut reader) {
                         Ok(Msg::Media(rtp)) => audio.play(&rtp),
-                        Ok(Msg::Muted(true)) => println!("(the other side muted)"),
-                        Ok(Msg::Muted(false)) => println!("(the other side unmuted)"),
-                        Ok(Msg::End) | Err(_) => {
-                            println!("The other side hung up.");
-                            break;
-                        }
+                        Ok(Msg::Muted(muted)) => c.say(Event::PeerMuted { muted }),
+                        Ok(Msg::End) | Err(_) => break,
                         Ok(_) => {}
                     }
                 }
-                done.store(true, Ordering::Relaxed);
+                lost.store(true, Ordering::Relaxed);
             })?;
     }
-    {
-        let (audio, done, link) = (audio.clone(), done.clone(), link.clone());
-        std::thread::Builder::new()
-            .name("call-keys".into())
-            .spawn(move || {
-                println!("Type m and Enter to mute or unmute; Enter alone hangs up.");
-                let mut muted = false;
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match std::io::stdin().read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) if line.trim() == "m" => {
-                            muted = !muted;
-                            audio.set_muted(muted);
-                            let _ = send(&link, &Msg::Muted(muted));
-                            println!("{}", if muted { "Muted." } else { "Unmuted." });
-                            let _ = std::io::stdout().flush();
-                        }
-                        Ok(_) => break,
-                    }
-                }
-                done.store(true, Ordering::Relaxed);
-            })?;
-    }
-    while !done.load(Ordering::Relaxed) {
+    let mut muted = false;
+    let why = loop {
+        if c.hung_up.load(Ordering::Relaxed) {
+            break String::new();
+        }
+        if lost.load(Ordering::Relaxed) {
+            break "The other side hung up".to_string();
+        }
+        let want = c.muted();
+        if want != muted {
+            muted = want;
+            audio.set_muted(muted);
+            let _ = send(&link, &Msg::Muted(muted));
+        }
         match audio.capture(Duration::from_millis(100)) {
             Ok(Some(rtp)) => {
                 if send(&link, &Msg::Media(rtp)).is_err() {
-                    break;
+                    break "The connection was lost".to_string();
                 }
             }
             Ok(None) => {}
-            Err(e) => {
-                eprintln!("error: {e:#}");
-                break;
-            }
+            Err(e) => break format!("{e:#}"),
         }
-    }
+    };
     // Its threads may still hold it: stopped here, so that a recording is
     // finished and the echo canceller unloaded before the program ends.
     audio.stop();
     let _ = send(&link, &Msg::End);
     link.close();
-    let secs = started.elapsed().as_secs();
-    println!("Call ended after {}:{:02}.", secs / 60, secs % 60);
+    c.end(why);
     Ok(())
+}
+
+/// `remotesync call …`, in the app's program (the node must run): `None`
+/// when the arguments aren't a call's.
+pub fn main_if_call(args: &[String]) -> Option<i32> {
+    if args.get(1).map(String::as_str) != Some("call") {
+        return None;
+    }
+    let home = remotesync_core::config::home_dir();
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    let id = |i: usize| arg(i).and_then(|v| v.parse::<u64>().ok());
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+    let events: Events = Arc::new(move |e| match e {
+        Event::Ringing => println!("Ringing…"),
+        Event::Connected => {
+            println!("Connected. Type m and Enter to mute or unmute; Enter alone hangs up.")
+        }
+        Event::PeerMuted { muted: true } => println!("(the other side muted)"),
+        Event::PeerMuted { muted: false } => println!("(the other side unmuted)"),
+        Event::Ended { why } => {
+            let _ = done_tx.send(why);
+        }
+    });
+    let started = Instant::now();
+    let control = match (arg(2), arg(3)) {
+        (Some("answer"), _) => match id(3) {
+            Some(id) => answer(&home, id, events),
+            None => return Some(usage("remotesync call answer <id>")),
+        },
+        (Some("decline"), _) => {
+            return Some(match id(3).map(|i| decline(&home, i)) {
+                Some(Ok(())) => {
+                    println!("Declined.");
+                    0
+                }
+                Some(Err(e)) => {
+                    eprintln!("error: {e:#}");
+                    1
+                }
+                None => usage("remotesync call decline <id>"),
+            });
+        }
+        (Some(device), None) if !device.starts_with('-') => place(&home, device, events),
+        _ => {
+            return Some(usage(
+                "remotesync call <device> | answer <id> | decline <id>",
+            ));
+        }
+    };
+    {
+        let c = control.clone();
+        let _ = std::thread::Builder::new()
+            .name("call-keys".into())
+            .spawn(move || {
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(_) if line.trim() == "m" => {
+                            let muted = !c.muted();
+                            c.set_muted(muted);
+                            println!("{}", if muted { "Muted." } else { "Unmuted." });
+                        }
+                        _ => {
+                            c.hang_up();
+                            break;
+                        }
+                    }
+                }
+            });
+    }
+    let why = done_rx.recv().unwrap_or_default();
+    let secs = started.elapsed().as_secs();
+    Some(if why.is_empty() || why.contains("hung up") {
+        if !why.is_empty() {
+            println!("{why}.");
+        }
+        println!("Call ended after {}:{:02}.", secs / 60, secs % 60);
+        0
+    } else {
+        eprintln!("{why}");
+        1
+    })
+}
+
+fn usage(u: &str) -> i32 {
+    eprintln!("usage: {u}");
+    2
 }

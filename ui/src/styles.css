@@ -519,3 +519,8 @@ fieldset.plain:disabled .chip { cursor: default; }
 .sect-toggle:hover { color: var(--dim); }
 .org-note { padding: 0 0 8px; }
 .org-note .btn { margin: 0 16px; }
+.call-bar { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px;
+  min-width: 280px; max-width: min(520px, 92vw); padding: 6px 8px 6px 14px; border-radius: 22px; background: var(--panel, var(--bg)); box-shadow: 0 4px 18px rgba(0,0,0,0.18); border: 1px solid var(--border); font-size: 13px; }
+.call-bar .btn.round.on { background: var(--accent-soft); color: var(--accent); }
+.btn.round.danger-fill { background: #d93636; color: #fff; }
+.btn.round.danger-fill:hover { background: #c22e2e; }

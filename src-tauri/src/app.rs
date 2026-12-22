@@ -66,6 +66,11 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
         .invoke_handler(tauri::generate_handler![
             commands::engine,
             commands::ui_ready,
+            commands::call_place,
+            commands::call_answer,
+            commands::call_decline,
+            commands::call_mute,
+            commands::call_hang_up,
             commands::paths_info,
             commands::account_open_sign_in,
             commands::pick_items,
@@ -774,14 +779,15 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
         }
         UiEvent::IncomingCall { id, from } => {
             let title = format!("{from} is calling");
-            let body = format!("Answer with: remotesync call answer {id}");
+            let body = String::new();
             let _ = app.emit(
                 "notice",
                 Notice {
                     kind: "call",
                     title: title.clone(),
-                    body: body.clone(),
-                    key: None,
+                    body: from.clone(),
+                    // The call's ID, to answer it.
+                    key: Some(id.to_string()),
                 },
             );
             alert(app, node, &title, &body, Action::Show, None);

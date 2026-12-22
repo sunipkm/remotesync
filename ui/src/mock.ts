@@ -320,6 +320,7 @@ export const mock = {
         return { members: all.slice(page * 50, page * 50 + 50), more: all.length > page * 50 + 50 } as T;
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
+      case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
       case "org_invite": return true as T;
       case "set_org_settings": {
         const o = orgs.find((x) => x.id === args.org);

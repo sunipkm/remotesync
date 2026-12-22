@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -13,6 +13,11 @@ export const isWindows = /Win/.test(navigator.platform);
 export const APP_COMMANDS = new Set([
   "ui_ready",
   "view_screen",
+  "call_place",
+  "call_answer",
+  "call_decline",
+  "call_mute",
+  "call_hang_up",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -152,6 +157,14 @@ export const api = {
 
   /** Remote desktop: the viewer's window for `device` (its ID), titled `name`. */
   viewScreen: (device: string, name: string) => call<void>("view_screen", { device, name }),
+  /** Voice calls: this app plays them (see the desktop crate's `call`). */
+  calls: {
+    place: (device: string, name: string) => call<void>("call_place", { device, name }),
+    answer: (id: number, from: string) => call<void>("call_answer", { id, from }),
+    decline: (id: number) => call<void>("call_decline", { id }),
+    mute: (muted: boolean) => call<void>("call_mute", { muted }),
+    hangUp: () => call<void>("call_hang_up"),
+  },
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
@@ -228,6 +241,7 @@ export const api = {
   onChatMessage: (cb: (m: { peer: string; name: string; preview: string }) => void) =>
     on("chat-message", cb),
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
+  onCall: (cb: (c: CallUpdate) => void) => on<CallUpdate>("call", cb),
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),
 
   /** Files dragged over / dropped on the window (real paths). */
