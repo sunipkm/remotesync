@@ -431,7 +431,9 @@ mod tests {
             "{whole:?}"
         );
         assert!(
-            waits.windows(2).all(|w| w[0] <= w[1] && w[1] <= w[0] * 1.55),
+            waits
+                .windows(2)
+                .all(|w| w[0] <= w[1] && w[1] <= w[0] * 1.55),
             "{whole:?}"
         );
         assert_eq!(whole.last(), Some(&300), "{whole:?}");
