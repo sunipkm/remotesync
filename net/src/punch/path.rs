@@ -95,6 +95,12 @@ impl Punched {
         }
     }
 
+    /// Lets the socket to `to` go: a newer punch to the same device
+    /// replaced it.
+    pub fn remove(&self, to: SocketAddr) {
+        self.inner.entries.locked().retain(|e| e.to != to);
+    }
+
     /// Whether a socket to `to` is held, and has heard from it lately.
     pub fn has(&self, to: SocketAddr) -> bool {
         self.inner
