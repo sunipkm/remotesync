@@ -161,8 +161,10 @@ impl Hub {
                 };
                 let needs_user =
                     needs_user || node.prompts.locked().iter().any(|p| !seen.contains(&p.id));
-                if ringing
-                    || (needs_user && woke.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)))
+                // Not again while the app starts (a call: after 10 s).
+                let since = woke.map(|t| t.elapsed());
+                if (ringing && since.is_none_or(|e| e >= Duration::from_secs(10)))
+                    || (needs_user && since.is_none_or(|e| e >= Duration::from_secs(60)))
                 {
                     woke = Some(std::time::Instant::now());
                     open_app();
