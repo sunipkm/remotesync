@@ -53,6 +53,9 @@ pub struct Discovered {
     pub name: String,
     pub addrs: Vec<SocketAddr>,
     pub fullname: String,
+    /// The UDP port of its local path (see `remotesync_net::local`), if it
+    /// announces one: at its addresses, iroh reaches it on that port.
+    pub local_port: Option<u16>,
 }
 
 #[derive(Debug, Clone)]

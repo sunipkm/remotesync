@@ -103,6 +103,8 @@ pub enum Kind {
     Tcp,
     /// iroh, on a direct (hole-punched) path.
     Direct,
+    /// iroh, on its local path (see `local.rs`).
+    Local,
     /// iroh, through the relay.
     Relay,
     /// A direct path of our own (see `punch.rs`): scrambled UDP.
@@ -165,6 +167,7 @@ impl std::fmt::Display for Kind {
             Kind::Quic => "QUIC",
             Kind::Tcp => "TCP",
             Kind::Direct => "direct",
+            Kind::Local => "local",
             Kind::Relay => "relay",
             Kind::Punched => "punched",
         })
@@ -234,6 +237,8 @@ impl PathProbe {
 fn iroh_path(c: &iroh::endpoint::Connection) -> (Kind, Reach) {
     if crate::remote::is_relayed(c) {
         (Kind::Relay, Reach::Relay)
+    } else if crate::remote::is_local(c) {
+        (Kind::Local, Reach::Local)
     } else {
         (Kind::Direct, reach_of(crate::remote::selected_addr(c)))
     }
@@ -267,8 +272,7 @@ impl Stream {
         match &self.inner {
             Inner::Tcp(_) => Kind::Tcp,
             Inner::Quic { .. } => Kind::Quic,
-            Inner::Iroh { conn, .. } if crate::remote::is_relayed(conn) => Kind::Relay,
-            Inner::Iroh { .. } => Kind::Direct,
+            Inner::Iroh { conn, .. } => iroh_path(conn).0,
             Inner::Shared { .. } => Kind::Punched,
         }
     }
@@ -505,7 +509,7 @@ fn congestion() -> &'static str {
 /// grant less (Linux caps at `net.core.rmem_max` unless raised).
 const UDP_BUFFER: usize = 8 << 20;
 
-fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
+pub(crate) fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
     let sock = socket2::Socket::new(
         socket2::Domain::for_address(addr),
         socket2::Type::DGRAM,
