@@ -49,8 +49,16 @@ pub fn socket_addr(c: &CustomAddr) -> Option<SocketAddr> {
 struct Entry {
     sock: Arc<UdpSocket>,
     to: SocketAddr,
-    /// When something last came from the other device.
-    heard: Instant,
+    added: Instant,
+    /// When something last came from the other device, if anything has.
+    heard: Option<Instant>,
+}
+
+impl Entry {
+    /// Heard from lately, or added lately (waiting for its first packet).
+    fn alive(&self) -> bool {
+        self.heard.unwrap_or(self.added).elapsed() < SILENT
+    }
 }
 
 #[derive(Debug, Default)]
@@ -87,8 +95,13 @@ impl Punched {
             entries.push(Entry {
                 sock,
                 to,
-                heard: Instant::now(),
+                added: Instant::now(),
+                heard: None,
             });
+            log::info!(
+                "punched path to {to}: socket added ({} held)",
+                entries.len()
+            );
         }
         if let Some(w) = self.inner.waker.locked().take() {
             w.wake();
@@ -101,13 +114,14 @@ impl Punched {
         self.inner.entries.locked().retain(|e| e.to != to);
     }
 
-    /// Whether a socket to `to` is held, and has heard from it lately.
+    /// Whether a socket to `to` is held, and has heard from it lately (not
+    /// only been added).
     pub fn has(&self, to: SocketAddr) -> bool {
         self.inner
             .entries
             .locked()
             .iter()
-            .any(|e| e.to == to && e.heard.elapsed() < SILENT)
+            .any(|e| e.to == to && e.heard.is_some_and(|t| t.elapsed() < SILENT))
     }
 
     /// The socket to `to`, if one is held.
@@ -193,7 +207,17 @@ impl CustomEndpoint for Punched {
             .peekable();
         let mut n = 0;
         let mut entries = self.inner.entries.locked();
-        entries.retain(|e| e.heard.elapsed() < SILENT);
+        entries.retain(|e| {
+            let alive = e.alive();
+            if !alive {
+                log::info!(
+                    "punched path to {}: nothing heard for {} s, let go",
+                    e.to,
+                    SILENT.as_secs()
+                );
+            }
+            alive
+        });
         for entry in entries.iter_mut() {
             // This socket's datagrams while there is room; each socket that
             // has none waits for its next (its waker is the task's).
@@ -217,7 +241,10 @@ impl CustomEndpoint for Punched {
                 if body.get(..len).and_then(parse_control).is_some() {
                     continue;
                 }
-                entry.heard = Instant::now();
+                if entry.heard.is_none() {
+                    log::info!("punched path to {}: first packet, from {from}", entry.to);
+                }
+                entry.heard = Some(Instant::now());
                 let mut m = noq_udp::RecvMeta::default();
                 m.addr = from;
                 m.len = len;

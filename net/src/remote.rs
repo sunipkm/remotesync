@@ -467,6 +467,16 @@ impl Remote {
             known.punched = Some(to);
             self.lookup.set_endpoint_info(merged(id, known)?);
         }
+        let ours = self.pool.locked().contains_key(key);
+        let theirs = self.accepted.locked().contains_key(key);
+        log::info!(
+            "punched path to {to}: {}",
+            match (ours, theirs) {
+                (true, _) => "opening it on the connection this device opened",
+                (false, true) => "the other device opens it on the connection it opened",
+                (false, false) => "no connection yet: the next one takes it",
+            }
+        );
         let ep = self.ep.clone();
         let addr = EndpointAddr::from_parts(id, [TransportAddr::Custom(punched::addr(to))]);
         self.rt.spawn(async move {
@@ -1410,6 +1420,55 @@ mod tests {
         let (answer, conn) = ask(&ra, &b.public_key(), 41).await;
         assert_eq!(answer, 42);
         assert_eq!(conn, theirs, "on the connection B opened");
+    }
+
+    /// A punched path added to a running connection becomes one of its
+    /// paths (a connection on the relay moves to it this way).
+    #[tokio::test]
+    async fn a_punched_path_joins_a_running_connection() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let bind = |dir: std::path::PathBuf| async move {
+            let id = Identity::load_or_create(&dir).unwrap();
+            let cfg = RemoteConfig {
+                loopback: true,
+                alpns: vec![b"test/1".to_vec()],
+                punched: true,
+                ..Default::default()
+            };
+            let r = Remote::bind(&id, cfg, Arc::new(|_| true)).await.unwrap();
+            (id, r)
+        };
+        let (a, ra) = bind(dirs[0].path().to_path_buf()).await;
+        let (b, rb) = bind(dirs[1].path().to_path_buf()).await;
+        sink(rb.clone());
+        ra.add_peer(&rb.addr()).unwrap();
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        s.write_all(b"first").await.unwrap();
+        let conn = s.iroh_connection().unwrap();
+        let sa = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sb = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (at_a, at_b) = (sa.local_addr().unwrap(), sb.local_addr().unwrap());
+        rb.add_punched(&a.public_key(), sb, at_a).unwrap();
+        ra.add_punched(&b.public_key(), sa, at_b).unwrap();
+        let has_punched_path = || {
+            conn.paths().iter().any(|p| {
+                matches!(p.remote_addr(), TransportAddr::Custom(c) if c.id() == punched::PUNCHED_ID)
+            })
+        };
+        let t = Instant::now();
+        while !has_punched_path() && t.elapsed() < Duration::from_secs(5) {
+            s.write_all(&[0u8; 1024]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            has_punched_path(),
+            "paths: {:?}",
+            conn.paths()
+                .iter()
+                .map(|p| format!("{:?}", p.remote_addr()))
+                .collect::<Vec<_>>()
+        );
+        s.finish().await;
     }
 
     #[test]
