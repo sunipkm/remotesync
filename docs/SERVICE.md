@@ -67,7 +67,8 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   A connection that requests the screen becomes a session in a process of its own (`remotesync login-screen screen`), which captures the login screen's X display, encodes it and takes input through XTest, as for a user's session.
   The process receives the display and its access file (GDM's `Xauthority`, in its user's runtime directory), and nothing else of the helper's environment.
   The display number is read from the access file, or, when GDM leaves it out, from the listening socket of the X server started with that file.
-  The session wakes a display that power management turned off, carries no sound, and ends when someone logs in ("connect again in a minute"), as the owner's node then starts again for that session.
+  The session wakes a display that power management turned off, and carries no sound.
+  When someone logs in, it ends without a message, and the owner's node, until it has started again for their session, answers no new session: the viewer connects again, and continues with that session.
   A login screen that runs on Wayland, GNOME's default, cannot be shown yet: that requires capture through DRM (KMS).
 - **The unit's sandbox.**
   Unix sockets only, no network.

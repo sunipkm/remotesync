@@ -25,6 +25,16 @@ use super::wire::{self, Hello, ToHost, ToViewer};
 /// aborts once it has finished).
 pub static LOOP_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How long a window waits for its computer again after the connection was
+/// lost (someone logged in, RemoteSync started again for their session, the
+/// computer restarted and shows its login screen, the network changed),
+/// trying every [`RETRY`].
+const RECONNECT_FOR: Duration = Duration::from_secs(180);
+const RETRY: Duration = Duration::from_secs(2);
+
+/// Opens a connection to the host.
+pub type Connect = Arc<dyn Fn() -> Result<Connection> + Send + Sync>;
+
 /// What became of a frame given to a [`Screen`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Shown {
@@ -71,6 +81,10 @@ enum Incoming {
         config: Vec<u8>,
     },
     Audio(Vec<u8>),
+    /// The connection was lost (the host didn't end the session).
+    Lost(String),
+    /// A new session after one was lost.
+    Again(Box<Granted>),
     /// The screen has a decoded picture to draw.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Decoded,
@@ -87,11 +101,12 @@ struct Granted {
     monitors: Vec<wire::Monitor>,
 }
 
-/// Says hello on `conn` and reads the host's answer.
-fn ask(conn: Connection, hello: &Hello) -> Result<Granted> {
+/// Says hello on `conn` and reads the host's answer: an error if the
+/// connection failed; within, the host's refusal.
+fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, String>> {
     let Connection { mut reader, send } = conn;
     send(&wire::frame(hello)?)?;
-    match wire::read::<ToViewer>(&mut reader)? {
+    Ok(match wire::read::<ToViewer>(&mut reader)? {
         ToViewer::Granted {
             width,
             height,
@@ -107,28 +122,27 @@ fn ask(conn: Connection, hello: &Hello) -> Result<Granted> {
             monitor,
             monitors,
         }),
-        ToViewer::Refused(why) | ToViewer::Ended(why) => bail!("{why}"),
+        ToViewer::Refused(why) | ToViewer::Ended(why) => Err(why),
         ToViewer::Frame { .. }
         | ToViewer::Resized { .. }
         | ToViewer::Route { .. }
         | ToViewer::AudioFormat { .. }
-        | ToViewer::Audio { .. } => {
-            bail!("the device sent the session before answering")
-        }
-    }
+        | ToViewer::Audio { .. } => Err("the device sent the session before answering".into()),
+    })
+}
+
+/// [`ask`], with a refusal as an error.
+fn granted(conn: Connection, hello: &Hello) -> Result<Granted> {
+    ask(conn, hello)?.map_err(|why| anyhow::anyhow!("{why}"))
 }
 
 /// Shows the device's screens, each monitor in a window of its own, until
 /// they're closed or the host ends the sessions. `hello` opens the first
 /// session (the primary monitor, with the sound) on `first`; `connect`
-/// opens a connection for each other monitor.
-pub fn run(
-    title: &str,
-    hello: Hello,
-    first: Connection,
-    connect: impl Fn() -> Result<Connection>,
-) -> Result<()> {
-    let first = ask(first, &hello)?;
+/// opens a connection for each other monitor, and again for a window whose
+/// connection was lost (see [`RECONNECT_FOR`]).
+pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Result<()> {
+    let first = granted(first, &hello)?;
     let monitors = first.monitors.clone();
     let mut sessions = vec![first];
     let shown = sessions.first().map_or(0, |s| s.monitor);
@@ -139,7 +153,7 @@ pub fn run(
             audio: Vec::new(),
             ..hello.clone()
         };
-        match connect().and_then(|c| ask(c, &more)) {
+        match connect().and_then(|c| granted(c, &more)) {
             Ok(g) => sessions.push(g),
             Err(e) => log::warn!("viewer: monitor {}: {e:#}", other + 1),
         }
@@ -155,9 +169,21 @@ pub fn run(
         let proxy = event_loop.create_proxy();
         let decoded = proxy.clone();
         let reader = g.reader;
+        let reading = proxy.clone();
         std::thread::Builder::new()
             .name(format!("viewer-read-{n}"))
-            .spawn(move || read_frames(reader, n, proxy))?;
+            .spawn(move || read_frames(reader, n, reading))?;
+        // Asked again as it was, for its own monitor: the sound with the
+        // first only.
+        let again = Hello {
+            monitor: Some(g.monitor),
+            audio: if n == 0 {
+                hello.audio.clone()
+            } else {
+                Vec::new()
+            },
+            ..hello.clone()
+        };
         let name = monitors
             .get(g.monitor as usize)
             .map(|m| m.name.clone())
@@ -182,6 +208,10 @@ pub fn run(
             decoded: Arc::new(move || {
                 let _ = decoded.send_event((n, Incoming::Decoded));
             }),
+            reconnecting: false,
+            again,
+            connect: connect.clone(),
+            proxy,
         });
     }
     let mut app = App {
@@ -207,8 +237,8 @@ fn read_frames(
         let msg = match wire::read::<ToViewer>(&mut reader) {
             Ok(m) => m,
             Err(e) => {
-                let ended = Incoming::Ended(format!("the connection ended: {e:#}"));
-                let _ = proxy.send_event((view, ended));
+                let lost = Incoming::Lost(format!("the connection ended: {e:#}"));
+                let _ = proxy.send_event((view, lost));
                 return;
             }
         };
@@ -272,6 +302,13 @@ struct View {
     drawn: Timing,
     /// For the screen: a decoded picture waits to be drawn.
     decoded: Arc<dyn Fn() + Send + Sync>,
+    /// Its connection was lost: a new one is being opened, the last picture
+    /// stays meanwhile.
+    reconnecting: bool,
+    /// What opens its session again.
+    again: Hello,
+    connect: Connect,
+    proxy: EventLoopProxy<(usize, Incoming)>,
 }
 
 impl View {
@@ -291,7 +328,12 @@ impl View {
             }
             None => self.title.clone(),
         };
-        let title = if self.asked_control && !self.input {
+        let title = if self.reconnecting {
+            format!("{title} — Reconnecting…")
+        } else {
+            title
+        };
+        let title = if self.asked_control && !self.input && !self.reconnecting {
             format!("{title} — View only: that computer couldn't take input")
         } else {
             title
@@ -315,6 +357,66 @@ impl View {
         let window = Arc::new(event_loop.create_window(attrs)?);
         self.screen = Some(Screen::new(&window, self.size, self.decoded.clone())?);
         self.window = Some(window);
+        self.retitle();
+        Ok(())
+    }
+
+    /// Opens its session again, in the background: on success it continues
+    /// ([`Incoming::Again`]); a refusal, or no answer for
+    /// [`RECONNECT_FOR`], ends it.
+    fn reconnect(&mut self, n: usize, lost: String) {
+        log::info!("viewer: {}: {lost}; connecting again", self.title);
+        self.reconnecting = true;
+        self.relay_ends = None;
+        // Nothing it sends arrives meanwhile.
+        self.send = Arc::new(|_: &[u8]| Ok(()));
+        self.retitle();
+        let (connect, hello, proxy) =
+            (self.connect.clone(), self.again.clone(), self.proxy.clone());
+        let spawned = std::thread::Builder::new()
+            .name(format!("viewer-reconnect-{n}"))
+            .spawn(move || {
+                let until = Instant::now() + RECONNECT_FOR;
+                let outcome = loop {
+                    match connect().and_then(|c| ask(c, &hello)) {
+                        Ok(Ok(g)) => break Incoming::Again(Box::new(g)),
+                        // The host answered, and said no.
+                        Ok(Err(why)) => break Incoming::Ended(why),
+                        // Not there yet (starting again, the network).
+                        Err(e) if Instant::now() + RETRY > until => {
+                            break Incoming::Ended(format!("couldn't connect again: {e:#}"));
+                        }
+                        Err(_) => std::thread::sleep(RETRY),
+                    }
+                };
+                let _ = proxy.send_event((n, outcome));
+            });
+        if let Err(e) = spawned {
+            let _ = self.proxy.send_event((n, Incoming::Ended(e.to_string())));
+        }
+    }
+
+    /// Continues with a new session.
+    fn resume(&mut self, n: usize, g: Granted) -> Result<()> {
+        let proxy = self.proxy.clone();
+        let reader = g.reader;
+        std::thread::Builder::new()
+            .name(format!("viewer-read-{n}"))
+            .spawn(move || read_frames(reader, n, proxy))?;
+        log::info!("viewer: {}: connected again", self.title);
+        self.reconnecting = false;
+        self.send = g.send;
+        self.input = g.input;
+        self.wait_for_keyframe = false;
+        if g.size != self.size {
+            self.size = g.size;
+            if let Some(s) = &mut self.screen {
+                s.picture(self.size);
+            }
+            if let Some(w) = &self.window {
+                let _ = w.request_inner_size(fit_window(w.current_monitor(), self.size));
+            }
+        }
         self.retitle();
         Ok(())
     }
@@ -490,6 +592,21 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 view.relay_ends = left.map(|s| Instant::now() + Duration::from_secs(u64::from(s)));
                 view.retitle();
             }
+            Incoming::Lost(why) => {
+                // Closed here already, or waiting for its computer already.
+                if view.open && !view.reconnecting {
+                    view.reconnect(n, why);
+                }
+            }
+            Incoming::Again(g) => {
+                if view.open
+                    && let Err(e) = view.resume(n, *g)
+                {
+                    self.ended = Some(format!("{e:#}"));
+                    view.close();
+                    self.exit_if_done(event_loop);
+                }
+            }
             Incoming::Ended(why) => {
                 // Closed here already: nothing to say.
                 if view.open {
@@ -611,8 +728,9 @@ mod tests {
     }
 
     /// On an Xvfb of its own: a host's pictures appear in the window, in
-    /// their colour and shape, the pointer and keys go back, and the reason
-    /// the host gives for ending is returned.
+    /// their colour and shape, the window goes on with a new connection
+    /// when one is lost, the pointer and keys go back, and the reason the
+    /// host gives for ending is returned.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs Xvfb and GStreamer; run it alone (it sets DISPLAY)"]
@@ -646,16 +764,36 @@ mod tests {
             })
             .expect("Xvfb");
 
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let sent = heard.clone();
-        let conn = Connection {
-            reader: Box::new(reader),
-            send: Arc::new(move |b| {
-                sent.lock().unwrap().extend_from_slice(b);
-                Ok(())
-            }),
+        // Two connections: the first is lost partway (the host restarted),
+        // the window goes on with the second.
+        let connection = || {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let sent = heard.clone();
+            let conn = Connection {
+                reader: Box::new(reader),
+                send: Arc::new(move |b: &[u8]| {
+                    sent.lock().unwrap().extend_from_slice(b);
+                    Ok(())
+                }),
+            };
+            (conn, writer, heard)
         };
+        let (conn, first_writer, first_heard) = connection();
+        let (second, mut writer, heard) = connection();
+        let second = Mutex::new(Some(second));
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        // Refused once (RemoteSync starting again), then the second.
+        let connect: Connect = Arc::new(move || {
+            if tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                bail!("not yet");
+            }
+            second
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("only two"))
+        });
         let hello = Hello {
             codecs: vec![wire::Codec::H264],
             max_width: 0,
@@ -670,8 +808,7 @@ mod tests {
         };
         let host = std::thread::spawn(move || {
             use std::io::Write;
-            let mut tell = |m: &ToViewer| writer.write_all(&wire::frame(m).unwrap()).unwrap();
-            tell(&ToViewer::Granted {
+            let granted = ToViewer::Granted {
                 codec: wire::Codec::H264,
                 width: 1280,
                 height: 720,
@@ -679,18 +816,33 @@ mod tests {
                 platform: "linux".into(),
                 monitor: 0,
                 monitors: vec![],
-            });
+            };
+            let mut first = Some(first_writer);
+            let write = |w: &mut std::io::PipeWriter, m: &ToViewer| {
+                w.write_all(&wire::frame(m).unwrap()).unwrap()
+            };
+            write(first.as_mut().unwrap(), &granted);
             let enc = Encoder::start((1280, 720), (1280, 720), 30, 4000).unwrap();
             let mut seen = None;
             for i in 0..90 {
+                if i == 30 {
+                    // Lost: the second connection's session starts afresh.
+                    first = None;
+                    write(&mut writer, &granted);
+                    enc.keyframe();
+                }
                 enc.push([20u8, 100, 200, 0].repeat(1280 * 720)).unwrap();
                 std::thread::sleep(Duration::from_millis(33));
                 while let Some(f) = enc.next(Duration::ZERO).unwrap() {
-                    tell(&ToViewer::Frame {
+                    let frame = ToViewer::Frame {
                         micros: f.micros,
                         keyframe: f.keyframe,
                         data: f.data,
-                    });
+                    };
+                    match &mut first {
+                        Some(w) => write(w, &frame),
+                        None => write(&mut writer, &frame),
+                    }
                 }
                 match i {
                     60 => {
@@ -714,20 +866,21 @@ mod tests {
                     _ => {}
                 }
             }
-            tell(&ToViewer::Ended("done here".into()));
+            write(&mut writer, &ToViewer::Ended("done here".into()));
             seen.unwrap()
         });
-        let ended = run("RemoteSync: host@ann", hello, conn, || {
-            bail!("no other monitors")
-        });
+        let ended = run("RemoteSync: host@ann", hello, conn, connect);
         assert_eq!(format!("{:#}", ended.unwrap_err()), "done here");
         let px = host.join().unwrap();
         for (got, want) in px.iter().zip([20i32, 100, 200]) {
             assert!((i32::from(*got) - want).abs() <= 12, "the picture: {px:?}");
         }
+        let first: Hello = wire::read(&mut first_heard.lock().unwrap().as_slice()).unwrap();
+        assert_eq!(first.monitor, None);
         let heard = heard.lock().unwrap().clone();
         let mut r = heard.as_slice();
-        let _: Hello = wire::read(&mut r).unwrap();
+        let again: Hello = wire::read(&mut r).unwrap();
+        assert_eq!(again.monitor, Some(0), "the same monitor again");
         let mut said = Vec::new();
         while let Ok(m) = wire::read::<ToHost>(&mut r) {
             said.push(m);
