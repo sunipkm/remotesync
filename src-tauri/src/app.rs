@@ -772,6 +772,20 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 alert(app, node, &title, &body, Action::Show, None);
             }
         }
+        UiEvent::IncomingCall { id, from } => {
+            let title = format!("{from} is calling");
+            let body = format!("Answer with: remotesync call answer {id}");
+            let _ = app.emit(
+                "notice",
+                Notice {
+                    kind: "call",
+                    title: title.clone(),
+                    body: body.clone(),
+                    key: None,
+                },
+            );
+            alert(app, node, &title, &body, Action::Show, None);
+        }
         UiEvent::InviteDecided(what) => {
             let _ = app.emit(
                 "notice",

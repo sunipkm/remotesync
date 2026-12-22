@@ -226,6 +226,11 @@ pub enum UiEvent {
     /// An invitation this account asked for was decided: what came of it,
     /// in words.
     InviteDecided(String),
+    /// A call rings (its ID, for `remotesync call answer`, and who calls).
+    IncomingCall {
+        id: u64,
+        from: String,
+    },
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {

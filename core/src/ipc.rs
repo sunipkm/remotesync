@@ -61,6 +61,12 @@ pub enum IpcRequest {
         device: String,
         service: String,
     },
+    /// A program of its own (a call) taking an incoming stream this
+    /// RemoteSync parked for it (`service::relay::park`): after the answer,
+    /// the connection carries it.
+    Take {
+        id: u64,
+    },
     /// `remotesync forward`: runs `rules` until the connection closes.
     Forward {
         rules: Vec<crate::tunnel::Rule>,
@@ -309,6 +315,17 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
                             });
                         continue;
                     }
+                    Ok(IpcRequest::Take { id }) => {
+                        let node = node.clone();
+                        let conn = reader.into_inner();
+                        let _ =
+                            std::thread::Builder::new()
+                                .name("ipc-take".into())
+                                .spawn(move || {
+                                    crate::service::relay::serve_parked(node, Arc::new(conn), id)
+                                });
+                        continue;
+                    }
                     Ok(IpcRequest::Forward { rules }) => {
                         let node = node.clone();
                         let conn = reader.into_inner();
@@ -517,6 +534,7 @@ fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
         }
         IpcRequest::Tunnel { .. }
         | IpcRequest::Service { .. }
+        | IpcRequest::Take { .. }
         | IpcRequest::Forward { .. }
         | IpcRequest::Hello
         | IpcRequest::Build

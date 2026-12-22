@@ -5,6 +5,7 @@
 //! `remotesync-input`, the platform layer; plugged into the engine with
 //! [`install`] (see `remotesync_core::desktop::Part`).
 
+pub mod call;
 pub mod console;
 pub mod kvm;
 pub mod remote;
@@ -28,6 +29,7 @@ impl Part for Desktop {
         // Every new node comes here once: the screen is shared from here
         // too.
         remote::share(node);
+        call::register(node);
         kvm::Kvm::new(node)
     }
 
