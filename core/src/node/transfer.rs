@@ -19,7 +19,7 @@ use super::*;
 impl Transfer {
     pub(super) fn set_stream(&self, s: &Stream) {
         *self.transport.locked() = Some(s.kind());
-        *self.path.locked() = Some(s.probe());
+        *self.path.locked() = Some(s.path());
         self.set_peer(s);
     }
 

@@ -220,11 +220,16 @@ impl Node {
                 .await
                 .map_err(|_| anyhow::anyhow!("timed out"))??;
             let mut s = self.check_identity(target, s)?;
-            let probe = s.probe();
-            let settle = Instant::now() + LOCAL_SETTLE;
-            while probe.kind() != Kind::Local && Instant::now() < settle {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            let mut probe = s.path();
+            // Until it is on the local path (it may start on another).
+            let _ = tokio::time::timeout(LOCAL_SETTLE, async {
+                while probe.kind() != Kind::Local {
+                    if probe.changed().await.is_none() {
+                        break;
+                    }
+                }
+            })
+            .await;
             self.answer_hello(&mut s).await?;
             let (kind, at) = (probe.kind(), s.peer_addr);
             s.finish().await;
@@ -290,16 +295,22 @@ impl Node {
             Ok(s) => s,
             Err(e) => return failed(short(&e)),
         };
-        let probe = s.probe();
-        // Hole punching runs while the connection is open: watch for it,
+        let mut probe = s.path();
+        // Hole punching runs while the connection is open: wait for it,
         // leaving time to finish politely before the test's deadline.
         let mut direct_ms = (probe.kind() == Kind::Direct).then_some(connect_ms);
         let watch_until = (Instant::now() + DIRECT_WAIT).min(deadline - Duration::from_secs(2));
-        while direct_ms.is_none() && Instant::now() < watch_until {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if probe.kind() == Kind::Direct {
-                direct_ms = Some(ms(t));
-            }
+        if direct_ms.is_none() {
+            let wait = watch_until.saturating_duration_since(Instant::now());
+            let _ = tokio::time::timeout(wait, async {
+                while let Some(p) = probe.changed().await {
+                    if p.kind == Kind::Direct {
+                        direct_ms = Some(ms(t));
+                        break;
+                    }
+                }
+            })
+            .await;
         }
         let answered = self.answer_hello(&mut s).await;
         s.finish().await;

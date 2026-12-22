@@ -435,7 +435,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         Some(s) => s,
         None => node.connect_remote(&d.key).await?,
     };
-    let probe = s.probe();
+    let probe = s.path();
     outln!(
         "connected in {:.2} s over {}",
         t0.elapsed().as_secs_f64(),

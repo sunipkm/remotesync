@@ -10,11 +10,10 @@
 //! stream either way, so everything above this module (`sync.rs`, `node/`)
 //! is transport-agnostic.
 
-use crate::Locked;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -166,59 +165,95 @@ pub(crate) enum Inner {
     },
 }
 
-/// Reports the path a stream runs over, for as long as anyone asks: an
-/// iroh connection moves between paths while a transfer runs. Doesn't keep
-/// the connection alive.
-#[derive(Clone)]
-pub struct PathProbe(Probe);
-
-#[derive(Clone)]
-enum Probe {
-    Fixed(Kind, Reach),
-    Iroh {
-        conn: iroh::endpoint::WeakConnectionHandle,
-        last: Arc<Mutex<(Kind, Reach)>>,
-    },
+/// A path as services see it: its kind, where the other device is, and the
+/// address it runs to (none for the relay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Path {
+    pub kind: Kind,
+    pub reach: Reach,
+    pub addr: Option<SocketAddr>,
 }
 
-impl PathProbe {
-    /// The current path, or the last one seen once the connection closed.
+/// The path a stream runs on, now and as it changes: the transport pushes
+/// each change of an iroh connection's path as iroh reports it (a TCP
+/// stream's never changes). Services that care wait for changes instead of
+/// asking again and again. Doesn't keep the connection alive; once it is
+/// gone, the last path stays.
+#[derive(Clone)]
+pub struct PathWatch(tokio::sync::watch::Receiver<Path>);
+
+impl PathWatch {
+    /// The path now (or last, once the connection is gone).
+    pub fn now(&self) -> Path {
+        *self.0.borrow()
+    }
+
     pub fn kind(&self) -> Kind {
-        self.now().0
+        self.now().kind
     }
 
-    /// Where the other device is (see [`Reach`]), now or as last seen.
+    /// Where the other device is (see [`Reach`]).
     pub fn reach(&self) -> Reach {
-        self.now().1
+        self.now().reach
     }
 
-    fn now(&self) -> (Kind, Reach) {
-        match &self.0 {
-            Probe::Fixed(k, r) => (*k, *r),
-            Probe::Iroh { conn, last } => {
-                let mut last = last.locked();
-                // A moment with no path selected leaves the last one.
-                if let Some(c) = conn.upgrade()
-                    && crate::remote::has_selected(&c)
-                {
-                    *last = iroh_path(&c);
+    /// Waits for the path to change, and returns the new one; `None` once it
+    /// can't change any more (a TCP stream, or the connection gone).
+    pub async fn changed(&mut self) -> Option<Path> {
+        self.0.changed().await.ok()?;
+        Some(self.now())
+    }
+
+    /// A path that never changes.
+    fn fixed(path: Path) -> PathWatch {
+        PathWatch(tokio::sync::watch::channel(path).1)
+    }
+
+    /// The path of an iroh connection, kept up to date from its path events
+    /// while anyone watches and the connection lasts.
+    fn iroh(conn: &iroh::endpoint::Connection) -> PathWatch {
+        use n0_future::StreamExt;
+        let (tx, rx) = tokio::sync::watch::channel(iroh_path(conn));
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return PathWatch(rx);
+        };
+        let weak = conn.weak_handle();
+        let mut events = conn.path_events();
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    event = events.next() => if event.is_none() { break },
+                    () = tx.closed() => break,
                 }
-                *last
+                let Some(c) = weak.upgrade() else { break };
+                // A moment with no path selected (iroh passes through one
+                // while it changes paths) is not a change.
+                if crate::remote::has_selected(&c) {
+                    let now = iroh_path(&c);
+                    tx.send_if_modified(|p| {
+                        let changed = *p != now;
+                        *p = now;
+                        changed
+                    });
+                }
             }
-        }
+        });
+        PathWatch(rx)
     }
 }
 
-fn iroh_path(c: &iroh::endpoint::Connection) -> (Kind, Reach) {
-    if crate::remote::is_relayed(c) {
+fn iroh_path(c: &iroh::endpoint::Connection) -> Path {
+    let addr = crate::remote::selected_addr(c);
+    let (kind, reach) = if crate::remote::is_relayed(c) {
         (Kind::Relay, Reach::Relay)
     } else if crate::remote::is_local(c) {
         (Kind::Local, Reach::Local)
     } else if crate::remote::is_punched(c) {
-        (Kind::Punched, reach_of(crate::remote::selected_addr(c)))
+        (Kind::Punched, reach_of(addr))
     } else {
-        (Kind::Direct, reach_of(crate::remote::selected_addr(c)))
-    }
+        (Kind::Direct, reach_of(addr))
+    };
+    Path { kind, reach, addr }
 }
 
 /// One authenticated, bidirectional byte stream to a peer.
@@ -251,7 +286,7 @@ impl Stream {
     pub fn kind(&self) -> Kind {
         match &self.inner {
             Inner::Tcp(_) => Kind::Tcp,
-            Inner::Iroh { conn, .. } => iroh_path(conn).0,
+            Inner::Iroh { conn, .. } => iroh_path(conn).kind,
         }
     }
 
@@ -264,14 +299,16 @@ impl Stream {
         }
     }
 
-    pub fn probe(&self) -> PathProbe {
-        PathProbe(match &self.inner {
-            Inner::Iroh { conn, .. } => Probe::Iroh {
-                conn: conn.weak_handle(),
-                last: Arc::new(Mutex::new(iroh_path(conn))),
-            },
-            Inner::Tcp(_) => Probe::Fixed(Kind::Tcp, self.reach()),
-        })
+    /// The path, now and as it changes (see [`PathWatch`]).
+    pub fn path(&self) -> PathWatch {
+        match &self.inner {
+            Inner::Iroh { conn, .. } => PathWatch::iroh(conn),
+            Inner::Tcp(_) => PathWatch::fixed(Path {
+                kind: Kind::Tcp,
+                reach: reach_of(Some(self.peer_addr)),
+                addr: Some(self.peer_addr),
+            }),
+        }
     }
 
     /// The state of the path an iroh stream runs on now, for the log (None
@@ -287,7 +324,7 @@ impl Stream {
             let s = p.stats();
             format!(
                 "{}: window {} KB, round trip {} ms, {} of {} packets lost",
-                iroh_path(&conn).0,
+                iroh_path(&conn).kind,
                 s.cwnd / 1000,
                 s.rtt.as_millis(),
                 s.lost_packets,
@@ -299,7 +336,7 @@ impl Stream {
     /// Where the other device is (see [`Reach`]).
     pub fn reach(&self) -> Reach {
         match &self.inner {
-            Inner::Iroh { conn, .. } => iroh_path(conn).1,
+            Inner::Iroh { conn, .. } => iroh_path(conn).reach,
             Inner::Tcp(_) => reach_of(Some(self.peer_addr)),
         }
     }

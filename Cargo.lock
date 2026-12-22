@@ -7043,6 +7043,7 @@ dependencies = [
  "iroh-base",
  "iroh-relay",
  "log",
+ "n0-future",
  "n0-watcher",
  "noq",
  "noq-udp",

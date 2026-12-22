@@ -266,7 +266,7 @@ impl Drop for Sound {
 /// A session on this node's own connection.
 async fn direct(conn: ServiceConn, home: std::path::PathBuf, policy: Policy) -> Result<()> {
     let peer = conn.peer_name.clone();
-    let route = Route::Probe(conn.stream.probe());
+    let route = Route::Path(conn.stream.path());
     let report = conn.stream.path_report();
     let report = move || report.as_ref().map(|r| r());
     let (rd, wr) = tokio::io::split(conn.stream);
@@ -276,7 +276,7 @@ async fn direct(conn: ServiceConn, home: std::path::PathBuf, policy: Policy) -> 
 /// How a session knows whether it runs through the relay.
 enum Route {
     /// From its connection's path.
-    Probe(remotesync_core::transport::PathProbe),
+    Path(remotesync_core::transport::PathWatch),
     /// As the node tells it (the console agent: see `through_agent`).
     // Made by Windows' console agent and Linux's login-screen helper only.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -286,7 +286,7 @@ enum Route {
 impl Route {
     fn relayed(&self) -> bool {
         match self {
-            Route::Probe(p) => p.kind() == remotesync_core::transport::Kind::Relay,
+            Route::Path(p) => p.kind() == remotesync_core::transport::Kind::Relay,
             Route::Told(t) => t.load(Ordering::Relaxed),
         }
     }
@@ -584,7 +584,7 @@ async fn session(
 async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     use std::io::{Read as _, Write as _};
     let peer = conn.peer_name.clone();
-    let path = conn.stream.probe();
+    let path = conn.stream.path();
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
     let who = peer.clone();
     // The viewer's hello first, as the agent's session expects.

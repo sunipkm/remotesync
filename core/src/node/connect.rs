@@ -159,7 +159,7 @@ impl Node {
         }
         self.paths
             .locked()
-            .insert(stream.peer_id.clone(), stream.probe());
+            .insert(stream.peer_id.clone(), stream.path());
         Ok(stream)
     }
 

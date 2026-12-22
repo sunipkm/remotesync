@@ -1349,6 +1349,46 @@ mod tests {
         s.finish().await;
     }
 
+    /// The path signal reports the path, and its change when the local path
+    /// stops answering, without anyone asking again.
+    #[tokio::test]
+    async fn the_path_signal_reports_changes() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = local_endpoint(dirs[0].path()).await;
+        let (b, rb) = local_endpoint(dirs[1].path()).await;
+        sink(rb.clone());
+        ra.add_peer(&rb.addr()).unwrap();
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        let on_local = |s: &Stream| s.kind() == Kind::Local;
+        assert!(write_until(&mut s, Duration::from_secs(5), on_local).await);
+        let mut path = s.path();
+        assert_eq!(path.kind(), Kind::Local);
+        assert_eq!(path.now().reach, crate::transport::Reach::Local);
+        ra.local
+            .as_ref()
+            .unwrap()
+            .blocked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let writer = async {
+            loop {
+                if tokio::time::timeout(Duration::from_millis(200), s.write_all(&[0u8; 4096]))
+                    .await
+                    .is_err()
+                {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let changed = tokio::select! {
+            p = tokio::time::timeout(Duration::from_secs(10), path.changed()) => p,
+            () = writer => unreachable!(),
+        };
+        let p = changed
+            .expect("a change within 10 s")
+            .expect("still connected");
+        assert_eq!(p.kind, Kind::Direct, "{p:?}");
+    }
+
     /// A local address learnt while a connection runs becomes its path.
     #[tokio::test]
     async fn local_path_added_to_a_running_connection() {

@@ -111,7 +111,7 @@ pub struct Transfer {
     /// Which transport carried it, once connected.
     pub transport: Mutex<Option<transport::Kind>>,
     /// Follows the path while it runs (relay → direct), see `path_kind`.
-    pub path: Mutex<Option<transport::PathProbe>>,
+    pub path: Mutex<Option<transport::PathWatch>>,
     /// Held while the transfer runs (see `power.rs`).
     activity: Mutex<Option<crate::power::Activity>>,
     /// What an incoming transfer created here, for discarding it if it's
@@ -286,7 +286,7 @@ pub struct Node {
     pub(crate) away: Arc<std::sync::atomic::AtomicBool>,
     /// The path of the last connection with each device, either way
     /// (followed live while it's open): how it's reached, for its status.
-    paths: Mutex<std::collections::HashMap<String, remotesync_net::transport::PathProbe>>,
+    paths: Mutex<std::collections::HashMap<String, remotesync_net::transport::PathWatch>>,
     /// Direct paths of our own (see `punched.rs`).
     pub(crate) punched: crate::punched::State,
     /// The iroh endpoint every connection to another device goes through,
