@@ -42,28 +42,48 @@ A device's name and system reach a collaborator only where the device gives them
 - Removing a device revokes its session immediately.
 - Signing out removes the device's records of your devices and collaborators.
 
-Server administrators are marked *admin*, are listed under *Settings → Account → Server admins*, and cannot be blocked.
+The server's Owners, whom its administrator appoints, are marked *admin*, are listed under *Settings → Account → Server Owners*, and cannot be blocked.
 
 ### Organizations
 
-On a server that serves GitHub organizations, *People* has a section for each organization you belong to.
-It lists the organization's members who have signed in to the server, marks its owners *owner*, and is searched with the *People* search box.
+On a server that serves GitHub organizations, people meet within them.
+*People* has a section for each organization you belong to.
+It lists the organization's members who have signed in to the server, marks its Admins *admin*, and is searched with the *People* search box.
 Devices are not listed.
 
 The *Message* button beside a member opens a conversation with them, without an invitation.
 The two become collaborators, for as long as they share an organization, unless either of them also invited the other.
 Such a collaborator shows the organization's name in *People* and in the conversation's details, where *Keep as Collaborator* makes the collaboration permanent.
 In an organization whose members message each other by invitation only, the button is *Add Collaborator* instead.
+Members of different organizations do not become collaborators, except with the server's Owners.
 
-The owners of an organization on GitHub choose, under *Settings → Organizations*, whether members message each other directly or by invitation only, and whether every member or only the owners see the directory.
+**Inviting a member.**
+*Invite a Member*, in *People*, invites someone to an organization on GitHub, by GitHub username or email address.
+Once they accept on GitHub, they can sign in.
+The button appears when the server holds a token for the organization.
+In a vetted organization, a member's invitation waits for an Admin or Inviter, who sees it in *Chats* and under *People → Requests*, and approves or declines it.
+The first decision holds, and the member who asked sees it under *People → Your Invitations*.
+An undecided request expires after 30 days.
 
-| Action                                | Command line                                                   |
-| ------------------------------------- | -------------------------------------------------------------- |
-| List your organizations               | `remotesync account org`                                       |
-| Search an organization's members      | `remotesync account org members <org> [query]`                 |
-| Begin a conversation with a member    | `remotesync account org converse <org> <login>`                |
-| Limit the directory to owners, or not | `remotesync account org set <org> --directory owners\|members` |
-| Direct messages, or invitations only  | `remotesync account org set <org> --direct on\|invitation`     |
+**Roles.**
+
+| Role    | Who                                                                             | May                                                                                       |
+| ------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Admin   | The organization's owners on GitHub, the server's Owners, and members appointed | Change its settings, appoint Admins and Inviters, invite without vetting, decide requests |
+| Inviter | Members appointed by an Admin                                                   | Invite without vetting, decide requests                                                   |
+
+An Admin changes the settings and roles under *Settings → Organizations*: direct messages or invitations only, who sees the directory, and whether invitations are vetted or open.
+
+| Action                             | Command line                                                                                                      |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| List your organizations            | `remotesync account org`                                                                                          |
+| Search an organization's members   | `remotesync account org members <org> [query]`                                                                    |
+| Begin a conversation with a member | `remotesync account org converse <org> <login>`                                                                   |
+| Invite someone to an organization  | `remotesync account org invite <org> <login or email>`                                                            |
+| List invitation requests           | `remotesync account org requests`                                                                                 |
+| Approve or decline a request       | `remotesync account org approve\|decline <number>`                                                                |
+| Give a member a role               | `remotesync account org role <org> <login> admin\|inviter\|none`                                                  |
+| Change a setting                   | `remotesync account org set <org> --direct on\|invitation --directory members\|admins --invitations open\|vetted` |
 
 ## Connections
 
@@ -127,7 +147,7 @@ To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` 
 
 A device enrolled with an enrollment key is a managed device.
 Its capabilities define the operations other devices may perform on it.
-They are set when the key is created and may later be changed by the account that created the key (the sponsor), by a server administrator, or by the device's manager.
+They are set when the key is created and may later be changed by the account that created the key (the sponsor), by an Owner of the server, or by the device's manager.
 
 | Capability      | Permits                                                         |
 | --------------- | --------------------------------------------------------------- |
@@ -147,7 +167,7 @@ The sponsor is always permitted.
 - Capabilities are signed by the server and verified by every device.
   When the server is unreachable, the last signed capabilities remain valid for 7 days.
 - **Import** copies the capabilities of another device.
-- Server administrators manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and may transfer a device to their account with *Take Over*.
+- The server's Owners manage all managed devices (regardless of sponsor) under *Settings → Managed Devices*, and may transfer a device to their account with *Take Over*.
 - Managed devices do not support chat.
 - A **manager**, a managed device with Manage such as a NASd system, creates enrollment keys for its instruments, which form its **fleet**.
   It sets their capabilities, renames and removes them, within limits that keep the fleet to itself.

@@ -2,10 +2,11 @@
 // directories of the account's organizations, and who's blocked. Opening someone opens your chat with them.
 
 import { useState } from "react";
-import { DotsThreeIcon, UserPlusIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, EnvelopeSimpleIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
-import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import { AdminBadge, isAdmin, isOwner } from "../components/AdminBadge";
+import { InviteMemberDialog } from "../components/InviteMember";
 import { Avatar } from "../components/Avatar";
 import { SearchBox, matches } from "../components/Bits";
 import { Menu } from "../components/Menu";
@@ -26,7 +27,13 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
   const run = async (f: () => Promise<unknown>, done?: string) => {
     try { await f(); if (done) shell.toast(done); } catch (e) { shell.fail(e); }
   };
+  const toDecide = a.requests.toDecide;
+  const mine = a.requests.mine.filter((r) => matches(q, r.invitee));
   const waiting = invitesIn.length + invitesOut.length + putOff.length;
+  const [inviting, setInviting] = useState(false);
+  /** A server with organizations: people meet within them. */
+  const orgServer = a.orgs.length > 0;
+  const canInvite = a.orgs.some((o) => o.invites);
   /** The organization a collaboration began through, if it did. */
   const org = (id: string) => a.contacts.find((c) => String(c.accountId) === id)?.org;
 
@@ -36,7 +43,24 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
         <SearchBox value={q} set={setQ} placeholder="Search people" />
       </div>
       <div className="list-scroll">
-        <button className="add-row" onClick={shell.addCollaborator}><UserPlusIcon size={16} />Add a Collaborator</button>
+        {!orgServer && <button className="add-row" onClick={shell.addCollaborator}><UserPlusIcon size={16} />Add a Collaborator</button>}
+        {orgServer && canInvite && <button className="add-row" onClick={() => setInviting(true)}><EnvelopeSimpleIcon size={16} />Invite a Member</button>}
+        {inviting && <InviteMemberDialog shell={shell} close={() => setInviting(false)} />}
+
+        {toDecide.length > 0 && <div className="sect">Requests · {toDecide.length}</div>}
+        {toDecide.map((r) => (
+          <div key={`r${r.id}`} className="prow">
+            <Avatar id={String(r.from.accountId)} login={r.from.login} size={38} />
+            <div className="body">
+              <div className="t"><span className="nm">@{r.from.login}</span></div>
+              <div className="s">Asks to invite {r.invitee} to {r.org}</div>
+            </div>
+            <div className="acts-r">
+              <button className="btn small primary" onClick={() => run(() => api.account.decide(r.id, true), `GitHub sent ${r.invitee} an invitation`)}>Approve</button>
+              <button className="btn round" title="Decline" aria-label={`Decline inviting ${r.invitee}`} onClick={() => run(() => api.account.decide(r.id, false), `Declined`)}><XIcon size={15} /></button>
+            </div>
+          </div>
+        ))}
 
         {waiting > 0 && <div className="sect">Waiting for you</div>}
         {putOff.map((p) => (
@@ -60,7 +84,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
               <button className="btn small primary" onClick={() => run(() => api.account.answer(i.accountId, true), `You're now collaborating with @${i.login}`)}>Accept</button>
               <Menu label={`More for @${i.login}`} button={<DotsThreeIcon size={18} />} items={[
                 { label: "Decline", onClick: () => run(() => api.account.answer(i.accountId, false)) },
-                ...(isAdmin(a, i.accountId) ? [] : [{
+                ...(isOwner(a, i.accountId) ? [] : [{
                   label: "Block", danger: true,
                   onClick: async () => {
                     if (await api.confirm(`Invitations from @${i.login} will be ignored from now on. They won't be told.`, `Block @${i.login}?`, "Block"))
@@ -103,6 +127,23 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
         })}
 
         {a.orgs.map((o) => <OrgDirectory key={o.id} shell={shell} org={o} query={q} />)}
+
+        {mine.length > 0 && <>
+          <div className="sect">Your Invitations</div>
+          {mine.map((r) => (
+            <div key={`m${r.id}`} className="prow">
+              <div className="body">
+                <div className="t"><span className="nm">{r.invitee}</span></div>
+                <div className="s">{r.org} · {
+                  r.state === "pending" ? "waiting for approval"
+                    : r.state === "sent" ? `approved by @${r.by}, sent`
+                      : r.state === "declined" ? `declined by @${r.by}`
+                        : r.state === "failed" ? `approved by @${r.by}, but ${r.why}`
+                          : "expired"}</div>
+              </div>
+            </div>
+          ))}
+        </>}
 
         {blocked.length > 0 && <>
           <div className="sect">Blocked · {blocked.length}</div>

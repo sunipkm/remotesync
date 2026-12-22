@@ -46,11 +46,15 @@ Two components are exceptions:
   Names, systems and times last seen go only to collaborators the device lets in, and a managed device is listed only to collaborators its capabilities name.
 - The members of an organization receive from the server the login and name of each of its accounts that have signed in, page by page, on request.
   They receive no device, and not the other organizations of an account.
-  The organization's owners may limit this directory to owners.
-- Members of an organization may become collaborators without an invitation, by writing to each other, unless the organization's owners require invitations.
+  The organization's Admins may limit this directory to Admins.
+- Members of an organization may become collaborators without an invitation, by writing to each other, unless the organization's Admins require invitations.
   Such a collaboration has a collaborator's access: messages, and file offers accepted one by one.
   It ends when the two no longer share an organization.
+- On a server with organizations, accounts become collaborators only within an organization they share, or with the server's Owners.
 - An invitation by login is answered alike whether or not the person has signed in to the server, so it doesn't reveal who uses the server.
+- An organization's invitation token, when the server's administrator provides one, can invite anyone to that organization on GitHub.
+  It is kept in the server's database, used only to invite members, and checked to belong to an owner of the organization.
+  Members ask for invitations; in a vetted organization, an Admin or Inviter approves each before GitHub receives it.
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
 - Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.

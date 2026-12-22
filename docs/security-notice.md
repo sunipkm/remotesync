@@ -24,7 +24,7 @@ The sheet it opens has the same title.
   Collaborators have no access to your files.
 - On a server that serves GitHub organizations, the members of each of your organizations see your login and name in its directory once you have signed in.
   They do not see your devices, or your other organizations.
-  Unless the organization's owners require invitations, they can write to you without one, and then have a collaborator's access.
+  Unless the organization's Admins require invitations, they can write to you without one, and then have a collaborator's access.
 - Messages reach every online device in your account.
   A file offered to you is delivered to the first of your devices that accepts it.
 - With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer.

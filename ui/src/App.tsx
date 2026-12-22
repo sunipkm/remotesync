@@ -212,8 +212,8 @@ export default function App() {
           ? [{ label: "Approve", run: () => { close(); api.account.approve(n.key!).catch(fail); } }, remove]
           : n.kind === "newDevice" && n.key
             ? [remove]
-            : [{ label: "Show", run: () => { close(); go(n.kind === "collaborator" ? "people" : "devices"); } }];
-        setToasts((t) => [...t, { id, text: `${n.title}. ${n.body}`, ok: true, actions }]);
+            : [{ label: "Show", run: () => { close(); go(n.kind === "newDevice" || n.kind === "deviceWaiting" ? "devices" : "people"); } }];
+        setToasts((t) => [...t, { id, text: n.body ? `${n.title}. ${n.body}` : n.title, ok: true, actions }]);
         setTimeout(close, 30000);
       }),
       api.onUpdate((u) => {

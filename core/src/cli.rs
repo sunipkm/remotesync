@@ -118,15 +118,37 @@ pub(crate) enum OrgCmd {
     /// organization lets members message each other directly); then
     /// `remotesync msg <login> …`.
     Converse { org: String, login: String },
-    /// As an owner: change an organization's settings.
+    /// Invite someone to an organization on GitHub, by GitHub username or
+    /// email address. In a vetted organization, a member's invitation waits
+    /// for an Admin's or Inviter's approval.
+    Invite { org: String, invitee: String },
+    /// Invitation requests: those you decide, and those you asked for.
+    Requests,
+    /// Approve an invitation request (its number, as `requests` lists it):
+    /// GitHub sends the invitation.
+    Approve { request: u64 },
+    /// Decline an invitation request.
+    Decline { request: u64 },
+    /// As an Admin: give a member a role (admin, inviter or none).
+    Role {
+        org: String,
+        login: String,
+        #[arg(value_parser = ["admin", "inviter", "none"])]
+        role: String,
+    },
+    /// As an Admin: change an organization's settings.
     Set {
         org: String,
-        /// Who sees the directory: members or owners.
-        #[arg(long, value_parser = ["members", "owners"])]
+        /// Who sees the directory: members or admins.
+        #[arg(long, value_parser = ["members", "admins"])]
         directory: Option<String>,
         /// Whether members message each other without an invitation.
         #[arg(long, value_parser = ["on", "invitation"])]
         direct: Option<String>,
+        /// Whether members' invitations are sent at once, or vetted by an
+        /// Admin or Inviter.
+        #[arg(long, value_parser = ["open", "vetted"])]
+        invitations: Option<String>,
     },
 }
 

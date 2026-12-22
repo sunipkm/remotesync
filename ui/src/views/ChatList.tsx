@@ -72,6 +72,8 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
   const found = q.trim() ? all.filter((c) => matches(q, c.name, ...c.devices.map((d) => d.name))) : null;
   const active = snap.transfers.filter((t) => t.state === "waiting" || t.state === "running");
   const request = a.invitesIn[0];
+  /** An invitation waiting for this account's decision: stays until decided. */
+  const vet = a.requests.toDecide[0];
 
   const remove = async (key: string) => {
     const name = all.find((x) => x.key === key)?.name ?? "them";
@@ -145,6 +147,18 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
             <button className="btn small primary pill" onClick={() => api.account.answer(request.accountId, true)
               .then(() => shell.toast(`You're now collaborating with @${request.login}`), shell.fail)}>Accept</button>
             <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.answer(request.accountId, false).catch(shell.fail)}>
+              <XIcon size={14} />
+            </button>
+            <span className="count rail-badge">!</span>
+          </div>
+        )}
+        {vet && !q && (
+          <div className="banner" title={`@${vet.from.login} asks to invite ${vet.invitee} to ${vet.org}`}>
+            <Avatar id={String(vet.from.accountId)} login={vet.from.login} size={26} />
+            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{vet.from.login}</b> asks to invite {vet.invitee} to {vet.org}{a.requests.toDecide.length > 1 ? ` (+${a.requests.toDecide.length - 1})` : ""}</div>
+            <button className="btn small primary pill" onClick={() => api.account.decide(vet.id, true)
+              .then(() => shell.toast(`GitHub sent ${vet.invitee} an invitation`), shell.fail)}>Approve</button>
+            <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.decide(vet.id, false).catch(shell.fail)}>
               <XIcon size={14} />
             </button>
             <span className="count rail-badge">!</span>

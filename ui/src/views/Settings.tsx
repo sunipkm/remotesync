@@ -7,8 +7,8 @@ import {
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { CliToolState, Desk, LoginScreenState, ServiceState, Settings, Transport } from "../types";
-import { AdminBadge, isAdmin } from "../components/AdminBadge";
+import type { CliToolState, Desk, LoginScreenState, Org, OrgRole, ServiceState, Settings, Transport } from "../types";
+import { AdminBadge, isOwner } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { CollaboratorAccess } from "../components/CollaboratorAccess";
 import { Seg, Switch } from "../components/Bits";
@@ -32,7 +32,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const online = a.status === "online";
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
-    ["account", "Account", "Away, sign out, server admins", <UserIcon size={18} />],
+    ["account", "Account", "Away, sign out, server owners", <UserIcon size={18} />],
     ...(a.orgs.length > 0 ? [["orgs", "Organizations", a.orgs.map((o) => o.login).join(", "), <BuildingsIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
@@ -41,7 +41,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control and bitrates", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
-    ...(a.id !== null && isAdmin(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
+    ...(a.id !== null && isOwner(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["about", "About", "Version, server", <InfoIcon size={18} />],
   ];
   return (
@@ -263,7 +263,7 @@ function Account({ shell }: { shell: Shell }) {
       <div className="prow">
         <Avatar id={a.id} login={a.login ?? "?"} online={a.status === "online"} size={46} />
         <div className="body">
-          <div className="t"><span className="nm">@{a.login}</span>{a.id !== null && isAdmin(a, Number(a.id)) && <AdminBadge />}</div>
+          <div className="t"><span className="nm">@{a.login}</span>{a.id !== null && (isOwner(a, Number(a.id)) || a.orgs.some((o) => o.admin)) && <AdminBadge />}</div>
           <div className="s">{a.server?.replace(/^https?:\/\//, "")}{a.org ? ` · ${a.org}` : ""}
             {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
         </div>
@@ -276,9 +276,9 @@ function Account({ shell }: { shell: Shell }) {
             set={(m) => run(() => api.account.setAwayMinutes(m))} />
         </Row>
       )}
-      {a.admins.length > 0 && <>
-        <div className="sect">Server admins</div>
-        {a.admins.map((x) => {
+      {a.owners.length > 0 && <>
+        <div className="sect">Server Owners</div>
+        {a.owners.map((x) => {
           const known = a.contacts.some((c) => c.accountId === x.accountId) || a.invitesOut.some((c) => c.accountId === x.accountId) || String(x.accountId) === a.id;
           return (
             <div key={x.accountId} className="prow">
@@ -303,39 +303,95 @@ function Account({ shell }: { shell: Shell }) {
   );
 }
 
-/** The account's organizations; an owner changes their settings here. */
+/** The account's organizations; an Admin changes their settings and roles
+ *  here. */
 function Organizations({ shell }: { shell: Shell }) {
   const orgs = shell.snap.account.orgs;
-  const set = (o: (typeof orgs)[number], change: Partial<(typeof orgs)[number]["settings"]>) =>
-    api.account.setOrgSettings(o.id, { ...o.settings, ...change }).then(() => shell.toast(`${o.login} updated`)).catch(shell.fail);
+  const [appoint, setAppoint] = useState<{ org: Org; role: OrgRole } | null>(null);
+  const run = async (f: () => Promise<unknown>, done: string) => {
+    try { await f(); shell.toast(done); } catch (e) { shell.fail(e); }
+  };
+  const set = (o: Org, change: Partial<Org["settings"]>) =>
+    run(() => api.account.setOrgSettings(o.id, { ...o.settings, ...change }), `${o.login} updated`);
+  /** Appoints a member, found by login in the directory. */
+  const appointMember = async (o: Org, role: OrgRole, login: string) => {
+    const name = login.replace(/^@/, "");
+    try {
+      const page = await api.account.directory(o.id, name, 0);
+      const m = page.members.find((x) => x.login.toLowerCase() === name.toLowerCase());
+      if (!m) throw new Error(`No member @${name} of ${o.login} has signed in`);
+      await api.account.setRole(o.id, m.accountId, role);
+      shell.toast(`@${m.login} is now ${role === "admin" ? "an Admin" : "an Inviter"} of ${o.login}`);
+    } catch (e) { shell.fail(e); }
+  };
+  const roleOf = (o: Org) => o.admin ? "Admin" : o.inviter ? "Inviter" : "Member";
+  const shown = (v: boolean, yes: string, no: string) => <div className="val">{v ? yes : no}</div>;
   return (
     <Page shell={shell} title="Organizations">
       {orgs.length === 0 && <div className="empty">This account belongs to no organization on the server.</div>}
       {orgs.map((o) => (
         <div key={o.id}>
           <div className="sect">{o.login}</div>
-          <Row label="Your Role"><div className="val">{o.owner ? "Owner" : "Member"}</div></Row>
-          {o.owner
-            ? (
-              <Row label="Who Sees the Directory" hint="Members who have signed in to the server, listed in People.">
-                <Seg value={o.settings.directoryForOwners ? "owners" : "members"} label="Who sees the directory"
-                  options={[["members", "Members"], ["owners", "Owners"]]}
-                  set={(v) => set(o, { directoryForOwners: v === "owners" })} />
-              </Row>
-            )
-            : <Row label="Who Sees the Directory"><div className="val">{o.settings.directoryForOwners ? "Owners" : "Members"}</div></Row>}
-          {o.owner
-            ? (
-              <Row label="Direct Messages" hint="Whether members message each other without being collaborators first.">
-                <Seg value={o.settings.directMessages ? "on" : "invitation"} label="Direct messages"
+          <Row label="Your Role"><div className="val">{roleOf(o)}</div></Row>
+          <Row label="Direct Messages" hint={o.admin ? "Whether members message each other without being collaborators first." : undefined}>
+            {o.admin
+              ? <Seg value={o.settings.directMessages ? "on" : "invitation"} label="Direct messages"
                   options={[["on", "On"], ["invitation", "By Invitation"]]}
                   set={(v) => set(o, { directMessages: v === "on" })} />
-              </Row>
-            )
-            : <Row label="Direct Messages"><div className="val">{o.settings.directMessages ? "On" : "By invitation"}</div></Row>}
+              : shown(o.settings.directMessages, "On", "By invitation")}
+          </Row>
+          <Row label="Who Sees the Directory">
+            {o.admin
+              ? <Seg value={o.settings.directoryForAdmins ? "admins" : "members"} label="Who sees the directory"
+                  options={[["members", "Members"], ["admins", "Admins"]]}
+                  set={(v) => set(o, { directoryForAdmins: v === "admins" })} />
+              : shown(o.settings.directoryForAdmins, "Admins", "Members")}
+          </Row>
+          {o.invites && (
+            <Row label="Invitations" hint={o.admin ? "Vetted: a member's invitation waits for an Admin or Inviter to approve it. Open: it is sent at once." : undefined}>
+              {o.admin
+                ? <Seg value={o.settings.vetted ? "vetted" : "open"} label="Invitations"
+                    options={[["vetted", "Vetted"], ["open", "Open"]]}
+                    set={(v) => set(o, { vetted: v === "vetted" })} />
+                : shown(o.settings.vetted, "Vetted", "Open")}
+            </Row>
+          )}
+          {o.admin && <>
+            <div className="sect">Admins and Inviters · {o.login}</div>
+            {o.staff.map((m) => (
+              <div key={m.accountId} className="prow">
+                <Avatar id={String(m.accountId)} login={m.login} size={32} />
+                <div className="body">
+                  <div className="t"><span className="nm">@{m.login}</span></div>
+                  <div className="s">{m.admin ? "Admin" : "Inviter"}</div>
+                </div>
+                {String(m.accountId) !== shell.snap.account.id && (
+                  <div className="acts-r">
+                    <Menu label={`Role of @${m.login}`} button={<DotsThreeIcon size={18} />} items={[
+                      m.admin
+                        ? { label: "Make Inviter", onClick: () => run(() => api.account.setRole(o.id, m.accountId, "inviter"), `@${m.login} is now an Inviter`) }
+                        : { label: "Make Admin", onClick: () => run(() => api.account.setRole(o.id, m.accountId, "admin"), `@${m.login} is now an Admin`) },
+                      { label: "Remove Role", danger: true, onClick: () => run(() => api.account.setRole(o.id, m.accountId, null), `@${m.login} has no role any more`) },
+                    ]} />
+                  </div>
+                )}
+              </div>
+            ))}
+            <div className="hint">The organization's owners on GitHub are always Admins.</div>
+            <div style={{ padding: "0 16px 8px", display: "flex", gap: 8 }}>
+              <button className="btn small" onClick={() => setAppoint({ org: o, role: "admin" })}>Add Admin…</button>
+              <button className="btn small" onClick={() => setAppoint({ org: o, role: "inviter" })}>Add Inviter…</button>
+            </div>
+          </>}
         </div>
       ))}
-      <div className="hint">The owners of an organization on GitHub change its settings.</div>
+      {appoint && (
+        <TextDialog title={appoint.role === "admin" ? `Add an Admin of ${appoint.org.login}` : `Add an Inviter of ${appoint.org.login}`}
+          label="Their GitHub username (a member who has signed in)" initial="" okLabel="Add"
+          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username: letters, digits and dashes")}
+          onClose={() => setAppoint(null)}
+          onOk={(login) => { const { org, role } = appoint; setAppoint(null); appointMember(org, role, login); }} />
+      )}
     </Page>
   );
 }

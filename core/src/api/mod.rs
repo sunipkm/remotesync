@@ -63,19 +63,29 @@ fn set_busy(node: &Arc<Node>, minutes: Option<u32>, reason: Option<String>) -> R
 async fn org_directory(node: &Arc<Node>, org: u64, query: String, page: u32) -> Res<DirectoryDto> {
     let p = node.directory(org, &query, page).await.map_err(plain)?;
     Ok(DirectoryDto {
-        members: p
-            .members
-            .into_iter()
-            .map(|m| MemberDto {
-                account_id: m.account.id,
-                login: m.account.login,
-                name: m.account.name,
-                owner: m.owner,
-                admin: m.account.admin,
-            })
-            .collect(),
+        members: p.members.iter().map(MemberDto::from).collect(),
         more: p.more,
     })
+}
+
+async fn org_invite(node: &Arc<Node>, org: u64, invitee: String) -> Res<bool> {
+    node.invite_member(org, &invitee).await.map_err(plain)
+}
+
+async fn org_decide(node: &Arc<Node>, request: u64, approve: bool) -> Res<()> {
+    node.decide(request, approve).await.map_err(plain)
+}
+
+/// `role`: admin, inviter, or none.
+fn org_set_role(node: &Arc<Node>, org: u64, account: u64, role: Option<String>) -> Res<()> {
+    use remotesync_coord::proto::OrgRole;
+    let role = match role.as_deref() {
+        Some("admin") => Some(OrgRole::Admin),
+        Some("inviter") => Some(OrgRole::Inviter),
+        None | Some("none") => None,
+        Some(r) => return Err(format!("no such role: {r}")),
+    };
+    node.set_role(org, account, role).map_err(plain)
 }
 
 async fn org_converse(node: &Arc<Node>, account: u64, org: u64) -> Res<()> {
@@ -779,6 +789,9 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "org_directory" => org_directory(org: u64, query: String, page: u32).await;
         "set_org_settings" => set_org_settings(org: u64, settings: OrgSettingsDto);
         "org_converse" => org_converse(account: u64, org: u64).await;
+        "org_invite" => org_invite(org: u64, invitee: String).await;
+        "org_decide" => org_decide(request: u64, approve: bool).await;
+        "org_set_role" => org_set_role(org: u64, account: u64, role: Option<String>);
         "set_busy" => set_busy(minutes: Option<u32>, reason: Option<String>);
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);
