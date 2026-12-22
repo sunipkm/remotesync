@@ -225,7 +225,10 @@ impl PathProbe {
             Probe::Fixed(k, r) => (*k, *r),
             Probe::Iroh { conn, last } => {
                 let mut last = last.locked();
-                if let Some(c) = conn.upgrade() {
+                // A moment with no path selected leaves the last one.
+                if let Some(c) = conn.upgrade()
+                    && crate::remote::has_selected(&c)
+                {
                     *last = iroh_path(&c);
                 }
                 *last

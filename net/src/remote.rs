@@ -626,22 +626,25 @@ pub(crate) fn is_local(conn: &Connection) -> bool {
 fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
     let peer = identity::short_id(&peer_id);
     let weak = conn.weak_handle();
+    // None for a moment with no path selected, which is not a change.
     let path = |c: &Connection| {
-        if is_relayed(c) {
-            "relay".to_string()
+        if !has_selected(c) {
+            None
+        } else if is_relayed(c) {
+            Some("relay".to_string())
         } else if is_local(c) {
-            match selected_addr(c) {
+            Some(match selected_addr(c) {
                 Some(a) => format!("local ({a})"),
                 None => "local".to_string(),
-            }
+            })
         } else {
-            match selected_addr(c) {
+            Some(match selected_addr(c) {
                 Some(a) => format!("direct ({a})"),
                 None => "direct".to_string(),
-            }
+            })
         }
     };
-    let mut last = path(conn);
+    let mut last = path(conn).unwrap_or_else(|| "no path yet".to_string());
     log::info!("connection to {peer}: {last}");
     let start = std::time::Instant::now();
     tokio::spawn(async move {
@@ -649,7 +652,7 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let Some(c) = weak.upgrade() else { return };
-            let now = path(&c);
+            let Some(now) = path(&c) else { continue };
             if now != last {
                 log::info!(
                     "connection to {peer}: {last} → {now} after {:.1} s",
@@ -681,12 +684,19 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
     });
 }
 
-/// Whether the connection currently runs over the relay.
+/// Whether the connection currently runs over the relay. A moment with no
+/// path selected, which iroh passes through while it changes paths, is not.
 pub(crate) fn is_relayed(conn: &Connection) -> bool {
     conn.paths()
         .iter()
         .find(|p| p.is_selected())
-        .is_none_or(|p| p.is_relay())
+        .is_some_and(|p| p.is_relay())
+}
+
+/// Whether iroh has selected a path for the connection: not for a moment
+/// while it changes paths.
+pub(crate) fn has_selected(conn: &Connection) -> bool {
+    conn.paths().iter().any(|p| p.is_selected())
 }
 
 const MAX_CERT: usize = 16 << 10;
