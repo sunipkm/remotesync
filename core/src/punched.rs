@@ -185,8 +185,13 @@ impl Node {
             .or_default()
             .clone();
         let _one = attempt.lock().await;
-        // Made meanwhile, by the attempt this one waited for.
-        if let Some(at) = self.iroh_punched(key) {
+        // Made meanwhile, by the attempt this one waited for (its first
+        // packet perhaps still on the way).
+        if let Some(remote) = self.remote()
+            && let Ok(k) = remotesync_net::remote::parse_key(key)
+            && remote.punched_fresh(&k)
+            && let Some(at) = remote.punched_to(&k)
+        {
             return Ok(at);
         }
         if self

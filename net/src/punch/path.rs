@@ -31,6 +31,9 @@ pub const PUNCHED_ID: u64 = 0x524c_5055;
 /// A socket that hears nothing for this long is let go.
 pub const SILENT: Duration = Duration::from_secs(60);
 
+/// A socket added this recently counts as working before its first packet.
+const FRESH: Duration = Duration::from_secs(10);
+
 /// The custom address of a punched path to `a`, the other device's address.
 pub fn addr(a: SocketAddr) -> CustomAddr {
     CustomAddr::from_parts(PUNCHED_ID, &encode_addr(a))
@@ -122,6 +125,15 @@ impl Punched {
             .locked()
             .iter()
             .any(|e| e.to == to && e.heard.is_some_and(|t| t.elapsed() < SILENT))
+    }
+
+    /// Whether a socket to `to` has heard from it lately, or was added only
+    /// now (its first packet on the way): no new punch is needed.
+    pub fn fresh(&self, to: SocketAddr) -> bool {
+        self.inner.entries.locked().iter().any(|e| {
+            e.to == to
+                && (e.heard.is_some_and(|t| t.elapsed() < SILENT) || e.added.elapsed() < FRESH)
+        })
     }
 
     /// The socket to `to`, if one is held.
