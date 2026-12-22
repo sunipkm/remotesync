@@ -162,6 +162,9 @@ pub(crate) enum Inner {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         conn: iroh::endpoint::Connection,
+        /// Held while the stream lasts, on a connection this device opened:
+        /// one with no stream left may be closed once unused.
+        _lease: Option<Arc<()>>,
     },
 }
 

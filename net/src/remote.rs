@@ -264,6 +264,19 @@ struct Kept {
     conn: Connection,
     peer_id: String,
     used: Instant,
+    /// Each stream on it holds a clone (see `Inner::Iroh`).
+    lease: Arc<()>,
+}
+
+impl Kept {
+    fn new(conn: Connection, peer_id: String) -> Kept {
+        Kept {
+            conn,
+            peer_id,
+            used: Instant::now(),
+            lease: Arc::new(()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -659,20 +672,15 @@ impl Remote {
 
     /// Connects to the device with this key, by any path iroh can find.
     pub async fn connect(&self, key: &[u8; 32]) -> Result<Stream> {
+        self.close_unused();
         // A connection either device opened: one per pair of devices.
-        if let Some(s) = self.kept_stream(&self.pool, key, true).await {
-            return Ok(s);
-        }
-        if let Some(s) = self.kept_stream(&self.accepted, key, false).await {
+        if let Some(s) = self.shared_stream(key).await {
             return Ok(s);
         }
         // Operations starting together wait for one connection, and share it.
         let one = self.connecting.locked().entry(*key).or_default().clone();
         let _one = one.lock().await;
-        if let Some(s) = self.kept_stream(&self.pool, key, true).await {
-            return Ok(s);
-        }
-        if let Some(s) = self.kept_stream(&self.accepted, key, false).await {
+        if let Some(s) = self.shared_stream(key).await {
             return Ok(s);
         }
         let id = endpoint_id(key)?;
@@ -699,18 +707,16 @@ impl Remote {
         .map_err(|_| anyhow!("connection timed out"))??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let peer_id = exchange_certs(&mut send, &mut recv, &self.cert, &conn).await?;
-        self.pool.locked().insert(
-            *key,
-            Kept {
-                conn: conn.clone(),
-                peer_id: peer_id.clone(),
-                used: Instant::now(),
-            },
-        );
+        let lease = {
+            let kept = Kept::new(conn.clone(), peer_id.clone());
+            let lease = kept.lease.clone();
+            self.pool.locked().insert(*key, kept);
+            lease
+        };
         // The other device opens streams on it too.
-        self.serve_streams(conn.clone(), peer_id.clone());
+        self.serve_streams(conn.clone(), peer_id.clone(), &lease);
         self.watch_path(&conn, *key, peer_id.clone(), true);
-        Ok(iroh_stream(conn, send, recv, peer_id))
+        Ok(iroh_stream(conn, send, recv, peer_id, Some(lease)))
     }
 
     /// Opens a stream to the device with this key, by the best path that
@@ -785,13 +791,50 @@ impl Remote {
         Err(errors)
     }
 
+    /// A stream on a connection either device opened. When both opened one
+    /// (at the same moment), both use the one the device with the lower key
+    /// opened, and the other closes once unused (see `close_unused`).
+    async fn shared_stream(&self, key: &[u8; 32]) -> Option<Stream> {
+        if self.key() < *key {
+            if let Some(s) = self.kept_stream(&self.pool, key, true).await {
+                return Some(s);
+            }
+            self.kept_stream(&self.accepted, key, false).await
+        } else {
+            if let Some(s) = self.kept_stream(&self.accepted, key, false).await {
+                return Some(s);
+            }
+            self.kept_stream(&self.pool, key, true).await
+        }
+    }
+
+    /// Closes the connections this device opened that have been unused for
+    /// [`POOL_IDLE`] and carry no stream any more (telling the other device),
+    /// so that a pair of devices doesn't keep two.
+    fn close_unused(&self) {
+        let now = Instant::now();
+        self.pool.locked().retain(|_, k| {
+            if k.conn.close_reason().is_some() {
+                return false;
+            }
+            let unused =
+                now.duration_since(k.used) >= POOL_IDLE && Arc::strong_count(&k.lease) == 1;
+            if unused {
+                k.conn.close(0u32.into(), b"unused");
+            }
+            !unused
+        });
+    }
+
     /// Serves the streams the other device opens on a connection this one
     /// opened, through [`Remote::on_stream`], until it closes.
-    fn serve_streams(&self, conn: Connection, peer_id: String) {
+    fn serve_streams(&self, conn: Connection, peer_id: String, lease: &Arc<()>) {
         let on_stream = self.on_stream.clone();
+        // Weak: waiting for the next stream holds no lease.
+        let lease = Arc::downgrade(lease);
         self.rt.spawn(async move {
             loop {
-                match next_stream(&conn, &peer_id).await {
+                match leased_stream(&conn, &peer_id, Some(&lease)).await {
                     Ok(s) => {
                         let f = on_stream.locked().clone();
                         match f {
@@ -860,20 +903,19 @@ impl Remote {
         key: &[u8; 32],
         ours: bool,
     ) -> Option<Stream> {
-        let (conn, peer_id) = {
+        let (conn, peer_id, lease) = {
             let mut pool = pool.locked();
-            let now = Instant::now();
-            // The other device decides when a connection it opened has been
-            // idle long enough.
-            pool.retain(|_, k| {
-                k.conn.close_reason().is_none() && (!ours || now.duration_since(k.used) < POOL_IDLE)
-            });
+            pool.retain(|_, k| k.conn.close_reason().is_none());
             let k = pool.get_mut(key)?;
-            k.used = now;
-            (k.conn.clone(), k.peer_id.clone())
+            k.used = Instant::now();
+            (
+                k.conn.clone(),
+                k.peer_id.clone(),
+                ours.then(|| k.lease.clone()),
+            )
         };
         match later_stream(&conn).await {
-            Ok((send, recv)) => Some(iroh_stream(conn, send, recv, peer_id)),
+            Ok((send, recv)) => Some(iroh_stream(conn, send, recv, peer_id, lease)),
             Err(e) => {
                 log::debug!(
                     "kept connection to {}: {e:#}; connecting again",
@@ -909,17 +951,12 @@ impl Remote {
                 let peer_id = exchange_certs(&mut send, &mut recv, &cert, &conn).await?;
                 // Operations from this device to it use it too.
                 let key = *conn.remote_id().as_bytes();
-                accepted.locked().insert(
-                    key,
-                    Kept {
-                        conn: conn.clone(),
-                        peer_id: peer_id.clone(),
-                        used: Instant::now(),
-                    },
-                );
+                accepted
+                    .locked()
+                    .insert(key, Kept::new(conn.clone(), peer_id.clone()));
                 // (The device that opened it keeps looking for a better path.)
                 me.watch_path(&conn, key, peer_id.clone(), false);
-                Ok(iroh_stream(conn, send, recv, peer_id))
+                Ok(iroh_stream(conn, send, recv, peer_id, None))
             }
             .await,
         )
@@ -1038,12 +1075,23 @@ fn merged(id: EndpointId, known: &Known, relay: Option<RelayUrl>) -> Result<Endp
     Ok(EndpointAddr::from_parts(id, addrs))
 }
 
-fn iroh_stream(conn: Connection, send: SendStream, recv: RecvStream, peer_id: String) -> Stream {
+fn iroh_stream(
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    peer_id: String,
+    lease: Option<Arc<()>>,
+) -> Stream {
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
     Stream {
         alpn: conn.alpn().to_vec(),
         peer_key: Some(*conn.remote_id().as_bytes()),
-        inner: Inner::Iroh { send, recv, conn },
+        inner: Inner::Iroh {
+            send,
+            recv,
+            conn,
+            _lease: lease,
+        },
         peer_id,
         peer_addr,
     }
@@ -1072,6 +1120,16 @@ async fn later_stream(conn: &Connection) -> Result<(SendStream, RecvStream)> {
 /// the connection closed. The other device sends [`STREAM_ACCEPTED`] first,
 /// and gets it back. `peer_id` is the device verified on the first stream.
 pub async fn next_stream(conn: &Connection, peer_id: &str) -> Result<Stream> {
+    leased_stream(conn, peer_id, None).await
+}
+
+/// [`next_stream`], the stream holding a lease of `lease` (on a connection
+/// this device opened), taken once the stream has come.
+async fn leased_stream(
+    conn: &Connection,
+    peer_id: &str,
+    lease: Option<&std::sync::Weak<()>>,
+) -> Result<Stream> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let mut byte = [0u8; 1];
     tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte)).await??;
@@ -1079,7 +1137,14 @@ pub async fn next_stream(conn: &Connection, peer_id: &str) -> Result<Stream> {
         bail!("unexpected first byte {} on a kept connection", byte[0]);
     }
     send.write_all(&[STREAM_ACCEPTED]).await?;
-    Ok(iroh_stream(conn.clone(), send, recv, peer_id.to_string()))
+    let lease = lease.and_then(std::sync::Weak::upgrade);
+    Ok(iroh_stream(
+        conn.clone(),
+        send,
+        recv,
+        peer_id.to_string(),
+        lease,
+    ))
 }
 
 /// The IP address of the selected path, if it's a direct or a local one.
@@ -1691,6 +1756,98 @@ mod tests {
         let mut byte = [0u8; 1];
         s.read_exact(&mut byte).await.unwrap();
         assert_eq!(byte[0], 42);
+    }
+
+    /// Answers each stream with its first byte plus one: those of
+    /// connections the other device opened, and those it opens on
+    /// connections this one opened.
+    fn echo(r: &Remote) {
+        let answer = |mut s: Stream| {
+            tokio::spawn(async move {
+                let mut b = [0u8; 1];
+                if s.read_exact(&mut b).await.is_ok() {
+                    let _ = s.write_all(&[b[0] + 1]).await;
+                }
+                s.finish().await;
+            });
+        };
+        r.on_stream(Arc::new(answer));
+        let r = r.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(first)) = r.accept().await {
+                tokio::spawn(async move {
+                    let conn = first.iroh_connection().unwrap();
+                    let peer = first.peer_id.clone();
+                    answer(first);
+                    while let Ok(s) = next_stream(&conn, &peer).await {
+                        answer(s);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Two devices that connect to each other at the same moment end up
+    /// with two connections; both then use the one the device with the
+    /// lower key opened.
+    #[tokio::test]
+    async fn both_devices_use_the_lower_keys_connection() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (a, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        echo(&ra);
+        echo(&rb);
+        ra.add_peer(&rb.addr()).unwrap();
+        rb.add_peer(&ra.addr()).unwrap();
+        let (ak, bk) = (a.public_key(), b.public_key());
+        let (sa, sb) = tokio::join!(ra.connect(&bk), rb.connect(&ak));
+        for mut s in [sa.unwrap(), sb.unwrap()] {
+            s.write_all(&[1]).await.unwrap();
+            let mut x = [0u8; 1];
+            s.read_exact(&mut x).await.unwrap();
+            s.finish().await;
+        }
+        let (low, lk, high, hk) = if a.public_key() < b.public_key() {
+            (&ra, a.public_key(), &rb, b.public_key())
+        } else {
+            (&rb, b.public_key(), &ra, a.public_key())
+        };
+        let id_of = |pool: &std::sync::Mutex<HashMap<[u8; 32], Kept>>, key: &[u8; 32]| {
+            pool.locked().get(key).map(|k| k.conn.stable_id())
+        };
+        // The lower key's device uses the connection it opened...
+        let (answer, conn) = ask(low, &hk, 1).await;
+        assert_eq!(answer, 2);
+        assert_eq!(Some(conn), id_of(&low.pool, &hk));
+        // ...and the other device uses that one too, as one it accepted.
+        let (answer, conn) = ask(high, &lk, 5).await;
+        assert_eq!(answer, 6);
+        assert_eq!(Some(conn), id_of(&high.accepted, &lk));
+    }
+
+    /// A connection this device opened closes once it has been unused for
+    /// `POOL_IDLE`, but not while a stream on it is still open.
+    #[tokio::test]
+    async fn an_unused_connection_closes_but_not_under_a_stream() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        echo(&rb);
+        ra.add_peer(&rb.addr()).unwrap();
+        let held = ra.connect(&b.public_key()).await.unwrap();
+        let conn = held.iroh_connection().unwrap();
+        let backdate = || {
+            if let Some(k) = ra.pool.locked().get_mut(&b.public_key()) {
+                k.used = Instant::now() - POOL_IDLE - Duration::from_secs(1);
+            }
+        };
+        backdate();
+        ra.close_unused();
+        assert!(conn.close_reason().is_none(), "a stream is still open");
+        drop(held);
+        backdate();
+        ra.close_unused();
+        assert!(conn.close_reason().is_some(), "unused: closed");
     }
 
     #[test]
