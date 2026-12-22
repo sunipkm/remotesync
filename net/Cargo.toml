@@ -24,6 +24,9 @@ remotesync-iroh = { path = "../iroh", version = "=1.7.0", features = ["unstable-
 # Custom addresses and received datagrams, for the local path (local.rs).
 iroh-base = "1.7"
 noq-udp = "1.7"
+# iroh reports through `tracing`; with `log`, its events reach RemoteSync's
+# log (filtered out unless RUST_LOG asks for them, e.g. `iroh=warn`).
+tracing = { version = "0.1", features = ["log"] }
 iroh-relay = "1.7"
 n0-watcher = "1.0.1"
 noq = "1.7"
