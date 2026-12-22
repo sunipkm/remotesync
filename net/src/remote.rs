@@ -728,9 +728,10 @@ async fn exchange_certs(
     Ok(identity::fingerprint(&cert.into()))
 }
 
-/// Windows as on the LAN stack; Bbr3 congestion control (noq marks it
-/// experimental: `REMOTESYNC_CC=cubic` or `newreno` switches back). iroh
-/// manages keep-alives and idle timeouts per path itself.
+/// Windows as on the LAN stack; Bbr3 congestion control, started afresh
+/// after a quiet spell (see `restart.rs`; noq marks Bbr3 experimental:
+/// `REMOTESYNC_CC=cubic` or `newreno` switches back). iroh manages
+/// keep-alives and idle timeouts per path itself.
 fn transport_config() -> QuicTransportConfig {
     use noq::congestion;
     let mut b = QuicTransportConfig::builder()
@@ -742,7 +743,8 @@ fn transport_config() -> QuicTransportConfig {
         Ok("newreno") => {
             b.congestion_controller_factory(Arc::new(congestion::NewRenoConfig::default()))
         }
-        _ => b.congestion_controller_factory(Arc::new(congestion::Bbr3Config::default())),
+        // Bbr3, started afresh after a quiet spell (see `restart.rs`).
+        _ => b.congestion_controller_factory(Arc::new(crate::restart::RestartingConfig::default())),
     };
     if let Some(mtu) = std::env::var("REMOTESYNC_MTU")
         .ok()

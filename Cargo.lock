@@ -7102,6 +7102,7 @@ dependencies = [
  "log",
  "n0-watcher",
  "noq",
+ "noq-proto",
  "noq-udp",
  "quinn",
  "quinn-proto",

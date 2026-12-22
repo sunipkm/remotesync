@@ -83,6 +83,8 @@ No n0 DNS, pkarr or public relays are used.
 **Tuning on iroh paths.**
 Window and MTU settings apply through iroh's `QuicTransportConfig`.
 Congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic` reverts to Cubic).
+Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
+After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and sunip-compute started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.
 The application cannot size iroh's UDP socket buffers.
 This limitation matters less on internet paths than on fast local networks, for which iroh connections have a local path of RemoteSync's own.
 

@@ -20,6 +20,7 @@ pub mod identity;
 pub mod local;
 pub mod punch;
 pub mod remote;
+mod restart;
 pub mod transport;
 
 /// Locks a mutex, carrying on if a thread panicked while holding it: the
