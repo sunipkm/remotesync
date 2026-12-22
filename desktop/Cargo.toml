@@ -31,10 +31,16 @@ libc = "0.2"
 # Remote desktop's host: the screen over X11 shared memory, with the
 # cursor (remote/capture.rs), and H.264 from GStreamer (remote/encode.rs).
 x11rb = { version = "0.14", features = ["shm", "xfixes", "randr", "dpms"] }
-rustix = { version = "1.1.6", features = ["fs", "mm"] }
+rustix = { version = "1.1.6", features = ["fs", "mm", "process"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
+gstreamer-allocators = "0.25"
+# The screen through KMS where X11 can't capture it (remote/capture_kms.rs):
+# DRM, and EGL/GLES loaded at run time.
+drm = "0.14"
+khronos-egl = { version = "6", features = ["dynamic"] }
+glow = "0.17"
 # Its viewer's pictures, decoded by GStreamer, into the window
 # (remote/screen_linux.rs).
 softbuffer = "0.4"

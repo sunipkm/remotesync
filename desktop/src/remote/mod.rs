@@ -17,6 +17,8 @@ mod audio;
 #[cfg_attr(target_os = "macos", path = "capture_mac.rs")]
 #[cfg_attr(windows, path = "capture_win.rs")]
 mod capture;
+#[cfg(target_os = "linux")]
+mod capture_kms;
 #[cfg_attr(target_os = "macos", path = "encode_mac.rs")]
 #[cfg_attr(windows, path = "encode_win.rs")]
 mod encode;

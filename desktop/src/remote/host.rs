@@ -167,6 +167,10 @@ pub fn serve(node: &Arc<Node>) {
                     },
                 )
                 .await
+            } else if wayland_session() && remotesync_core::loginscreen::mine() {
+                // X11 can't capture a Wayland desktop: the login-screen
+                // helper (root) shows it through KMS.
+                through_agent(conn, policy).await
             } else {
                 direct(conn, home, policy).await
             };
@@ -318,11 +322,14 @@ async fn session(
         put(&mut wr, &refuse(policy.off.into())).await?;
         return Ok(());
     }
-    if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
-    {
+    if wayland_session() {
         put(
             &mut wr,
-            &refuse("this computer's screen can't be shared yet (Wayland)".into()),
+            &refuse(
+                "this computer's Wayland desktop is shared through the login-screen helper: \
+                 an administrator turns on Type at the Login Screen on it"
+                    .into(),
+            ),
         )
         .await?;
         return Ok(());
@@ -370,7 +377,7 @@ async fn session(
         }
     };
     let input = if hello.control {
-        tokio::task::spawn_blocking(remotesync_input::open)
+        tokio::task::spawn_blocking(open_input)
             .await?
             .and_then(|d| {
                 // macOS drops input without its permission, and says nothing.
@@ -817,9 +824,15 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
     // The node's to decide; at the login screen, until someone logs in.
     #[cfg(windows)]
     let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (Arc::new(|| true), OFF);
+    // At the login screen, or the owner's own Wayland session (which the
+    // helper shows through KMS): not once someone else's session shows.
     #[cfg(target_os = "linux")]
     let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (
-        Arc::new(remotesync_core::loginscreen::greeter_active),
+        Arc::new(|| {
+            use remotesync_core::loginscreen;
+            loginscreen::greeter_active()
+                || loginscreen::owner().is_some_and(|o| loginscreen::wayland_session_of(o.uid))
+        }),
         LOGGED_IN,
     );
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1068,6 +1081,67 @@ fn hand_over(
     }
 }
 
+/// The encoder's frames to the session, on a thread of its own, until
+/// `stop`: keyframes when asked or when the queue falls behind, frames
+/// dropped until the next keyframe once it's full.
+fn run_encoder(
+    encoder: Arc<Encoder>,
+    stop: Arc<AtomicBool>,
+    tx: mpsc::Sender<Encoded>,
+    want_keyframe: Arc<AtomicBool>,
+) -> Result<Arc<Dropped>> {
+    let (enc, halt) = (encoder, stop);
+    let dropped = Arc::new(Dropped::default());
+    let lost = dropped.clone();
+    std::thread::Builder::new()
+        .name("desktop-encode".into())
+        .spawn(move || {
+            let mut dropping = false;
+            let mut refresh = Refresh::default();
+            while !halt.load(Ordering::Relaxed) {
+                if want_keyframe.swap(false, Ordering::Relaxed) {
+                    refresh.need();
+                }
+                // Half the queue: what waits is nearly out.
+                if refresh.ask(tx.capacity() >= QUEUE / 2, Instant::now()) {
+                    enc.keyframe();
+                }
+                let frame = match enc.next(Duration::from_millis(100)) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        log::warn!("desktop: {e:#}");
+                        halt.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                };
+                if dropping && !frame.keyframe {
+                    lost.one();
+                    continue;
+                }
+                let keyframe = frame.keyframe;
+                match tx.try_send(frame) {
+                    Ok(()) => {
+                        dropping = false;
+                        if keyframe {
+                            refresh.sent();
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        lost.one();
+                        refresh.need();
+                        dropping = true;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
+            }
+            // The receiver ends with the session.
+            drop(tx);
+        })?;
+
+    Ok(dropped)
+}
+
 /// Capture and encoding, on threads of their own, until stopped.
 struct Pipeline {
     stop: Arc<AtomicBool>,
@@ -1078,6 +1152,34 @@ struct Pipeline {
     /// Which monitor, in `monitors`.
     monitor: usize,
     monitors: Vec<wire::Monitor>,
+}
+
+/// This node runs in a Wayland session (whose screen X11 can't capture).
+fn wayland_session() -> bool {
+    cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+}
+
+/// The desktop that takes the viewer's input: with KMS capture (root, no
+/// X display), the login-screen helper's virtual keyboard and absolute
+/// pointer over the DRM display; else the session's own.
+fn open_input() -> Result<Box<dyn remotesync_input::Desktop>> {
+    #[cfg(target_os = "linux")]
+    if use_kms() {
+        return Ok(Box::new(remotesync_input::login::LoginScreen::open()?));
+    }
+    remotesync_input::open()
+}
+
+/// Whether the screen is captured through KMS: where there's no X display
+/// to capture (a Wayland desktop or login screen, from the root helper), or
+/// when `REMOTESYNC_CAPTURE=kms` says so.
+#[cfg(target_os = "linux")]
+fn use_kms() -> bool {
+    match std::env::var("REMOTESYNC_CAPTURE").as_deref() {
+        Ok("kms") => true,
+        Ok("x11") => false,
+        _ => std::env::var_os("DISPLAY").is_none() && super::capture_kms::Capture::possible(),
+    }
 }
 
 impl Pipeline {
@@ -1092,6 +1194,9 @@ impl Pipeline {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel(QUEUE);
 
+        #[cfg(target_os = "linux")]
+        let kms = use_kms();
+
         // Capture is opened on its thread (Windows' objects stay on the
         // thread that made them), which says the monitor's size, then gets
         // the encoder for it.
@@ -1099,6 +1204,81 @@ impl Pipeline {
         let (opened, report) = std::sync::mpsc::channel::<Result<Opened>>();
         let (give, encoder_for) = std::sync::mpsc::channel::<Arc<Encoder>>();
         let halt = stop.clone();
+        // KMS (Linux, where X11 can't capture): the GPU draws each picture,
+        // scaled, into the encoder (its own frames with VA-API).
+        #[cfg(target_os = "linux")]
+        if kms {
+            let (sized, size_for) = std::sync::mpsc::channel::<(u32, u32)>();
+            std::thread::Builder::new()
+                .name("desktop-capture".into())
+                .spawn(move || {
+                    let mut capture = match super::capture_kms::Capture::open(monitor) {
+                        Ok(c) => {
+                            let _ =
+                                opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
+                            c
+                        }
+                        Err(e) => {
+                            let _ = opened.send(Err(e));
+                            return;
+                        }
+                    };
+                    let Ok(out) = size_for.recv() else { return };
+                    capture.set_output(out);
+                    let Ok(enc) = encoder_for.recv() else { return };
+                    let every = Duration::from_secs(1) / fps;
+                    let mut next = Instant::now();
+                    let done = loop {
+                        if halt.load(Ordering::Relaxed) {
+                            break Ok(());
+                        }
+                        if let Err(e) = capture.frame_into(&enc) {
+                            break Err(e);
+                        }
+                        next += every;
+                        let now = Instant::now();
+                        match next.checked_duration_since(now) {
+                            Some(wait) => std::thread::sleep(wait),
+                            None => next = now,
+                        }
+                    };
+                    if let Err(e) = done {
+                        log::warn!("desktop: capture: {e:#}");
+                    }
+                    halt.store(true, Ordering::Relaxed);
+                })?;
+            let (rect, input, monitor, monitors) = report.recv().context("capture stopped")??;
+            let size = fit(input.0, input.1, max_width, max_height);
+            let _ = sized.send(size);
+            // VA-API's own frames, else pictures read back for x264.
+            let encoder = match Encoder::start_gpu(size, fps, kbps) {
+                Ok(e) => Arc::new(e),
+                Err(e) => {
+                    log::info!("desktop: no GPU encoding ({e:#}): pictures are read back");
+                    match Encoder::start(size, size, fps, kbps) {
+                        Ok(e) => Arc::new(e),
+                        Err(e) => {
+                            stop.store(true, Ordering::Relaxed);
+                            return Err(e);
+                        }
+                    }
+                }
+            };
+            let _ = give.send(encoder.clone());
+            let dropped = run_encoder(encoder.clone(), stop.clone(), tx, want_keyframe)?;
+            return Ok((
+                Pipeline {
+                    stop,
+                    encoder,
+                    dropped,
+                    rect,
+                    size,
+                    monitor,
+                    monitors,
+                },
+                rx,
+            ));
+        }
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
@@ -1137,54 +1317,7 @@ impl Pipeline {
         };
         let _ = give.send(encoder.clone());
 
-        let (enc, halt) = (encoder.clone(), stop.clone());
-        let dropped = Arc::new(Dropped::default());
-        let lost = dropped.clone();
-        std::thread::Builder::new()
-            .name("desktop-encode".into())
-            .spawn(move || {
-                let mut dropping = false;
-                let mut refresh = Refresh::default();
-                while !halt.load(Ordering::Relaxed) {
-                    if want_keyframe.swap(false, Ordering::Relaxed) {
-                        refresh.need();
-                    }
-                    // Half the queue: what waits is nearly out.
-                    if refresh.ask(tx.capacity() >= QUEUE / 2, Instant::now()) {
-                        enc.keyframe();
-                    }
-                    let frame = match enc.next(Duration::from_millis(100)) {
-                        Ok(Some(f)) => f,
-                        Ok(None) => continue,
-                        Err(e) => {
-                            log::warn!("desktop: {e:#}");
-                            halt.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    };
-                    if dropping && !frame.keyframe {
-                        lost.one();
-                        continue;
-                    }
-                    let keyframe = frame.keyframe;
-                    match tx.try_send(frame) {
-                        Ok(()) => {
-                            dropping = false;
-                            if keyframe {
-                                refresh.sent();
-                            }
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            lost.one();
-                            refresh.need();
-                            dropping = true;
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
-                    }
-                }
-                // The receiver ends with the session.
-                drop(tx);
-            })?;
+        let dropped = run_encoder(encoder.clone(), stop.clone(), tx, want_keyframe)?;
 
         Ok((
             Pipeline {
@@ -1214,6 +1347,46 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KMS capture into the encoder, as root (`sudo` the test binary, with
+    /// `REMOTESYNC_CAPTURE=kms`): a second of the screen, scaled to 1280
+    /// wide, written to `/tmp/remotesync-kms.h264`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs root and a monitor"]
+    fn kms_capture_encodes_the_screen() {
+        if let Err(e) = Encoder::start_gpu((1280, 720), 30, 6000) {
+            println!("no GPU encoder: {e:#}");
+        }
+        let key = Arc::new(AtomicBool::new(true));
+        let (pipeline, mut frames) = Pipeline::start((1280, 1280, 30, 6000), key, None).unwrap();
+        println!(
+            "{} {:?} of {:?} ({})",
+            pipeline.encoder.name,
+            pipeline.size,
+            pipeline.rect,
+            pipeline.monitors.len()
+        );
+        let mut out = Vec::new();
+        let (mut n, mut keyframes) = (0, 0);
+        let started = Instant::now();
+        while n < 30 && started.elapsed() < Duration::from_secs(10) {
+            if let Ok(f) = frames.try_recv() {
+                keyframes += usize::from(f.keyframe);
+                out.extend_from_slice(&f.data);
+                n += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        std::fs::write("/tmp/remotesync-kms.h264", &out).unwrap();
+        println!(
+            "{n} frames, {keyframes} keyframes, {} bytes in {:?}",
+            out.len(),
+            started.elapsed()
+        );
+        assert!(n >= 25 && keyframes >= 1);
+    }
 
     #[test]
     fn relay_time_adds_up_across_stretches_and_ends_the_session() {

@@ -23,6 +23,45 @@ pub struct Encoded {
     pub data: Vec<u8>,
 }
 
+/// The DRM layout (modifier) of NV12 DMA-BUFs that `factory`'s element
+/// takes, as its sink pad says (none written: linear).
+fn nv12_modifier(factory: &gst::ElementFactory) -> Option<u64> {
+    let template = factory
+        .static_pad_templates()
+        .into_iter()
+        .find(|t| t.direction() == gst::PadDirection::Sink)?;
+    let caps = template.caps();
+    for s in caps.iter() {
+        let formats: Vec<String> = match s.get::<gst::List>("drm-format") {
+            Ok(list) => list.iter().filter_map(|v| v.get::<String>().ok()).collect(),
+            Err(_) => s.get::<String>("drm-format").ok().into_iter().collect(),
+        };
+        for f in formats {
+            if let Some(rest) = f.strip_prefix("NV12") {
+                return Some(match rest.strip_prefix(":0x") {
+                    Some(hex) => u64::from_str_radix(hex, 16).ok()?,
+                    None => 0,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Whether encoder `name` offers constant bitrate (Intel's low-power
+/// encoder offers only constant quality without its HuC firmware).
+fn holds_bitrate(name: &str) -> bool {
+    use gst::glib::prelude::*;
+    let Ok(element) = gst::ElementFactory::make(name).build() else {
+        return false;
+    };
+    let Some(spec) = element.find_property("rate-control") else {
+        return true;
+    };
+    gst::glib::EnumClass::with_type(spec.value_type())
+        .is_some_and(|c| c.value_by_nick("cbr").is_some())
+}
+
 /// A running encoder.
 pub struct Encoder {
     pipeline: gst::Pipeline,
@@ -30,6 +69,16 @@ pub struct Encoder {
     sink: gst_app::AppSink,
     /// The encoder's element, for the log.
     pub name: &'static str,
+    /// For pictures drawn on the GPU (KMS capture): the encoder's own NV12
+    /// frames, as DMA-BUFs in the layout it takes (see [`Encoder::start_gpu`]).
+    pub gpu: Option<GpuFrames>,
+}
+
+/// The VA encoder's frames, for the GPU to draw into.
+pub struct GpuFrames {
+    pub pool: gst::BufferPool,
+    /// Their DRM layout (format modifier).
+    pub modifier: u64,
 }
 
 impl Encoder {
@@ -50,12 +99,19 @@ impl Encoder {
              ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false max-buffers=8";
         // 4:2:0 throughout: what every hardware decoder takes.
-        let candidates: [(&'static str, String); 3] = [
+        let candidates: [(&'static str, String); 4] = [
             (
                 "vah264enc",
                 format!(
                     "{src} ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width={ow},height={oh} \
                      ! vah264enc rate-control=cbr bitrate={kbps} key-int-max={gop} b-frames=0 ! {tail}"
+                ),
+            ),
+            (
+                "vah264lpenc",
+                format!(
+                    "{src} ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width={ow},height={oh} \
+                     ! vah264lpenc rate-control=cbr bitrate={kbps} key-int-max={gop} ! {tail}"
                 ),
             ),
             (
@@ -77,7 +133,9 @@ impl Encoder {
         ];
         let mut failures = Vec::new();
         for (name, launch) in candidates {
-            if gst::ElementFactory::find(name).is_none() {
+            if gst::ElementFactory::find(name).is_none()
+                || (name == "vah264lpenc" && !holds_bitrate(name))
+            {
                 continue;
             }
             match Self::try_start(name, &launch) {
@@ -128,7 +186,101 @@ impl Encoder {
             src,
             sink,
             name,
+            gpu: None,
         })
+    }
+
+    /// Starts a VA-API encoder of NV12 pictures of `size` that the GPU
+    /// draws into its own frames ([`Encoder::frame`], then
+    /// [`Encoder::push_frame`]): nothing goes through the CPU.
+    pub fn start_gpu(size: (u32, u32), fps: u32, kbps: u32) -> Result<Encoder> {
+        gst::init().context("GStreamer")?;
+        // The low-power encoder is the only one on some Intel GPUs; either
+        // must hold a bitrate (constant bitrate), which the session asks for.
+        let (name, factory) = ["vah264enc", "vah264lpenc"]
+            .into_iter()
+            .filter_map(|n| gst::ElementFactory::find(n).map(|f| (n, f)))
+            .find(|(n, _)| holds_bitrate(n))
+            .context(
+                "no VA-API H.264 encoder that holds a bitrate (on Intel, the low-power \
+                 encoder needs the HuC firmware: the kernel option i915.enable_guc=2)",
+            )?;
+        let modifier = nv12_modifier(&factory).context("the VA encoder takes no NV12 DMA-BUF")?;
+        let (w, h) = size;
+        let fps = fps.clamp(1, 60);
+        let caps = format!(
+            "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12:0x{modifier:016x},\
+             width={w},height={h},framerate={fps}/1"
+        );
+        let launch = format!(
+            "appsrc name=src is-live=true format=time do-timestamp=true caps=\"{caps}\" \
+             ! {name} rate-control=cbr bitrate={kbps} key-int-max={KEYFRAME_EVERY} b-frames=0 \
+             ! h264parse config-interval=-1 \
+             ! video/x-h264,stream-format=byte-stream,alignment=au \
+             ! appsink name=sink sync=false max-buffers=8"
+        );
+        let pipeline = gst::parse::launch(&launch)?
+            .downcast::<gst::Pipeline>()
+            .map_err(|_| anyhow!("not a pipeline"))?;
+        let src = pipeline
+            .by_name("src")
+            .context("no appsrc")?
+            .downcast::<gst_app::AppSrc>()
+            .map_err(|_| anyhow!("not an appsrc"))?;
+        let sink = pipeline
+            .by_name("sink")
+            .context("no appsink")?
+            .downcast::<gst_app::AppSink>()
+            .map_err(|_| anyhow!("not an appsink"))?;
+        pipeline.set_state(gst::State::Paused)?;
+        // The encoder's pool: its frames, which it imports as they are.
+        let caps: gst::Caps = caps.parse().map_err(|_| anyhow!("bad caps"))?;
+        let mut query = gst::query::Allocation::new(Some(&caps), true);
+        let pad = src.static_pad("src").context("no source pad")?;
+        if !pad.peer_query(&mut query) {
+            let _ = pipeline.set_state(gst::State::Null);
+            bail!("the VA encoder offered no frames");
+        }
+        let pool = query
+            .allocation_pools()
+            .next()
+            .and_then(|(p, _, _, _)| p)
+            .context("the VA encoder offered no pool")?;
+        let mut config = pool.config();
+        config.set_params(Some(&caps), 0, 4, 8);
+        let _ = pool.set_config(config);
+        pool.set_active(true)?;
+        pipeline.set_state(gst::State::Playing)?;
+        let bus = pipeline.bus().context("no bus")?;
+        if let Some(msg) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(300),
+            &[gst::MessageType::Error],
+        ) && let gst::MessageView::Error(err) = msg.view()
+        {
+            let _ = pipeline.set_state(gst::State::Null);
+            bail!("{}", err.error());
+        }
+        Ok(Encoder {
+            pipeline,
+            src,
+            sink,
+            name,
+            gpu: Some(GpuFrames { pool, modifier }),
+        })
+    }
+
+    /// One of the encoder's frames to draw into (see [`Encoder::start_gpu`]).
+    pub fn frame(&self) -> Result<gst::Buffer> {
+        let gpu = self.gpu.as_ref().context("not a GPU encoder")?;
+        Ok(gpu.pool.acquire_buffer(None)?)
+    }
+
+    /// A frame drawn into, to encode.
+    pub fn push_frame(&self, frame: gst::Buffer) -> Result<()> {
+        self.src
+            .push_buffer(frame)
+            .map_err(|e| anyhow!("encoder: {e:?}"))?;
+        Ok(())
     }
 
     /// Hands over one BGRx picture.

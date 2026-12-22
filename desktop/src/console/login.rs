@@ -72,24 +72,33 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
             owner.user
         ));
     }
-    if !loginscreen::greeter_active() {
-        return Some("the login screen isn't on the display".into());
+    if !on_display(owner) {
+        return Some(
+            "neither the login screen nor the owner's Wayland session is on the display".into(),
+        );
     }
     None
+}
+
+/// What the helper serves is on the display: the login screen, or the
+/// owner's own Wayland session (which X11 can't capture: through KMS).
+fn on_display(owner: &Owner) -> bool {
+    loginscreen::greeter_active() || loginscreen::wayland_session_of(owner.uid)
 }
 
 /// Serves the owner's node on a login-screen desktop until it goes away or
 /// the login screen does; the virtual devices go with it. A request for the
 /// screen hands the connection to a session of its own.
-fn serve_owner(s: UnixStream) -> Result<()> {
+fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
     let desktop = remotesync_input::login::LoginScreen::open()?;
     let done = Arc::new(AtomicBool::new(false));
     let watched = s.try_clone()?;
     let watching = done.clone();
+    let watched_owner = owner.clone();
     let watcher = std::thread::spawn(move || {
         while !watching.load(Ordering::Relaxed) {
             std::thread::sleep(WATCH_EVERY);
-            if !loginscreen::greeter_active() {
+            if !on_display(&watched_owner) {
                 log::info!("login screen: someone logged in; letting go");
                 let _ = watched.shutdown(std::net::Shutdown::Both);
                 return;
@@ -107,30 +116,26 @@ fn serve_owner(s: UnixStream) -> Result<()> {
     }
 }
 
-/// A remote desktop session at the login screen, for the viewer `peer`, on
-/// `s`: in a process of its own, with the login screen's X display (its own
-/// environment, and nothing of this helper's left behind if it fails).
+/// A remote desktop session at the login screen, or of the owner's Wayland
+/// session, for the viewer `peer`, on `s`: in a process of its own (its own
+/// environment, and nothing of this helper's left behind if it fails). An
+/// X11 login screen is captured through its X display; anything else (a
+/// Wayland login screen or desktop) through KMS.
 fn screen(s: UnixStream, peer: &str) -> Result<()> {
-    let (display, auth) = match loginscreen::greeter_x11() {
-        Ok(found) => found,
-        Err(e) => {
-            // Said on the line: the session's process isn't there to say it.
-            let why = format!("{e:#}");
-            let refused = crate::remote::wire::ToViewer::Refused(why.clone());
-            let _ = std::io::Write::write_all(&mut &s, &crate::remote::wire::frame(&refused)?);
-            bail!("{why}");
-        }
-    };
-    log::info!("login screen: showing {display} to {peer}");
+    let x11 = loginscreen::greeter_x11().ok();
+    match &x11 {
+        Some((display, _)) => log::info!("login screen: showing {display} to {peer}"),
+        None => log::info!("login screen: showing the display (KMS) to {peer}"),
+    }
     let exe = std::env::current_exe()?;
     let input = std::process::Stdio::from(std::os::fd::OwnedFd::from(s.try_clone()?));
     let output = std::process::Stdio::from(std::os::fd::OwnedFd::from(s));
-    let mut child = std::process::Command::new(exe)
-        .args(SCREEN_COMMAND)
-        .arg(peer)
-        .env_clear()
-        .env("DISPLAY", &display)
-        .env("XAUTHORITY", &auth)
+    let mut command = std::process::Command::new(exe);
+    command.args(SCREEN_COMMAND).arg(peer).env_clear();
+    if let Some((display, auth)) = &x11 {
+        command.env("DISPLAY", display).env("XAUTHORITY", auth);
+    }
+    let mut child = command
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         // The unit's runtime directory: the one place it may write.
         .env("HOME", RUNTIME)
@@ -211,10 +216,11 @@ pub fn run_login_helper() -> Result<()> {
             continue;
         }
         log::info!("login screen: {}'s RemoteSync connected", owner.user);
+        let served = owner.clone();
         let spawned = std::thread::Builder::new()
             .name("login-screen".into())
-            .spawn(|| {
-                if let Err(e) = serve_owner(s) {
+            .spawn(move || {
+                if let Err(e) = serve_owner(s, &served) {
                     log::warn!("login screen: {e:#}");
                 }
                 log::info!("login screen: done");

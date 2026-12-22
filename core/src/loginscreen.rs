@@ -75,6 +75,30 @@ fn greeter_active_in(run: &Path) -> bool {
         .is_ok_and(|s| parse(&s).get("CLASS").is_some_and(|c| c == "greeter"))
 }
 
+/// Whether user `uid`'s Wayland session is on the display (logind's active
+/// session on `seat0`): the login-screen helper also shows such a desktop to
+/// that user's own devices, since X11 can't capture it.
+pub fn wayland_session_of(uid: u32) -> bool {
+    wayland_session_in(Path::new("/run/systemd"), uid)
+}
+
+fn wayland_session_in(run: &Path, uid: u32) -> bool {
+    let Ok(seat) = std::fs::read_to_string(run.join("seats/seat0")) else {
+        return false;
+    };
+    let Some(active) = parse(&seat).get("ACTIVE").cloned() else {
+        return false;
+    };
+    let Ok(session) = std::fs::read_to_string(run.join("sessions").join(&active)) else {
+        return false;
+    };
+    let s = parse(&session);
+    s.get("CLASS").is_some_and(|c| c == "user")
+        && s.get("TYPE").is_some_and(|t| t == "wayland")
+        && s.get("UID")
+            .is_some_and(|u| u.parse::<u32>().ok() == Some(uid))
+}
+
 /// The login screen's X display, when it runs on X11 (GDM with Wayland
 /// disabled): its name (`:0`) and the file holding its access cookie; why
 /// not, for the viewer, otherwise.
@@ -382,6 +406,29 @@ ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
         assert_eq!(of(&[21746, 12224]), Some(1), "the listening one");
         assert_eq!(of(&[12224]), None, "a connection, not listening");
         assert_eq!(of(&[30000]), None, "not an X socket");
+    }
+
+    #[test]
+    fn a_users_wayland_session_on_the_display_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd");
+        std::fs::create_dir_all(run.join("seats")).unwrap();
+        std::fs::create_dir_all(run.join("sessions")).unwrap();
+        std::fs::write(run.join("seats/seat0"), "ACTIVE=2\n").unwrap();
+        let session = |kind: &str, class: &str, uid: u32| {
+            std::fs::write(
+                run.join("sessions/2"),
+                format!("UID={uid}\nTYPE={kind}\nCLASS={class}\n"),
+            )
+            .unwrap()
+        };
+        session("wayland", "user", 1000);
+        assert!(wayland_session_in(&run, 1000));
+        assert!(!wayland_session_in(&run, 1001), "another user's");
+        session("x11", "user", 1000);
+        assert!(!wayland_session_in(&run, 1000), "X11 captures it itself");
+        session("wayland", "greeter", 1000);
+        assert!(!wayland_session_in(&run, 1000), "the login screen");
     }
 
     #[test]
