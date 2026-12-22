@@ -398,6 +398,11 @@ impl Remote {
         {
             let mut peers = self.peers.locked();
             let known = peers.entry(*key).or_default();
+            // One punched path per device: a newer punch replaces the
+            // earlier one (two at once, each way, make two).
+            if let Some(before) = known.punched.filter(|b| *b != to) {
+                p.remove(before);
+            }
             known.punched = Some(to);
             self.lookup.set_endpoint_info(merged(id, known)?);
         }
@@ -720,8 +725,11 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
             })
         }
     };
-    let mut last = path(conn).unwrap_or_else(|| "no path yet".to_string());
-    log::info!("connection to {peer}: {last}");
+    // Logged once a path is selected (none for a moment at first, at times).
+    let mut last = path(conn);
+    if let Some(now) = &last {
+        log::info!("connection to {peer}: {now}");
+    }
     let start = std::time::Instant::now();
     tokio::spawn(async move {
         let mut reminded = start;
@@ -729,9 +737,14 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let Some(c) = weak.upgrade() else { return };
             let Some(now) = path(&c) else { continue };
-            if now != last {
+            let Some(before) = last.as_ref() else {
+                log::info!("connection to {peer}: {now}");
+                last = Some(now);
+                continue;
+            };
+            if now != *before {
                 log::info!(
-                    "connection to {peer}: {last} → {now} after {:.1} s",
+                    "connection to {peer}: {before} → {now} after {:.1} s",
                     start.elapsed().as_secs_f64()
                 );
                 if now == "relay"
@@ -747,9 +760,9 @@ fn watch_path(conn: &Connection, peer_id: String, hooks: RelayHooks) {
                         }),
                     );
                 }
-                last = now;
+                last = Some(now);
             }
-            if last == "relay"
+            if last.as_deref() == Some("relay")
                 && reminded.elapsed() >= RELAY_REMINDER
                 && let Some(f) = &hooks.still_on
             {
