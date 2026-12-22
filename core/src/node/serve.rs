@@ -116,7 +116,6 @@ impl Node {
 
     pub(crate) async fn handle_stream(self: Arc<Self>, mut stream: Stream) -> Result<()> {
         let peer_id = stream.peer_id.clone();
-        self.paths.locked().insert(peer_id.clone(), stream.path());
         // Only a LAN connection's address is worth remembering for later.
         let first = tokio::time::timeout(
             Duration::from_secs(30),

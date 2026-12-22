@@ -52,7 +52,12 @@ Round-trip times are compared only within a class: a momentary delay on the loca
 
 **TCP+TLS** (`net/src/transport.rs`) remains apart from the iroh connection, for networks that block UDP: it is tried last, to the device's addresses on this network, and carries one operation.
 
-**Connecting** (`Node::connect` in `core/src/node/connect.rs`):
+**Layers.**
+Services ask for a stream to a device and use it, whatever its path.
+The endpoint layer (`core`: the account, mDNS, the addresses on record) knows the devices: who each is, where it may be, whether it may connect; it tells the transport.
+The transport (`remotesync_net::remote::Remote`) turns a device's key and addresses into a connection, chooses and changes its paths, punches paths of its own, and reports the path.
+
+**Connecting** (`Remote::open`; `Node::connect` checks the device's identity and remembers its address):
 
 - A device found by mDNS, or with an address on record or listed with a local path, is tried over the local path first, for up to 3 s, so that one that does not answer (a firewall) leaves time for the rest.
 - A device online through the account server is then reached through the account: a punched path first when it is not on this network, then iroh's own paths and the relay.
@@ -68,8 +73,10 @@ Each operation opens a stream on a connection either device opened (`Remote::con
 The device that opened a connection serves the streams the other opens on it, as the other serves those it accepted.
 A connection is kept until it fails or is unused for 90 seconds (`POOL_IDLE`); on each stream after the first, the two devices first exchange one byte.
 
-The path in use (`Kind` in `net/src/transport.rs`: local, punched, direct, relay or TCP) is recorded with every transfer.
-The UI shows where the other device is: local, internet or relay.
+**The path signal.**
+Each stream reports its path (`Stream::path`, a `PathWatch`): its kind (`Kind`: local, punched, direct, relay or TCP), where the other device is (local, internet or relay), and its address, now and as it changes.
+The transport pushes each change from iroh's path events; services that care wait for changes (the connection test) or read the current value (remote desktop for the relay's limit, keyboard and mouse sharing for local links, transfers and the device list for their labels).
+The path in use is recorded with every transfer, and the UI shows where the other device is.
 A connection that falls back from a direct path to the relay brings a punch attempt at once, and the relayed connection moves to the punched path in place if one forms.
 
 Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only, and an in-memory address lookup filled by the coordination client.
@@ -98,11 +105,12 @@ iroh is used through `remotesync-iroh`, which opens such paths after the handsha
 
 ### Punched Paths
 
-Punched paths (`remotesync_net::punch`, `core/src/punched.rs`) are paths of our own across the internet, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
+Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/punching.rs`) are paths of our own across the internet, for networks that block QUIC (iroh's discovery and paths are QUIC) and for routers that change ports per destination.
 
 - Packets are scrambled: 4 random bytes first, and the first 32 bytes of the packet masked with a keyed hash of them.
 - The server's address responder (UDP 3478 and 3479, `ServerInfo::punch_ports`) reports each device's public address.
   Comparing the two answers shows whether the router keeps one port for all destinations.
+- The transport reaches the account server through a signalling interface (`remote::Signal`), which the endpoint layer implements (`core/src/punched.rs`): offers, introductions, the address responders, and whether the server connection is up.
 - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
   Both peers then probe each other.
   An offer that does not say it carries punched paths on the iroh connection (`Offer::iroh`, from an earlier version) is declined.

@@ -422,8 +422,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
     let own = if relay_only || std::env::var_os("REMOTESYNC_PROBE_IROH").is_some() {
         None
     } else {
-        let id = ids::device_id(&d)?;
-        match node.connect_punched(&id, &d.key).await {
+        match node.connect_punched(&d.key).await {
             Ok(s) => Some(s),
             Err(e) => {
                 outln!("no path of our own: {e:#}");

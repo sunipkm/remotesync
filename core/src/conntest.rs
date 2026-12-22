@@ -154,7 +154,7 @@ impl Node {
                 None,
                 "not online through the server",
             ),
-            (None, Some(key), Some(node)) => capped(deadline, node.test_punched(id, key))
+            (None, Some(key), Some(node)) => capped(deadline, node.test_punched(key))
                 .await
                 .unwrap_or_else(|| step(Way::Punched, Outcome::Failed, None, "no answer in time")),
         };

@@ -206,6 +206,31 @@ fn devices(m: &ServerMsg) -> Option<Vec<DeviceInfo>> {
     }
 }
 
+/// An account server for punching that has no address responder, and
+/// counts how often a punch was attempted.
+struct Counting(Arc<Mutex<u32>>);
+
+impl remotesync_net::remote::Signal for Counting {
+    fn send_offer(&self, _: &[u8; 32], _: remotesync_net::punch::Offer) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn introduce(&self, _: &[u8; 32]) {}
+
+    fn punch_servers(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<Vec<std::net::SocketAddr>>> + Send>,
+    > {
+        *self.0.locked() += 1;
+        Box::pin(async { None })
+    }
+
+    fn session(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sign_in_introduce_relay_and_remove() {
     let _ = tracing_subscriber::fmt()
@@ -286,11 +311,12 @@ async fn sign_in_introduce_relay_and_remove() {
             s.finish().await;
         }
     });
-    let (told_a, told_b) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
-    for (r, told) in [(&ra, &told_a), (&rb, &told_b)] {
-        let told = told.clone();
-        r.while_on_relay(Arc::new(move |id| *told.locked() = Some(id)));
+    // Each side's account server, for punching: counts the attempts.
+    let (tried_a, tried_b) = (Arc::new(Mutex::new(0u32)), Arc::new(Mutex::new(0u32)));
+    for (r, tried) in [(&ra, &tried_a), (&rb, &tried_b)] {
+        r.set_signal(Arc::new(Counting(tried.clone())));
     }
+    rb.add_peer(&ra.addr()).unwrap();
     let mut s = ra.connect(&b.id.public_key()).await.unwrap();
     assert_eq!(s.peer_id, b.id.id);
     assert_eq!(s.kind(), Kind::Relay, "went through the relay");
@@ -301,16 +327,15 @@ async fn sign_in_introduce_relay_and_remove() {
     assert_eq!(&digest, blake3::hash(&data).as_bytes());
     s.finish().await;
     server_task.await.unwrap();
-    // Still on the relay: the side that opened it is told, to look for a
-    // better path.
+    // Still on the relay: the side that opened it tries a punched path.
     for _ in 0..100 {
-        if told_a.locked().is_some() {
+        if *tried_a.locked() > 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(told_a.locked().as_deref(), Some(b.id.id.as_str()));
-    assert_eq!(told_b.locked().as_deref(), None, "only the opener");
+    assert!(*tried_a.locked() > 0, "the opener tries a punched path");
+    assert_eq!(*tried_b.locked(), 0, "only the opener");
 
     // ── C: another account. The server won't introduce it to A... ──
     let mut c = start_device(&public, "charlie");
