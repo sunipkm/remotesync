@@ -1737,8 +1737,12 @@ impl Actor {
                         }
                     }
                     MultipathMappedAddr::Custom(_) => {
-                        // Assume it is unrecoverable for now
-                        false
+                        // RemoteSync: recovered in place, as a relay path is. A custom
+                        // transport's sockets are its own (RemoteSync's are bound to every
+                        // interface), and a change of the machine's interfaces (one coming
+                        // or going, an address renewed) says nothing of them; a path that
+                        // stops answering is abandoned by its idle timeout instead.
+                        true
                     }
                 }
             }

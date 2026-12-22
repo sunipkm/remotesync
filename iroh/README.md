@@ -8,7 +8,7 @@ Use iroh itself unless you need these changes.
 
 ## Changes
 
-All changes are in `src/socket/remote_map/remote_state.rs` and `src/endpoint.rs`, and are marked with comments that begin with `RemoteSync:`.
+All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs` and `src/endpoint.rs`, and are marked with comments that begin with `RemoteSync:`.
 
 1. When a connection is added, the client opens a path to every known address of the remote other than a relay.
    iroh 1.7.0 opens a path to a custom transport's address only when that address carries the handshake.
@@ -21,6 +21,8 @@ All changes are in `src/socket/remote_map/remote_state.rs` and `src/endpoint.rs`
 5. `Endpoint::add_remote_addrs` gives the endpoint more addresses of a remote endpoint without connecting.
    A custom transport's address among them becomes a path of the connections already open to it, on the side that opened them.
 6. `transports::set_custom_path_timers` sets the ping interval and idle timeout of one custom transport's paths, in place of the 0.5 s and 2 s of change 4.
+7. A change of the machine's network interfaces leaves custom transports' paths open, as it does relay paths.
+   iroh 1.7.0 counted them unrecoverable, and closed every one of them on any change, even an interface coming or going that they do not use.
 
 Everything else is iroh 1.7.0 as published: its source, its build script and its features.
 Its examples and integration tests are left out.
