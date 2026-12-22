@@ -514,17 +514,23 @@ impl Remote {
         });
     }
 
-    /// The path of the connection to the device with this key now: the
-    /// connection this device opened, or else one the other opened.
+    /// The path of the connection to the device with this key now: the one
+    /// operations use (see `shared_stream`), or else the other one.
     pub fn path(&self, key: &[u8; 32]) -> Option<crate::transport::Path> {
-        let alive = |pool: &std::sync::Mutex<HashMap<[u8; 32], Kept>>| {
-            pool.locked()
+        let path = |pool: &std::sync::Mutex<HashMap<[u8; 32], Kept>>| {
+            let conn = pool
+                .locked()
                 .get(key)
                 .filter(|k| k.conn.close_reason().is_none())
-                .map(|k| k.conn.clone())
+                .map(|k| k.conn.clone())?;
+            has_selected(&conn).then(|| crate::transport::iroh_path(&conn))
         };
-        let conn = alive(&self.pool).or_else(|| alive(&self.accepted))?;
-        has_selected(&conn).then(|| crate::transport::iroh_path(&conn))
+        let (first, second) = if self.key() < *key {
+            (&self.pool, &self.accepted)
+        } else {
+            (&self.accepted, &self.pool)
+        };
+        path(first).or_else(|| path(second))
     }
 
     /// Whether the account server lists the device with this key online.
