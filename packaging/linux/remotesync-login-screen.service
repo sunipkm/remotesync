@@ -1,6 +1,7 @@
 # Input at the login screen (remotesync login-screen on|off): lets the
 # owner's other devices type at the login screen, and see it (remote
-# desktop, on an X11 login screen), before anyone logs in,
+# desktop: X11 directly, Wayland through KMS), before anyone logs in, and
+# see the owner's own Wayland desktop (KMS),
 # through the owner's RemoteSync (an administrator's, running from boot as
 # remotesync@<owner>). Disabled until an administrator turns it on.
 [Unit]
@@ -27,7 +28,7 @@ PrivateTmp=yes
 # Its own /tmp, but the X servers' sockets: the login screen's display.
 BindPaths=-/tmp/.X11-unix
 DeviceAllow=/dev/uinput rw
-# Displays (read), and the GPU's encoder for the login screen's picture.
+# Displays (read, and KMS capture), and the GPU (EGL, and its encoder).
 DeviceAllow=char-drm rw
 
 [Install]
