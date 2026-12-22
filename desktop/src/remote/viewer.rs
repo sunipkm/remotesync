@@ -20,6 +20,11 @@ use super::screen::Screen;
 use super::timing::Timing;
 use super::wire::{self, Hello, ToHost, ToViewer};
 
+/// The windows' event loop has run: on macOS, AppKit can't show a dialog in
+/// this process any more (the window library still handles its events, and
+/// aborts once it has finished).
+pub static LOOP_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What became of a frame given to a [`Screen`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Shown {
@@ -184,6 +189,7 @@ pub fn run(
         sound: None,
         ended: None,
     };
+    LOOP_RAN.store(true, std::sync::atomic::Ordering::Relaxed);
     event_loop.run_app(&mut app)?;
     match app.ended {
         Some(why) => bail!("{why}"),
