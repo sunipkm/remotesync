@@ -324,6 +324,15 @@ function Organizations({ shell }: { shell: Shell }) {
               </Row>
             )
             : <Row label="Who Sees the Directory"><div className="val">{o.settings.directoryForOwners ? "Owners" : "Members"}</div></Row>}
+          {o.owner
+            ? (
+              <Row label="Direct Messages" hint="Whether members message each other without being collaborators first.">
+                <Seg value={o.settings.directMessages ? "on" : "invitation"} label="Direct messages"
+                  options={[["on", "On"], ["invitation", "By Invitation"]]}
+                  set={(v) => set(o, { directMessages: v === "on" })} />
+              </Row>
+            )
+            : <Row label="Direct Messages"><div className="val">{o.settings.directMessages ? "On" : "By invitation"}</div></Row>}
         </div>
       ))}
       <div className="hint">The owners of an organization on GitHub change its settings.</div>

@@ -47,6 +47,9 @@ Two components are exceptions:
 - The members of an organization receive from the server the login and name of each of its accounts that have signed in, page by page, on request.
   They receive no device, and not the other organizations of an account.
   The organization's owners may limit this directory to owners.
+- Members of an organization may become collaborators without an invitation, by writing to each other, unless the organization's owners require invitations.
+  Such a collaboration has a collaborator's access: messages, and file offers accepted one by one.
+  It ends when the two no longer share an organization.
 - An invitation by login is answered alike whether or not the person has signed in to the server, so it doesn't reveal who uses the server.
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.

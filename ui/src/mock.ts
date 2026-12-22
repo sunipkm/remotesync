@@ -314,6 +314,7 @@ export const mock = {
         const all = (members[args.org as number] ?? []).filter((m) => m.login.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q));
         return { members: all.slice(page * 50, page * 50 + 50), more: all.length > page * 50 + 50 } as T;
       }
+      case "org_converse": return undefined as T;
       case "set_org_settings": {
         const o = orgs.find((x) => x.id === args.org);
         if (o) o.settings = args.settings as typeof o.settings;

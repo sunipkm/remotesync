@@ -78,6 +78,10 @@ async fn org_directory(node: &Arc<Node>, org: u64, query: String, page: u32) -> 
     })
 }
 
+async fn org_converse(node: &Arc<Node>, account: u64, org: u64) -> Res<()> {
+    node.converse(account, org).await.map_err(plain)
+}
+
 fn set_org_settings(node: &Arc<Node>, org: u64, settings: OrgSettingsDto) -> Res<()> {
     node.set_org_settings(org, settings.into()).map_err(plain)
 }
@@ -774,6 +778,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "set_away_minutes" => set_away_minutes(minutes: u32);
         "org_directory" => org_directory(org: u64, query: String, page: u32).await;
         "set_org_settings" => set_org_settings(org: u64, settings: OrgSettingsDto);
+        "org_converse" => org_converse(account: u64, org: u64).await;
         "set_busy" => set_busy(minutes: Option<u32>, reason: Option<String>);
         "sync_now" => sync_now().await;
         "send_files" => send_files(target: TargetDto, paths: Vec<String>, dest: Option<String>, delete: bool, include_ignored: bool);

@@ -434,10 +434,15 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
             }
             for o in orgs {
                 outln!(
-                    "{}  {}  directory seen by {}",
+                    "{}  {}  directory seen by {}  direct messages {}",
                     o.login,
                     if o.owner { "owner" } else { "member" },
-                    readers(o.settings.directory_for_owners)
+                    readers(o.settings.directory_for_owners),
+                    if o.settings.direct_messages {
+                        "on"
+                    } else {
+                        "by invitation"
+                    }
                 );
             }
         }
@@ -474,15 +479,42 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
                 outln!("No member found.");
             }
         }
-        OrgCmd::Set { org, directory } => {
+        OrgCmd::Converse { org, login } => {
+            let o = find_org(node, &org)?;
+            let login = login.trim_start_matches('@');
+            let page = node.directory(o.id, login, 0).await?;
+            let m = page
+                .members
+                .iter()
+                .find(|m| m.account.login.eq_ignore_ascii_case(login))
+                .ok_or_else(|| anyhow!("no member @{login} of {} has signed in", o.login))?;
+            node.converse(m.account.id, o.id).await?;
+            outln!(
+                "You and @{} can write to each other now: remotesync msg {} <text>",
+                m.account.login,
+                m.account.login
+            );
+        }
+        OrgCmd::Set {
+            org,
+            directory,
+            direct,
+        } => {
             let o = find_org(node, &org)?;
             let mut settings = o.settings.clone();
-            let Some(d) = directory else {
-                bail!("nothing to change: give --directory members or --directory owners");
-            };
-            settings.directory_for_owners = d == "owners";
+            if directory.is_none() && direct.is_none() {
+                bail!(
+                    "nothing to change: give --directory members|owners or --direct on|invitation"
+                );
+            }
+            if let Some(d) = &directory {
+                settings.directory_for_owners = d == "owners";
+            }
+            if let Some(d) = &direct {
+                settings.direct_messages = d == "on";
+            }
             node.set_org_settings(o.id, settings)?;
-            outln!("{}: the directory is seen by {d}.", o.login);
+            outln!("{}: settings changed.", o.login);
         }
     }
     Ok(())

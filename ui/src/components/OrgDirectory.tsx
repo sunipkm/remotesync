@@ -2,7 +2,7 @@
 // People search box and fetched from the server page by page.
 
 import { useEffect, useState } from "react";
-import { CaretDownIcon, CaretRightIcon, UserPlusIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CaretRightIcon, ChatCircleIcon, UserPlusIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Member, Org } from "../types";
@@ -50,7 +50,14 @@ export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; qu
     try { await f(); shell.toast(done); } catch (e) { shell.fail(e); }
   };
   const others = members.filter((m) => String(m.accountId) !== a.id);
-  const known = (id: number) => a.contacts.some((c) => c.accountId === id) || a.invitesOut.some((c) => c.accountId === id) || a.invitesIn.some((c) => c.accountId === id);
+  const collaborator = (id: number) => a.contacts.some((c) => c.accountId === id);
+  const invited = (id: number) => a.invitesOut.some((c) => c.accountId === id) || a.invitesIn.some((c) => c.accountId === id);
+  const message = async (m: Member) => {
+    try {
+      if (!collaborator(m.accountId)) await api.account.converse(m.accountId, org.id);
+      shell.openChat(`person:${m.accountId}`);
+    } catch (e) { shell.fail(e); }
+  };
 
   return (
     <>
@@ -69,12 +76,14 @@ export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; qu
               <div className="t"><span className="nm">@{m.login}</span>{m.owner && <OwnerBadge />}{m.admin && <AdminBadge />}</div>
               {m.name && <div className="s">{m.name}</div>}
             </div>
-            {!known(m.accountId) && (
-              <div className="acts-r">
-                <button className="btn round" title="Add Collaborator" aria-label={`Add @${m.login} as a collaborator`}
-                  onClick={() => run(() => api.account.addCollaborator(m.login), `Asked @${m.login} to collaborate`)}><UserPlusIcon size={17} /></button>
-              </div>
-            )}
+            <div className="acts-r">
+              {collaborator(m.accountId) || org.settings.directMessages
+                ? <button className="btn round" title="Message" aria-label={`Message @${m.login}`} onClick={() => message(m)}><ChatCircleIcon size={17} /></button>
+                : !invited(m.accountId) && (
+                  <button className="btn round" title="Add Collaborator" aria-label={`Add @${m.login} as a collaborator`}
+                    onClick={() => run(() => api.account.addCollaborator(m.login), `Asked @${m.login} to collaborate`)}><UserPlusIcon size={17} /></button>
+                )}
+            </div>
           </div>
         ))}
         {more && <div style={{ padding: "4px 16px" }}><button className="btn small" onClick={next}>Show More</button></div>}

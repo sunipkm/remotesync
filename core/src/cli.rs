@@ -114,12 +114,19 @@ pub(crate) enum OrgCmd {
     /// An organization's members who have signed in to the server, with
     /// those whose login or name contains QUERY.
     Members { org: String, query: Option<String> },
+    /// Begin a conversation with a member, without an invitation (where the
+    /// organization lets members message each other directly); then
+    /// `remotesync msg <login> …`.
+    Converse { org: String, login: String },
     /// As an owner: change an organization's settings.
     Set {
         org: String,
         /// Who sees the directory: members or owners.
         #[arg(long, value_parser = ["members", "owners"])]
         directory: Option<String>,
+        /// Whether members message each other without an invitation.
+        #[arg(long, value_parser = ["on", "invitation"])]
+        direct: Option<String>,
     },
 }
 
