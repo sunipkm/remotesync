@@ -371,6 +371,8 @@ On the computer's page under *Devices*, *Control* opens the window, titled with 
 - Remote desktop is supported only between devices of the same account.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
 - Each of the computer's monitors opens in a window of its own.
+- A window whose connection is lost keeps its last picture and connects again, for up to 3 minutes: across a login at the login screen, RemoteSync starting again on the computer, a restart of the computer, or a change of network.
+  A session the computer ends (Remote Desktop switched off, the relay's limit) closes the window.
   Closing a window ends that monitor's session; the others continue.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
@@ -394,7 +396,7 @@ Windows computers, Macs with macOS 15 or later and Linux computers running X11 s
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
 On Linux, with *Type at the login screen*, a session shows the login screen before anyone logs in, and accepts input there, when the login screen runs on X11.
-It ends when someone logs in, and a new session shows their desktop once RemoteSync has started again for it, after up to a minute.
+When someone logs in, the window continues with their desktop once RemoteSync has started again for it, a few seconds later.
 A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 On macOS, sharing the screen requires the Screen Recording and Accessibility permissions, and RemoteSync must be restarted after they are granted.

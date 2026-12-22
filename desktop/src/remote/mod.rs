@@ -351,13 +351,14 @@ fn run_viewer(
     use remotesync_core::service::relay::Link;
     // A session for each monitor shown, each on its own connection; each
     // ends when its connection (held by its sender) is dropped.
-    let connect = || -> anyhow::Result<viewer::Connection> {
-        let link = Arc::new(Link::open(home, device, SERVICE)?);
+    let (at, to) = (home.to_path_buf(), device.to_string());
+    let connect: viewer::Connect = Arc::new(move || {
+        let link = Arc::new(Link::open(&at, &to, SERVICE)?);
         Ok(viewer::Connection {
             reader: Box::new(link.reader()),
             send: Arc::new(move |bytes: &[u8]| link.send(bytes)),
         })
-    };
+    });
     let first = connect()?;
     let settings = remotesync_core::config::RemoteDesktop::read(home);
     let hello = wire::Hello {

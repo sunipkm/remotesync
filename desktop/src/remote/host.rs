@@ -73,6 +73,10 @@ struct Policy {
     allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Why a session isn't allowed, or ends, when `allowed` says no.
     off: &'static str,
+    /// When `allowed` turns false during a session, it ends without saying
+    /// so: the viewer connects again (the login screen's, when someone
+    /// logs in: their session follows, once RemoteSync started for it).
+    quietly: bool,
     /// The computer's sound goes along (not at the login screen, which has
     /// none to send, nor its user's).
     sound: bool,
@@ -81,8 +85,8 @@ struct Policy {
 }
 
 const OFF: &str = "Remote Desktop is off on this computer";
-/// The login screen's session ends when someone logs in: their own session
-/// is shown once RemoteSync has started again for it.
+/// A login screen's session refused once someone logged in (a session that
+/// runs ends quietly, and the viewer connects again to their session).
 #[cfg(target_os = "linux")]
 const LOGGED_IN: &str = "Someone logged in on this computer: connect again in a minute";
 
@@ -120,6 +124,7 @@ pub fn serve(node: &Arc<Node>) {
                 .is_some_and(|n| n.config.locked().remote_desktop.allow)
         }),
         off: OFF,
+        quietly: false,
         sound: true,
         lock: Some(LockOnEnd::new(
             node.rt.clone(),
@@ -144,7 +149,15 @@ pub fn serve(node: &Arc<Node>) {
                 direct(conn, home, policy).await
             };
             #[cfg(target_os = "linux")]
-            let done = if crate::console::at_login_screen() {
+            let done = if crate::console::at_login_screen()
+                && !remotesync_core::loginscreen::greeter_active()
+            {
+                // Someone logged in, and this daemon hasn't their session
+                // yet (it starts again with it): not refused, which would
+                // end the viewer's window; it connects again.
+                log::info!("desktop: {peer}: waiting for the desktop session");
+                Ok(())
+            } else if crate::console::at_login_screen() {
                 // Nothing to lock there.
                 through_agent(
                     conn,
@@ -486,7 +499,9 @@ async fn session(
                         log::info!("desktop: sent {peer} {line}; {dropped} dropped{path}");
                     }
                     if !(policy.allowed)() {
-                        put(&mut wr, &ToViewer::Ended(policy.off.into())).await?;
+                        if !policy.quietly {
+                            put(&mut wr, &ToViewer::Ended(policy.off.into())).await?;
+                        }
                         break;
                     }
                     let relayed = relayed();
@@ -770,6 +785,9 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
         Policy {
             allowed,
             off,
+            // At the login screen: the viewer connects again, to the session
+            // of whoever logged in.
+            quietly: cfg!(target_os = "linux"),
             sound,
             lock: None,
         },
