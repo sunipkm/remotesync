@@ -227,17 +227,18 @@ When the server is stopped, commands open the database directly.
 It is not reachable from the network (UNIX-domain socket).
 Over SSH: `ssh <server> -t sudo -u remotesync remotesync-server tui`.
 
-| Key     | Action                                                         |
-| ------- | -------------------------------------------------------------- |
-| `Tab`   | Switch between accounts, connections, log, statistics and bans |
-| `Enter` | Show an account's devices                                      |
-| `r`     | Sign an account out                                            |
-| `D`     | Delete an account                                              |
-| `b`     | Ban an account                                                 |
-| `u`     | Lift a ban                                                     |
-| `a`     | Add or remove the administrator tag                            |
-| `x`     | Remove a device                                                |
-| `q`     | Quit; the server continues running                             |
+| Key     | Action                                                                        |
+| ------- | ----------------------------------------------------------------------------- |
+| `Tab`   | Switch between accounts, connections, log, statistics, bans and organizations |
+| `Enter` | Show an account's devices                                                     |
+| `r`     | Sign an account out                                                           |
+| `D`     | Delete an account                                                             |
+| `b`     | Ban an account                                                                |
+| `u`     | Lift a ban                                                                    |
+| `a`     | Add or remove the administrator tag                                           |
+| `x`     | Remove a device, or an organization                                           |
+| `n`     | Add an organization, by its GitHub login                                      |
+| `q`     | Quit; the server continues running                                            |
 
 Destructive actions require confirmation with `y`.
 

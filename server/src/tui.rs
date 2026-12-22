@@ -30,7 +30,18 @@ enum Tab {
     Log,
     Stats,
     Bans,
+    Orgs,
 }
+
+/// The tabs, in order (keys 1 to 6).
+const TABS: [Tab; 6] = [
+    Tab::Accounts,
+    Tab::Online,
+    Tab::Log,
+    Tab::Stats,
+    Tab::Bans,
+    Tab::Orgs,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ask {
@@ -41,6 +52,8 @@ enum Ask {
     Unban(u64, String),
     /// (account, login, tag it: true; take the tag off: false)
     Admin(u64, String, bool),
+    /// An organization, by login.
+    RemoveOrg(String),
 }
 
 /// Where the last frame put what a click can hit: each tab's columns on
@@ -66,6 +79,8 @@ struct Ui {
     /// Log lines scrolled up from the bottom.
     scroll: usize,
     ask: Option<Ask>,
+    /// The login of an organization to add, being typed.
+    typing: Option<String>,
     note: Option<(bool, String, Instant)>,
     hits: RefCell<Hits>,
     /// The row last clicked, and when (for double clicks).
@@ -87,6 +102,7 @@ impl Ui {
             back: 0,
             scroll: 0,
             ask: None,
+            typing: None,
             note: None,
             hits: RefCell::new(Hits::default()),
             clicked: None,
@@ -106,6 +122,7 @@ impl Ui {
             (Tab::Log, _) => self.snap.log.len(),
             (Tab::Stats, _) => 0,
             (Tab::Bans, _) => self.snap.bans.len(),
+            (Tab::Orgs, _) => self.snap.orgs.len(),
         }
     }
 
@@ -135,7 +152,30 @@ impl Ui {
                 Ask::Ban(account, _) => Request::Ban { account },
                 Ask::Unban(account, _) => Request::Unban { account },
                 Ask::Admin(account, _, admin) => Request::SetAdmin { account, admin },
+                Ask::RemoveOrg(login) => Request::RemoveOrg { login },
             }));
+        }
+        if let Some(mut text) = self.typing.take() {
+            match k.code {
+                KeyCode::Enter => {
+                    let login = text.trim().trim_start_matches('@').to_string();
+                    if !login.is_empty() {
+                        return Some(Act::Send(Request::AddOrg { login }));
+                    }
+                }
+                KeyCode::Esc => {}
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.typing = Some(text);
+                }
+                // GitHub logins: letters, digits and hyphens, at most 39.
+                KeyCode::Char(c) if (c.is_ascii_alphanumeric() || c == '-') && text.len() < 39 => {
+                    text.push(c);
+                    self.typing = Some(text);
+                }
+                _ => self.typing = Some(text),
+            }
+            return None;
         }
         let n = self.rows();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -148,20 +188,24 @@ impl Ui {
             }
             KeyCode::Esc => return Some(Act::Quit),
             KeyCode::Tab | KeyCode::BackTab => {
-                let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats, Tab::Bans];
-                let i = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
+                let i = TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let step = if k.code == KeyCode::Tab {
                     1
                 } else {
-                    tabs.len() - 1
+                    TABS.len() - 1
                 };
-                self.tab = tabs[(i + step) % tabs.len()];
+                self.tab = TABS
+                    .get((i + step) % TABS.len())
+                    .copied()
+                    .unwrap_or(Tab::Accounts);
                 self.sel = 0;
                 self.scroll = 0;
             }
-            KeyCode::Char(c @ '1'..='5') => {
-                let tabs = [Tab::Accounts, Tab::Online, Tab::Log, Tab::Stats, Tab::Bans];
-                let tab = tabs[usize::from(c as u8 - b'1')];
+            KeyCode::Char(c @ '1'..='6') => {
+                let tab = TABS
+                    .get(usize::from(c as u8 - b'1'))
+                    .copied()
+                    .unwrap_or(Tab::Accounts);
                 if tab != self.tab {
                     self.tab = tab;
                     self.sel = 0;
@@ -187,6 +231,14 @@ impl Ui {
                     self.back = self.sel;
                     self.sel = 0;
                 }
+            }
+            KeyCode::Char('n') if self.tab == Tab::Orgs => self.typing = Some(String::new()),
+            KeyCode::Char('x') if self.tab == Tab::Orgs => {
+                self.ask = self
+                    .snap
+                    .orgs
+                    .get(self.sel)
+                    .map(|o| Ask::RemoveOrg(o.login.clone()));
             }
             KeyCode::Char('r') => {
                 self.ask = self.target_account().map(|(id, l)| Ask::Revoke(id, l));
@@ -229,7 +281,7 @@ impl Ui {
     /// button goes back from an account's devices. Questions stay with the
     /// keyboard.
     fn on_mouse(&mut self, m: MouseEvent) -> Option<Act> {
-        if self.ask.is_some() {
+        if self.ask.is_some() || self.typing.is_some() {
             return None;
         }
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -293,7 +345,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.account, c.login.clone())),
-            Tab::Log | Tab::Stats | Tab::Bans => None,
+            Tab::Log | Tab::Stats | Tab::Bans | Tab::Orgs => None,
         }
     }
 
@@ -309,7 +361,7 @@ impl Ui {
                 .connections
                 .get(self.sel)
                 .map(|c| (c.key.clone(), c.name.clone())),
-            Tab::Log | Tab::Stats | Tab::Bans => None,
+            Tab::Log | Tab::Stats | Tab::Bans | Tab::Orgs => None,
         }
     }
 }
@@ -357,6 +409,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
         (Tab::Log, "Log"),
         (Tab::Stats, "Stats"),
         (Tab::Bans, "Bans"),
+        (Tab::Orgs, "Organizations"),
     ] {
         let style = if t == ui.tab {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
@@ -528,6 +581,35 @@ fn draw(f: &mut Frame, ui: &Ui) {
             .row_highlight_style(hl);
             f.render_stateful_widget(t, main, &mut state);
         }
+        (Tab::Orgs, _) => {
+            let rows = s.orgs.iter().map(|o| {
+                Row::new(vec![
+                    o.login.clone(),
+                    if o.id == 0 {
+                        "not looked up".into()
+                    } else {
+                        o.id.to_string()
+                    },
+                    o.members.to_string(),
+                ])
+            });
+            let t = Table::new(
+                rows,
+                [
+                    Constraint::Min(20),
+                    Constraint::Length(15),
+                    Constraint::Length(8),
+                ],
+            )
+            .header(head(&["organization", "GitHub ID", "members"]))
+            .block(block(if s.orgs.is_empty() {
+                " no organization: any GitHub user may sign in ".into()
+            } else {
+                " organizations: members of any may sign in ".into()
+            }))
+            .row_highlight_style(hl);
+            f.render_stateful_widget(t, main, &mut state);
+        }
         (Tab::Online, _) => {
             let rows = s.connections.iter().map(|c| {
                 Row::new(vec![
@@ -663,7 +745,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
         }
     }
     // The table's rows, below its title and header line.
-    if matches!(ui.tab, Tab::Accounts | Tab::Online | Tab::Bans) {
+    if matches!(ui.tab, Tab::Accounts | Tab::Online | Tab::Bans | Tab::Orgs) {
         ui.hits.borrow_mut().rows =
             Some((main.y + 2, main.y + main.height, state.offset(), ui.rows()));
     }
@@ -691,6 +773,9 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 format!("Tag @{l} as an admin (shown to everyone; can't be blocked)?")
             }
             Ask::Admin(_, l, false) => format!("Take the admin tag off @{l}?"),
+            Ask::RemoveOrg(l) => {
+                format!("Remove {l}? Its members without another organization here are signed out")
+            }
         };
         Line::from(vec![
             Span::styled(
@@ -698,6 +783,11 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             ),
             txt("  y: yes, other: no"),
+        ])
+    } else if let Some(text) = &ui.typing {
+        Line::from(vec![
+            Span::raw(format!("Add the GitHub organization: {text}_")),
+            txt("  enter: add, esc: cancel"),
         ])
     } else if let Some((ok, m, at)) = &ui.note
         && at.elapsed() < Duration::from_secs(5)
@@ -734,6 +824,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
             (Tab::Log, _) => v.extend([key("↑↓"), txt(" scroll  ")]),
             (Tab::Stats, _) => {}
             (Tab::Bans, _) => v.extend([key("u"), txt(" lift ban  ")]),
+            (Tab::Orgs, _) => v.extend([key("n"), txt(" add  "), key("x"), txt(" remove  ")]),
         }
         v.extend([key("q"), txt(" quit")]);
         Line::from(v)
@@ -915,6 +1006,45 @@ mod tests {
         assert!(s.contains("laptop") && s.contains("online+relay"), "{s}");
         ui.on_key(key(KeyCode::Tab));
         assert!(screen(&ui).contains("203.0.113.9"));
+    }
+
+    #[test]
+    fn organizations_are_added_and_removed() {
+        let mut ui = Ui::new();
+        let mut s = snap();
+        s.orgs = vec![crate::admin::OrgView {
+            id: 368,
+            login: "my-lab".into(),
+            members: 2,
+        }];
+        ui.on_response(Response::Snapshot(s));
+        ui.on_key(key(KeyCode::Char('6')));
+        assert_eq!(ui.tab, Tab::Orgs);
+        assert!(screen(&ui).contains("my-lab"));
+        // Typing a login: letters, digits and hyphens; esc cancels.
+        ui.on_key(key(KeyCode::Char('n')));
+        for c in "new lab!".chars() {
+            assert!(ui.on_key(key(KeyCode::Char(c))).is_none());
+        }
+        assert_eq!(ui.typing.as_deref(), Some("newlab"));
+        ui.on_key(key(KeyCode::Esc));
+        assert!(ui.typing.is_none());
+        ui.on_key(key(KeyCode::Char('n')));
+        for c in "other-lab".chars() {
+            ui.on_key(key(KeyCode::Char(c)));
+        }
+        assert!(screen(&ui).contains("other-lab"));
+        assert!(matches!(
+            ui.on_key(key(KeyCode::Enter)),
+            Some(Act::Send(Request::AddOrg { login })) if login == "other-lab"
+        ));
+        // Removing asks first.
+        ui.on_key(key(KeyCode::Char('x')));
+        assert!(screen(&ui).contains("Remove my-lab?"));
+        assert!(matches!(
+            ui.on_key(key(KeyCode::Char('y'))),
+            Some(Act::Send(Request::RemoveOrg { login })) if login == "my-lab"
+        ));
     }
 
     #[test]
