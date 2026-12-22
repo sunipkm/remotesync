@@ -190,6 +190,7 @@ async fn remote_with(
             loopback: true,
             relay_only,
             alpns: vec![b"remotesync/1".to_vec()],
+            local: None,
         },
         Arc::new(move |k| allow.locked().contains(k)),
     )

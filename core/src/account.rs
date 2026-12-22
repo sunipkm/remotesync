@@ -693,6 +693,11 @@ impl Node {
             // Testing: no direct paths at all (measures the relay alone).
             relay_only: std::env::var_os("REMOTESYNC_RELAY_ONLY").is_some(),
             alpns: crate::protocol::alpns(),
+            // The local path, on a port of its own (announced by mDNS).
+            // Testing: REMOTESYNC_NO_LOCAL_PATH leaves it out.
+            local: std::env::var_os("REMOTESYNC_NO_LOCAL_PATH")
+                .is_none()
+                .then_some(0),
         };
         let remote = Remote::bind(
             &self.identity,
@@ -716,6 +721,10 @@ impl Node {
             }
         }));
         self.account.locked().remote = Some(remote.clone());
+        // The local path: announced to the devices on the network, and
+        // theirs given to the endpoint.
+        crate::discovery::announce(self);
+        self.local_paths();
 
         if self.account.locked().passive {
             return Ok(());
@@ -1063,6 +1072,55 @@ impl Node {
             .iter()
             .chain(st.contacts.accepted.iter().flat_map(|c| c.devices.iter()))
             .any(|d| d.key == key && d.online)
+    }
+
+    /// Gives the account's iroh endpoint the local addresses of device `id`,
+    /// as mDNS found them with the port of its local path (none once it is
+    /// gone), so that a connection to it runs on the local path.
+    pub(crate) fn local_path_for(&self, id: &str) {
+        let Some(remote) = self.account.locked().remote() else {
+            return;
+        };
+        let Some(key) = self.remote_key(id).and_then(|k| parse_key(&k).ok()) else {
+            return;
+        };
+        let addrs = self
+            .discovered
+            .locked()
+            .get(id)
+            .and_then(|d| {
+                let port = d.local_port?;
+                Some(
+                    d.addrs
+                        .iter()
+                        .filter_map(|a| match a.ip() {
+                            std::net::IpAddr::V4(v4) => Some(std::net::SocketAddrV4::new(v4, port)),
+                            std::net::IpAddr::V6(_) => None,
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        if let Err(e) = remote.set_local(&key, addrs) {
+            log::debug!("local path to {}: {e:#}", crate::identity::short_id(id));
+        }
+    }
+
+    /// [`Node::local_path_for`] every device mDNS found.
+    pub(crate) fn local_paths(&self) {
+        let ids: Vec<String> = self.discovered.locked().keys().cloned().collect();
+        for id in ids {
+            self.local_path_for(&id);
+        }
+    }
+
+    /// The key of device `id` if it can be reached over the local path of
+    /// the account's iroh endpoint: mDNS found it with one, and both devices
+    /// have one.
+    pub(crate) fn local_path_key(&self, id: &str) -> Option<String> {
+        let remote = self.account.locked().remote()?;
+        let key = self.remote_key(id)?;
+        remote.has_local(&parse_key(&key).ok()?).then_some(key)
     }
 
     /// Connects to a device by key through iroh: asks the server to

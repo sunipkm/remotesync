@@ -6,6 +6,8 @@
 //!   `host:port`; works with no server at all.
 //! - [`remote`]: an iroh endpoint for devices anywhere: hole-punched QUIC,
 //!   or a relay when no direct path forms. Uses only the relays it's given.
+//! - [`local`]: the local path of an iroh connection, on a socket of our
+//!   own, which iroh prefers to every other path while it answers.
 //! - [`punch`]: direct paths of our own where iroh's can't form (networks
 //!   that drop QUIC, or change ports per destination): scrambled UDP,
 //!   punched with the account server's help, carrying our QUIC.
@@ -15,6 +17,7 @@
 
 mod congestion;
 pub mod identity;
+pub mod local;
 pub mod punch;
 pub mod remote;
 pub mod transport;

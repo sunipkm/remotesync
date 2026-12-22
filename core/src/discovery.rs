@@ -104,11 +104,17 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
     // address records under it from a second responder conflicts with
     // the system's, for every peer on the network.
     let host = format!("remotesync-{}.local.", &node.id()[..12]);
-    let props = [
+    let mut props = vec![
         ("id", node.id().to_string()),
         ("name", node.name()),
         ("v", crate::protocol::PROTOCOL.current.to_string()),
     ];
+    // The port of the local path of the account's iroh endpoint, while it
+    // has one: other devices reach this one through it, on one connection
+    // that moves between paths.
+    if let Some(lp) = node.account.locked().remote().and_then(|r| r.local_port()) {
+        props.push(("lp", lp.to_string()));
+    }
     let mut info = ServiceInfo::new(
         SERVICE_TYPE,
         &instance_name(node),
@@ -125,6 +131,22 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
     info.set_host_ttl(HOST_TTL_SECS)?;
     daemon.register(info)?;
     Ok(())
+}
+
+/// Announces this device again at once, after what it announces changed (its
+/// local path came or went).
+pub fn announce(node: &Node) {
+    let Some(port) = *node.listen_port.locked() else {
+        return;
+    };
+    if advertising_disabled() {
+        return;
+    }
+    let guard = node.mdns.locked();
+    let Some(daemon) = guard.as_ref() else { return };
+    if let Err(e) = advertise(node, daemon, port) {
+        log::debug!("mDNS: announcing again: {e}");
+    }
 }
 
 /// Re-announces after the device name changed.
@@ -164,6 +186,10 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
                 .unwrap_or("unknown")
                 .to_string();
             let port = info.get_port();
+            let local_port = info
+                .get_property_val_str("lp")
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|p| *p != 0);
             let mut addrs: Vec<SocketAddr> = info
                 .get_addresses()
                 .iter()
@@ -188,18 +214,30 @@ fn handle_event(node: &Arc<Node>, event: ServiceEvent) {
             node.discovered.locked().insert(
                 id.clone(),
                 Discovered {
-                    id,
+                    id: id.clone(),
                     name,
                     addrs,
                     fullname: info.get_fullname().to_string(),
+                    local_port,
                 },
             );
+            node.local_path_for(&id);
             node.notify();
         }
         ServiceEvent::ServiceRemoved(_, fullname) => {
-            node.discovered
-                .locked()
-                .retain(|_, d| d.fullname != fullname);
+            let gone: Vec<String> = {
+                let mut found = node.discovered.locked();
+                let gone = found
+                    .values()
+                    .filter(|d| d.fullname == fullname)
+                    .map(|d| d.id.clone())
+                    .collect();
+                found.retain(|_, d| d.fullname != fullname);
+                gone
+            };
+            for id in gone {
+                node.local_path_for(&id);
+            }
             node.notify();
         }
         _ => {}

@@ -41,7 +41,10 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 
 ## Paths, in Order
 
-1. **Local** (LAN): addresses discovered by mDNS, then remembered addresses, over quinn (QUIC) with TCP fallback.
+1. **Local** (LAN): addresses discovered by mDNS, then remembered addresses.
+   - Between two devices signed in to the account, a device that mDNS finds with a local path is reached through the local path of an iroh connection first (see [Local Path of iroh Connections](#local-path-of-iroh-connections)).
+     If that connection does not form within 3 s, the other paths follow, in this order.
+   - Otherwise over quinn (QUIC) with TCP fallback.
    - The QUIC connection is kept per address, with one stream per operation, until it fails or is unused for 90 seconds (`POOL_IDLE` in `net/src/transport.rs`), so periodic exchanges do not repeat the handshake.
    - On each later stream of a kept connection, the two peers first exchange one byte.
      A peer that accepts only one stream per connection never answers, and the operation goes on a new connection within 1.5 s, before anything is sent.
@@ -70,7 +73,8 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 4. **Relay** (iroh relay over HTTPS, TCP 443): when no direct path forms, or UDP is blocked.
    A relayed connection is upgraded to a direct one in place if NAT traversal later succeeds.
 
-The path in use (`LAN`, `LAN-TCP`, `Punched`, `Direct`, `Relay`) is recorded with every transfer and shown in the UI and the log.
+The path in use (`Kind` in `net/src/transport.rs`: QUIC, TCP, punched, local, direct or relay) is recorded with every transfer.
+The UI shows where the other device is: local, internet or relay.
 The selected path is available from iroh's `Connection::paths()` and `is_relay()`.
 
 Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only (`RelayMode::Custom`), and an in-memory address lookup filled by the coordination client.
@@ -80,8 +84,28 @@ No n0 DNS, pkarr or public relays are used.
 Window and MTU settings apply through iroh's `QuicTransportConfig`.
 Congestion control is noq's experimental Bbr3 (`REMOTESYNC_CC=cubic` reverts to Cubic).
 The application cannot size iroh's UDP socket buffers.
-This limitation matters less on internet paths than on fast local networks.
-Local connections therefore use RemoteSync's quinn stack instead.
+This limitation matters less on internet paths than on fast local networks, for which iroh connections have a local path of RemoteSync's own.
+
+### Local Path of iroh Connections
+
+The local path (`net/src/local.rs`) is a custom transport of iroh, on a UDP socket of its own with buffers of 8 MB.
+iroh is used through `remotesync-iroh`, which opens such paths after the handshake as well (`iroh/README.md`).
+
+- **Announcement.**
+  The account's iroh endpoint binds the socket on a free port, and mDNS announces that port in the TXT record `lp`.
+  The addresses mDNS finds for a device, with its `lp` port, become custom addresses of iroh for that device (IPv4 only).
+  A device found while a connection runs gets a local path on that connection, when this device opened it.
+- **Order.**
+  The path selector (`Order` in `net/src/remote.rs`) chooses a local path while one answers, then a direct path, the fastest of them, then the relay.
+  Round-trip times are compared only within a class: a momentary delay on the local network never moves traffic onto the internet, and the relay carries traffic only when no other path answers.
+- **Change of path.**
+  A local path is pinged every 0.5 s, and abandoned after 2 s without an answer.
+  Its traffic then moves to another path of the same connection, and an operation in progress continues.
+  The abandoned path is opened again every second, and traffic returns to it once it answers.
+  iroh keeps one IP path open beside the local path, so that a direct path remains to move to.
+- **Compatibility.**
+  A device without the `lp` record (an earlier version, or one not signed in) is reached as before.
+  `REMOTESYNC_NO_LOCAL_PATH=1` leaves the local path out, for comparison.
 
 ## Transport on the Local Network
 

@@ -1145,6 +1145,18 @@ impl Endpoint {
         Ok(conn)
     }
 
+    /// RemoteSync: tells the endpoint more addresses of a remote endpoint, without
+    /// connecting. A custom transport's address among them becomes a path of every
+    /// connection already open to that endpoint, on the side that opened it.
+    pub async fn add_remote_addrs(&self, endpoint_addr: EndpointAddr) {
+        if self.is_closed() || endpoint_addr.id == self.id() {
+            return;
+        }
+        if let Err(e) = self.inner.resolve_remote(endpoint_addr).await {
+            debug!("adding remote addresses: {e:#}");
+        }
+    }
+
     /// Starts a connection attempt with a remote [`Endpoint`].
     ///
     /// Like [`Endpoint::connect`] (see also its docs for general details), but allows for a more

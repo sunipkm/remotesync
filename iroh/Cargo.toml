@@ -19,7 +19,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "iroh 1.7.0 with RemoteSync's changes to path handling: custom-transport paths opened after the handshake, and one IP path kept as a fallback"
+description = "iroh 1.7.0 with RemoteSync's changes to path handling: custom transports' paths opened after the handshake and given short timers, and one IP path kept as a fallback"
 readme = "README.md"
 keywords = [
     "quic",

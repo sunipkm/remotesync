@@ -45,6 +45,14 @@ mod path_state;
 mod path_watcher;
 mod remote_info;
 
+/// RemoteSync: how long a custom transport's path may stay silent before it is
+/// abandoned (iroh's default for every path is 15 s).
+const CUSTOM_PATH_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// RemoteSync: how often a quiet custom transport's path is pinged, well within
+/// [`CUSTOM_PATH_MAX_IDLE_TIMEOUT`].
+const CUSTOM_PATH_KEEP_ALIVE: Duration = Duration::from_millis(500);
+
 /// How often to attempt holepunching.
 ///
 /// If there have been no changes to the NAT address candidates, holepunching will not be
@@ -365,7 +373,21 @@ impl RemoteStateActor {
                 self.handle_msg_add_connection(handle, tx);
             }
             RemoteStateMessage::ResolveRemote(addrs, tx) => {
+                // RemoteSync: a custom transport's address given now becomes a path of
+                // the connections already open (see `Endpoint::add_remote_addrs`).
+                let custom = addrs
+                    .iter()
+                    .filter_map(|a| match a {
+                        TransportAddr::Custom(c) => Some(transports::FourTuple::from_remote(
+                            transports::Addr::from(c.clone()),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 self.state.handle_msg_resolve_remote(addrs, tx);
+                for open_addr in custom {
+                    self.open_path_on_all_conns(&open_addr);
+                }
             }
             RemoteStateMessage::RemoteInfo(tx) => {
                 let addrs = self.state.paths.to_remote_addrs();
@@ -1047,6 +1069,17 @@ impl State {
             && let Err(e) = path.set_max_idle_timeout(Some(RELAY_PATH_MAX_IDLE_TIMEOUT))
         {
             debug!(?e, "failed to set relay path idle timeout");
+        }
+        // RemoteSync: a custom transport's path that stops answering is abandoned
+        // within CUSTOM_PATH_MAX_IDLE_TIMEOUT, and its traffic moves to another path;
+        // the selector cannot move it sooner, as noq keeps the data on the path.
+        if matches!(network_path.remote(), transports::Addr::Custom(_)) {
+            if let Err(e) = path.set_max_idle_timeout(Some(CUSTOM_PATH_MAX_IDLE_TIMEOUT)) {
+                debug!(?e, "failed to set custom path idle timeout");
+            }
+            if let Err(e) = path.set_keep_alive_interval(Some(CUSTOM_PATH_KEEP_ALIVE)) {
+                debug!(?e, "failed to set custom path keep-alive");
+            }
         }
 
         self.set_path_status(conn_id, path, &network_path);

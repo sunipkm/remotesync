@@ -14,6 +14,10 @@ use crate::transport::Stream;
 
 use super::*;
 
+/// How long a connection over the local path of the iroh endpoint may take
+/// before the other paths are tried.
+const LOCAL_ATTEMPT: Duration = Duration::from_secs(3);
+
 impl Node {
     pub(crate) async fn candidates(&self, target: &Target) -> Result<Vec<SocketAddr>> {
         let mut out: Vec<SocketAddr> = Vec::new();
@@ -56,6 +60,18 @@ impl Node {
         let lan_seen = self.discovered.locked().contains_key(id);
         if self.device_asleep(id) {
             bail!("{label} is asleep");
+        }
+        // Seen on the LAN with a local path: one iroh connection, which
+        // starts on the local path and moves to the internet or the relay
+        // (and back) while it runs. Briefly, so that a local path that
+        // doesn't answer (a firewall) leaves time for the rest.
+        if lan_seen && let Some(key) = self.local_path_key(id) {
+            self.local_path_for(id);
+            match tokio::time::timeout(LOCAL_ATTEMPT, self.connect_remote(&key)).await {
+                Ok(Ok(s)) => return self.check_identity(target, s),
+                Ok(Err(e)) => log::debug!("no local path to {label}: {e:#}"),
+                Err(_) => log::debug!("no local path to {label}: timed out"),
+            }
         }
         let remote_key = self.remote_key(id).filter(|_| self.online_via_account(id));
         let addrs = match self.candidates(target).await {

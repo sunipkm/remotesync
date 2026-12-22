@@ -20,7 +20,10 @@ blake3 = "1.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 # iroh 1.7.0 with RemoteSync's changes to path handling; used as `iroh`.
-remotesync-iroh = { path = "../iroh", version = "=1.7.0" }
+remotesync-iroh = { path = "../iroh", version = "=1.7.0", features = ["unstable-custom-transports"] }
+# Custom addresses and received datagrams, for the local path (local.rs).
+iroh-base = "1.7"
+noq-udp = "1.7"
 iroh-relay = "1.7"
 n0-watcher = "1.0.1"
 noq = "1.7"
