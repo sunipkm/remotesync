@@ -16,9 +16,29 @@ use super::wire::Monitor;
 use super::{Cursor, Rect, draw_cursor, pick};
 
 /// A display for capture, made if the computer has none turned on: never
-/// needed here (X has a screen while it runs).
+/// needed here (X has a screen while it runs). A display that is asleep
+/// shows nothing until input wakes it: it is woken, as input would (a login
+/// screen turns its display off after a minute).
 pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any + Send>>> {
+    if let Err(e) = wake() {
+        log::info!("desktop: the display wasn't woken: {e:#}");
+    }
     Ok(None)
+}
+
+/// Resets the idle time (what the desktop blanks the screen by) and turns
+/// the monitors on.
+fn wake() -> Result<()> {
+    use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
+    use x11rb::protocol::xproto::ScreenSaver;
+    let (conn, _) = x11rb::connect(None).context("connecting to the X server")?;
+    conn.force_screen_saver(ScreenSaver::RESET)?.check()?;
+    let capable = conn.dpms_capable()?.reply().is_ok_and(|c| c.capable);
+    if capable && conn.dpms_info()?.reply()?.power_level != DPMSMode::ON {
+        conn.dpms_force_level(DPMSMode::ON)?.check()?;
+        log::info!("desktop: woke the display");
+    }
+    Ok(())
 }
 
 /// A captured picture: BGRx, 4 bytes a pixel, rows top to bottom, no

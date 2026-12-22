@@ -70,6 +70,12 @@ pub const VARS: &[&str] = &[
 /// Set when this process is a daemon (the only kind that adopts a session).
 static DAEMON: AtomicBool = AtomicBool::new(false);
 
+/// Whether this process is a daemon (RemoteSync running from boot, or
+/// without its app).
+pub fn is_daemon() -> bool {
+    DAEMON.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_daemon() {
     DAEMON.store(true, Ordering::Relaxed);
 }

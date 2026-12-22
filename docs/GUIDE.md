@@ -393,6 +393,8 @@ On the computer's page under *Devices*, *Control* opens the window, titled with 
 Windows computers, Macs with macOS 15 or later and Linux computers running X11 share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
+On Linux, with *Type at the login screen*, a session shows the login screen before anyone logs in, and accepts input there, when the login screen runs on X11.
+It ends when someone logs in, and a new session shows their desktop once RemoteSync has started again for it, after up to a minute.
 A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 On macOS, sharing the screen requires the Screen Recording and Accessibility permissions, and RemoteSync must be restarted after they are granted.
