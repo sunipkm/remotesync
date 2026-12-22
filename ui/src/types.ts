@@ -110,6 +110,8 @@ export interface AccountState {
   blocked: AccountRef[];
   /** Accounts tagged as the server's admins (whom to reach out to). */
   admins: AccountRef[];
+  /** The GitHub organizations this account belongs to on the server. */
+  orgs: Org[];
   /** Minutes unused before devices count as away (none: the server doesn't keep it). */
   awayMinutes?: number | null;
   /** Do not disturb: until when (Unix ms) and why; whether the server keeps it. */
@@ -142,6 +144,14 @@ export interface ManagedDevice { key: string; shortId: string; name: string; spo
 export interface Guest { account: number; login: string; ssh: boolean; ports: string[] }
 export interface AccountContact { accountId: number; login: string; devices: number; online: number }
 export interface AccountRef { accountId: number; login: string }
+/** An organization's settings; its owners change them. */
+export interface OrgSettings { directMessages: boolean; everyoneGroup: boolean; groupsByOwners: boolean; directoryForOwners: boolean }
+/** A GitHub organization of the account; `owner`: this account is one of its owners. */
+export interface Org { id: number; login: string; owner: boolean; settings: OrgSettings }
+/** A member listed in an organization's directory. */
+export interface Member { accountId: number; login: string; name: string | null; owner: boolean; admin: boolean }
+/** A page of an organization's directory; `more`: further pages follow. */
+export interface DirectoryPage { members: Member[]; more: boolean }
 /** The ways of reaching a device, in the order the test tries them. */
 export type ConnWay = "lanUdp" | "lanTcp" | "punched" | "direct" | "relay";
 export type ConnOutcome = "works" | "failed" | "notNeeded" | "unavailable";

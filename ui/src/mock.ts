@@ -166,6 +166,7 @@ function snapshot(): Snapshot {
       invitesOut: [],
       blocked: [{ accountId: 666, login: "spammer" }],
       admins: [{ accountId: 42, login: "maya" }, { accountId: 4242, login: "lab-it" }, { accountId: 7, login: "you" }],
+      orgs,
       awayMinutes,
       dnd: true,
       busyUntilMs: busy?.until ?? null,
@@ -198,6 +199,20 @@ type MockRect = { x: number; y: number; width: number; height: number };
 let speedStart = 0;
 /** The account's away time (minutes). */
 let awayMinutes = 5;
+/** The organizations, and their members (the mock's directory). */
+const orgs = [
+  { id: 1, login: "space-lab", owner: true, settings: { directMessages: true, everyoneGroup: false, groupsByOwners: false, directoryForOwners: false } },
+  { id: 2, login: "physics-dept", owner: false, settings: { directMessages: true, everyoneGroup: false, groupsByOwners: false, directoryForOwners: false } },
+];
+const members: Record<number, { accountId: number; login: string; name: string | null; owner: boolean; admin: boolean }[]> = {
+  1: [
+    { accountId: 7, login: "you", name: "You", owner: true, admin: true },
+    { accountId: 42, login: "maya", name: "Maya Chen", owner: true, admin: true },
+    { accountId: 91, login: "ravi", name: "Ravi Patel", owner: false, admin: false },
+    { accountId: 92, login: "lena", name: null, owner: false, admin: false },
+  ],
+  2: Array.from({ length: 60 }, (_, i) => ({ accountId: 200 + i, login: `student${i + 1}`, name: `Student ${i + 1}`, owner: i === 0, admin: false })),
+};
 /** Do not disturb (`?busy` to start with it on). */
 let busy: { until: number; reason: string | null } | null =
   params.get("busy") !== null ? { until: Date.now() + 75 * 60e3, reason: params.get("busy") || null } : null;
@@ -290,6 +305,18 @@ export const mock = {
       case "set_busy": {
         const minutes = args.minutes as number | null;
         busy = minutes ? { until: Date.now() + minutes * 60e3, reason: (args.reason as string | null) ?? null } : null;
+        push();
+        return undefined as T;
+      }
+      case "org_directory": {
+        const q = (args.query as string).toLowerCase();
+        const page = args.page as number;
+        const all = (members[args.org as number] ?? []).filter((m) => m.login.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q));
+        return { members: all.slice(page * 50, page * 50 + 50), more: all.length > page * 50 + 50 } as T;
+      }
+      case "set_org_settings": {
+        const o = orgs.find((x) => x.id === args.org);
+        if (o) o.settings = args.settings as typeof o.settings;
         push();
         return undefined as T;
       }

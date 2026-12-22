@@ -22,6 +22,8 @@ The sheet it opens has the same title.
   Each transfer, which may contain several files and folders, must be accepted, and is saved to a folder you choose.
   Chat attachments of up to 10 MB are received without confirmation, and stored with the chat history.
   Collaborators have no access to your files.
+- On a server that serves GitHub organizations, the members of each of your organizations see your login and name in its directory once you have signed in.
+  They do not see your devices, or your other organizations.
 - Messages reach every online device in your account.
   A file offered to you is delivered to the first of your devices that accepts it.
 - With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer.

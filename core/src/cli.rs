@@ -99,6 +99,28 @@ pub(crate) enum AccountCmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+    /// Your GitHub organizations on the server, their members and settings.
+    #[command(alias = "orgs")]
+    Org {
+        #[command(subcommand)]
+        cmd: Option<OrgCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum OrgCmd {
+    /// Your organizations, your role in each and its settings (default).
+    List,
+    /// An organization's members who have signed in to the server, with
+    /// those whose login or name contains QUERY.
+    Members { org: String, query: Option<String> },
+    /// As an owner: change an organization's settings.
+    Set {
+        org: String,
+        /// Who sees the directory: members or owners.
+        #[arg(long, value_parser = ["members", "owners"])]
+        directory: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

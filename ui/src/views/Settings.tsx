@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -23,7 +23,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "general" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
+export type SettingsPage = "account" | "orgs" | "general" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -33,6 +33,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
     ["account", "Account", "Away, sign out, server admins", <UserIcon size={18} />],
+    ...(a.orgs.length > 0 ? [["orgs", "Organizations", a.orgs.map((o) => o.login).join(", "), <BuildingsIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
@@ -127,6 +128,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
   switch (page) {
     case "general": return <General shell={shell} />;
     case "account": return <Account shell={shell} />;
+    case "orgs": return <Organizations shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
     case "remote": return <RemoteAccess shell={shell} />;
@@ -297,6 +299,34 @@ function Account({ shell }: { shell: Shell }) {
             run(() => api.account.signOut());
         }}>Sign Out</button>
       </div>
+    </Page>
+  );
+}
+
+/** The account's organizations; an owner changes their settings here. */
+function Organizations({ shell }: { shell: Shell }) {
+  const orgs = shell.snap.account.orgs;
+  const set = (o: (typeof orgs)[number], change: Partial<(typeof orgs)[number]["settings"]>) =>
+    api.account.setOrgSettings(o.id, { ...o.settings, ...change }).then(() => shell.toast(`${o.login} updated`)).catch(shell.fail);
+  return (
+    <Page shell={shell} title="Organizations">
+      {orgs.length === 0 && <div className="empty">This account belongs to no organization on the server.</div>}
+      {orgs.map((o) => (
+        <div key={o.id}>
+          <div className="sect">{o.login}</div>
+          <Row label="Your Role"><div className="val">{o.owner ? "Owner" : "Member"}</div></Row>
+          {o.owner
+            ? (
+              <Row label="Who Sees the Directory" hint="Members who have signed in to the server, listed in People.">
+                <Seg value={o.settings.directoryForOwners ? "owners" : "members"} label="Who sees the directory"
+                  options={[["members", "Members"], ["owners", "Owners"]]}
+                  set={(v) => set(o, { directoryForOwners: v === "owners" })} />
+              </Row>
+            )
+            : <Row label="Who Sees the Directory"><div className="val">{o.settings.directoryForOwners ? "Owners" : "Members"}</div></Row>}
+        </div>
+      ))}
+      <div className="hint">The owners of an organization on GitHub change its settings.</div>
     </Page>
   );
 }

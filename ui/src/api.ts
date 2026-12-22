@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { Caps, CliToolState, ConnTest, Guest, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -74,6 +74,10 @@ export const api = {
     setBusy: (minutes: number | null, reason: string | null) => call<void>("set_busy", { minutes, reason }),
     /** The account's away time, in minutes (all its devices). */
     setAwayMinutes: (minutes: number) => call<void>("set_away_minutes", { minutes }),
+    /** A page (from 0) of an organization's members matching `query`. */
+    directory: (org: number, query: string, page: number) => call<DirectoryPage>("org_directory", { org, query, page }),
+    /** An owner's change to the organization's settings. */
+    setOrgSettings: (org: number, settings: OrgSettings) => call<void>("set_org_settings", { org, settings }),
     openSignIn: () => call<void>("account_open_sign_in"),
     /** Removes a device from the account (it loses access everywhere). */
     remove: (key: string) => call<void>("account_remove", { key }),

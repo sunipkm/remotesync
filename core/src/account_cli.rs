@@ -9,7 +9,7 @@ use remotesync_coord::ids;
 use remotesync_coord::proto::{DeviceInfo, DeviceStatus, Role};
 
 use crate::account::Status;
-use crate::cli::{AccountCmd, KeyCmd};
+use crate::cli::{AccountCmd, KeyCmd, OrgCmd};
 use crate::identity;
 use crate::node::Node;
 use crate::term::outln;
@@ -322,6 +322,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                 login.trim_start_matches('@')
             );
         }
+        AccountCmd::Org { cmd } => org(node, cmd.unwrap_or(OrgCmd::List)).await?,
         AccountCmd::Caps { device, json } => {
             let d = find_device(node, &device)?;
             match json {
@@ -400,6 +401,93 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
 
 /// `remotesync probe`: connects through the account only and reports the
 /// path and throughput, for comparing networks (see docs/NAT-TESTING.md).
+/// The organization the user named (by login, without regard to case).
+fn find_org(node: &Node, login: &str) -> Result<remotesync_coord::proto::Org> {
+    let st = node.account.locked();
+    if st.orgs.is_empty() {
+        bail!(
+            "this account belongs to no organization on the server (or the server needs an update)"
+        );
+    }
+    st.orgs
+        .iter()
+        .find(|o| o.login.eq_ignore_ascii_case(login.trim_start_matches('@')))
+        .cloned()
+        .ok_or_else(|| {
+            let names: Vec<&str> = st.orgs.iter().map(|o| o.login.as_str()).collect();
+            anyhow!("not one of your organizations: {}", names.join(", "))
+        })
+}
+
+/// The directory's readers, as `org` prints and takes them.
+fn readers(owners: bool) -> &'static str {
+    if owners { "owners" } else { "members" }
+}
+
+/// `remotesync account org …`.
+async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
+    match cmd {
+        OrgCmd::List => {
+            let orgs = node.account.locked().orgs.clone();
+            if orgs.is_empty() {
+                outln!("This account belongs to no organization on the server.");
+            }
+            for o in orgs {
+                outln!(
+                    "{}  {}  directory seen by {}",
+                    o.login,
+                    if o.owner { "owner" } else { "member" },
+                    readers(o.settings.directory_for_owners)
+                );
+            }
+        }
+        OrgCmd::Members { org, query } => {
+            let o = find_org(node, &org)?;
+            let query = query.unwrap_or_default();
+            let mut page = 0;
+            let mut count = 0usize;
+            loop {
+                let p = node.directory(o.id, &query, page).await?;
+                for m in &p.members {
+                    let mut tags = Vec::new();
+                    if m.owner {
+                        tags.push("owner");
+                    }
+                    if m.account.admin {
+                        tags.push("server admin");
+                    }
+                    let name = m.account.name.as_deref().unwrap_or("");
+                    let tags = if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  ({})", tags.join(", "))
+                    };
+                    outln!("@{}  {name}{tags}", m.account.login);
+                }
+                count += p.members.len();
+                if !p.more {
+                    break;
+                }
+                page += 1;
+            }
+            if count == 0 {
+                outln!("No member found.");
+            }
+        }
+        OrgCmd::Set { org, directory } => {
+            let o = find_org(node, &org)?;
+            let mut settings = o.settings.clone();
+            let Some(d) = directory else {
+                bail!("nothing to change: give --directory members or --directory owners");
+            };
+            settings.directory_for_owners = d == "owners";
+            node.set_org_settings(o.id, settings)?;
+            outln!("{}: the directory is seen by {d}.", o.login);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> {
     use crate::protocol::{Msg, Request, read_msg, write_msg};
     use tokio::io::AsyncWriteExt;
