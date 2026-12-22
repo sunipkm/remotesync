@@ -36,6 +36,14 @@ async fn server_full(
     db: Db,
     admin_socket: Option<std::path::PathBuf>,
 ) -> (remotesync_server::Running, String) {
+    server_with(db, admin_socket, None).await
+}
+
+async fn server_with(
+    db: Db,
+    admin_socket: Option<std::path::PathBuf>,
+    github: Option<config::GitHub>,
+) -> (remotesync_server::Running, String) {
     let api = free_port();
     let public = format!("http://127.0.0.1:{api}");
     let cfg = config::Config {
@@ -44,7 +52,7 @@ async fn server_full(
         database: "unused".into(),
         cert: None,
         key: None,
-        github: None,
+        github,
         relay: Some(config::Relay {
             url: public.clone(),
             quic_listen: None,
@@ -58,6 +66,7 @@ async fn server_full(
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
         refuse: vec!["mallory".into()],
+        ..Default::default()
     });
     let app = App::new(cfg, db, provider);
     (remotesync_server::start(app).await.unwrap(), public)
@@ -947,6 +956,124 @@ async fn renewed_tokens_keep_access_and_rejected_ones_end_it() {
     app.db.set_checked_ms(6, now - day).unwrap();
     app.recheck_members(Duration::ZERO).await;
     assert!(app.db.session(&session).unwrap().is_none());
+}
+
+/// Several organizations: an account signs in as a member of any of them,
+/// and keeps access while it is a member of one; leaving all of them, or
+/// the removal of its last one, ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_organizations() {
+    use remotesync_server::admin::Request;
+    use remotesync_server::auth::GhToken;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (running, public) = server().await;
+    let app = &running.app;
+    let added = app
+        .admin_request(Request::AddOrg {
+            login: "lab".into(),
+        })
+        .await
+        .unwrap();
+    assert!(added.contains("Added lab"), "{added}");
+    app.admin_request(Request::AddOrg {
+        login: "other".into(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        app.admin_request(Request::AddOrg {
+            login: "lab".into()
+        })
+        .await
+        .is_err(),
+        "already there"
+    );
+    let ids: Vec<u64> = app.db.orgs().unwrap().iter().map(|o| o.id).collect();
+    let (lab, other) = (ids[0], ids[1]);
+    let orgs = remotesync_server::auth::org_names(&app.provider.orgs()).unwrap();
+    assert!(orgs.contains("lab") && orgs.contains("other"), "{orgs}");
+
+    // Signed in as a member of both: both recorded.
+    let mut d = start_device(&public, "ann-laptop");
+    let session = sign_in(&mut d, "6:ann").await;
+    let mut m: Vec<u64> = app.db.memberships(6).unwrap().iter().map(|m| m.0).collect();
+    m.sort();
+    let mut both = vec![lab, other];
+    both.sort();
+    assert_eq!(m, both);
+
+    // Leaving one: access stays, the record follows.
+    let ann = app.db.account(6).unwrap().unwrap();
+    let token = |t: String| GhToken::lasting(&t);
+    app.db
+        .upsert_account(&ann, Some(&token(format!("member-of:{lab}"))))
+        .unwrap();
+    app.db.set_checked_ms(6, 0).unwrap();
+    app.recheck_members(Duration::ZERO).await;
+    assert!(app.db.session(&session).unwrap().is_some());
+    let m: Vec<u64> = app.db.memberships(6).unwrap().iter().map(|m| m.0).collect();
+    assert_eq!(m, [lab]);
+
+    // Removing an organization that isn't its last one changes nothing.
+    let removed = app
+        .admin_request(Request::RemoveOrg {
+            login: "Other".into(),
+        })
+        .await
+        .unwrap();
+    assert!(removed.contains("signed out 0"), "{removed}");
+    assert!(app.db.session(&session).unwrap().is_some());
+
+    // Its last one removed: signed out.
+    app.admin_request(Request::AddOrg {
+        login: "other".into(),
+    })
+    .await
+    .unwrap();
+    let removed = app
+        .admin_request(Request::RemoveOrg {
+            login: "lab".into(),
+        })
+        .await
+        .unwrap();
+    assert!(removed.contains("signed out 1"), "{removed}");
+    assert!(app.db.session(&session).unwrap().is_none());
+
+    // Leaving every one: signed out at the next check.
+    let mut again = start_device(&public, "ann-laptop-2");
+    let session = sign_in(&mut again, "6:ann").await;
+    app.db.set_gh_token(6, &GhToken::lasting("gone")).unwrap();
+    app.db.set_checked_ms(6, 0).unwrap();
+    app.recheck_members(Duration::ZERO).await;
+    assert!(app.db.session(&session).unwrap().is_none());
+}
+
+/// The organization in `[github] org` becomes a record when the server
+/// starts (looked up on GitHub), so an existing server keeps limiting
+/// sign-in to its members.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_configured_organization_is_recorded() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let github = config::GitHub {
+        client_id: "id".into(),
+        client_secret_file: "unused".into(),
+        org: Some("lab".into()),
+    };
+    let (running, _) = server_with(Db::memory().unwrap(), None, Some(github)).await;
+    let app = &running.app;
+    for _ in 0..50 {
+        if !app.db.orgs().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let orgs = app.db.orgs().unwrap();
+    assert_eq!(orgs.len(), 1);
+    assert_eq!(orgs[0].login, "lab");
+    assert_ne!(orgs[0].id, 0, "looked up");
+    assert_eq!(app.provider.orgs(), orgs, "and checked by its ID");
 }
 
 /// A manager (Manage, protocol 1.4), here a NAS in a service

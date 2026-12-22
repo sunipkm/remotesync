@@ -97,12 +97,34 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+    /// The GitHub organizations whose members may sign in (none: any GitHub
+    /// user).
+    Org {
+        #[command(subcommand)]
+        cmd: OrgCmd,
+    },
     /// Copy the database, as it is now, into backups/ beside it (the
     /// server keeps running).
     Backup {
         /// Keep only the newest N backups.
         #[arg(long)]
         keep: Option<usize>,
+    },
+}
+
+#[derive(Subcommand)]
+enum OrgCmd {
+    /// List the organizations, with the accounts recorded as their members.
+    List,
+    /// Add an organization, by its GitHub login: its members may sign in.
+    Add { login: String },
+    /// Remove an organization: accounts left without any membership are
+    /// signed out.
+    Remove {
+        login: String,
+        /// Confirms it.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -352,6 +374,50 @@ fn main() -> Result<()> {
             let a = db.create_service_account(&name)?;
             println!("Created service account @{} (ID {})", a.login, a.id);
         }
+        Cmd::Org { cmd } => match cmd {
+            OrgCmd::List => {
+                let orgs = db.orgs()?;
+                let members = db.org_members()?;
+                if orgs.is_empty() {
+                    println!("No organization recorded (the server isn't running).");
+                }
+                for o in orgs {
+                    let n = members.get(&o.id).copied().unwrap_or(0);
+                    println!("{:<24} {:>20}  {n} member(s)", o.login, o.id);
+                }
+            }
+            OrgCmd::Add { .. } => {
+                bail!("adding an organization looks it up on GitHub: start the server first")
+            }
+            OrgCmd::Remove { login, yes } => {
+                if !yes {
+                    bail!(
+                        "removing {login} signs out its members who have no other organization \
+                         here: add --yes to go ahead"
+                    );
+                }
+                let org = db
+                    .orgs()?
+                    .into_iter()
+                    .find(|o| o.login.eq_ignore_ascii_case(&login))
+                    .ok_or_else(|| anyhow::anyhow!("no organization {login} recorded"))?;
+                let members = db.remove_org(org.id)?;
+                let mut ended = 0;
+                if !db.orgs()?.is_empty() {
+                    for account in members {
+                        if db.memberships(account)?.is_empty() {
+                            db.delete_sessions_of_account(account)?;
+                            ended += 1;
+                        }
+                    }
+                }
+                println!(
+                    "Removed {}; signed out {ended} account(s) without another organization \
+                     (the server isn't running).",
+                    org.login
+                );
+            }
+        },
         Cmd::Key { cmd } => {
             use remotesync_server::app;
             let id = find(&db, cmd.account())?.id;
@@ -431,6 +497,36 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
             })
         }
         Cmd::Key { cmd } => Some(cmd.request(find(cmd.account())?.id)),
+        Cmd::Org { cmd } => match cmd {
+            OrgCmd::List => {
+                if snap.orgs.is_empty() {
+                    println!("No organization: any GitHub user may sign in.");
+                }
+                for o in &snap.orgs {
+                    let id = if o.id == 0 {
+                        "(not looked up yet)".to_string()
+                    } else {
+                        o.id.to_string()
+                    };
+                    println!("{:<24} {:>20}  {} member(s)", o.login, id, o.members);
+                }
+                return Ok(Some(()));
+            }
+            OrgCmd::Add { login } => Some(Request::AddOrg {
+                login: login.clone(),
+            }),
+            OrgCmd::Remove { login, yes } => {
+                if !yes {
+                    bail!(
+                        "removing {login} signs out its members who have no other organization \
+                         here: add --yes to go ahead"
+                    );
+                }
+                Some(Request::RemoveOrg {
+                    login: login.clone(),
+                })
+            }
+        },
         _ => None,
     };
     if let Some(req) = plain {
@@ -507,6 +603,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         | Cmd::Bans
         | Cmd::RotateCapsKey
         | Cmd::TagAdmin { .. }
+        | Cmd::Org { .. }
         | Cmd::Device { .. } => {
             bail!("answered above")
         }

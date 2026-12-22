@@ -72,7 +72,7 @@ Mitigations:
 
 - Every new device is announced on the account's other devices, with an option to remove it.
 - Devices signed in with a GitHub device code or token require approval on an existing device.
-- Restricting sign-in to a GitHub organization, and enabling two-factor authentication on GitHub, limit who can sign in.
+- Restricting sign-in to the server's GitHub organizations, and enabling two-factor authentication on GitHub, limit who can sign in.
 - Removing a device revokes its session and relay access immediately.
   Organization membership is rechecked every few hours.
 - Devices pin the server's capability signing key at first sign-in, and the server proves on every connection that it holds that key.

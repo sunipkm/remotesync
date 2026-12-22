@@ -269,7 +269,8 @@ impl App {
                 .as_ref()
                 .and_then(|r| r.quic_listen)
                 .map(|a| a.port()),
-            github_org: provider.org().map(String::from),
+            // Filled in when sent (see `server_info`): it changes.
+            github_org: None,
             caps_key: Some(remotesync_net::remote::hex(&db.caps_key())),
             caps_handover: db.caps_handover(),
             caps_handovers: db.caps_handovers(),
@@ -408,7 +409,7 @@ impl App {
             ws,
             &ServerMsg::Challenge {
                 nonce: nonce.clone(),
-                info: self.info.clone(),
+                info: self.server_info(),
                 server_proof: exported.map(|e| self.db.prove(&e)),
             },
         )
@@ -476,7 +477,7 @@ impl App {
             (Some(resumed), _) => {
                 // Membership is re-checked hourly in the background; a
                 // device coming back re-checks its account sooner.
-                if self.provider.org().is_some() {
+                if !self.provider.orgs().is_empty() {
                     let app = self.clone();
                     let account = resumed.1;
                     tokio::spawn(async move {
@@ -544,7 +545,7 @@ impl App {
             &ServerMsg::Welcome {
                 account: acct.clone(),
                 me,
-                info: self.info.clone(),
+                info: self.server_info(),
             },
         )
         .await?;
@@ -763,6 +764,7 @@ impl App {
             _ => bail!("Sign-in timed out"),
         };
         self.db.upsert_account(&id.account, id.token.as_ref())?;
+        self.db.set_memberships(id.account.id, &id.orgs)?;
         let new = NewDevice {
             key,
             cert,
@@ -855,6 +857,7 @@ impl App {
         new: &NewDevice<'_>,
     ) -> Result<Option<(String, u64)>> {
         self.db.upsert_account(&id.account, id.token.as_ref())?;
+        self.db.set_memberships(id.account.id, &id.orgs)?;
         // A code or a token can be phished or leaked: the device waits for
         // one of the account's devices to approve it (unless it's the first).
         self.register(ws, id.account.id, new, None, true).await
@@ -1524,12 +1527,23 @@ impl App {
 
     // ───────────────────────────── admin ─────────────────────────────
 
+    /// Carries out an admin action, asking GitHub where one needs it.
+    pub async fn admin_request(&self, req: crate::admin::Request) -> Result<String> {
+        match req {
+            crate::admin::Request::AddOrg { login } => self.add_org(&login).await,
+            req => self.admin(req),
+        }
+    }
+
     /// Carries out an admin action; returns what was done.
     pub fn admin(&self, req: crate::admin::Request) -> Result<String> {
         use crate::admin::Request;
         const WHY: &str = "Signed out by the server's administrator.";
         match req {
             Request::Subscribe => Ok(String::new()),
+            // Looked up on GitHub: see `admin_request`.
+            Request::AddOrg { .. } => bail!("adding an organization needs the server's runtime"),
+            Request::RemoveOrg { login } => self.remove_org(&login),
             Request::RevokeAccount { account } => {
                 let a = self
                     .db
@@ -1728,7 +1742,19 @@ impl App {
             version: crate::version_text(),
             public_url: self.cfg.public_url.clone(),
             relay_url: self.info.relay_url.clone(),
-            org: self.info.github_org.clone(),
+            org: crate::auth::org_names(&self.provider.orgs()),
+            orgs: {
+                let members = self.db.org_members().unwrap_or_default();
+                self.provider
+                    .orgs()
+                    .into_iter()
+                    .map(|o| crate::admin::OrgView {
+                        members: members.get(&o.id).copied().unwrap_or(0),
+                        id: o.id,
+                        login: o.login,
+                    })
+                    .collect()
+            },
             started_ms: self.started_ms,
             now_ms: crate::db::now_ms(),
             pending_logins: self.logins.locked().len(),
@@ -1803,39 +1829,170 @@ impl App {
 
     async fn recheck_one(&self, due: crate::db::ToCheck) {
         let id = due.id;
-        let (membership, renewed) = self.provider.recheck(&due.token).await;
+        let (checks, renewed) = self.provider.recheck(&due.token).await;
         if let Some(t) = &renewed {
             match self.db.set_gh_token(id, t) {
                 Ok(()) => log::info!("account {id}: renewed its GitHub token"),
                 Err(e) => log::warn!("account {id}: storing its renewed GitHub token: {e:#}"),
             }
         }
-        match membership {
-            Membership::Member => {
-                log::info!("account {id}: membership confirmed");
-                let _ = self.db.mark_checked(id);
-            }
-            Membership::NotMember(why) => {
-                log::warn!("account {id} is no longer allowed ({why}); ending its sessions");
-                let _ = self.revoke_account(id, "Invalid account: Organization membership revoked");
-                let _ = self.db.mark_checked(id);
-            }
-            Membership::BadToken => {
-                // Membership can't be confirmed any more: access ends, but
-                // as "sign in again", not as having left. The dead token is
-                // dropped (no point asking with it again); a sign-in stores
-                // a fresh one.
-                log::warn!(
-                    "account {id}: GitHub rejects its stored token (revoked, or expired and not \
-                     renewable); ending its sessions until it signs in again"
-                );
-                let _ = self.revoke_account(id, "Sign in again: Authentication token expired");
-                let _ = self.db.clear_gh_token(id);
-            }
-            Membership::Unknown => {
-                let _ = self.db.mark_tried(id);
+        if checks.iter().any(|c| c.membership == Membership::BadToken) {
+            // Membership can't be confirmed any more: access ends, but as
+            // "sign in again", not as having left. The dead token is dropped
+            // (no point asking with it again); a sign-in stores a fresh one.
+            log::warn!(
+                "account {id}: GitHub rejects its stored token (revoked, or expired and not \
+                 renewable); ending its sessions until it signs in again"
+            );
+            let _ = self.revoke_account(id, "Sign in again: Authentication token expired");
+            let _ = self.db.clear_gh_token(id);
+            return;
+        }
+        // Each organization's finding is recorded; one that couldn't be
+        // checked stays as it was.
+        if let Err(e) = self.db.set_memberships(id, &checks) {
+            log::warn!("account {id}: recording its memberships: {e:#}");
+        }
+        let member = checks.is_empty() || checks.iter().any(|c| c.membership == Membership::Member);
+        let unknown = checks.iter().any(|c| c.membership == Membership::Unknown);
+        if member {
+            log::info!("account {id}: membership confirmed");
+            let _ = self.db.mark_checked(id);
+        } else if unknown {
+            let _ = self.db.mark_tried(id);
+        } else {
+            let why: Vec<String> = checks
+                .iter()
+                .filter_map(|c| match &c.membership {
+                    Membership::NotMember(why) => Some(why.clone()),
+                    _ => None,
+                })
+                .collect();
+            log::warn!(
+                "account {id} is no longer allowed ({}); ending its sessions",
+                why.join("; ")
+            );
+            let _ = self.revoke_account(id, "Invalid account: Organization membership revoked");
+            let _ = self.db.mark_checked(id);
+        }
+    }
+
+    /// The server's description for devices, with its organizations now.
+    fn server_info(&self) -> ServerInfo {
+        ServerInfo {
+            github_org: crate::auth::org_names(&self.provider.orgs()),
+            ..self.info.clone()
+        }
+    }
+
+    /// The organizations: the server's records, and the one in
+    /// `[github] org` while GitHub hasn't been asked its ID (checked by its
+    /// login meanwhile, so that sign-in stays limited).
+    pub fn load_orgs(&self) -> Result<Vec<crate::auth::Org>> {
+        let mut orgs = self.db.orgs()?;
+        if let Some(login) = self.cfg.github.as_ref().and_then(|g| g.org.clone())
+            && !orgs.iter().any(|o| o.login.eq_ignore_ascii_case(&login))
+        {
+            orgs.push(crate::auth::Org { id: 0, login });
+        }
+        self.provider.set_orgs(orgs.clone());
+        Ok(orgs)
+    }
+
+    /// Looks up on GitHub the organizations known by login only (the one in
+    /// `[github] org`, the first time), and records them. Whether any is
+    /// left to look up.
+    pub async fn resolve_orgs(&self) -> bool {
+        let pending: Vec<crate::auth::Org> = self
+            .provider
+            .orgs()
+            .into_iter()
+            .filter(|o| o.id == 0)
+            .collect();
+        let mut left = false;
+        for o in pending {
+            match self.provider.find_org(&o.login).await {
+                Ok(found) => {
+                    log::info!("organization {} (ID {}) recorded", found.login, found.id);
+                    if let Err(e) = self.db.add_org(&found) {
+                        log::warn!("recording organization {}: {e:#}", found.login);
+                        left = true;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("looking up organization {} on GitHub: {e:#}", o.login);
+                    left = true;
+                }
             }
         }
+        if let Err(e) = self.load_orgs() {
+            log::warn!("organizations: {e:#}");
+        }
+        left
+    }
+
+    /// Adds the organization with this GitHub login: its members may sign in.
+    pub async fn add_org(&self, login: &str) -> Result<String> {
+        let had = self.db.orgs()?;
+        let org = self.provider.find_org(login.trim()).await?;
+        if had.iter().any(|o| o.id == org.id) {
+            bail!("{} is on this server already", org.login);
+        }
+        self.db.add_org(&org)?;
+        self.load_orgs()?;
+        let mut msg = format!(
+            "Added {} (GitHub ID {}): its members may sign in, at once.",
+            org.login, org.id
+        );
+        if had.is_empty()
+            && self
+                .cfg
+                .github
+                .as_ref()
+                .and_then(|g| g.org.as_ref())
+                .is_none()
+        {
+            msg.push_str(
+                " Sign-in is now limited to organizations' members. Accounts that signed in \
+                 before have no token to check their membership with: revoke those that \
+                 shouldn't stay (remotesync-server revoke LOGIN), so that they sign in again.",
+            );
+        }
+        Ok(msg)
+    }
+
+    /// Removes the organization with this login: accounts left without any
+    /// membership are signed out (none, if no organization is left: anyone
+    /// may then sign in).
+    fn remove_org(&self, login: &str) -> Result<String> {
+        let org = self
+            .db
+            .orgs()?
+            .into_iter()
+            .find(|o| o.login.eq_ignore_ascii_case(login.trim()))
+            .ok_or_else(|| anyhow!("no organization {login} on this server"))?;
+        let members = self.db.remove_org(org.id)?;
+        let orgs = self.load_orgs()?;
+        if orgs.is_empty() {
+            return Ok(format!(
+                "Removed {}. No organization is left: any GitHub user may sign in.",
+                org.login
+            ));
+        }
+        let mut ended = 0;
+        for account in members {
+            if self.db.memberships(account)?.is_empty() {
+                self.revoke_account(
+                    account,
+                    "Invalid account: Organization removed from this server",
+                )?;
+                ended += 1;
+            }
+        }
+        Ok(format!(
+            "Removed {}; signed out {ended} account(s) without another organization.",
+            org.login
+        ))
     }
 
     // ───────────────────────────── pushes ─────────────────────────────

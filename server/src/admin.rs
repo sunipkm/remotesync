@@ -88,6 +88,26 @@ pub enum Request {
         account: u64,
         key: String,
     },
+    /// Adds the organization with this GitHub login: its members may sign
+    /// in.
+    AddOrg {
+        login: String,
+    },
+    /// Removes an organization; accounts left without any membership are
+    /// signed out.
+    RemoveOrg {
+        login: String,
+    },
+}
+
+/// An organization on the server, for the admin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgView {
+    /// GitHub's ID; 0 while not looked up yet.
+    pub id: u64,
+    pub login: String,
+    /// Accounts recorded as its members.
+    pub members: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,7 +128,10 @@ pub struct Snapshot {
     pub version: String,
     pub public_url: String,
     pub relay_url: Option<String>,
+    /// The organizations, as text.
     pub org: Option<String>,
+    #[serde(default)]
+    pub orgs: Vec<OrgView>,
     pub started_ms: i64,
     pub now_ms: i64,
     /// Sign-ins waiting for the browser.
@@ -326,7 +349,7 @@ mod server {
                     if req == Request::Subscribe {
                         subscribed = true;
                     } else {
-                        let (ok, message) = match app.admin(req) {
+                        let (ok, message) = match app.admin_request(req).await {
                             Ok(m) => (true, m),
                             Err(e) => (false, format!("{e:#}")),
                         };

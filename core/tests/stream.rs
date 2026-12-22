@@ -44,6 +44,7 @@ async fn server() -> (remotesync_server::Running, String) {
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
         refuse: vec![],
+        ..Default::default()
     });
     let app = App::new(cfg, Db::memory().unwrap(), provider);
     (remotesync_server::start(app).await.unwrap(), public)

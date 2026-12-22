@@ -39,6 +39,7 @@ async fn server(port: u16, cert: &rcgen::CertifiedKey<rcgen::KeyPair>, db: Db) -
     let provider = Arc::new(auth::Fake {
         callback: cfg.callback_url(),
         refuse: vec![],
+        ..Default::default()
     });
     let running = remotesync_server::start(App::new(cfg, db, provider))
         .await

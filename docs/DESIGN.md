@@ -148,7 +148,7 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
 - **Accounts.**
   Users sign in through GitHub OAuth.
   The web flow runs on the server, and the client secret is never sent to devices.
-  Sign-in can be restricted to the members of one GitHub organization (`read:org`, verified at every sign-in and every 6 hours).
+  Sign-in can be restricted to the members of the server's GitHub organizations, any of them (`read:org`, verified at every sign-in and every 6 hours; organizations and memberships are records of the server, see [SERVER.md](SERVER.md)).
   The account key is the numeric GitHub user ID, since logins can be renamed.
 - **Sign-in from a device.**
   Sign-in runs over the device's WebSocket.

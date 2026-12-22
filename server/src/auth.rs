@@ -1,10 +1,12 @@
 //! Sign-in with GitHub (OAuth web flow, PKCE), optionally limited to the
-//! members of one organisation.
+//! members of the server's organizations (see [`Org`]).
 //!
 //! The server runs the whole flow: the client secret never leaves it, and
-//! the device only ever sees a session token for itself. With an
-//! organisation configured, membership is checked at every sign-in and
+//! the device only ever sees a session token for itself. With organizations
+//! on the server, membership of each is checked at every sign-in and
 //! re-checked periodically with the stored token (scope `read:org` only).
+//! Signing in takes membership of at least one; a server without
+//! organizations takes any GitHub user.
 //!
 //! GitHub may issue expiring tokens (8 hours, with a refresh token lasting
 //! months; an app setting). The re-check renews such a token when it has
@@ -16,15 +18,46 @@ use std::pin::Pin;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use remotesync_coord::proto::Account;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Who someone is, and a token to re-check their membership later.
+/// Who someone is, a token to re-check their memberships later, and the
+/// organizations they were found a member of.
 pub struct Identity {
     pub account: Account,
     pub token: Option<GhToken>,
+    pub orgs: Vec<OrgCheck>,
+}
+
+/// An organization on this server: GitHub's ID for it (the key, as logins
+/// can be renamed) and its login. ID 0: not looked up on GitHub yet (the
+/// one in `[github] org`, while GitHub can't be reached); its members are
+/// checked by its login all the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Org {
+    pub id: u64,
+    pub login: String,
+}
+
+/// What checking one organization's membership found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgCheck {
+    pub org: u64,
+    pub membership: Membership,
+    /// An owner of the organization (GitHub's role `admin`).
+    pub owner: bool,
+}
+
+/// The organizations as text, for people: `lab, other`.
+pub fn org_names(orgs: &[Org]) -> Option<String> {
+    (!orgs.is_empty()).then(|| {
+        orgs.iter()
+            .map(|o| o.login.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 /// A GitHub user token, with what renews it when it expires.
@@ -94,12 +127,19 @@ pub trait Provider: Send + Sync + 'static {
         code: &'a str,
         pkce_verifier: &'a str,
     ) -> BoxFuture<'a, Result<Identity>>;
-    /// Re-checks membership with a stored token, renewing it first if it
-    /// has expired (or on a rejection). Returns the renewed token, if any,
-    /// to be stored in place of the old one.
-    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)>;
-    /// The organisation sign-in is limited to, if any.
-    fn org(&self) -> Option<&str>;
+    /// Re-checks membership of each organization with a stored token,
+    /// renewing it first if it has expired (or on a rejection). Returns the
+    /// renewed token, if any, to be stored in place of the old one.
+    fn recheck<'a>(&'a self, token: &'a GhToken)
+    -> BoxFuture<'a, (Vec<OrgCheck>, Option<GhToken>)>;
+    /// The organizations sign-in is limited to (none: anyone).
+    fn orgs(&self) -> Vec<Org>;
+    /// Replaces the organizations (the server's records changed).
+    fn set_orgs(&self, orgs: Vec<Org>);
+    /// The organization with this login, as GitHub knows it.
+    fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
+        Box::pin(async move { bail!("can't look up {login} on this server") })
+    }
     /// Starts a device sign-in (a code to enter on GitHub).
     fn device_start(&self) -> BoxFuture<'_, Result<DeviceCode>> {
         Box::pin(async { bail!("signing in with a code isn't available on this server") })
@@ -122,7 +162,7 @@ pub fn pkce_challenge(verifier: &str) -> String {
 pub struct GitHub {
     client_id: String,
     client_secret: String,
-    org: Option<String>,
+    orgs: std::sync::RwLock<Vec<Org>>,
     callback: String,
     http: reqwest::Client,
     /// `https://github.com` and `https://api.github.com` (others in tests).
@@ -173,7 +213,16 @@ impl GitHub {
         Ok(GitHub {
             client_id: cfg.client_id.clone(),
             client_secret,
-            org: cfg.org.clone(),
+            // Until the server's records replace it (see `lib.rs`).
+            orgs: std::sync::RwLock::new(
+                cfg.org
+                    .iter()
+                    .map(|login| Org {
+                        id: 0,
+                        login: login.clone(),
+                    })
+                    .collect(),
+            ),
             callback,
             http: reqwest::Client::builder()
                 .user_agent(UA)
@@ -206,7 +255,7 @@ impl GitHub {
 
     /// The re-check: renews an expired token first, and a rejected one
     /// once, then asks about membership.
-    async fn recheck_with(&self, token: &GhToken) -> (Membership, Option<GhToken>) {
+    async fn recheck_with(&self, token: &GhToken) -> (Vec<OrgCheck>, Option<GhToken>) {
         let mut renewed = None;
         let expired = token
             .expires_ms
@@ -218,24 +267,45 @@ impl GitHub {
             }
         }
         let current = renewed.as_ref().unwrap_or(token);
-        let m = self.membership(&current.access).await;
-        if m != Membership::BadToken || renewed.is_some() {
-            return (m, renewed);
+        let checks = self.memberships(&current.access).await;
+        if !rejected(&checks) || renewed.is_some() {
+            return (checks, renewed);
         }
         // Rejected, not yet renewed: once more with a renewed token.
         let Some(refresh) = &token.refresh else {
-            return (m, None);
+            return (checks, None);
         };
         match self.renew(refresh).await {
             Ok(t) => {
-                let m = self.membership(&t.access).await;
-                (m, Some(t))
+                let checks = self.memberships(&t.access).await;
+                (checks, Some(t))
             }
             Err(e) => {
                 log::warn!("renewing a GitHub token: {e:#}");
-                (Membership::BadToken, None)
+                (checks, None)
             }
         }
+    }
+
+    fn orgs_now(&self) -> Vec<Org> {
+        self.orgs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Membership of each of the server's organizations.
+    async fn memberships(&self, token: &str) -> Vec<OrgCheck> {
+        let mut out = Vec::new();
+        for org in self.orgs_now() {
+            let (membership, owner) = self.membership(token, &org.login).await;
+            out.push(OrgCheck {
+                org: org.id,
+                membership,
+                owner,
+            });
+        }
+        out
     }
 
     /// Who `token` is, if they may sign in (the organisation's member, when
@@ -243,16 +313,19 @@ impl GitHub {
     /// checks, so only with an organisation.
     async fn identify(&self, token: GhToken) -> Result<Identity> {
         let account = self.user(&token.access).await?;
-        match self.membership(&token.access).await {
-            Membership::Member => {}
-            Membership::NotMember(why) => bail!("@{}: {why}", account.login),
-            Membership::BadToken | Membership::Unknown => {
-                bail!("couldn't check organisation membership; try again")
-            }
+        if self.orgs_now().is_empty() {
+            return Ok(Identity {
+                account,
+                token: None,
+                orgs: Vec::new(),
+            });
         }
+        let checks = self.memberships(&token.access).await;
+        let allowed = may_sign_in(&checks).map_err(|why| anyhow!("@{}: {why}", account.login))?;
         Ok(Identity {
             account,
-            token: self.org.is_some().then_some(token),
+            token: Some(token),
+            orgs: allowed,
         })
     }
 
@@ -320,16 +393,15 @@ impl GitHub {
             .await?)
     }
 
-    async fn membership(&self, token: &str) -> Membership {
-        let Some(org) = &self.org else {
-            return Membership::Member;
-        };
+    /// Membership of the organization `org` (its login), and whether as an
+    /// owner.
+    async fn membership(&self, token: &str, org: &str) -> (Membership, bool) {
         let url = format!("{}/user/memberships/orgs/{org}", self.api);
         let r = match self.api(token, &url).await {
             Ok(r) => r,
             Err(e) => {
                 log::warn!("membership check: {e:#}");
-                return Membership::Unknown;
+                return (Membership::Unknown, false);
             }
         };
         let status = r.status();
@@ -339,11 +411,13 @@ impl GitHub {
             #[serde(default)]
             state: String,
             #[serde(default)]
+            role: String,
+            #[serde(default)]
             message: String,
         }
         let m: M = serde_json::from_str(&body).unwrap_or_default();
         if status.is_success() && m.state == "active" {
-            return Membership::Member;
+            return (Membership::Member, m.role == "admin");
         }
         log::info!("membership of {org}: GitHub said {status}: {}", body.trim());
         let why = if status.is_success() && m.state == "pending" {
@@ -358,13 +432,13 @@ impl GitHub {
         } else if status.as_u16() == 401 {
             // Bad credentials: the token expired or was revoked. Says
             // nothing about membership.
-            return Membership::BadToken;
+            return (Membership::BadToken, false);
         } else if matches!(status.as_u16(), 403 | 404) {
             format!("not a member of {org}")
         } else {
-            return Membership::Unknown;
+            return (Membership::Unknown, false);
         };
-        Membership::NotMember(why)
+        (Membership::NotMember(why), false)
     }
 }
 
@@ -373,7 +447,14 @@ impl Provider for GitHub {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("client_id", &self.client_id)
             .append_pair("redirect_uri", &self.callback)
-            .append_pair("scope", if self.org.is_some() { "read:org" } else { "" })
+            .append_pair(
+                "scope",
+                if self.orgs_now().is_empty() {
+                    ""
+                } else {
+                    "read:org"
+                },
+            )
             .append_pair("state", state)
             .append_pair("code_challenge", pkce_challenge)
             .append_pair("code_challenge_method", "S256")
@@ -426,7 +507,14 @@ impl Provider for GitHub {
                 .header("Accept", "application/json")
                 .form(&[
                     ("client_id", self.client_id.as_str()),
-                    ("scope", if self.org.is_some() { "read:org" } else { "" }),
+                    (
+                        "scope",
+                        if self.orgs_now().is_empty() {
+                            ""
+                        } else {
+                            "read:org"
+                        },
+                    ),
                 ])
                 .send()
                 .await?
@@ -481,14 +569,15 @@ impl Provider for GitHub {
 
     fn with_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Identity>> {
         Box::pin(async move {
-            // With an organisation, the token is kept (membership is
-            // rechecked hourly): only one that can do no more than that.
-            if self.org.is_some() {
+            // With organizations, the token is kept (memberships are
+            // rechecked): only one that can do no more than that.
+            let orgs = !self.orgs_now().is_empty();
+            if orgs {
                 self.only_reading(token.trim()).await?;
             }
             let token = GhToken::lasting(token.trim());
             self.identify(token).await.map_err(|e| {
-                if self.org.is_some() {
+                if orgs {
                     e.context("a token needs the read:user and read:org scopes")
                 } else {
                     e
@@ -497,13 +586,78 @@ impl Provider for GitHub {
         })
     }
 
-    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)> {
+    fn recheck<'a>(
+        &'a self,
+        token: &'a GhToken,
+    ) -> BoxFuture<'a, (Vec<OrgCheck>, Option<GhToken>)> {
         Box::pin(self.recheck_with(token))
     }
 
-    fn org(&self) -> Option<&str> {
-        self.org.as_deref()
+    fn orgs(&self) -> Vec<Org> {
+        self.orgs_now()
     }
+
+    fn set_orgs(&self, orgs: Vec<Org>) {
+        *self
+            .orgs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = orgs;
+    }
+
+    fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct O {
+                id: u64,
+                login: String,
+            }
+            let r = self
+                .http
+                .get(format!("{}/orgs/{login}", self.api))
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send()
+                .await?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                bail!("GitHub has no organization {login}");
+            }
+            let o: O = r.error_for_status()?.json().await?;
+            Ok(Org {
+                id: o.id,
+                login: o.login,
+            })
+        })
+    }
+}
+
+/// The token was rejected (expired or revoked): GitHub says so for every
+/// organization alike.
+fn rejected(checks: &[OrgCheck]) -> bool {
+    checks.iter().any(|c| c.membership == Membership::BadToken)
+}
+
+/// Whether checks found a membership that lets one sign in: the
+/// memberships, or why not, in words for the user.
+fn may_sign_in(checks: &[OrgCheck]) -> std::result::Result<Vec<OrgCheck>, String> {
+    let member: Vec<OrgCheck> = checks
+        .iter()
+        .filter(|c| c.membership == Membership::Member)
+        .cloned()
+        .collect();
+    if !member.is_empty() {
+        return Ok(member);
+    }
+    let why: Vec<&str> = checks
+        .iter()
+        .filter_map(|c| match &c.membership {
+            Membership::NotMember(why) => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    if why.len() < checks.len() {
+        return Err("couldn't check organization membership; try again".into());
+    }
+    Err(why.join("; "))
 }
 
 /// For tests: "signs in" whoever the code names. The authorize URL points
@@ -511,10 +665,40 @@ impl Provider for GitHub {
 /// Re-checks go by the stored token: `gone` (not a member), `expired`
 /// (rejected, can't be renewed), `renewable` (renewed to `renewed`);
 /// anything else is a member.
+#[derive(Default)]
 pub struct Fake {
     pub callback: String,
     /// Logins refused at sign-in (as if not in the organisation).
     pub refuse: Vec<String>,
+    /// The server's organizations; none: as if one.
+    pub orgs: std::sync::RwLock<Vec<Org>>,
+}
+
+impl Fake {
+    /// The organizations checked: one with ID 0 when there are none, so that
+    /// re-checks test the same either way.
+    fn checked(&self) -> Vec<u64> {
+        let orgs = self
+            .orgs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if orgs.is_empty() {
+            vec![0]
+        } else {
+            orgs.iter().map(|o| o.id).collect()
+        }
+    }
+
+    fn all(&self, membership: &Membership) -> Vec<OrgCheck> {
+        self.checked()
+            .into_iter()
+            .map(|org| OrgCheck {
+                org,
+                membership: membership.clone(),
+                owner: false,
+            })
+            .collect()
+    }
 }
 
 impl Provider for Fake {
@@ -535,23 +719,83 @@ impl Provider for Fake {
                     ..Default::default()
                 },
                 token: None,
+                orgs: self
+                    .orgs()
+                    .into_iter()
+                    .map(|o| OrgCheck {
+                        org: o.id,
+                        membership: Membership::Member,
+                        owner: false,
+                    })
+                    .collect(),
             })
         })
     }
 
-    fn recheck<'a>(&'a self, token: &'a GhToken) -> BoxFuture<'a, (Membership, Option<GhToken>)> {
+    /// `gone`: a member of none; `expired`: rejected; `renewable`: renewed;
+    /// `member-of:1,2`: a member of those organizations (by ID) only;
+    /// anything else: a member of all.
+    fn recheck<'a>(
+        &'a self,
+        token: &'a GhToken,
+    ) -> BoxFuture<'a, (Vec<OrgCheck>, Option<GhToken>)> {
         Box::pin(async move {
             match token.access.as_str() {
-                "gone" => (Membership::NotMember("not a member".into()), None),
-                "expired" => (Membership::BadToken, None),
-                "renewable" => (Membership::Member, Some(GhToken::lasting("renewed"))),
-                _ => (Membership::Member, None),
+                "gone" => (
+                    self.all(&Membership::NotMember("not a member".into())),
+                    None,
+                ),
+                "expired" => (self.all(&Membership::BadToken), None),
+                "renewable" => (
+                    self.all(&Membership::Member),
+                    Some(GhToken::lasting("renewed")),
+                ),
+                t => match t.strip_prefix("member-of:") {
+                    Some(ids) => {
+                        let ids: Vec<u64> = ids.split(',').filter_map(|i| i.parse().ok()).collect();
+                        let checks = self
+                            .checked()
+                            .into_iter()
+                            .map(|org| OrgCheck {
+                                org,
+                                membership: if ids.contains(&org) {
+                                    Membership::Member
+                                } else {
+                                    Membership::NotMember(format!("not a member of {org}"))
+                                },
+                                owner: false,
+                            })
+                            .collect();
+                        (checks, None)
+                    }
+                    None => (self.all(&Membership::Member), None),
+                },
             }
         })
     }
 
-    fn org(&self) -> Option<&str> {
-        None
+    fn orgs(&self) -> Vec<Org> {
+        self.orgs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_orgs(&self, orgs: Vec<Org>) {
+        *self
+            .orgs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = orgs;
+    }
+
+    /// Any login: its ID is the sum of its bytes.
+    fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
+        Box::pin(async move {
+            Ok(Org {
+                id: login.bytes().map(u64::from).sum(),
+                login: login.into(),
+            })
+        })
     }
 
     /// The code is `FAKE-CODE`; the sign-in finishes at once, as account
@@ -614,9 +858,10 @@ mod tests {
         }
         async fn membership(h: HeaderMap) -> (StatusCode, String) {
             match h.get("authorization").and_then(|v| v.to_str().ok()) {
-                Some("Bearer good" | "Bearer fresh") => {
-                    (StatusCode::OK, r#"{"state":"active"}"#.into())
-                }
+                Some("Bearer good" | "Bearer fresh") => (
+                    StatusCode::OK,
+                    r#"{"state":"active","role":"admin"}"#.into(),
+                ),
                 Some("Bearer gone") => (StatusCode::NOT_FOUND, r#"{"message":"Not Found"}"#.into()),
                 _ => (
                     StatusCode::UNAUTHORIZED,
@@ -650,7 +895,12 @@ mod tests {
             .route("/login/device/code", post(device_code))
             .route("/user", get(user))
             .route("/login/oauth/access_token", post(token))
-            .route("/user/memberships/orgs/lab", get(membership));
+            .route("/user/memberships/orgs/lab", get(membership))
+            // Another organization, of which no one is a member.
+            .route(
+                "/user/memberships/orgs/other",
+                get(|| async { (StatusCode::NOT_FOUND, r#"{"message":"Not Found"}"#) }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -659,7 +909,10 @@ mod tests {
         GitHub {
             client_id: "id".into(),
             client_secret: "secret".into(),
-            org: Some("lab".into()),
+            orgs: std::sync::RwLock::new(vec![Org {
+                id: 1,
+                login: "lab".into(),
+            }]),
             callback: String::new(),
             http: reqwest::Client::new(),
             web: base.clone(),
@@ -710,6 +963,49 @@ mod tests {
         assert!(gh.with_token("fine").await.is_err());
     }
 
+    /// With two organizations, a member of one signs in (its owner role
+    /// read); one of neither is told, for each, why not.
+    #[tokio::test]
+    async fn any_organization_lets_one_sign_in() {
+        let gh = fake_github().await;
+        gh.set_orgs(vec![
+            Org {
+                id: 1,
+                login: "lab".into(),
+            },
+            Org {
+                id: 2,
+                login: "other".into(),
+            },
+        ]);
+        let id = gh.with_token("good").await.unwrap();
+        assert_eq!(
+            id.orgs,
+            [OrgCheck {
+                org: 1,
+                membership: Membership::Member,
+                owner: true,
+            }]
+        );
+        assert!(id.token.is_some(), "kept for the re-checks");
+        let e = format!("{:#}", gh.with_token("gone").await.err().unwrap());
+        assert!(
+            e.contains("not a member of lab") && e.contains("not a member of other"),
+            "{e}"
+        );
+        // No organization: anyone, and no token kept.
+        gh.set_orgs(vec![]);
+        let id = gh.with_token("gone").await.unwrap();
+        assert!(id.token.is_none() && id.orgs.is_empty());
+    }
+
+    /// A re-check of the one organization, `lab`: its finding.
+    async fn recheck_lab(gh: &GitHub, t: &GhToken) -> (Membership, Option<GhToken>) {
+        let (checks, renewed) = gh.recheck_with(t).await;
+        let [one] = <[OrgCheck; 1]>::try_from(checks).unwrap();
+        (one.membership, renewed)
+    }
+
     #[tokio::test]
     async fn rechecks_renew_expiring_tokens_and_tell_bad_tokens_from_leaving() {
         let gh = fake_github().await;
@@ -717,14 +1013,12 @@ mod tests {
 
         // A lasting, valid token: a member, nothing renewed.
         assert_eq!(
-            gh.recheck_with(&token("good", None, None)).await,
+            recheck_lab(&gh, &token("good", None, None)).await,
             (Membership::Member, None)
         );
 
         // Expired by the clock: renewed first, then checked with the new one.
-        let (m, renewed) = gh
-            .recheck_with(&token("stale", Some("r-good"), Some(-hour)))
-            .await;
+        let (m, renewed) = recheck_lab(&gh, &token("stale", Some("r-good"), Some(-hour))).await;
         assert_eq!(m, Membership::Member);
         let renewed = renewed.unwrap();
         assert_eq!(
@@ -734,9 +1028,8 @@ mod tests {
         assert!(renewed.expires_ms.unwrap() > crate::db::now_ms() + 7 * hour);
 
         // Not due yet, but GitHub rejects it: renewed once, then a member.
-        let (m, renewed) = gh
-            .recheck_with(&token("revoked", Some("r-good"), Some(5 * hour)))
-            .await;
+        let (m, renewed) =
+            recheck_lab(&gh, &token("revoked", Some("r-good"), Some(5 * hour))).await;
         assert_eq!(
             (m, renewed.map(|t| t.access)),
             (Membership::Member, Some("fresh".into()))
@@ -744,18 +1037,17 @@ mod tests {
 
         // Rejected and can't be renewed: a bad token, never "not a member".
         assert_eq!(
-            gh.recheck_with(&token("revoked", None, None)).await,
+            recheck_lab(&gh, &token("revoked", None, None)).await,
             (Membership::BadToken, None)
         );
         assert_eq!(
-            gh.recheck_with(&token("stale", Some("r-dead"), Some(-hour)))
-                .await,
+            recheck_lab(&gh, &token("stale", Some("r-dead"), Some(-hour))).await,
             (Membership::BadToken, None)
         );
 
         // Actually gone from the organisation: still ends access.
         assert!(matches!(
-            gh.recheck_with(&token("gone", None, None)).await,
+            recheck_lab(&gh, &token("gone", None, None)).await,
             (Membership::NotMember(_), None)
         ));
     }
