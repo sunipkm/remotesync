@@ -148,11 +148,22 @@ impl Hub {
             let listening = !self.subscribers.locked().is_empty();
             if !listening {
                 // Something only the user can answer (a device wants to
-                // join, a new one signed in, an offer): the app shows it.
-                let needs_user = node.ui_events.locked().iter().any(|e| {
-                    matches!(e, UiEvent::DeviceWaiting { .. } | UiEvent::NewDevice { .. })
-                }) || node.prompts.locked().iter().any(|p| !seen.contains(&p.id));
-                if needs_user && woke.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                // join, a new one signed in, an offer, a call): the app
+                // shows it. A call rings once: the app opens at once.
+                let (needs_user, ringing) = {
+                    let q = node.ui_events.locked();
+                    (
+                        q.iter().any(|e| {
+                            matches!(e, UiEvent::DeviceWaiting { .. } | UiEvent::NewDevice { .. })
+                        }),
+                        q.iter().any(|e| matches!(e, UiEvent::IncomingCall { .. })),
+                    )
+                };
+                let needs_user =
+                    needs_user || node.prompts.locked().iter().any(|p| !seen.contains(&p.id));
+                if ringing
+                    || (needs_user && woke.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)))
+                {
                     woke = Some(std::time::Instant::now());
                     open_app();
                 }
