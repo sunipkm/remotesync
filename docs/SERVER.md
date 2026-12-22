@@ -162,6 +162,13 @@ Members of an organization find each other in the app, in a directory of the org
 They do not learn which other organizations an account belongs to.
 The owners of an organization on GitHub may limit its directory to owners.
 
+An invitation to a login that has not signed in to the server is checked on GitHub, which then keeps it for that user's first sign-in.
+The lookup uses the inviter's GitHub token, which the server stores when it has organizations.
+Without one, it uses a token kept with `sudo remotesync-server github-token`, which reads the token from the standard input and checks it with GitHub.
+A fine-grained personal access token with no permissions is sufficient.
+It is recommended that the server's administrator, usually an owner of the organizations, provides it.
+Without either, GitHub allows 60 lookups an hour from the server's address.
+
 The server stores each account's GitHub token (scope `read:org` only) to verify membership.
 If the OAuth application issues expiring tokens (8 hours, with a refresh token), the server renews them.
 If GitHub rejects a token that cannot be renewed, membership cannot be verified, and the account's sessions end with a request to sign in again.
@@ -216,6 +223,7 @@ alias rsadmin='sudo -u remotesync remotesync-server'
 | `rsadmin rotate-caps-key`                                                      | Replace the capability signing key                                                                     |
 | `rsadmin backup [--keep N]`                                                    | Copy the database                                                                                      |
 | `rsadmin stats [--json]`                                                       | Show aggregate statistics                                                                              |
+| `sudo remotesync-server github-token [--remove]`                               | Keep a GitHub token for looking up invited people who have not signed in                               |
 | `sudo remotesync-server update [--check] [--yes]`                              | Install the latest server release                                                                      |
 
 While the server runs, commands are executed by the server through its administration socket, and take effect immediately: affected devices are signed out, their connections close, and the relay rejects them.

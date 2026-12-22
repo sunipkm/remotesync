@@ -700,6 +700,15 @@ impl Db {
         })
     }
 
+    /// An account's GitHub token, while it is valid (for looking users up
+    /// on its behalf).
+    pub fn gh_access(&self, id: u64) -> Result<Option<String>> {
+        Ok(self
+            .read::<AccountRec>(ACCOUNTS, &id.to_string())?
+            .filter(|a| a.gh_expires_ms.is_none_or(|e| e > now_ms() + 60_000))
+            .and_then(|a| a.gh_token))
+    }
+
     /// Stores a renewed GitHub token for an account.
     pub fn set_gh_token(&self, id: u64, gh: &crate::auth::GhToken) -> Result<()> {
         self.update_account(id, |a| set_gh(a, gh))

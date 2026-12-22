@@ -1248,9 +1248,10 @@ impl App {
         let other = match self.db.account_by_login(login)? {
             Some(a) => a.id,
             None => {
+                let token = self.db.gh_access(account)?;
                 let user = self
                     .provider
-                    .find_user(login)
+                    .find_user(login, token.as_deref())
                     .await
                     .with_context(|| format!("couldn't look @{login} up on GitHub"))?
                     .ok_or_else(|| anyhow!("GitHub has no user @{login}"))?;
