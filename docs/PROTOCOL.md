@@ -234,20 +234,38 @@ JSON message names below are the values of the `t` field.
 
 **1.6**
 
+*Owners*
+
+- The administrator tag becomes the Owner role: `Account::admin` is now `owner`, and `admins` is now `owners`.
+  Devices read the earlier names too.
+  An Owner is an Admin of every organization, whom any user may invite, and who cannot be blocked.
+
 *Organizations*
 
-- `orgs` lists the GitHub organizations of the device's account on the server, each as `{"id", "login", "owner", "settings"}`, sorted by login.
-  `owner` states that the account is one of the organization's owners on GitHub.
-  The server sends it after `admins` in the welcome, and again whenever the account's memberships or an organization's settings change.
-- `settings` holds `direct_messages`, `everyone_group`, `groups_by_owners` and `directory_for_owners`.
-  The server enforces `direct_messages` and `directory_for_owners`; the others are kept for later versions.
+- `orgs` lists the GitHub organizations of the device's account on the server, sorted by login, each as `{"id", "login", "admin", "inviter", "invites", "settings", "staff"}`.
+  `admin` states that the account is one of the organization's Admins: one of its owners on GitHub, appointed, or an Owner of the server.
+  `inviter` states that the account is one of its Inviters.
+  `invites` states that the server holds a token that invites members to it.
+  `staff`, to an Admin only, lists its Admins and Inviters as `{"account", "admin", "inviter"}`.
+  The server sends `orgs` after `owners` in the welcome, and again whenever the account's memberships, roles, or an organization's settings or token change.
+- `settings` holds `direct_messages`, `everyone_group`, `groups_by_admins`, `directory_for_admins` and `vetted`.
+  The server enforces `direct_messages`, `directory_for_admins` and `vetted`; the others are kept for later versions.
 - `directory` from a user device asks for a page of an organization's members: `{"id", "org", "query", "page"}`, with pages counted from 0.
-  The server answers with `directory` carrying the same `id`, the members as `{"account", "owner"}`, and `more` when further pages follow.
+  The server answers with `directory` carrying the same `id`, the members as `{"account", "admin", "inviter"}`, and `more` when further pages follow.
   A page holds at most 50 members, sorted by login.
   The members listed are the accounts that have signed in, without service accounts, whose login or name contains `query` without regard to case.
   A query is at most 256 bytes.
-- The server answers `directory` with `error` set, and no members, when the request comes from a managed device, when the account isn't a member of the organization, or when `directory_for_owners` is set and the account isn't an owner.
-- `invite` for a login that has not signed in is accepted as any other, if GitHub has a user with that login.
+- The server answers `directory` with `error` set, and no members, when the request comes from a managed device, when the account isn't a member of the organization, or when `directory_for_admins` is set and the account isn't an Admin.
+- `set_role` from an Admin's user device gives a member a role, or none: `{"org", "account", "role"}`, with `role` `admin`, `inviter` or absent.
+  An owner of the organization on GitHub is always an Admin.
+- `org_settings` from an Admin's user device replaces an organization's settings: `{"org", "settings"}`.
+  The server sends `orgs` to every member's devices afterwards.
+
+*Collaborators*
+
+- On a server with organizations, `invite` reaches only an account that shares an organization with the inviter, or an Owner; an Owner's reaches anyone signed in.
+  The server answers alike for every other login, signed in or not.
+- On a server without organizations, `invite` for a login that has not signed in is accepted as any other, if GitHub has a user with that login.
   The invitation waits for that user's first sign-in, and `contacts` lists it among `invites_out` meanwhile, with the account ID and login GitHub gives.
   The server answers the same whether or not the person has signed in, so that an invitation doesn't reveal who uses the server.
 - `converse` from a user device begins a conversation with another member of an organization, without an invitation: `{"account", "org"}`.
@@ -257,5 +275,18 @@ JSON message names below are the values of the `t` field.
 - A collaboration begun with `converse` ends when the two accounts no longer share an organization, unless either of them also invited the other.
   Until then, its entry in `contacts` carries `org`, the ID of an organization the two share.
   An `invite` from either side removes `org` at once, and the collaboration then stays.
-- `org_settings` from an owner's user device replaces an organization's settings: `{"org", "settings"}`.
-  The server sends `orgs` to every member's devices afterwards.
+- An entry of `contacts` carries `admin` when that collaborator is an Admin of an organization both accounts belong to.
+
+*Invitations to an organization*
+
+- `invite_member` from a user device invites someone to an organization on GitHub: `{"id", "org", "invitee"}`, with `invitee` a GitHub login or an email address.
+  The server answers with `invited` carrying the same `id`: sent to GitHub, `pending` (a request waiting for vetting), or refused with `error`.
+- A member's invitation is sent at once when the organization's `vetted` is unset, or when the member is one of its Admins or Inviters.
+  Otherwise it becomes a request.
+- `requests` lists, after `orgs` in the welcome and whenever they change, the pending requests the account decides (`to_decide`) and those it asked for in the last 30 days (`mine`).
+  A request is `{"id", "org", "from", "invitee", "created_ms", "state"}`, with `state` one of `{"s": "pending"}`, `{"s": "sent", "by"}`, `{"s": "declined", "by"}`, `{"s": "failed", "by", "why"}` and `{"s": "expired"}`.
+- A request is decided by the organization's Admins and Inviters, or by the server's Owners when it has none.
+- `decide` from one of them approves or declines a request: `{"request", "approve"}`.
+  The first decision holds: the server applies decisions one at a time, and answers a later one with `error` naming who decided first.
+  An approved request is sent to GitHub then; if GitHub refuses it, its state becomes `failed`, and the approver receives `error`.
+- A request not decided within 30 days expires.

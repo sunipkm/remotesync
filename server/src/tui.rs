@@ -50,8 +50,8 @@ enum Ask {
     Remove(String, String),
     Ban(u64, String),
     Unban(u64, String),
-    /// (account, login, tag it: true; take the tag off: false)
-    Admin(u64, String, bool),
+    /// (account, login, make it an Owner: true; no longer: false)
+    Owner(u64, String, bool),
     /// An organization, by login.
     RemoveOrg(String),
 }
@@ -151,7 +151,7 @@ impl Ui {
                 Ask::Remove(key, _) => Request::RemoveDevice { key },
                 Ask::Ban(account, _) => Request::Ban { account },
                 Ask::Unban(account, _) => Request::Unban { account },
-                Ask::Admin(account, _, admin) => Request::SetAdmin { account, admin },
+                Ask::Owner(account, _, owner) => Request::SetOwner { account, owner },
                 Ask::RemoveOrg(login) => Request::RemoveOrg { login },
             }));
         }
@@ -247,18 +247,18 @@ impl Ui {
                 self.ask = self.target_account().map(|(id, l)| Ask::Delete(id, l));
             }
             KeyCode::Char('x') => self.ask = self.target_device().map(|(k, n)| Ask::Remove(k, n)),
-            KeyCode::Char('a') => {
+            KeyCode::Char('o') => {
                 if let Some((id, login)) = self.target_account()
                     && remotesync_coord::proto::Account::is_service(id)
                 {
                     self.note = Some((
                         false,
-                        format!("@{login} is a service account: it can't be an admin"),
+                        format!("@{login} is a service account: it can't be an Owner"),
                         Instant::now(),
                     ));
                 } else if let Some((id, login)) = self.target_account() {
-                    let admin = self.snap.accounts.iter().any(|a| a.id == id && a.admin);
-                    self.ask = Some(Ask::Admin(id, login, !admin));
+                    let owner = self.snap.accounts.iter().any(|a| a.id == id && a.owner);
+                    self.ask = Some(Ask::Owner(id, login, !owner));
                 }
             }
             KeyCode::Char('b') => {
@@ -471,10 +471,10 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 } else {
                     Span::raw(a.name.clone().unwrap_or_default())
                 };
-                let login = Line::from(if a.admin {
+                let login = Line::from(if a.owner {
                     vec![
                         Span::raw(format!("@{} ", a.login)),
-                        Span::styled("admin", Style::default().fg(Color::Yellow)),
+                        Span::styled("owner", Style::default().fg(Color::Yellow)),
                     ]
                 } else {
                     vec![Span::raw(format!("@{}", a.login))]
@@ -591,6 +591,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                         o.id.to_string()
                     },
                     o.members.to_string(),
+                    if o.token { "on" } else { "" }.into(),
                 ])
             });
             let t = Table::new(
@@ -599,9 +600,15 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     Constraint::Min(20),
                     Constraint::Length(15),
                     Constraint::Length(8),
+                    Constraint::Length(12),
                 ],
             )
-            .header(head(&["organization", "GitHub ID", "members"]))
+            .header(head(&[
+                "organization",
+                "GitHub ID",
+                "members",
+                "invitations",
+            ]))
             .block(block(if s.orgs.is_empty() {
                 " no organization: any GitHub user may sign in ".into()
             } else {
@@ -609,6 +616,17 @@ fn draw(f: &mut Frame, ui: &Ui) {
             }))
             .row_highlight_style(hl);
             f.render_stateful_widget(t, main, &mut state);
+            if let Some(o) = s.orgs.get(ui.sel) {
+                info.push(Line::from(if o.staff.is_empty() {
+                    "admins and inviters: its owners on GitHub, once they sign in".to_string()
+                } else {
+                    format!("admins and inviters: {}", o.staff.join(", "))
+                }));
+                info.push(Line::from(Span::styled(
+                    "roles: remotesync-server org role <org> <login> admin|inviter|none",
+                    Style::default().fg(DIM),
+                )));
+            }
         }
         (Tab::Online, _) => {
             let rows = s.connections.iter().map(|c| {
@@ -769,10 +787,12 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 format!("Ban @{l}: delete it with its devices, and refuse it from now on?")
             }
             Ask::Unban(_, l) => format!("Let @{l} sign in again?"),
-            Ask::Admin(_, l, true) => {
-                format!("Tag @{l} as an admin (shown to everyone; can't be blocked)?")
+            Ask::Owner(_, l, true) => {
+                format!(
+                    "Make @{l} an Owner (Admin of every organization; shown to everyone; can't be blocked)?"
+                )
             }
-            Ask::Admin(_, l, false) => format!("Take the admin tag off @{l}?"),
+            Ask::Owner(_, l, false) => format!("Make @{l} no longer an Owner?"),
             Ask::RemoveOrg(l) => {
                 format!("Remove {l}? Its members without another organization here are signed out")
             }
@@ -807,7 +827,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                     txt(" sign out  "),
                 ]);
                 v.extend([key("D"), txt(" delete  "), key("b"), txt(" ban  ")]);
-                v.extend([key("a"), txt(" admin tag  ")]);
+                v.extend([key("o"), txt(" owner  ")]);
             }
             (Tab::Accounts, true) => {
                 v.extend([key("x"), txt(" remove  "), key("r"), txt(" sign out all  ")]);
@@ -911,7 +931,7 @@ mod tests {
                 id: 7,
                 login: "ann".into(),
                 name: None,
-                admin: false,
+                owner: false,
                 devices: vec![DeviceView {
                     key: "ab".repeat(32),
                     name: "laptop".into(),
@@ -1016,6 +1036,8 @@ mod tests {
             id: 368,
             login: "my-lab".into(),
             members: 2,
+            token: true,
+            staff: vec!["@ann (admin)".into()],
         }];
         ui.on_response(Response::Snapshot(s));
         ui.on_key(key(KeyCode::Char('6')));
@@ -1214,7 +1236,7 @@ mod tests {
         };
         let acct = |id, login: &str, devices, contacts: Vec<&str>| AccountView {
             id,
-            admin: login == "ann",
+            owner: login == "ann",
             login: login.into(),
             name: None,
             devices,
@@ -1361,8 +1383,8 @@ mod tests {
         ui.on_key(key(KeyCode::Char('b')));
         render("tui-3-ban-confirm", &ui);
         ui.on_key(key(KeyCode::Char('n')));
-        ui.on_key(key(KeyCode::Char('a')));
-        render("tui-6-admin-tag-confirm", &ui);
+        ui.on_key(key(KeyCode::Char('o')));
+        render("tui-6-owner-confirm", &ui);
         ui.on_key(key(KeyCode::Char('n')));
         ui.on_key(key(KeyCode::Char('5')));
         render("tui-4-bans-tab", &ui);
@@ -1371,16 +1393,16 @@ mod tests {
     }
 
     #[test]
-    fn service_accounts_cant_be_tagged_admin() {
+    fn service_accounts_cant_be_owners() {
         let mut ui = Ui::new();
         ui.snap = snap();
         ui.snap.accounts[0].id = remotesync_coord::proto::SERVICE_BASE;
-        ui.on_key(key(KeyCode::Char('a')));
+        ui.on_key(key(KeyCode::Char('o')));
         assert!(ui.ask.is_none(), "not even asked");
         assert!(matches!(&ui.note, Some((false, m, _)) if m.contains("service account")));
         // A person's account is asked about.
         ui.snap.accounts[0].id = 7;
-        ui.on_key(key(KeyCode::Char('a')));
-        assert!(matches!(ui.ask, Some(Ask::Admin(7, _, true))));
+        ui.on_key(key(KeyCode::Char('o')));
+        assert!(matches!(ui.ask, Some(Ask::Owner(7, _, true))));
     }
 }

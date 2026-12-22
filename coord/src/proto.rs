@@ -48,10 +48,11 @@ pub struct Account {
     pub login: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Tagged by the server's administrator as one of the server's admins:
-    /// whom its users can reach out to. Admins can't be blocked.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub admin: bool,
+    /// One of the server's Owners, appointed by its administrator: whom
+    /// its users can reach out to, an Admin of every organization, and
+    /// never blocked. Named `admin` before protocol 1.6.
+    #[serde(default, alias = "admin", skip_serializing_if = "is_false")]
+    pub owner: bool,
     /// Busy until then (Unix milliseconds; protocol 1.2): its user asked
     /// not to be disturbed. Unset, or past, when not.
     #[serde(
@@ -239,6 +240,10 @@ pub struct Contact {
     /// either invites the other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<u64>,
+    /// An Admin of an organization both accounts belong to (protocol 1.6):
+    /// shown with the Admin badge.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub admin: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +493,27 @@ pub enum ClientMsg {
         account: u64,
         org: u64,
     },
+    /// Gives `account` a role in organization `org`, or none (protocol
+    /// 1.6): from a user device of one of its Admins.
+    SetRole {
+        org: u64,
+        account: u64,
+        #[serde(default)]
+        role: Option<OrgRole>,
+    },
+    /// Invites `invitee` (a GitHub login or an email address) to
+    /// organization `org` (protocol 1.6). Answered with `invited`.
+    InviteMember {
+        id: u64,
+        org: u64,
+        invitee: String,
+    },
+    /// Approves or declines an invitation request (protocol 1.6): from an
+    /// Admin or Inviter of its organization.
+    Decide {
+        request: u64,
+        approve: bool,
+    },
     /// A message this side doesn't know (from a newer version): ignored.
     /// Keep it last; new messages go above it.
     #[serde(other)]
@@ -500,12 +526,62 @@ pub enum ClientMsg {
 pub struct Org {
     pub id: u64,
     pub login: String,
-    /// This account is one of its owners (GitHub's role `admin`), who
-    /// change its settings.
+    /// This account is one of its Admins: a GitHub owner of it, appointed,
+    /// or an Owner of the server. Admins change its settings and roles.
     #[serde(default, skip_serializing_if = "is_false")]
-    pub owner: bool,
+    pub admin: bool,
+    /// This account is one of its Inviters: its invitations need no vetting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inviter: bool,
+    /// The server can invite members to it (it holds a token for it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invites: bool,
     #[serde(default)]
     pub settings: OrgSettings,
+    /// To an Admin: its Admins and Inviters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staff: Vec<Member>,
+}
+
+/// A role in one organization (see [`Org`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgRole {
+    Admin,
+    Inviter,
+}
+
+/// An invitation a member asked for, in an organization that vets them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteRequest {
+    pub id: u64,
+    pub org: u64,
+    /// The member who asked.
+    pub from: Account,
+    /// A GitHub login, or an email address.
+    pub invitee: String,
+    pub created_ms: i64,
+    pub state: RequestState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "s", rename_all = "snake_case")]
+pub enum RequestState {
+    Pending,
+    /// Approved, and sent to GitHub.
+    Sent {
+        by: Account,
+    },
+    Declined {
+        by: Account,
+    },
+    /// Approved, but GitHub refused it.
+    Failed {
+        by: Account,
+        why: String,
+    },
+    /// Not decided within 30 days.
+    Expired,
 }
 
 /// An organization's settings (protocol 1.6), changed by its owners and
@@ -518,12 +594,16 @@ pub struct OrgSettings {
     /// A group of all the members.
     #[serde(default, skip_serializing_if = "is_false")]
     pub everyone_group: bool,
-    /// Only owners create groups (else any member).
+    /// Only Admins create groups (else any member).
     #[serde(default, skip_serializing_if = "is_false")]
-    pub groups_by_owners: bool,
-    /// Only owners see the directory (else any member).
+    pub groups_by_admins: bool,
+    /// Only Admins see the directory (else any member).
     #[serde(default, skip_serializing_if = "is_false")]
-    pub directory_for_owners: bool,
+    pub directory_for_admins: bool,
+    /// A member's invitation waits for an Admin's or Inviter's approval
+    /// (else it is sent at once).
+    #[serde(default = "yes")]
+    pub vetted: bool,
 }
 
 impl Default for OrgSettings {
@@ -531,8 +611,9 @@ impl Default for OrgSettings {
         OrgSettings {
             direct_messages: true,
             everyone_group: false,
-            groups_by_owners: false,
-            directory_for_owners: false,
+            groups_by_admins: false,
+            directory_for_admins: false,
+            vetted: true,
         }
     }
 }
@@ -546,9 +627,12 @@ fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub account: Account,
-    /// One of the organization's owners.
+    /// One of the organization's Admins.
     #[serde(default, skip_serializing_if = "is_false")]
-    pub owner: bool,
+    pub admin: bool,
+    /// One of its Inviters.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inviter: bool,
 }
 
 /// An enrollment key as listed (never the secret).
@@ -646,10 +730,12 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// The accounts tagged as the server's admins (after `Welcome`, and
+    /// The accounts tagged as the server's owners (after `Welcome`, and
     /// whenever that changes).
-    Admins {
-        admins: Vec<Account>,
+    #[serde(alias = "admins")]
+    Owners {
+        #[serde(alias = "admins")]
+        owners: Vec<Account>,
     },
     /// The organizations this account belongs to, with their settings
     /// (protocol 1.6): after `Welcome`, and whenever they change.
@@ -667,6 +753,24 @@ pub enum ServerMsg {
         more: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// The answer to `invite_member` (protocol 1.6): sent to GitHub, or
+    /// (`pending`) waiting for vetting, or refused (`error`).
+    Invited {
+        id: u64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        pending: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Invitation requests (protocol 1.6): those this account may decide
+    /// (pending only), and those it asked for (the last 30 days). After
+    /// `Welcome`, and whenever they change.
+    Requests {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to_decide: Vec<InviteRequest>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mine: Vec<InviteRequest>,
     },
     /// To an admin's user devices: every managed device on the server
     /// (with capabilities), by account, its capabilities whole (protocol

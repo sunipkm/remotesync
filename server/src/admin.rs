@@ -73,11 +73,11 @@ pub enum Request {
     Unban {
         account: u64,
     },
-    /// Tags (or untags) the account as one of the server's admins: shown
+    /// Tags (or untags) the account as one of the server's owners: shown
     /// next to its name in the apps, and it can't be blocked.
-    SetAdmin {
+    SetOwner {
         account: u64,
-        admin: bool,
+        owner: bool,
     },
     /// The account's live enrollment keys, as text.
     Keys {
@@ -98,6 +98,18 @@ pub enum Request {
     RemoveOrg {
         login: String,
     },
+    /// Keeps (or with `None`, forgets) the token of one of an
+    /// organization's owners that invites members (checked with GitHub).
+    OrgToken {
+        login: String,
+        token: Option<String>,
+    },
+    /// Gives an account a role in an organization (by login), or none.
+    OrgRole {
+        login: String,
+        account: u64,
+        role: Option<remotesync_coord::proto::OrgRole>,
+    },
 }
 
 /// An organization on the server, for the admin.
@@ -108,6 +120,12 @@ pub struct OrgView {
     pub login: String,
     /// Accounts recorded as its members.
     pub members: usize,
+    /// It has a token that invites members.
+    #[serde(default)]
+    pub token: bool,
+    /// Its Admins and Inviters, as `@login` with `(admin)` or `(inviter)`.
+    #[serde(default)]
+    pub staff: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,9 +177,9 @@ pub struct AccountView {
     pub id: u64,
     pub login: String,
     pub name: Option<String>,
-    /// Tagged as one of the server's admins.
+    /// Tagged as one of the server's owners.
     #[serde(default)]
-    pub admin: bool,
+    pub owner: bool,
     pub devices: Vec<DeviceView>,
     /// Live enrollment keys.
     pub keys: Vec<KeyInfo>,

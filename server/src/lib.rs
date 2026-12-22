@@ -131,6 +131,7 @@ pub async fn start(app: Arc<App>) -> Result<Running> {
                 if !app.provider.orgs().is_empty() {
                     app.recheck_members(Duration::from_secs(6 * 3600)).await;
                 }
+                app.expire_requests();
             }
         });
     }

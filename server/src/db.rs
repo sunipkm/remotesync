@@ -58,6 +58,16 @@ const META: Def = TableDefinition::new("meta");
 const ORGS: Def = TableDefinition::new("orgs");
 /// Who is a member of which, as last found: `account:org`.
 const MEMBERSHIPS: Def = TableDefinition::new("memberships");
+/// "<org ID>:<account ID>" → [`RoleRec`]: an appointed Admin or Inviter.
+const ROLES: Def = TableDefinition::new("org_roles");
+/// Request ID → [`RequestRec`]: an invitation waiting for vetting, or
+/// decided.
+const REQUESTS: Def = TableDefinition::new("invite_requests");
+/// The last request ID given, in [`META`].
+const LAST_REQUEST: &str = "last_request";
+/// How long an undecided request waits, and a decided one is listed to
+/// the member who asked.
+pub const REQUEST_DAYS: i64 = 30;
 /// Account ID → [`InvitedRec`]: someone invited who hasn't signed in yet.
 const INVITED: Def = TableDefinition::new("invited");
 /// The seed of the key capabilities are signed with (hex).
@@ -66,7 +76,7 @@ const CAPS_SEED: &str = "caps_seed";
 const CAPS_HANDOVER: &str = "caps_handover";
 /// Every handover, oldest first.
 const CAPS_HANDOVERS: &str = "caps_handovers";
-const ALL: [Def; 12] = [
+const ALL: [Def; 14] = [
     ACCOUNTS,
     DEVICES,
     SESSIONS,
@@ -79,7 +89,63 @@ const ALL: [Def; 12] = [
     ORGS,
     MEMBERSHIPS,
     INVITED,
+    ROLES,
+    REQUESTS,
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RoleRec {
+    role: remotesync_coord::proto::OrgRole,
+    /// Who appointed it (0: the server's administrator).
+    by: u64,
+    at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RequestRec {
+    org: u64,
+    from: u64,
+    invitee: String,
+    created_ms: i64,
+    state: RequestRecState,
+    #[serde(default)]
+    decided_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum RequestRecState {
+    Pending,
+    Sent { by: u64 },
+    Declined { by: u64 },
+    Failed { by: u64, why: String },
+    Expired,
+}
+
+/// An account's roles in one organization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OrgRoles {
+    pub member: bool,
+    /// A GitHub owner of it, appointed Admin, or an Owner of the server.
+    pub admin: bool,
+    pub inviter: bool,
+    /// A GitHub owner of it: an Admin that can't be removed here.
+    pub github_owner: bool,
+}
+
+impl OrgRoles {
+    /// Decides invitation requests, and invites without vetting.
+    pub fn vets(&self) -> bool {
+        self.admin || self.inviter
+    }
+}
+
+/// What came of a decision on a request.
+#[derive(Debug, Clone)]
+pub struct Decided {
+    pub org: u64,
+    pub from: u64,
+    pub invitee: String,
+}
 
 /// A GitHub account invited before it signed in: its login, as GitHub
 /// gave it, shown to the inviter until the account signs in.
@@ -94,6 +160,10 @@ struct OrgRec {
     added_ms: i64,
     #[serde(default)]
     settings: remotesync_coord::proto::OrgSettings,
+    /// A GitHub token of one of its owners, with Members: write, that
+    /// invites members (`rsadmin org token`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
 }
 
 /// Members listed on one page of a directory.
@@ -131,9 +201,9 @@ struct AccountRec {
     /// of a token GitHub rejects).
     #[serde(default)]
     tried_ms: i64,
-    /// Tagged as one of the server's admins.
-    #[serde(default)]
-    admin: bool,
+    /// One of the server's Owners (stored as `admin` before).
+    #[serde(default, alias = "admin")]
+    owner: bool,
     /// Minutes unused before the account's devices count as away (unset:
     /// the default).
     #[serde(default)]
@@ -399,7 +469,7 @@ fn account_of(id: u64, a: &AccountRec) -> Account {
         id,
         login: a.login.clone(),
         name: a.name.clone(),
-        admin: a.admin,
+        owner: a.owner,
         busy_until_ms: a.busy_until_ms.filter(|t| *t > now_ms()),
         busy_reason: a
             .busy_reason
@@ -689,7 +759,7 @@ impl Db {
                     created_ms: now,
                     checked_ms: now,
                     tried_ms: 0,
-                    admin: false,
+                    owner: false,
                     away_minutes: None,
                     busy_until_ms: None,
                     busy_reason: None,
@@ -840,7 +910,7 @@ impl Db {
                     created_ms: now,
                     checked_ms: now,
                     tried_ms: 0,
-                    admin: false,
+                    owner: false,
                     away_minutes: None,
                     busy_until_ms: None,
                     busy_reason: None,
@@ -914,6 +984,9 @@ impl Db {
             })?;
             remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| involves(k, id).is_some())?;
             w.open_table(INVITED)?.remove(id.to_string().as_str())?;
+            let suffix = format!(":{id}");
+            remove_where::<RoleRec>(&mut w.open_table(ROLES)?, |k, _| k.ends_with(&suffix))?;
+            remove_where::<RequestRec>(&mut w.open_table(REQUESTS)?, |_, r| r.from == id)?;
             let prefix = format!("{id}:");
             remove_where::<MemberRec>(&mut w.open_table(MEMBERSHIPS)?, |k, _| {
                 k.starts_with(&prefix)
@@ -948,7 +1021,8 @@ impl Db {
                 &OrgRec {
                     login: org.login.clone(),
                     added_ms: old.as_ref().map_or_else(now_ms, |o| o.added_ms),
-                    settings: old.map(|o| o.settings).unwrap_or_default(),
+                    settings: old.as_ref().map(|o| o.settings.clone()).unwrap_or_default(),
+                    token: old.and_then(|o| o.token),
                 },
             )
         })
@@ -971,6 +1045,9 @@ impl Db {
             remove_where::<MemberRec>(&mut w.open_table(MEMBERSHIPS)?, |k, _| {
                 k.ends_with(&suffix)
             })?;
+            let prefix = format!("{id}:");
+            remove_where::<RoleRec>(&mut w.open_table(ROLES)?, |k, _| k.starts_with(&prefix))?;
+            remove_where::<RequestRec>(&mut w.open_table(REQUESTS)?, |_, r| r.org == id)?;
             Ok(())
         })?;
         Ok(members)
@@ -1036,21 +1113,338 @@ impl Db {
     /// settings, by login.
     pub fn orgs_of(&self, account: u64) -> Result<Vec<remotesync_coord::proto::Org>> {
         let orgs: HashMap<String, OrgRec> = self.read_all::<OrgRec>(ORGS)?.into_iter().collect();
-        let mut out: Vec<remotesync_coord::proto::Org> = self
-            .memberships(account)?
-            .into_iter()
-            .filter_map(|(id, owner)| {
-                let o = orgs.get(&id.to_string())?;
-                Some(remotesync_coord::proto::Org {
-                    id,
-                    login: o.login.clone(),
-                    owner,
-                    settings: o.settings.clone(),
-                })
-            })
-            .collect();
+        let mut out = Vec::new();
+        for (id, _) in self.memberships(account)? {
+            let Some(o) = orgs.get(&id.to_string()) else {
+                continue;
+            };
+            let r = self.org_roles(id, account)?;
+            out.push(remotesync_coord::proto::Org {
+                id,
+                login: o.login.clone(),
+                admin: r.admin,
+                inviter: r.inviter,
+                invites: o.token.is_some(),
+                settings: o.settings.clone(),
+                staff: if r.admin { self.staff(id)? } else { Vec::new() },
+            });
+        }
         out.sort_by_key(|o| o.login.to_lowercase());
         Ok(out)
+    }
+
+    /// An account's roles in organization `org`.
+    pub fn org_roles(&self, org: u64, account: u64) -> Result<OrgRoles> {
+        let membership = self.read::<MemberRec>(MEMBERSHIPS, &format!("{account}:{org}"))?;
+        let role = self
+            .read::<RoleRec>(ROLES, &format!("{org}:{account}"))?
+            .map(|r| r.role);
+        let owner = self
+            .read::<AccountRec>(ACCOUNTS, &account.to_string())?
+            .is_some_and(|a| a.owner);
+        let github_owner = membership.as_ref().is_some_and(|m| m.owner);
+        use remotesync_coord::proto::OrgRole;
+        Ok(OrgRoles {
+            member: membership.is_some(),
+            admin: github_owner || owner || role == Some(OrgRole::Admin),
+            inviter: role == Some(OrgRole::Inviter),
+            github_owner,
+        })
+    }
+
+    /// An organization's members who are Admins or Inviters, by login.
+    pub fn staff(&self, org: u64) -> Result<Vec<remotesync_coord::proto::Member>> {
+        let mut out = Vec::new();
+        for id in self.members_of(org)? {
+            let r = self.org_roles(org, id)?;
+            if !r.vets() {
+                continue;
+            }
+            if let Some(a) = self.account(id)? {
+                out.push(remotesync_coord::proto::Member {
+                    account: a,
+                    admin: r.admin,
+                    inviter: r.inviter,
+                });
+            }
+        }
+        out.sort_by_key(|m| m.account.login.to_lowercase());
+        Ok(out)
+    }
+
+    /// Gives `account`, a member of `org`, a role there, or none; `by`
+    /// appoints it (0: the server's administrator).
+    pub fn set_role(
+        &self,
+        org: u64,
+        account: u64,
+        role: Option<remotesync_coord::proto::OrgRole>,
+        by: u64,
+    ) -> Result<()> {
+        let r = self.org_roles(org, account)?;
+        if !r.member {
+            bail!("not a member of this organization");
+        }
+        if r.github_owner && role != Some(remotesync_coord::proto::OrgRole::Admin) {
+            bail!("an owner of the organization on GitHub is always one of its Admins");
+        }
+        let key = format!("{org}:{account}");
+        self.write(|w| {
+            let mut t = w.open_table(ROLES)?;
+            match role {
+                Some(role) => put(
+                    &mut t,
+                    &key,
+                    &RoleRec {
+                        role,
+                        by,
+                        at_ms: now_ms(),
+                    },
+                ),
+                None => {
+                    t.remove(key.as_str())?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// Who decides `org`'s invitation requests: its Admins and Inviters
+    /// among its members, or the server's Owners when there are none.
+    pub fn approvers(&self, org: u64) -> Result<Vec<u64>> {
+        let staff: Vec<u64> = self.staff(org)?.into_iter().map(|m| m.account.id).collect();
+        if !staff.is_empty() {
+            return Ok(staff);
+        }
+        Ok(self.owners()?.into_iter().map(|a| a.id).collect())
+    }
+
+    /// Keeps (or with `None`, forgets) the token that invites members to
+    /// `org`.
+    pub fn set_org_token(&self, org: u64, token: Option<String>) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(ORGS)?;
+            let key = org.to_string();
+            let Some(mut o) = get::<OrgRec>(&t, &key)? else {
+                bail!("no such organization");
+            };
+            o.token = token;
+            put(&mut t, &key, &o)
+        })
+    }
+
+    /// `org`'s login and invitation token, if it has one.
+    pub fn org_token(&self, org: u64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .read::<OrgRec>(ORGS, &org.to_string())?
+            .and_then(|o| Some((o.login, o.token?))))
+    }
+
+    /// Records a member's request to invite `invitee` to `org`.
+    pub fn add_request(&self, org: u64, from: u64, invitee: &str) -> Result<u64> {
+        self.write(|w| {
+            let mut requests = w.open_table(REQUESTS)?;
+            let waiting = all::<RequestRec>(&requests)?.into_iter().any(|(_, r)| {
+                r.org == org
+                    && r.state == RequestRecState::Pending
+                    && r.invitee.eq_ignore_ascii_case(invitee)
+            });
+            if waiting {
+                bail!("{invitee} is already waiting for approval");
+            }
+            let mut meta = w.open_table(META)?;
+            let id = get::<u64>(&meta, LAST_REQUEST)?.unwrap_or(0) + 1;
+            put(&mut meta, LAST_REQUEST, &id)?;
+            put(
+                &mut requests,
+                &id.to_string(),
+                &RequestRec {
+                    org,
+                    from,
+                    invitee: invitee.to_string(),
+                    created_ms: now_ms(),
+                    state: RequestRecState::Pending,
+                    decided_ms: 0,
+                },
+            )?;
+            Ok(id)
+        })
+    }
+
+    /// `by` approves or declines request `id`. The first decision holds:
+    /// a request decided already is refused, naming who decided it.
+    pub fn decide(&self, id: u64, by: u64, approve: bool) -> Result<Decided> {
+        let mut decided_by = None;
+        let out = self.write(|w| {
+            let mut t = w.open_table(REQUESTS)?;
+            let key = id.to_string();
+            let Some(mut r) = get::<RequestRec>(&t, &key)? else {
+                bail!("no such request");
+            };
+            match &r.state {
+                RequestRecState::Pending => {}
+                RequestRecState::Sent { by } | RequestRecState::Failed { by, .. } => {
+                    decided_by = Some((true, *by));
+                    return Ok(None);
+                }
+                RequestRecState::Declined { by } => {
+                    decided_by = Some((false, *by));
+                    return Ok(None);
+                }
+                RequestRecState::Expired => bail!("the request expired"),
+            }
+            r.state = if approve {
+                RequestRecState::Sent { by }
+            } else {
+                RequestRecState::Declined { by }
+            };
+            r.decided_ms = now_ms();
+            put(&mut t, &key, &r)?;
+            Ok(Some(Decided {
+                org: r.org,
+                from: r.from,
+                invitee: r.invitee,
+            }))
+        })?;
+        match (out, decided_by) {
+            (Some(d), _) => Ok(d),
+            (None, Some((approved, who))) => {
+                let login = self
+                    .account(who)?
+                    .map_or_else(|| "someone".to_string(), |a| format!("@{}", a.login));
+                bail!(
+                    "Already {} by {login}",
+                    if approved { "approved" } else { "declined" }
+                )
+            }
+            (None, None) => bail!("no such request"),
+        }
+    }
+
+    /// The organization of request `id`.
+    pub fn request_org(&self, id: u64) -> Result<Option<u64>> {
+        Ok(self
+            .read::<RequestRec>(REQUESTS, &id.to_string())?
+            .map(|r| r.org))
+    }
+
+    /// An approved request that GitHub refused.
+    pub fn request_failed(&self, id: u64, why: &str) -> Result<()> {
+        self.write(|w| {
+            let mut t = w.open_table(REQUESTS)?;
+            let key = id.to_string();
+            if let Some(mut r) = get::<RequestRec>(&t, &key)?
+                && let RequestRecState::Sent { by } = r.state
+            {
+                r.state = RequestRecState::Failed {
+                    by,
+                    why: why.to_string(),
+                };
+                put(&mut t, &key, &r)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Expires requests undecided for [`REQUEST_DAYS`], and forgets those
+    /// decided longer ago. Returns the expired ones' organizations and the
+    /// members who asked.
+    pub fn expire_requests(&self) -> Result<Vec<(u64, u64)>> {
+        let cutoff = now_ms() - REQUEST_DAYS * 86_400_000;
+        self.write(|w| {
+            let mut t = w.open_table(REQUESTS)?;
+            let mut expired = Vec::new();
+            for (k, mut r) in all::<RequestRec>(&t)? {
+                if r.state == RequestRecState::Pending && r.created_ms < cutoff {
+                    r.state = RequestRecState::Expired;
+                    r.decided_ms = now_ms();
+                    put(&mut t, &k, &r)?;
+                    expired.push((r.org, r.from));
+                } else if r.state != RequestRecState::Pending && r.decided_ms < cutoff {
+                    t.remove(k.as_str())?;
+                }
+            }
+            Ok(expired)
+        })
+    }
+
+    /// The requests `account` may decide (pending), and those it asked for.
+    pub fn requests_for(
+        &self,
+        account: u64,
+    ) -> Result<(
+        Vec<remotesync_coord::proto::InviteRequest>,
+        Vec<remotesync_coord::proto::InviteRequest>,
+    )> {
+        let mut to_decide = Vec::new();
+        let mut mine = Vec::new();
+        let mut approvers: HashMap<u64, Vec<u64>> = HashMap::new();
+        for (k, r) in self.read_all::<RequestRec>(REQUESTS)? {
+            let Ok(id) = k.parse::<u64>() else { continue };
+            if r.from == account {
+                mine.push(self.request_view(id, &r)?);
+            }
+            if r.state == RequestRecState::Pending && r.from != account {
+                let list = match approvers.get(&r.org) {
+                    Some(l) => l.clone(),
+                    None => {
+                        let l = self.approvers(r.org)?;
+                        approvers.insert(r.org, l.clone());
+                        l
+                    }
+                };
+                if list.contains(&account) {
+                    to_decide.push(self.request_view(id, &r)?);
+                }
+            }
+        }
+        to_decide.sort_by_key(|r| r.created_ms);
+        mine.sort_by_key(|r| std::cmp::Reverse(r.created_ms));
+        Ok((to_decide, mine))
+    }
+
+    /// The accounts concerned by `org`'s requests: its approvers, and the
+    /// members who asked.
+    pub fn request_audience(&self, org: u64) -> Result<Vec<u64>> {
+        let mut out = self.approvers(org)?;
+        for (_, r) in self.read_all::<RequestRec>(REQUESTS)? {
+            if r.org == org && !out.contains(&r.from) {
+                out.push(r.from);
+            }
+        }
+        Ok(out)
+    }
+
+    fn request_view(
+        &self,
+        id: u64,
+        r: &RequestRec,
+    ) -> Result<remotesync_coord::proto::InviteRequest> {
+        use remotesync_coord::proto::RequestState;
+        let who = |id: u64| -> Result<Account> {
+            Ok(self.account(id)?.unwrap_or_else(|| Account {
+                id,
+                login: "a removed account".into(),
+                ..Default::default()
+            }))
+        };
+        Ok(remotesync_coord::proto::InviteRequest {
+            id,
+            org: r.org,
+            from: who(r.from)?,
+            invitee: r.invitee.clone(),
+            created_ms: r.created_ms,
+            state: match &r.state {
+                RequestRecState::Pending => RequestState::Pending,
+                RequestRecState::Sent { by } => RequestState::Sent { by: who(*by)? },
+                RequestRecState::Declined { by } => RequestState::Declined { by: who(*by)? },
+                RequestRecState::Failed { by, why } => RequestState::Failed {
+                    by: who(*by)?,
+                    why: why.clone(),
+                },
+                RequestRecState::Expired => RequestState::Expired,
+            },
+        })
     }
 
     /// The accounts recorded as members of organization `org`.
@@ -1074,18 +1468,17 @@ impl Db {
     ) -> Result<(Vec<remotesync_coord::proto::Member>, bool)> {
         let suffix = format!(":{org}");
         let query = query.trim().to_lowercase();
-        let owners: HashMap<u64, bool> = self
+        let members: std::collections::HashSet<u64> = self
             .read_all::<MemberRec>(MEMBERSHIPS)?
             .into_iter()
-            .filter_map(|(k, m)| Some((k.strip_suffix(&suffix)?.parse().ok()?, m.owner)))
+            .filter_map(|(k, _)| k.strip_suffix(&suffix)?.parse().ok())
             .collect();
         let mut found: Vec<remotesync_coord::proto::Member> = self
             .read_all::<AccountRec>(ACCOUNTS)?
             .into_iter()
             .filter_map(|(k, a)| {
                 let id: u64 = k.parse().ok()?;
-                let owner = *owners.get(&id)?;
-                if Account::is_service(id) {
+                if !members.contains(&id) || Account::is_service(id) {
                     return None;
                 }
                 let matches = query.is_empty()
@@ -1095,11 +1488,17 @@ impl Db {
                         .is_some_and(|n| n.to_lowercase().contains(&query));
                 matches.then(|| remotesync_coord::proto::Member {
                     account: account_of(id, &a),
-                    owner,
+                    admin: false,
+                    inviter: false,
                 })
             })
             .collect();
         found.sort_by_key(|m| m.account.login.to_lowercase());
+        for m in &mut found {
+            let r = self.org_roles(org, m.account.id)?;
+            m.admin = r.admin;
+            m.inviter = r.inviter;
+        }
         let skip = (page as usize).saturating_mul(DIRECTORY_PAGE);
         let more = found.len() > skip.saturating_add(DIRECTORY_PAGE);
         Ok((
@@ -1119,14 +1518,14 @@ impl Db {
         Ok(out)
     }
 
-    // ── admin tags ──
+    // ── owners ──
 
-    /// Tags (or untags) an account as one of the server's admins. Tagging
-    /// lifts every block against it: admins can't be blocked.
-    pub fn set_admin(&self, id: u64, admin: bool) -> Result<Account> {
-        // Admins are people to reach out to; a service account is machines.
-        if admin && Account::is_service(id) {
-            bail!("a service account can't be an admin");
+    /// Makes an account one of the server's Owners, or no longer. That
+    /// lifts every block against it: Owners can't be blocked.
+    pub fn set_owner(&self, id: u64, owner: bool) -> Result<Account> {
+        // Owners are people to reach out to; a service account is machines.
+        if owner && Account::is_service(id) {
+            bail!("a service account can't be an Owner");
         }
         self.write(|w| {
             let mut t = w.open_table(ACCOUNTS)?;
@@ -1134,9 +1533,9 @@ impl Db {
             let Some(mut rec) = get::<AccountRec>(&t, &key)? else {
                 bail!("no such account");
             };
-            rec.admin = admin;
+            rec.owner = owner;
             put(&mut t, &key, &rec)?;
-            if admin {
+            if owner {
                 let suffix = format!(":{id}");
                 remove_where::<BlockRec>(&mut w.open_table(BLOCKS)?, |k, _| k.ends_with(&suffix))?;
             }
@@ -1144,12 +1543,12 @@ impl Db {
         })
     }
 
-    /// The accounts tagged as admins, by login.
-    pub fn admins(&self) -> Result<Vec<Account>> {
+    /// The server's Owners, by login.
+    pub fn owners(&self) -> Result<Vec<Account>> {
         let mut list: Vec<Account> = self
             .read_all::<AccountRec>(ACCOUNTS)?
             .into_iter()
-            .filter(|(_, a)| a.admin)
+            .filter(|(_, a)| a.owner)
             .filter_map(|(k, a)| Some(account_of(k.parse().ok()?, &a)))
             .collect();
         list.sort_by(|x, y| x.login.cmp(&y.login));
@@ -1992,9 +2391,9 @@ impl Db {
         }
         self.write(|w| {
             if get::<AccountRec>(&w.open_table(ACCOUNTS)?, &blocked.to_string())?
-                .is_some_and(|a| a.admin)
+                .is_some_and(|a| a.owner)
             {
-                bail!("the server's admins can't be blocked");
+                bail!("the server's owners can't be blocked");
             }
             w.open_table(CONTACTS)?
                 .remove(pair(blocker, blocked).as_str())?;
@@ -2535,23 +2934,23 @@ mod tests {
         }
         db.block(2, 1).unwrap();
         // Tagging lifts blocks against the admin, and refuses new ones.
-        assert!(db.set_admin(1, true).unwrap().admin);
+        assert!(db.set_owner(1, true).unwrap().owner);
         assert!(db.blocked(2).unwrap().is_empty());
         let e = db.block(2, 1).unwrap_err().to_string();
         assert!(e.contains("can't be blocked"), "{e}");
-        assert_eq!(db.admins().unwrap()[0].login, "ann");
-        assert!(db.account(1).unwrap().unwrap().admin);
+        assert_eq!(db.owners().unwrap()[0].login, "ann");
+        assert!(db.account(1).unwrap().unwrap().owner);
         // Signing in again keeps the tag.
         db.upsert_account(&acct(1, "ann"), None).unwrap();
-        assert!(db.account(1).unwrap().unwrap().admin);
-        db.set_admin(1, false).unwrap();
-        assert!(db.admins().unwrap().is_empty());
+        assert!(db.account(1).unwrap().unwrap().owner);
+        db.set_owner(1, false).unwrap();
+        assert!(db.owners().unwrap().is_empty());
         db.block(2, 1).unwrap();
-        assert!(db.set_admin(9, true).is_err(), "no such account");
+        assert!(db.set_owner(9, true).is_err(), "no such account");
         let svc = db.create_service_account("nasd").unwrap();
-        let e = db.set_admin(svc.id, true).unwrap_err().to_string();
+        let e = db.set_owner(svc.id, true).unwrap_err().to_string();
         assert!(e.contains("service account"), "{e}");
-        assert!(db.set_admin(svc.id, false).is_ok(), "untagging is harmless");
+        assert!(db.set_owner(svc.id, false).is_ok(), "untagging is harmless");
     }
 
     #[test]

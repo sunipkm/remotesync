@@ -152,6 +152,25 @@ pub trait Provider: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Option<Org>>> {
         Box::pin(async move { bail!("can't look up @{login} on this server") })
     }
+    /// Checks a token that is to invite members to organization `org`:
+    /// it must belong to an active owner of it. Returns that owner's login.
+    fn check_org_token<'a>(
+        &'a self,
+        _token: &'a str,
+        org: &'a str,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move { bail!("can't check a token for {org} on this server") })
+    }
+    /// Invites `invitee` (a GitHub login, or an email address) to
+    /// organization `org`, with `token` (see `check_org_token`).
+    fn invite_to_org<'a>(
+        &'a self,
+        _token: &'a str,
+        org: &'a str,
+        _invitee: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { bail!("can't invite to {org} on this server") })
+    }
     /// Starts a device sign-in (a code to enter on GitHub).
     fn device_start(&self) -> BoxFuture<'_, Result<DeviceCode>> {
         Box::pin(async { bail!("signing in with a code isn't available on this server") })
@@ -734,6 +753,100 @@ impl Provider for GitHub {
             }))
         })
     }
+
+    fn check_org_token<'a>(
+        &'a self,
+        token: &'a str,
+        org: &'a str,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct U {
+                login: String,
+            }
+            #[derive(Deserialize)]
+            struct M {
+                state: String,
+                role: String,
+            }
+            let get = |path: String| {
+                self.http
+                    .get(format!("{}{path}", self.api))
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .bearer_auth(token)
+                    .send()
+            };
+            let r = get("/user".into()).await?;
+            if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+                bail!("GitHub rejects this token");
+            }
+            let login = r.error_for_status()?.json::<U>().await?.login;
+            let r = get(format!("/user/memberships/orgs/{org}")).await?;
+            if !r.status().is_success() {
+                bail!(
+                    "@{login}, whose token this is, isn't a member of {org} (or the token can't read it)"
+                );
+            }
+            let m: M = r.json().await?;
+            if m.state != "active" || m.role != "admin" {
+                bail!(
+                    "@{login}, whose token this is, isn't an owner of {org}: only an owner's token invites members"
+                );
+            }
+            Ok(login)
+        })
+    }
+
+    fn invite_to_org<'a>(
+        &'a self,
+        token: &'a str,
+        org: &'a str,
+        invitee: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let body = if invitee.contains('@') {
+                serde_json::json!({ "email": invitee, "role": "direct_member" })
+            } else {
+                let user = self
+                    .find_user(invitee, Some(token))
+                    .await?
+                    .ok_or_else(|| anyhow!("GitHub has no user @{invitee}"))?;
+                serde_json::json!({ "invitee_id": user.id, "role": "direct_member" })
+            };
+            let r = self
+                .http
+                .post(format!("{}/orgs/{org}/invitations", self.api))
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await?;
+            if r.status().is_success() {
+                return Ok(());
+            }
+            #[derive(Deserialize, Default)]
+            struct E {
+                #[serde(default)]
+                message: String,
+                #[serde(default)]
+                errors: Vec<serde_json::Value>,
+            }
+            let status = r.status();
+            let e: E = r.json().await.unwrap_or_default();
+            let detail = e
+                .errors
+                .iter()
+                .filter_map(|x| x.get("message").and_then(|m| m.as_str()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            bail!(
+                "GitHub refused the invitation ({status}): {}",
+                if detail.is_empty() { e.message } else { detail }
+            )
+        })
+    }
 }
 
 /// The token was rejected (expired or revoked): GitHub says so for every
@@ -780,6 +893,8 @@ pub struct Fake {
     pub orgs: std::sync::RwLock<Vec<Org>>,
     /// Logins signed in as owners of every organization.
     pub owners: Vec<String>,
+    /// Invitations sent to GitHub: (organization, invitee).
+    pub invited: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -909,6 +1024,36 @@ impl Provider for Fake {
                 id: 1_000_000 + login.bytes().map(u64::from).sum::<u64>(),
                 login: login.into(),
             }))
+        })
+    }
+
+    fn check_org_token<'a>(
+        &'a self,
+        token: &'a str,
+        _org: &'a str,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            match token.strip_prefix("owner:") {
+                Some(login) => Ok(login.to_string()),
+                None => bail!("not an owner's token"),
+            }
+        })
+    }
+
+    fn invite_to_org<'a>(
+        &'a self,
+        _token: &'a str,
+        org: &'a str,
+        invitee: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if invitee.starts_with("refused") {
+                bail!("GitHub refused the invitation (422): already a member");
+            }
+            if let Ok(mut sent) = self.invited.lock() {
+                sent.push((org.to_string(), invitee.to_string()));
+            }
+            Ok(())
         })
     }
 
