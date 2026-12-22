@@ -76,6 +76,8 @@ export const api = {
     setAwayMinutes: (minutes: number) => call<void>("set_away_minutes", { minutes }),
     /** A page (from 0) of an organization's members matching `query`. */
     directory: (org: number, query: string, page: number) => call<DirectoryPage>("org_directory", { org, query, page }),
+    /** Begins a conversation with a member, without an invitation; resolves once they're a collaborator. */
+    converse: (account: number, org: number) => call<void>("org_converse", { account, org }),
     /** An owner's change to the organization's settings. */
     setOrgSettings: (org: number, settings: OrgSettings) => call<void>("set_org_settings", { org, settings }),
     openSignIn: () => call<void>("account_open_sign_in"),

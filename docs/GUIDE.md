@@ -48,16 +48,21 @@ Server administrators are marked *admin*, are listed under *Settings → Account
 
 On a server that serves GitHub organizations, *People* has a section for each organization you belong to.
 It lists the organization's members who have signed in to the server, marks its owners *owner*, and is searched with the *People* search box.
-A member is added as a collaborator from there with the *Add Collaborator* button beside their name.
 Devices are not listed.
 
-The owners of an organization on GitHub choose, under *Settings → Organizations*, whether every member or only the owners see this directory.
+The *Message* button beside a member opens a conversation with them, without an invitation.
+The two become collaborators, for as long as they share an organization, unless either of them also invited the other.
+In an organization whose members message each other by invitation only, the button is *Add Collaborator* instead.
 
-| Action                                | Command line                                                      |
-| ------------------------------------- | ----------------------------------------------------------------- |
-| List your organizations               | `remotesync account org`                                          |
-| Search an organization's members      | `remotesync account org members <org> [query]`                    |
-| Limit the directory to owners, or not | `remotesync account org set <org> --directory owners\|members`    |
+The owners of an organization on GitHub choose, under *Settings → Organizations*, whether members message each other directly or by invitation only, and whether every member or only the owners see the directory.
+
+| Action                                | Command line                                                   |
+| ------------------------------------- | -------------------------------------------------------------- |
+| List your organizations               | `remotesync account org`                                       |
+| Search an organization's members      | `remotesync account org members <org> [query]`                 |
+| Begin a conversation with a member    | `remotesync account org converse <org> <login>`                |
+| Limit the directory to owners, or not | `remotesync account org set <org> --directory owners\|members` |
+| Direct messages, or invitations only  | `remotesync account org set <org> --direct on\|invitation`     |
 
 ## Connections
 

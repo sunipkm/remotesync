@@ -448,6 +448,45 @@ impl Node {
         }
     }
 
+    /// Begins a conversation with `account`, a member of organization
+    /// `org`, without an invitation: returns once they are collaborators.
+    /// A person who blocked this account never becomes one; that looks
+    /// like a server that didn't answer.
+    pub async fn converse(&self, account: u64, org: u64) -> Result<()> {
+        let known = |st: &State| st.contacts.accepted.iter().any(|c| c.account.id == account);
+        {
+            let mut st = self.account.locked();
+            if known(&st) {
+                return Ok(());
+            }
+            let o = st
+                .orgs
+                .iter()
+                .find(|o| o.id == org)
+                .ok_or_else(|| anyhow!("not a member of that organization"))?;
+            if !o.settings.direct_messages {
+                bail!(
+                    "in {}, members message each other by invitation only: add them as a collaborator",
+                    o.login
+                );
+            }
+            st.server_error = None;
+        }
+        self.send_server(ClientMsg::Converse { account, org })?;
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut st = self.account.locked();
+            if known(&st) {
+                return Ok(());
+            }
+            if let Some(e) = st.server_error.take() {
+                bail!("{e}");
+            }
+        }
+        bail!("the conversation couldn't begin: try again later")
+    }
+
     /// Changes organization `org`'s settings (its owners only; the server
     /// checks too).
     pub fn set_org_settings(
