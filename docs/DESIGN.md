@@ -124,9 +124,10 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
   A newer punch to the same device replaces the earlier socket.
 - A punched path is pinged every 2.5 s, which also keeps the routers' mappings open, and abandoned after 6 s without an answer; its socket is let go after 60 s without a packet from the other device.
 - The app and the daemon raise their limit on open files at startup, as a margin above the macOS default of 256.
-- A failure backs off for 5 minutes.
+- After the n-th failed attempt in a row, the next waits 5 s + 2 s × (n − 1)^1.5, up to 5 minutes: 5, 7, 11, 15, 21, 27, 34, 42 s and so on, each at most about one and a half times the one before, and 5 minutes from the 29th.
+  A device that was starting up or moving answers again soon, so the first attempts follow closely.
+  An attempt that cannot work however often it is made (both routers change ports per destination, or the other device is an earlier version) waits 5 minutes at once.
   An address query without an answer is repeated at once from another socket.
-  An attempt without an answer, from the address responder or from the other device, does not show that the path is blocked: it backs off for 5 seconds, doubled for each consecutive one up to 5 minutes.
 - While a connection this device opened runs over the relay, it repeats the attempt in the background, within the same back-off.
 - When both routers change ports, no punched path is possible.
 
