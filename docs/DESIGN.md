@@ -11,6 +11,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 
 | Crate                | Path         | Role                                                                                                                                                                                                                                                          |
 | -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `remotesync-iroh`    | `iroh/`      | A copy of iroh 1.7.0 with RemoteSync's changes to path handling (`iroh/README.md`), published under its own name; its library is `iroh`. It is outside the workspace.                                                                                         |
 | `remotesync-net`     | `net/`       | Transport: device identity, QUIC (quinn) and TCP/TLS for the local network and explicit `host:port` addresses, an iroh endpoint for all other paths, and NAT traversal (`punch`). Every connection yields one `Stream` type, carrying the `PathKind` it used. |
 | `remotesync-coord`   | `coord/`     | Coordination protocol: wire types shared by server and client, device ID checks, capabilities, and the client that maintains a session with the server. Contains no application logic.                                                                        |
 | `remotesync-core`    | `core/`      | Application engine, including `account.rs` (sign-in, devices and collaborators from the server).                                                                                                                                                              |
@@ -21,6 +22,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 | `remotesync-cli`     | `cli/`       | Headless client: the engine without a graphical interface.                                                                                                                                                                                                    |
 
 `net` and `coord` do not depend on `core`, so other Rust services can reuse them.
+`net` uses iroh through `remotesync-iroh`, pinned to its exact version, which is iroh's.
 `core` does not depend on `input` or `desktop`, so the headless client contains no input-sharing code.
 
 ## Identity
