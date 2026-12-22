@@ -255,5 +255,7 @@ JSON message names below are the values of the `t` field.
   The two accounts become collaborators, and both receive `contacts`.
   If the other account blocked the sender, nothing happens, and the sender is not told.
 - A collaboration begun with `converse` ends when the two accounts no longer share an organization, unless either of them also invited the other.
+  Until then, its entry in `contacts` carries `org`, the ID of an organization the two share.
+  An `invite` from either side removes `org` at once, and the collaboration then stays.
 - `org_settings` from an owner's user device replaces an organization's settings: `{"org", "settings"}`.
   The server sends `orgs` to every member's devices afterwards.

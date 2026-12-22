@@ -234,6 +234,11 @@ pub struct Contact {
     pub account: Account,
     /// Their approved devices.
     pub devices: Vec<DeviceInfo>,
+    /// Begun through this organization, without an invitation (protocol
+    /// 1.6): it ends when the two no longer share an organization, unless
+    /// either invites the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

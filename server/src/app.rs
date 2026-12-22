@@ -2283,6 +2283,7 @@ impl App {
                 Some(Contact {
                     account: self.db.account(a).ok()??,
                     devices: self.with_presence(devices),
+                    org: None,
                 })
             })
             .collect();
@@ -2339,6 +2340,7 @@ impl App {
 
     fn contacts_of(&self, account: u64) -> Result<Contacts> {
         let (accepted, invites_in, invites_out) = self.db.contacts(account)?;
+        let orgs = self.db.contact_orgs(account)?;
         let accepted = accepted
             .into_iter()
             .map(|a| -> Result<Contact> {
@@ -2352,6 +2354,7 @@ impl App {
                     .filter_map(|d| self.db.for_person(d, account))
                     .collect();
                 Ok(Contact {
+                    org: orgs.get(&a.id).copied(),
                     account: a,
                     devices: self.with_presence(devices),
                 })

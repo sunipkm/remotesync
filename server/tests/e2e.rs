@@ -1649,8 +1649,33 @@ async fn members_converse_while_they_share_an_organization() {
     });
     bob.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.iter().any(|x| x.account.id == 6)))
         .await;
-    ann.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.iter().any(|x| x.account.id == 7)))
+    ann.wait(|m| {
+        contacts(m).filter(|c: &Contacts| {
+            c.accepted
+                .iter()
+                .any(|x| x.account.id == 7 && x.org == Some(lab))
+        })
+    })
+    .await;
+    // Ann writes to Cy, who keeps her as a collaborator (an invitation):
+    // no longer through the organization.
+    ann.client.send(ClientMsg::Converse {
+        account: 8,
+        org: lab,
+    });
+    cy.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.iter().any(|x| x.account.id == 6)))
         .await;
+    cy.client.send(ClientMsg::Invite {
+        login: "ann".into(),
+    });
+    ann.wait(|m| {
+        contacts(m).filter(|c: &Contacts| {
+            c.accepted
+                .iter()
+                .any(|x| x.account.id == 8 && x.org.is_none())
+        })
+    })
+    .await;
     // Not with someone outside the organization.
     ann.client.send(ClientMsg::Converse {
         account: 99,
@@ -1677,12 +1702,15 @@ async fn members_converse_while_they_share_an_organization() {
     });
     assert!(cy.wait(error).await.contains("by invitation only"));
 
-    // The organization goes: so does the conversation.
+    // The organization goes: so does the conversation with Bob, not the
+    // one Cy kept.
     app.admin_request(Request::RemoveOrg {
         login: "lab".into(),
     })
     .await
     .unwrap();
-    ann.wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.is_empty()))
+    let left = ann
+        .wait(|m| contacts(m).filter(|c: &Contacts| c.accepted.len() == 1))
         .await;
+    assert_eq!(left.accepted[0].account.id, 8);
 }
