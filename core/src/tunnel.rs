@@ -1457,23 +1457,56 @@ pub mod relay {
         w.flush()
     }
 
-    /// The next chunk; empty at the end.
-    pub fn read_chunk(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    /// A datagram's chunk: its length has the top bit set.
+    const DATAGRAM: u32 = 1 << 31;
+
+    /// A datagram (see `transport::Datagrams`), as a chunk of its own.
+    pub fn write_datagram(w: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
+        w.write_all(&(data.len() as u32 | DATAGRAM).to_be_bytes())?;
+        w.write_all(data)?;
+        w.flush()
+    }
+
+    /// What a chunk carries.
+    pub enum Frame {
+        /// The stream's bytes; empty at the end.
+        Bytes(Vec<u8>),
+        Datagram(Vec<u8>),
+    }
+
+    /// The next chunk, of the stream's bytes or a datagram.
+    pub fn read_frame(r: &mut impl Read) -> std::io::Result<Frame> {
         let mut len = [0u8; 4];
         if let Err(e) = r.read_exact(&mut len) {
             return if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                Ok(Vec::new())
+                Ok(Frame::Bytes(Vec::new()))
             } else {
                 Err(e)
             };
         }
-        let len = u32::from_be_bytes(len) as usize;
+        let len = u32::from_be_bytes(len);
+        let datagram = len & DATAGRAM != 0;
+        let len = (len & !DATAGRAM) as usize;
         if len > 1 << 20 {
             return Err(std::io::Error::other("chunk too large"));
         }
         let mut buf = vec![0; len];
         r.read_exact(&mut buf)?;
-        Ok(buf)
+        Ok(if datagram {
+            Frame::Datagram(buf)
+        } else {
+            Frame::Bytes(buf)
+        })
+    }
+
+    /// The next chunk of the stream's bytes (datagrams skipped); empty at
+    /// the end.
+    pub fn read_chunk(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
+        loop {
+            if let Frame::Bytes(b) = read_frame(r)? {
+                return Ok(b);
+            }
+        }
     }
 
     /// A local connection read and written from two threads at once: the
@@ -1564,6 +1597,18 @@ pub mod relay {
 
     /// Relays chunks between `conn` and `stream` until either side ends.
     pub fn pipe(rt: &tokio::runtime::Handle, conn: Arc<dyn Conn>, stream: Stream) {
+        pipe_with(rt, conn, stream, None);
+    }
+
+    /// [`pipe`], with the stream's datagrams too (as datagram chunks).
+    pub fn pipe_with(
+        rt: &tokio::runtime::Handle,
+        conn: Arc<dyn Conn>,
+        stream: Stream,
+        datagrams: Option<remotesync_net::transport::Datagrams>,
+    ) {
+        let datagrams = datagrams.map(Arc::new);
+        let up_datagrams = datagrams.clone();
         let (mut rd, mut wr) = tokio::io::split(stream);
         let up = {
             let conn = conn.clone();
@@ -1571,10 +1616,15 @@ pub mod relay {
             std::thread::spawn(move || {
                 let mut c = Io(&*conn);
                 loop {
-                    match read_chunk(&mut c) {
-                        Ok(d) if !d.is_empty() => {
+                    match read_frame(&mut c) {
+                        Ok(Frame::Bytes(d)) if !d.is_empty() => {
                             if rt.block_on(wr.write_all(&d)).is_err() {
                                 break;
+                            }
+                        }
+                        Ok(Frame::Datagram(d)) => {
+                            if let Some(dg) = &up_datagrams {
+                                let _ = dg.send(&d);
                             }
                         }
                         _ => break,
@@ -1585,13 +1635,33 @@ pub mod relay {
         };
         let mut buf = vec![0u8; 64 * 1024];
         let mut c = Io(&*conn);
+        enum Got {
+            Read(std::io::Result<usize>),
+            Datagram(Option<bytes::Bytes>),
+        }
         loop {
-            match rt.block_on(rd.read(&mut buf)) {
-                Ok(n) if n > 0 => {
-                    if write_chunk(&mut c, &buf[..n]).is_err() {
+            let got = rt.block_on(async {
+                match &datagrams {
+                    Some(dg) => tokio::select! {
+                        r = rd.read(&mut buf) => Got::Read(r),
+                        d = dg.recv() => Got::Datagram(d),
+                    },
+                    None => Got::Read(rd.read(&mut buf).await),
+                }
+            });
+            match got {
+                Got::Read(Ok(n)) if n > 0 => {
+                    if write_chunk(&mut c, buf.get(..n).unwrap_or_default()).is_err() {
                         break;
                     }
                 }
+                Got::Datagram(Some(d)) => {
+                    if write_datagram(&mut c, &d).is_err() {
+                        break;
+                    }
+                }
+                // The connection's datagrams ended: the stream goes on.
+                Got::Datagram(None) => {}
                 _ => break,
             }
         }
@@ -1678,6 +1748,14 @@ pub mod client {
     /// Sends `req` and reads the one-line answer (byte by byte: what
     /// follows is the relay's).
     pub(crate) fn ask<C: Read + Write>(conn: &mut C, req: &crate::ipc::IpcRequest) -> Result<()> {
+        ask_message(conn, req).map(|_| ())
+    }
+
+    /// [`ask`], with the answer's message.
+    pub(crate) fn ask_message<C: Read + Write>(
+        conn: &mut C,
+        req: &crate::ipc::IpcRequest,
+    ) -> Result<String> {
         let mut line = serde_json::to_string(req)?;
         line.push('\n');
         conn.write_all(line.as_bytes())?;
@@ -1697,7 +1775,7 @@ pub mod client {
         if !r.ok {
             bail!("{}", r.message);
         }
-        Ok(())
+        Ok(r.message)
     }
 
     /// `remotesync tunnel` through the running app or daemon: stdin and

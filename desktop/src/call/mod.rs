@@ -106,7 +106,10 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Event {
     Ringing,
-    Connected,
+    /// Talking: media as datagrams (else on the stream, over TCP).
+    Connected {
+        datagrams: bool,
+    },
     PeerMuted {
         muted: bool,
     },
@@ -148,10 +151,11 @@ impl Control {
         self.muted.load(Ordering::Relaxed)
     }
 
-    /// Hangs up (or, while ringing, gives up).
+    /// Hangs up (or, while ringing, gives up). The call says it ended once
+    /// its sound has stopped (a recording finished, the echo canceller
+    /// unloaded).
     pub fn hang_up(&self) {
         self.hung_up.store(true, Ordering::Relaxed);
-        self.end(String::new());
         let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(l) = link {
             let _ = send(&l, &Msg::End);
@@ -163,6 +167,16 @@ impl Control {
     fn end(&self, why: String) {
         if !self.over.swap(true, Ordering::Relaxed) {
             (self.events)(Event::Ended { why });
+        }
+    }
+
+    /// The call's thread is done: its end, unless said already (a hang-up
+    /// while ringing makes the wait fail: no error).
+    fn finish(&self, done: Result<()>) {
+        match done {
+            Err(_) if self.hung_up.load(Ordering::Relaxed) => self.end(String::new()),
+            Err(e) => self.end(format!("{e:#}")),
+            Ok(()) => self.end(String::new()),
         }
     }
 
@@ -185,9 +199,8 @@ pub fn place(home: &std::path::Path, device: &str, events: Events) -> Arc<Contro
     let spawned = std::thread::Builder::new()
         .name("call".into())
         .spawn(move || {
-            if let Err(e) = placing(&home, &device, &c) {
-                c.end(format!("{e:#}"));
-            }
+            let done = placing(&home, &device, &c);
+            c.finish(done);
         });
     if let Err(e) = spawned {
         control.end(e.to_string());
@@ -206,7 +219,7 @@ fn placing(home: &std::path::Path, device: &str, c: &Arc<Control>) -> Result<()>
     )?;
     let mut reader = link.reader();
     loop {
-        if c.is_over() {
+        if c.hung_up.load(Ordering::Relaxed) {
             return Ok(());
         }
         match read::<Msg>(&mut reader) {
@@ -236,9 +249,8 @@ pub fn answer(home: &std::path::Path, id: u64, events: Events) -> Arc<Control> {
                 let reader = link.reader();
                 talk(link, reader, &c)
             };
-            if let Err(e) = run() {
-                c.end(format!("{e:#}"));
-            }
+            let done = run();
+            c.finish(done);
         });
     if let Err(e) = spawned {
         control.end(e.to_string());
@@ -275,8 +287,21 @@ fn talk(
     c: &Arc<Control>,
 ) -> Result<()> {
     let audio = Arc::new(audio::Audio::start()?);
-    c.say(Event::Connected);
+    // Media as datagrams where the path carries them (a lost packet is
+    // skipped, not waited for), else on the stream; taken either way.
+    let datagrams = link.has_datagrams();
+    c.say(Event::Connected { datagrams });
     let lost = Arc::new(AtomicBool::new(false));
+    {
+        let (arrived, audio) = (link.datagrams(), audio.clone());
+        std::thread::Builder::new()
+            .name("call-datagrams".into())
+            .spawn(move || {
+                while let Ok(rtp) = arrived.recv() {
+                    audio.play(&rtp);
+                }
+            })?;
+    }
     {
         let (audio, lost, c) = (audio.clone(), lost.clone(), c.clone());
         std::thread::Builder::new()
@@ -309,7 +334,12 @@ fn talk(
         }
         match audio.capture(Duration::from_millis(100)) {
             Ok(Some(rtp)) => {
-                if send(&link, &Msg::Media(rtp)).is_err() {
+                let sent = if datagrams {
+                    link.send_datagram(&rtp).map_err(anyhow::Error::from)
+                } else {
+                    send(&link, &Msg::Media(rtp))
+                };
+                if sent.is_err() {
                     break "The connection was lost".to_string();
                 }
             }
@@ -338,9 +368,14 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
     let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
     let events: Events = Arc::new(move |e| match e {
         Event::Ringing => println!("Ringing…"),
-        Event::Connected => {
-            println!("Connected. Type m and Enter to mute or unmute; Enter alone hangs up.")
-        }
+        Event::Connected { datagrams } => println!(
+            "Connected{}. Type m and Enter to mute or unmute; Enter alone hangs up.",
+            if datagrams {
+                " (media as datagrams)"
+            } else {
+                " (media on the stream)"
+            }
+        ),
         Event::PeerMuted { muted: true } => println!("(the other side muted)"),
         Event::PeerMuted { muted: false } => println!("(the other side unmuted)"),
         Event::Ended { why } => {

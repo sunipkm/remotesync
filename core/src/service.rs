@@ -255,7 +255,10 @@ pub mod relay {
 
     use super::Flow;
     use crate::node::Node;
-    use crate::tunnel::relay::{Conn, pipe, read_chunk, write_chunk};
+    use crate::tunnel::relay::{Conn, Frame, pipe_with, read_frame, write_chunk, write_datagram};
+
+    /// The answer's word for a path with datagrams.
+    const WITH_DATAGRAMS: &str = "ok, with datagrams";
 
     /// The running instance's side of [`crate::ipc::IpcRequest::Service`]:
     /// opens `service` on `device` (a name or ID), answers, then relays
@@ -282,8 +285,17 @@ pub mod relay {
         let rt = node.rt.clone();
         match rt.block_on(node.open_service(&id, &service, Flow::Any)) {
             Ok(stream) => {
-                answer(true, "ok".into());
-                pipe(&rt, conn, stream);
+                let datagrams = stream.datagrams(&rt);
+                answer(
+                    true,
+                    (if datagrams.is_some() {
+                        WITH_DATAGRAMS
+                    } else {
+                        "ok"
+                    })
+                    .into(),
+                );
+                pipe_with(&rt, conn, stream, datagrams);
             }
             Err(e) => answer(false, format!("{e:#}")),
         }
@@ -363,14 +375,29 @@ pub mod relay {
             );
             return;
         };
-        answer(true, "ok".into());
-        pipe(&node.rt, conn, stream);
+        let datagrams = stream.datagrams(&node.rt);
+        answer(
+            true,
+            (if datagrams.is_some() {
+                WITH_DATAGRAMS
+            } else {
+                "ok"
+            })
+            .into(),
+        );
+        pipe_with(&node.rt, conn, stream, datagrams);
         parked(|p| p.running.remove(&id));
     }
 
     /// A service's stream with a device, through the running RemoteSync.
     pub struct Link {
         conn: Arc<interprocess::local_socket::Stream>,
+        /// One chunk written at a time (several threads send).
+        writing: std::sync::Mutex<()>,
+        /// The path carries datagrams ([`Link::send_datagram`]).
+        datagrams: bool,
+        /// Datagrams that arrived, as the reader meets them.
+        arrived: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
     }
 
     impl Link {
@@ -380,30 +407,58 @@ pub mod relay {
         pub fn open(home: &Path, device: &str, service: &str) -> Result<Link> {
             let mut conn =
                 crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
-            crate::tunnel::client::ask(
+            let said = crate::tunnel::client::ask_message(
                 &mut conn,
                 &crate::ipc::IpcRequest::Service {
                     device: device.into(),
                     service: service.into(),
                 },
             )?;
-            Ok(Link {
-                conn: Arc::new(conn),
-            })
+            Ok(Link::new(conn, &said))
         }
 
         /// Takes the incoming stream parked as `id` (see [`park`]).
         pub fn take(home: &Path, id: u64) -> Result<Link> {
             let mut conn =
                 crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
-            crate::tunnel::client::ask(&mut conn, &crate::ipc::IpcRequest::Take { id })?;
-            Ok(Link {
+            let said = crate::tunnel::client::ask_message(
+                &mut conn,
+                &crate::ipc::IpcRequest::Take { id },
+            )?;
+            Ok(Link::new(conn, &said))
+        }
+
+        fn new(conn: interprocess::local_socket::Stream, said: &str) -> Link {
+            Link {
                 conn: Arc::new(conn),
-            })
+                writing: std::sync::Mutex::new(()),
+                datagrams: said == WITH_DATAGRAMS,
+                arrived: Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
+
+        /// Whether the path carries datagrams.
+        pub fn has_datagrams(&self) -> bool {
+            self.datagrams
+        }
+
+        /// Sends one datagram (unreliable: media).
+        pub fn send_datagram(&self, data: &[u8]) -> std::io::Result<()> {
+            let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = &*self.conn;
+            write_datagram(&mut c, data)
+        }
+
+        /// The datagrams that arrive from now on (as the reader reads).
+        pub fn datagrams(&self) -> std::sync::mpsc::Receiver<Vec<u8>> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *self.arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+            rx
         }
 
         /// Sends bytes to the device.
         pub fn send(&self, data: &[u8]) -> std::io::Result<()> {
+            let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
             let mut c = &*self.conn;
             write_chunk(&mut c, data)
         }
@@ -420,6 +475,7 @@ pub mod relay {
                 conn: self.conn.clone(),
                 chunk: Vec::new(),
                 at: 0,
+                arrived: self.arrived.clone(),
             }
         }
     }
@@ -429,16 +485,31 @@ pub mod relay {
         conn: Arc<interprocess::local_socket::Stream>,
         chunk: Vec<u8>,
         at: usize,
+        arrived: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
     }
 
     impl Read for LinkReader {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.at >= self.chunk.len() {
+            while self.at >= self.chunk.len() {
                 let mut c = &*self.conn;
-                self.chunk = read_chunk(&mut c)?;
-                self.at = 0;
-                if self.chunk.is_empty() {
-                    return Ok(0);
+                match read_frame(&mut c)? {
+                    Frame::Bytes(b) => {
+                        self.chunk = b;
+                        self.at = 0;
+                        if self.chunk.is_empty() {
+                            return Ok(0);
+                        }
+                    }
+                    Frame::Datagram(d) => {
+                        if let Some(to) = self
+                            .arrived
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                        {
+                            let _ = to.send(d);
+                        }
+                    }
                 }
             }
             let rest = self.chunk.get(self.at..).unwrap_or_default();
