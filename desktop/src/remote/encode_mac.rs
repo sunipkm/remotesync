@@ -194,6 +194,35 @@ impl Encoder {
         Ok(())
     }
 
+    /// Changes the target bitrate while it runs (kbit/s).
+    pub fn set_kbps(&self, kbps: u32) -> Result<()> {
+        let most = f64::from(kbps) * 1000.0 / 8.0 * LIMIT * LIMIT_SECONDS;
+        let limit = CFArray::from_retained_objects(&[
+            CFNumber::new_i64(most as i64),
+            CFNumber::new_f64(LIMIT_SECONDS),
+        ]);
+        let rate = CFNumber::new_i64(i64::from(kbps.saturating_mul(1000)));
+        // SAFETY: VideoToolbox's own keys, with a number and an array of
+        // numbers (bytes and seconds) as they ask; a session may be changed
+        // while it encodes.
+        unsafe {
+            let status = VTSessionSetProperty(
+                &self.session,
+                kVTCompressionPropertyKey_AverageBitRate,
+                Some(&rate),
+            );
+            if status != 0 {
+                bail!("VideoToolbox didn't take the bitrate ({status})");
+            }
+            let _ = VTSessionSetProperty(
+                &self.session,
+                kVTCompressionPropertyKey_DataRateLimits,
+                Some(limit.as_opaque()),
+            );
+        }
+        Ok(())
+    }
+
     /// Makes the next frame a keyframe.
     pub fn keyframe(&self) {
         self.want_keyframe.store(true, Ordering::Relaxed);

@@ -89,6 +89,11 @@ enum Incoming {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Decoded,
     Ended(String),
+    /// The answer to a ping (the round trip's time, for the statistics).
+    Pong(u64),
+    /// The session button was pressed (macOS: its target says so).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    OpenMenu,
 }
 
 /// A granted session, before its window opens.
@@ -99,6 +104,10 @@ struct Granted {
     input: bool,
     monitor: u32,
     monitors: Vec<wire::Monitor>,
+    /// The host takes the session menu's requests.
+    live: bool,
+    /// The host's system.
+    platform: String,
 }
 
 /// Says hello on `conn` and reads the host's answer: an error if the
@@ -106,13 +115,15 @@ struct Granted {
 fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, String>> {
     let Connection { mut reader, send } = conn;
     send(&wire::frame(hello)?)?;
-    Ok(match wire::read::<ToViewer>(&mut reader)? {
+    Ok(match wire::read_viewer(&mut reader)? {
         ToViewer::Granted {
             width,
             height,
             input,
             monitor,
             monitors,
+            live,
+            platform,
             ..
         } => Ok(Granted {
             reader,
@@ -121,13 +132,16 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
             input,
             monitor,
             monitors,
+            live,
+            platform,
         }),
         ToViewer::Refused(why) | ToViewer::Ended(why) => Err(why),
         ToViewer::Frame { .. }
         | ToViewer::Resized { .. }
         | ToViewer::Route { .. }
         | ToViewer::AudioFormat { .. }
-        | ToViewer::Audio { .. } => Err("the device sent the session before answering".into()),
+        | ToViewer::Audio { .. }
+        | ToViewer::Pong(_) => Err("the device sent the session before answering".into()),
     })
 }
 
@@ -194,6 +208,11 @@ pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Re
             } else {
                 title.to_string()
             },
+            monitor: g.monitor as usize,
+            live: g.live,
+            platform: g.platform,
+            button: None,
+            stats: Stats::default(),
             size: g.size,
             input: g.input,
             asked_control: hello.control,
@@ -218,6 +237,17 @@ pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Re
         views,
         sound: None,
         ended: None,
+        kbps: hello.kbps,
+        sound_on: true,
+        sounds: hello.audio.clone(),
+        show_stats: false,
+        button_shown: true,
+        modifiers: winit::keyboard::ModifiersState::empty(),
+        monitor_names: monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| format!("Monitor {} ({})", i + 1, m.name))
+            .collect(),
     };
     LOOP_RAN.store(true, std::sync::atomic::Ordering::Relaxed);
     event_loop.run_app(&mut app)?;
@@ -259,6 +289,7 @@ fn read_frames(
             },
             ToViewer::Audio { data, .. } => Incoming::Audio(data),
             ToViewer::Ended(why) | ToViewer::Refused(why) => Incoming::Ended(why),
+            ToViewer::Pong(id) => Incoming::Pong(id),
             ToViewer::Granted { .. } => continue,
         };
         let ended = matches!(event, Incoming::Ended(_));
@@ -275,11 +306,83 @@ struct App {
     sound: Option<super::playback::Player>,
     /// Why the last session ended, when the host ended it.
     ended: Option<String>,
+    /// The session menu's settings: the bitrate (kbit/s), the sound, the
+    /// statistics in the titles, the session button.
+    kbps: u32,
+    sound_on: bool,
+    /// The sound's codecs asked for (the first session's).
+    sounds: Vec<wire::AudioCodec>,
+    show_stats: bool,
+    button_shown: bool,
+    /// The keyboard's modifiers, for the menu's shortcut.
+    modifiers: winit::keyboard::ModifiersState,
+    /// The monitors, as the menu lists them.
+    monitor_names: Vec<String>,
+}
+
+/// One session's statistics, for its title: frames and bytes in the last
+/// second, and the last round trip.
+#[derive(Default)]
+struct Stats {
+    /// Shown in the title.
+    on: bool,
+    frames: u32,
+    bytes: u64,
+    since: Option<Instant>,
+    /// Frames a second and Mbit/s over the last second.
+    shown: Option<(f64, f64)>,
+    /// The ping in flight, and the last round trip.
+    ping: Option<(u64, Instant)>,
+    rtt: Option<Duration>,
+    next_ping: Option<Instant>,
+    /// Pings sent.
+    seq: u64,
+}
+
+impl Stats {
+    fn frame(&mut self, bytes: usize, now: Instant) {
+        self.frames += 1;
+        self.bytes += bytes as u64;
+        self.tick(now);
+    }
+
+    /// The last second's numbers, once it's over (frames or not: a still
+    /// screen sends few).
+    fn tick(&mut self, now: Instant) {
+        let since = *self.since.get_or_insert(now);
+        let span = now.duration_since(since).as_secs_f64();
+        if span >= 1.0 {
+            self.shown = Some((
+                f64::from(self.frames) / span,
+                self.bytes as f64 * 8.0 / span / 1e6,
+            ));
+            (self.frames, self.bytes, self.since) = (0, 0, Some(now));
+        }
+    }
+
+    fn line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some((fps, mbps)) = self.shown {
+            parts.push(format!("{fps:.0} fps · {mbps:.1} Mbit/s"));
+        }
+        if let Some(rtt) = self.rtt {
+            parts.push(format!("{} ms", rtt.as_millis()));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// One monitor's session and window.
 struct View {
     title: String,
+    /// Which of the host's monitors it shows.
+    monitor: usize,
+    /// The host takes the session menu's requests.
+    live: bool,
+    platform: String,
+    /// The session button (dropped before the window).
+    button: Option<super::menu::Button>,
+    stats: Stats,
     /// The picture's size, in pixels.
     size: (u32, u32),
     input: bool,
@@ -338,6 +441,12 @@ impl View {
         } else {
             title
         };
+        let line = self.stats.line();
+        let title = if self.stats.on && !line.is_empty() {
+            format!("{title} — {line}")
+        } else {
+            title
+        };
         window.set_title(&title);
     }
 
@@ -356,9 +465,39 @@ impl View {
             .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step));
         let window = Arc::new(event_loop.create_window(attrs)?);
         self.screen = Some(Screen::new(&window, self.size, self.decoded.clone())?);
+        self.button = self.new_button(event_loop, &window, n);
         self.window = Some(window);
         self.retitle();
         Ok(())
+    }
+
+    /// The session button, where the system has one (not Wayland).
+    fn new_button(
+        &self,
+        event_loop: &ActiveEventLoop,
+        window: &Window,
+        n: usize,
+    ) -> Option<super::menu::Button> {
+        #[cfg(target_os = "macos")]
+        let made = {
+            let _ = event_loop;
+            let proxy = self.proxy.clone();
+            super::menu::Button::new(
+                window,
+                Box::new(move || {
+                    let _ = proxy.send_event((n, Incoming::OpenMenu));
+                }),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let made = {
+            let _ = n;
+            super::menu::Button::new(event_loop, window)
+        };
+        made.map_err(|e| {
+            log::info!("viewer: no session button ({e:#}): Ctrl+Shift+M opens the menu")
+        })
+        .ok()
     }
 
     /// Opens its session again, in the background: on success it continues
@@ -407,6 +546,7 @@ impl View {
         self.reconnecting = false;
         self.send = g.send;
         self.input = g.input;
+        self.live = g.live;
         self.wait_for_keyframe = false;
         if g.size != self.size {
             self.size = g.size;
@@ -425,6 +565,7 @@ impl View {
     fn close(&mut self) {
         self.open = false;
         self.report(Instant::now());
+        self.button = None;
         self.screen = None;
         self.window = None;
     }
@@ -454,6 +595,7 @@ impl View {
         });
         let now = Instant::now();
         self.arrived.frame(now, keyframe, data.len(), now - started);
+        self.stats.frame(data.len(), now);
         if self.arrived.due(now) {
             self.report(now);
         }
@@ -537,6 +679,134 @@ impl App {
             event_loop.exit();
         }
     }
+
+    /// Opens the session menu in view `n`'s window, at `at` (logical
+    /// pixels from its top left), and does what was chosen.
+    fn open_menu(&mut self, event_loop: &ActiveEventLoop, n: usize, at: (f64, f64)) {
+        let Some(view) = self.views.get(n) else {
+            return;
+        };
+        let Some(window) = view.window.clone() else {
+            return;
+        };
+        let state = super::menu::State {
+            live: view.live,
+            input: view.input,
+            cad: view.platform != "macos",
+            kbps: self.kbps,
+            sound: self
+                .views
+                .first()
+                .filter(|_| !self.sounds.is_empty())
+                .map(|_| self.sound_on),
+            stats: self.show_stats,
+            fullscreen: window.fullscreen().is_some(),
+            monitors: if self.views.len() > 1 {
+                self.monitor_names.clone()
+            } else {
+                Vec::new()
+            },
+            current: view.monitor,
+            button: self.button_shown,
+        };
+        let chosen = match super::menu::show(&window, at, &state) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("viewer: the session menu: {e:#}");
+                None
+            }
+        };
+        // The shortcut's keys went to the host before the menu took them.
+        if let Some(v) = self.views.get(n) {
+            v.tell(&ToHost::ReleaseAll);
+        }
+        let Some(choice) = chosen else { return };
+        use super::menu::Choice;
+        match choice {
+            Choice::CtrlAltDel => {
+                if let Some(v) = self.views.get(n) {
+                    v.tell(&ToHost::SecureAttention);
+                }
+            }
+            Choice::Bitrate(kbps) => {
+                self.kbps = kbps;
+                for v in &mut self.views {
+                    v.again.kbps = kbps;
+                    if v.live {
+                        v.tell(&ToHost::Bitrate(kbps));
+                    }
+                }
+            }
+            Choice::Sound(on) => {
+                self.sound_on = on;
+                if !on {
+                    self.sound = None;
+                }
+                if let Some(v) = self.views.first_mut() {
+                    v.again.audio = if on { self.sounds.clone() } else { Vec::new() };
+                    v.tell(&ToHost::Sound(on));
+                }
+            }
+            Choice::Stats(on) => {
+                self.show_stats = on;
+                for v in &mut self.views {
+                    v.stats.on = on;
+                    v.stats.next_ping = None;
+                    v.retitle();
+                }
+            }
+            Choice::Fullscreen(on) => {
+                window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+            }
+            Choice::Monitor(m) => {
+                if let Some(w) = self
+                    .views
+                    .iter()
+                    .find(|v| v.monitor == m)
+                    .and_then(|v| v.window.as_ref())
+                {
+                    w.focus_window();
+                }
+            }
+            Choice::ReleaseKeys => {
+                for v in &self.views {
+                    v.tell(&ToHost::ReleaseAll);
+                }
+            }
+            Choice::Button(on) => {
+                self.button_shown = on;
+                for v in &self.views {
+                    if let Some(b) = &v.button {
+                        b.set_visible(on);
+                    }
+                }
+            }
+            Choice::Disconnect => {
+                for v in &mut self.views {
+                    if v.open {
+                        v.tell(&ToHost::End);
+                        v.close();
+                    }
+                }
+                self.exit_if_done(event_loop);
+            }
+        }
+    }
+}
+
+/// The session menu's shortcut: ⌘⇧M on a Mac, Ctrl+Shift+M elsewhere.
+fn is_menu_shortcut(event: &winit::event::KeyEvent, mods: winit::keyboard::ModifiersState) -> bool {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let main = if cfg!(target_os = "macos") {
+        mods.super_key()
+    } else {
+        mods.control_key()
+    };
+    event.state == ElementState::Pressed
+        && !event.repeat
+        && main
+        && mods.shift_key()
+        && event.physical_key == PhysicalKey::Code(KeyCode::KeyM)
 }
 
 impl ApplicationHandler<(usize, Incoming)> for App {
@@ -565,13 +835,31 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 channels,
                 config,
             } => {
+                if !self.sound_on {
+                    return;
+                }
                 self.sound = super::playback::Player::new(codec, rate, channels, &config)
                     .map_err(|e| log::warn!("viewer: no sound: {e:#}"))
                     .ok();
             }
             Incoming::Audio(data) => {
-                if let Some(p) = &mut self.sound {
+                if let Some(p) = self.sound.as_mut().filter(|_| self.sound_on) {
                     p.play(&data);
+                }
+            }
+            Incoming::Pong(id) => {
+                if let Some((sent, at)) = view.stats.ping
+                    && sent == id
+                {
+                    view.stats.rtt = Some(at.elapsed());
+                    view.stats.ping = None;
+                    view.retitle();
+                }
+            }
+            Incoming::OpenMenu => {
+                if let Some(w) = view.window.clone() {
+                    let at = super::menu::below_button(&w);
+                    self.open_menu(event_loop, n, at);
                 }
             }
             Incoming::Decoded => {
@@ -619,11 +907,27 @@ impl ApplicationHandler<(usize, Incoming)> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Through the relay, the titles count down each second.
+        // Through the relay, the titles count down each second; with the
+        // statistics shown, they change each second, and a ping goes every
+        // two.
         let mut counting = false;
-        for view in self.views.iter().filter(|v| v.relay_ends.is_some()) {
-            view.retitle();
-            counting = true;
+        let now = Instant::now();
+        for view in self.views.iter_mut() {
+            if view.stats.on && view.open {
+                view.stats.tick(now);
+                if view.live && view.stats.next_ping.is_none_or(|t| t <= now) {
+                    view.stats.seq += 1;
+                    let id = view.stats.seq;
+                    view.stats.ping = Some((id, now));
+                    view.stats.next_ping = Some(now + Duration::from_secs(2));
+                    view.tell(&ToHost::Ping(id));
+                }
+                view.retitle();
+                counting = true;
+            } else if view.relay_ends.is_some() {
+                view.retitle();
+                counting = true;
+            }
         }
         event_loop.set_control_flow(if counting {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1))
@@ -633,11 +937,52 @@ impl ApplicationHandler<(usize, Incoming)> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let Some(view) = self
+        if let WindowEvent::ModifiersChanged(m) = &event {
+            self.modifiers = m.state();
+        }
+        // The session button's own window (Windows, X11).
+        if let Some(n) = self
             .views
-            .iter_mut()
-            .find(|v| v.window.as_ref().is_some_and(|w| w.id() == id))
+            .iter()
+            .position(|v| v.button.as_ref().and_then(|b| b.id()) == Some(id))
+        {
+            match event {
+                WindowEvent::RedrawRequested => {
+                    if let Some(b) = self.views.get_mut(n).and_then(|v| v.button.as_mut()) {
+                        b.draw();
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    if let Some(w) = self.views.get(n).and_then(|v| v.window.clone()) {
+                        let at = super::menu::below_button(&w);
+                        self.open_menu(event_loop, n, at);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(n) = self
+            .views
+            .iter()
+            .position(|v| v.window.as_ref().is_some_and(|w| w.id() == id))
         else {
+            return;
+        };
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && is_menu_shortcut(key, self.modifiers)
+        {
+            if let Some(w) = self.views.get(n).and_then(|v| v.window.clone()) {
+                let at = super::menu::below_button(&w);
+                self.open_menu(event_loop, n, at);
+            }
+            return;
+        }
+        let Some(view) = self.views.get_mut(n) else {
             return;
         };
         if let WindowEvent::CloseRequested = event {
@@ -645,6 +990,9 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             view.close();
             self.exit_if_done(event_loop);
             return;
+        }
+        if let (WindowEvent::Resized(_), Some(b), Some(w)) = (&event, &view.button, &view.window) {
+            b.place(w);
         }
         match (&event, &mut view.screen) {
             (WindowEvent::Resized(size), Some(s)) => s.resized(*size),
@@ -816,6 +1164,7 @@ mod tests {
                 platform: "linux".into(),
                 monitor: 0,
                 monitors: vec![],
+                live: true,
             };
             let mut first = Some(first_writer);
             let write = |w: &mut std::io::PipeWriter, m: &ToViewer| {

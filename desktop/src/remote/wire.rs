@@ -104,6 +104,11 @@ pub enum ToViewer {
         /// All the host's monitors: the viewer opens a session for each
         /// other one it shows.
         monitors: Vec<Monitor>,
+        /// The host takes the session menu's requests ([`ToHost::Bitrate`],
+        /// [`ToHost::Sound`], [`ToHost::Ping`], [`ToHost::SecureAttention`]).
+        /// Added later: see [`read_viewer`]; a host from before sends none,
+        /// and must not be sent them.
+        live: bool,
     },
     /// No session: why, for the user.
     Refused(String),
@@ -134,6 +139,8 @@ pub enum ToViewer {
     },
     /// The host ended the session: why.
     Ended(String),
+    /// The answer to [`ToHost::Ping`], at once.
+    Pong(u64),
 }
 
 /// From the viewer.
@@ -156,6 +163,31 @@ pub enum ToHost {
     /// Windows): whether the connection runs through the relay. A
     /// viewer's is ignored.
     Relayed(bool),
+    /// From here on, to a host that says it's `live`:
+    /// a new target bitrate, in kbit/s (500 to 50 000).
+    Bitrate(u32),
+    /// Sound on or off: off, the host stops sending it (and its speakers
+    /// play again).
+    Sound(bool),
+    /// Answered with [`ToViewer::Pong`]: the round trip's time.
+    Ping(u64),
+    /// Ctrl+Alt+Del: Windows' secure attention sequence (the service sends
+    /// it); Linux's key combination.
+    SecureAttention,
+}
+
+/// A message from the host, read blocking. A `Granted` from a host from
+/// before `live` ends without it: it reads as false.
+pub fn read_viewer(r: &mut impl std::io::Read) -> anyhow::Result<ToViewer> {
+    let mut prefix = [0u8; 4];
+    r.read_exact(&mut prefix)?;
+    let mut body = vec![0u8; length(prefix)?];
+    r.read_exact(&mut body)?;
+    if let Ok(msg) = postcard::from_bytes(&body) {
+        return Ok(msg);
+    }
+    body.push(0);
+    Ok(postcard::from_bytes(&body)?)
 }
 
 /// The message as sent: its length, then its bytes.
@@ -278,6 +310,55 @@ mod tests {
             assert_eq!(hello(&mut sent.as_slice()).await.unwrap(), now);
             assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
         }
+    }
+
+    /// A viewer and a host from before and after `live`.
+    #[test]
+    fn a_grant_without_live_is_understood() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum Before {
+            Granted {
+                codec: Codec,
+                width: u32,
+                height: u32,
+                input: bool,
+                platform: String,
+                monitor: u32,
+                monitors: Vec<Monitor>,
+            },
+        }
+        let before = Before::Granted {
+            codec: Codec::H264,
+            width: 1920,
+            height: 1080,
+            input: true,
+            platform: "windows".into(),
+            monitor: 0,
+            monitors: vec![],
+        };
+        let sent = frame(&before).unwrap();
+        let now = read_viewer(&mut sent.as_slice()).unwrap();
+        assert!(matches!(
+            now,
+            ToViewer::Granted {
+                live: false,
+                width: 1920,
+                ..
+            }
+        ));
+        // A viewer from before reads the new one.
+        let now = ToViewer::Granted {
+            codec: Codec::H264,
+            width: 1920,
+            height: 1080,
+            input: true,
+            platform: "windows".into(),
+            monitor: 0,
+            monitors: vec![],
+            live: true,
+        };
+        let sent = frame(&now).unwrap();
+        assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
     }
 
     #[test]

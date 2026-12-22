@@ -202,11 +202,13 @@ async fn run() {
         platform,
         monitor,
         monitors,
+        live,
         ..
     } = granted
     else {
         panic!("not granted: {granted:?}");
     };
+    assert!(live, "the host takes the session menu's requests");
     assert_eq!(
         (width, height),
         (1280, 800),
@@ -267,6 +269,45 @@ async fn run() {
     wr.write_all(&wire::frame(&pointer).unwrap()).await.unwrap();
     let x = open_x11(HOST_DISPLAY).unwrap();
     until("the pointer moved", || x.pointer().ok() == Some((320, 400))).await;
+
+    // The session menu: a ping is answered, the bitrate changes while the
+    // pictures go on, and with the sound off no more of it comes.
+    let send = |m: wire::ToHost| wire::frame(&m).unwrap();
+    wr.write_all(&send(wire::ToHost::Ping(7))).await.unwrap();
+    wr.write_all(&send(wire::ToHost::Bitrate(1_000)))
+        .await
+        .unwrap();
+    wr.write_all(&send(wire::ToHost::Sound(false)))
+        .await
+        .unwrap();
+    let (mut pong, mut frames, mut quiet_since) = (false, 0, None::<usize>);
+    let mut after_quiet = 0;
+    while !(pong && frames >= 60) {
+        match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
+            wire::ToViewer::Pong(7) => pong = true,
+            wire::ToViewer::Frame { .. } => {
+                frames += 1;
+                if quiet_since.is_some() {
+                    after_quiet += 1;
+                }
+                // Sound already sent may still arrive at first.
+                if frames == 15 {
+                    quiet_since = Some(frames);
+                }
+            }
+            wire::ToViewer::Audio { .. } => {
+                assert!(
+                    after_quiet < 15,
+                    "sound kept coming after it was turned off"
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    // Ctrl+Alt+Del is three keys on Linux: down and up again.
+    wr.write_all(&send(wire::ToHost::SecureAttention))
+        .await
+        .unwrap();
 
     wr.write_all(&wire::frame(&wire::ToHost::End).unwrap())
         .await

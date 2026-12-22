@@ -118,6 +118,7 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   The agent serves the input layer's `Desktop` interface over its standard input and output, so the node's input sharing uses it like a local desktop.
   Injected input follows the input desktop onto UAC prompts and the lock screen.
   It also hosts remote desktop sessions, and locks the console when the node asks for it after one.
+  It sends Ctrl+Alt+Del for a session's viewer with `SendSAS`, which requires SYSTEM, and sets the `SoftwareSASGeneration` policy to allow services the first time (1, or 3 where Ease of Access applications were already allowed).
   Capturing local input is supported on the normal desktop, including administrator windows, but not on the secure desktop.
 - **Updates.**
   The installer stops the service, which ends every node and console agent and waits for them to exit, replaces the program, and starts the service again, which starts the enrolled users' nodes.

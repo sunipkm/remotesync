@@ -434,6 +434,27 @@ On the computer's page under *Devices*, *Control* opens the window, titled with 
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
   Shortcuts that the viewing device's own system handles, such as the Windows key or <kbd>⌘</kbd> + <kbd>Tab</kbd>, stay on the viewing device.
 
+**The session menu.**
+The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> on a Mac and <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> elsewhere, opens the session menu:
+
+| Item              | Effect                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| Send Ctrl+Alt+Del | On Windows, the secure attention sequence, which shows the lock screen's options; on Linux, the three keys |
+| Bitrate           | Changes the video bitrate of the running sessions at once                                                  |
+| Sound             | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
+| Statistics        | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
+| Fullscreen        | Fills the screen with the window                                                                           |
+| Monitors          | Brings another monitor's window to the front                                                               |
+| Release All Keys  | Lets go of every key and button held on the computer                                                       |
+| Hide Button       | Hides the button; the shortcut still opens the menu                                                        |
+| Disconnect        | Closes every window of the session                                                                         |
+
+- *Send Ctrl+Alt+Del* appears for Windows and Linux computers, and requires control.
+  On Windows, it requires *Keep running when logged out*: only the console agent of RemoteSync's service, which runs as SYSTEM, may send the sequence, and it allows services to do so through the `SoftwareSASGeneration` policy the first time.
+- The bitrate chosen applies until the window closes; *Settings → Remote Desktop → Video Bitrate* remains the starting value.
+- The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
+- On Linux under Wayland, the window has no button, and the shortcut opens the menu.
+
 Windows computers, Macs with macOS 15 or later and Linux computers running X11 share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.

@@ -62,6 +62,8 @@ pub struct Encoded {
 enum Cmd {
     Frame(Vec<u8>),
     Keyframe,
+    /// A new target bitrate, in kbit/s.
+    Bitrate(u32),
 }
 
 /// A running encoder (its thread).
@@ -116,6 +118,14 @@ impl Encoder {
     /// Makes the next frame a keyframe.
     pub fn keyframe(&self) {
         let _ = self.cmds.send(Cmd::Keyframe);
+    }
+
+    /// Changes the target bitrate while it runs (kbit/s): a hint, which
+    /// most encoders take at once.
+    pub fn set_kbps(&self, kbps: u32) -> Result<()> {
+        self.cmds
+            .send(Cmd::Bitrate(kbps))
+            .map_err(|_| anyhow::anyhow!("the encoder stopped"))
     }
 
     /// The next encoded frame, waiting at most `wait`.
@@ -819,6 +829,7 @@ impl Mft {
                         while self.drain(out)? {}
                     }
                     Ok(Cmd::Keyframe) => self.force_keyframe(),
+                    Ok(Cmd::Bitrate(kbps)) => self.set_bitrate(kbps),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 }
@@ -888,6 +899,7 @@ impl Mft {
                 // still waiting is dropped).
                 Ok(Cmd::Frame(bgrx)) => waiting = Some(bgrx),
                 Ok(Cmd::Keyframe) => self.force_keyframe(),
+                Ok(Cmd::Bitrate(kbps)) => self.set_bitrate(kbps),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -933,6 +945,21 @@ impl Mft {
         if let Some(c) = &self.codec {
             // SAFETY: this encoder's interface, on its thread.
             let _ = unsafe { c.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)) };
+        }
+    }
+
+    fn set_bitrate(&self, kbps: u32) {
+        if let Some(c) = &self.codec {
+            // SAFETY: this encoder's interface, on its thread.
+            let r = unsafe {
+                c.SetValue(
+                    &CODECAPI_AVEncCommonMeanBitRate,
+                    &VARIANT::from(kbps.saturating_mul(1000)),
+                )
+            };
+            if let Err(e) = r {
+                log::info!("desktop: {}: the bitrate wasn't taken: {e}", self.name);
+            }
         }
     }
 

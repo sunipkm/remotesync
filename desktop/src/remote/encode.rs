@@ -139,6 +139,36 @@ impl Encoder {
         Ok(())
     }
 
+    /// Changes the target bitrate while it runs (kbit/s).
+    pub fn set_kbps(&self, kbps: u32) -> Result<()> {
+        let element = self
+            .pipeline
+            .iterate_elements()
+            .into_iter()
+            .flatten()
+            .find(|e| e.factory().is_some_and(|f| f.name() == self.name))
+            .context("no encoder in the pipeline")?;
+        // OpenH264 counts bits; the others kilobits.
+        let value = if self.name == "openh264enc" {
+            kbps.saturating_mul(1000)
+        } else {
+            kbps
+        };
+        // Set as the element declares it (setting another type panics).
+        use gst::glib::prelude::*;
+        let spec = element
+            .find_property("bitrate")
+            .with_context(|| format!("{} has no bitrate", self.name))?;
+        let value = match spec.value_type() {
+            t if t == u32::static_type() => value.to_value(),
+            t if t == u64::static_type() => u64::from(value).to_value(),
+            t if t == i32::static_type() => i32::try_from(value)?.to_value(),
+            t => bail!("{}: its bitrate is a {t}", self.name),
+        };
+        element.set_property_from_value("bitrate", &value);
+        Ok(())
+    }
+
     /// Makes the next frame a keyframe.
     pub fn keyframe(&self) {
         let event = gstreamer_video::DownstreamForceKeyUnitEvent::builder()

@@ -22,6 +22,9 @@ mod capture;
 mod encode;
 mod host;
 mod lock;
+#[cfg(windows)]
+#[path = "sas_win.rs"]
+mod sas;
 #[cfg(target_os = "macos")]
 mod stream_mac;
 #[cfg(windows)]
@@ -30,6 +33,7 @@ pub mod vdisplay;
 
 // The viewer: its windows, and each system's decoding, drawing and sound
 // behind the same names.
+mod menu;
 #[cfg_attr(target_os = "linux", path = "playback_linux.rs")]
 #[cfg_attr(target_os = "macos", path = "playback_mac.rs")]
 #[cfg_attr(windows, path = "playback_win.rs")]

@@ -395,6 +395,7 @@ async fn session(
             platform: std::env::consts::OS.into(),
             monitor: u32::try_from(pipeline.monitor).unwrap_or(0),
             monitors: pipeline.monitors.clone(),
+            live: true,
         },
     )
     .await?;
@@ -423,6 +424,8 @@ async fn session(
     // moves it).
     let rect = std::sync::Mutex::new(pipeline.rect);
     let rect_now = || *rect.lock().unwrap_or_else(|e| e.into_inner());
+    // The session menu's requests, for the side that sends.
+    let (menu, mut asked_menu) = mpsc::unbounded_channel::<Menu>();
     let from_viewer = async {
         loop {
             match wire::read_async::<ToHost>(&mut rd).await {
@@ -440,6 +443,24 @@ async fn session(
                         t.store(r, Ordering::Relaxed);
                     }
                 }
+                Ok(ToHost::Bitrate(kbps)) => {
+                    let _ = menu.send(Menu::Bitrate(kbps));
+                }
+                Ok(ToHost::Sound(on)) => {
+                    let _ = menu.send(Menu::Sound(on));
+                }
+                Ok(ToHost::Ping(id)) => {
+                    let _ = menu.send(Menu::Ping(id));
+                }
+                Ok(ToHost::SecureAttention) => {
+                    if input.is_none() {
+                        log::info!("desktop: {peer} asked for Ctrl+Alt+Del without control");
+                    } else if let Err(e) = secure_attention(input.as_deref()) {
+                        log::warn!("desktop: Ctrl+Alt+Del for {peer}: {e:#}");
+                    } else {
+                        log::info!("desktop: Ctrl+Alt+Del for {peer}");
+                    }
+                }
                 Ok(msg) => {
                     if let Some(d) = &input {
                         apply(&**d, rect_now(), msg);
@@ -452,6 +473,11 @@ async fn session(
         // Owned here: replaced when capture stops (the screen changed), and
         // stopped when dropped.
         let (mut pipeline, mut frames) = (pipeline, frames);
+        // The bitrate changes with the session menu (and holds for a new
+        // pipeline).
+        let mut limits = limits;
+        // The viewer turned the sound off.
+        let mut muted = false;
         let mut timing = Timing::new(Instant::now());
         // Pipelines started again in a row without a frame between.
         let mut failed_restarts = 0;
@@ -471,6 +497,30 @@ async fn session(
                 } => {
                     put(&mut wr, &ToViewer::Audio { micros, data }).await?;
                 }
+                Some(m) = asked_menu.recv() => match m {
+                    Menu::Ping(id) => put(&mut wr, &ToViewer::Pong(id)).await?,
+                    Menu::Bitrate(kbps) => {
+                        let kbps = kbps.clamp(500, 50_000);
+                        limits.3 = kbps;
+                        match pipeline.encoder.set_kbps(kbps) {
+                            Ok(()) => log::info!("desktop: {peer}: {kbps} kbit/s"),
+                            Err(e) => log::warn!("desktop: {peer}: the bitrate: {e:#}"),
+                        }
+                    }
+                    Menu::Sound(on) => {
+                        muted = !on;
+                        if !on {
+                            // Dropped: its capture stops, and this
+                            // computer's speakers play again.
+                            sound = None;
+                        } else if sound.is_none()
+                            && let Some(codec) = super::audio::choose(&hello.audio, relayed())
+                                .filter(|_| policy.sound)
+                        {
+                            sound = open_sound(codec, audio_kbps, &home, &mut wr).await?;
+                        }
+                    }
+                },
                 f = frames.recv() => {
                     match f {
                         Some(f) => {
@@ -505,7 +555,7 @@ async fn session(
                         break;
                     }
                     let relayed = relayed();
-                    if let Some(s) = &sound
+                    if let Some(s) = sound.as_ref().filter(|_| !muted)
                         && let Some(want) = super::audio::choose(&hello.audio, relayed).filter(|_| policy.sound)
                         && want != s.codec
                     {
@@ -869,6 +919,46 @@ fn move_to(desktop: &dyn remotesync_input::Desktop, to: (i32, i32)) -> Result<()
     desktop.warp(to.0, to.1)
 }
 
+/// A session menu's request, for the side of the session that sends.
+enum Menu {
+    Bitrate(u32),
+    Sound(bool),
+    Ping(u64),
+}
+
+/// Ctrl+Alt+Del, for a viewer in control: Windows' secure attention
+/// sequence, which only SYSTEM may send (the console agent, which hosts the
+/// session where the service runs); elsewhere the three keys (a Mac has no
+/// such sequence).
+fn secure_attention(desktop: Option<&dyn remotesync_input::Desktop>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = desktop;
+        super::sas::send()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = desktop;
+        anyhow::bail!("a Mac has no Ctrl+Alt+Del")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let desktop = desktop.context("no input")?;
+        // Left Control, Left Alt, Delete (USB HID usages).
+        let keys = [0xE0u16, 0xE2, 0x4C];
+        for usage in keys {
+            desktop.inject(&remotesync_input::Event::Key { usage, down: true })?;
+        }
+        for usage in keys.iter().rev() {
+            desktop.inject(&remotesync_input::Event::Key {
+                usage: *usage,
+                down: false,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// The viewer's input, on this screen.
 fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
     let done = match msg {
@@ -886,7 +976,13 @@ fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
             desktop.release_all();
             Ok(())
         }
-        ToHost::Keyframe | ToHost::End | ToHost::Relayed(_) => Ok(()),
+        ToHost::Keyframe
+        | ToHost::End
+        | ToHost::Relayed(_)
+        | ToHost::Bitrate(_)
+        | ToHost::Sound(_)
+        | ToHost::Ping(_)
+        | ToHost::SecureAttention => Ok(()),
     };
     if let Err(e) = done {
         // Once for each reason in a row: every event may fail.
