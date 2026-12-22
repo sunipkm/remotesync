@@ -331,7 +331,12 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .toolbar { display: flex; align-items: center; gap: 8px; margin: 4px 0 6px; flex-wrap: wrap; }
 .crumbs { display: flex; align-items: center; gap: 2px; min-height: 30px; flex-wrap: wrap; }
 .crumbs .sep { color: var(--faint); }
-.thead, .trow { display: grid; grid-template-columns: 24px 22px minmax(0, 1fr) 90px 84px 132px; align-items: center; gap: 8px; padding: 0 10px; }
+.thead, .trow { display: grid; grid-template-columns: var(--cols, 24px 22px minmax(0, 1fr) 90px 84px 132px); align-items: center; gap: 8px; padding: 0 10px; }
+.thead .col { position: relative; display: flex; align-items: center; min-width: 0; height: 100%; }
+.thead .col button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-resize { position: absolute; left: -7px; top: 4px; bottom: 4px; width: 7px; cursor: col-resize; touch-action: none; }
+.col-resize::after { content: ""; position: absolute; left: 3px; top: 2px; bottom: 2px; width: 1px; background: var(--border); }
+.col-resize:hover::after, .col-resize:active::after { background: var(--accent); width: 2px; left: 2px; }
 .thead { height: 28px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--faint); letter-spacing: 0.04em; }
 .thead button { background: none; border: 0; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; padding: 0; text-align: left; }
 .thead button.active { color: var(--dim); }
@@ -344,7 +349,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
 .trow .hidden-entry { color: var(--dim); }
 .trow svg.dir { color: var(--accent); }
 .trow svg.file { color: var(--faint); }
-@container (max-width: 560px) { .thead, .trow { grid-template-columns: 24px 22px minmax(0, 1fr) 80px; } .thead > :nth-child(n+5), .trow > :nth-child(n+5) { display: none; } }
+@container (max-width: 560px) { .thead, .trow { grid-template-columns: var(--cols-narrow, 24px 22px minmax(0, 1fr) 80px); } .thead > :nth-child(n+5), .trow > :nth-child(n+5) { display: none; } }
 .browse { container-type: inline-size; display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 8px 16px 0; }
 .actionbar { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding: 10px 16px 12px; flex: none; flex-wrap: wrap; }
 
