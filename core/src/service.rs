@@ -289,6 +289,85 @@ pub mod relay {
         }
     }
 
+    /// Incoming streams waiting for a program of this computer to take them
+    /// ([`park`]), and those taken and still running, by ID.
+    static PARKED: std::sync::Mutex<Option<Parked>> = std::sync::Mutex::new(None);
+
+    #[derive(Default)]
+    struct Parked {
+        next: u64,
+        waiting: std::collections::HashMap<u64, (&'static str, crate::transport::Stream)>,
+        /// Taken and running: their kinds.
+        running: std::collections::HashMap<u64, &'static str>,
+    }
+
+    fn parked<T>(f: impl FnOnce(&mut Parked) -> T) -> T {
+        let mut p = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+        f(p.get_or_insert_with(Parked::default))
+    }
+
+    /// Holds an incoming `stream` (of `kind`, a call say) for a program of
+    /// this computer, which takes it with [`Link::take`] and the ID
+    /// returned: the program in the user's session that plays the call,
+    /// where this RemoteSync may run elsewhere (Windows' session 0).
+    pub fn park(kind: &'static str, stream: crate::transport::Stream) -> u64 {
+        parked(|p| {
+            p.next += 1;
+            let id = p.next;
+            p.waiting.insert(id, (kind, stream));
+            id
+        })
+    }
+
+    /// Gives back a stream nobody took (the caller gave up waiting).
+    pub fn unpark(id: u64) -> Option<crate::transport::Stream> {
+        parked(|p| p.waiting.remove(&id).map(|(_, s)| s))
+    }
+
+    /// Whether stream `id` is still waiting to be taken.
+    pub fn waiting(id: u64) -> bool {
+        parked(|p| p.waiting.contains_key(&id))
+    }
+
+    /// How many streams of `kind` were taken and still run.
+    pub fn running(kind: &str) -> usize {
+        parked(|p| p.running.values().filter(|k| **k == kind).count())
+    }
+
+    /// The running instance's side of [`crate::ipc::IpcRequest::Take`]:
+    /// hands parked stream `id` over, and relays until either side ends.
+    pub fn serve_parked(node: Arc<Node>, conn: Arc<dyn Conn>, id: u64) {
+        let answer = |ok: bool, message: String| {
+            let line =
+                serde_json::to_string(&crate::ipc::IpcResponse { ok, message }).unwrap_or_default();
+            let mut bytes = line.into_bytes();
+            bytes.push(b'\n');
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                match conn.write_some(rest) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+                }
+            }
+            let _ = conn.flush_out();
+        };
+        let taken = parked(|p| {
+            let (kind, stream) = p.waiting.remove(&id)?;
+            p.running.insert(id, kind);
+            Some(stream)
+        });
+        let Some(stream) = taken else {
+            answer(
+                false,
+                format!("nothing waits as {id} (answered elsewhere, or given up)"),
+            );
+            return;
+        };
+        answer(true, "ok".into());
+        pipe(&node.rt, conn, stream);
+        parked(|p| p.running.remove(&id));
+    }
+
     /// A service's stream with a device, through the running RemoteSync.
     pub struct Link {
         conn: Arc<interprocess::local_socket::Stream>,
@@ -308,6 +387,16 @@ pub mod relay {
                     service: service.into(),
                 },
             )?;
+            Ok(Link {
+                conn: Arc::new(conn),
+            })
+        }
+
+        /// Takes the incoming stream parked as `id` (see [`park`]).
+        pub fn take(home: &Path, id: u64) -> Result<Link> {
+            let mut conn =
+                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
+            crate::tunnel::client::ask(&mut conn, &crate::ipc::IpcRequest::Take { id })?;
             Ok(Link {
                 conn: Arc::new(conn),
             })

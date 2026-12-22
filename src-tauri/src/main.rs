@@ -10,6 +10,11 @@ mod media;
 mod update;
 
 fn main() {
+    if let Some(code) =
+        remotesync_desktop::call::main_if_call(&std::env::args().collect::<Vec<_>>())
+    {
+        std::process::exit(code);
+    }
     if let Some(code) = remotesync_desktop::remote::main_if_view() {
         std::process::exit(code);
     }
