@@ -162,7 +162,7 @@ Members of an organization find each other in the app, in a directory of the org
 They do not learn which other organizations an account belongs to.
 The owners of an organization on GitHub may limit its directory to owners.
 
-An invitation to a login that has not signed in to the server is checked on GitHub, which then keeps it for that user's first sign-in.
+An invitation to a login that has not signed in to the server is checked on GitHub, and the server keeps it for that user's first sign-in.
 The lookup uses the inviter's GitHub token, which the server stores when it has organizations.
 Without one, it uses a token kept with `sudo remotesync-server github-token`, which reads the token from the standard input and checks it with GitHub.
 A fine-grained personal access token with no permissions is sufficient.
