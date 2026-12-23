@@ -285,6 +285,7 @@ Voice calls connect two people who can message each other, from device to device
   On macOS and Windows, that window is kept out of the shared picture; on Linux, a shared monitor shows it.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.
+  Through the relay, which other devices share, the picture is limited to 500 kbit/s, and returns to the full bitrate when a direct path is found.
   On Windows, the system's capture picker (Windows.Graphics.Capture) chooses a window or a monitor, and Windows draws a border around what is shared.
   The other device must run a RemoteSync version that supports sharing.
 - `remotesync call <device>…` calls from a terminal, ringing each device named, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.
