@@ -57,7 +57,7 @@ Two components are exceptions:
   Members ask for invitations; in a vetted organization, an Admin or Inviter approves each before GitHub receives it.
 - Each device authorizes a caller from its local records, never from claims made by the caller.
 - Remote paths are validated: `..`, absolute paths, drive prefixes and traversal through symbolic links are rejected.
-- Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from my devices* enabled.
+- Input sharing is limited to devices of the same account on the local network, on devices with *Allow control from the account's devices* enabled.
 - On macOS, a command that asks the running app to read or write a file must demonstrate read access to that file, so the app's access to protected folders is not extended to other programs.
 - Remote desktop is enabled by default, for the devices of the account only (*Settings → Remote Desktop*).
   The screen locks when remote control ends, so that a session does not leave an unlocked computer behind.

@@ -29,11 +29,11 @@ export function SignIn({ shell }: { shell: Shell }) {
         <div className="logo-mark"><AppMark size={76} /></div>
         <h1>RemoteSync</h1>
         <div className="dim">
-          Sign in to reach your other devices from anywhere and share files with the people you work with.
+          Sign in to reach your other devices from any network and to share files with collaborators.
         </div>
         {a.status === "denied" && a.detail && <div className="error" style={{ marginBottom: 10 }}>{a.detail}</div>}
         {a.status === "offline" && (
-          <div className="error" style={{ marginBottom: 10 }}>{a.detail ?? "Can't reach the server"}</div>
+          <div className="error" style={{ marginBottom: 10 }}>{a.detail ?? "Server unreachable"}</div>
         )}
         {waiting ? (
           <>
@@ -45,12 +45,12 @@ export function SignIn({ shell }: { shell: Shell }) {
             {a.detail && (
               <div style={{ marginTop: 16 }}>
                 <div className="faint" style={{ marginBottom: 6 }}>
-                  No browser opened? Open this link in any browser, on this device or another (a phone works too).
-                  This device signs in as soon as you finish there.
+                  If no browser opened, open this link in a browser on this device or on another device, such as a phone.
+                  This device signs in once sign-in completes in the browser.
                 </div>
                 <div className="signin-link mono" title={a.detail}>{a.detail}</div>
                 <button className="btn" style={{ marginTop: 6 }} onClick={() => {
-                  navigator.clipboard.writeText(a.detail!).then(() => shell.toast("Link copied"), () => shell.toast("Couldn't copy: select the link and copy it", false));
+                  navigator.clipboard.writeText(a.detail!).then(() => shell.toast("Link copied"), () => shell.toast("Copy failed. Select the link and copy it manually.", false));
                 }}>Copy Link</button>
               </div>
             )}

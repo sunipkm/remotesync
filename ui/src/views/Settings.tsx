@@ -37,7 +37,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["notifications", "Notifications", notificationsSummary(snap.settings.notifications), <BellIcon size={18} />],
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
-    ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
+    ["remote", "Remote Access", "Control, SSH and tunnels", <ShareNetworkIcon size={18} />],
     // Macs only view for now.
     ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control and bitrates", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
@@ -97,7 +97,7 @@ function useDraft(shell: Shell, valid: (s: Settings) => boolean = () => true) {
   const [saving, setSaving] = useState(false);
   const dirty = JSON.stringify(s) !== JSON.stringify(snap.settings);
   useEffect(() => {
-    shell.setLeaveGuard(dirty ? () => api.confirm("Your changes to settings haven't been saved.", "Discard changes?", "Discard") : null);
+    shell.setLeaveGuard(dirty ? () => api.confirm("Changes to settings have not been saved.", "Discard changes?", "Discard") : null);
     return () => shell.setLeaveGuard(null);
   }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
@@ -226,7 +226,7 @@ function General({ shell }: { shell: Shell }) {
               onClick={() => api.setIntegration(true).then(shell.toast, shell.fail)}>Install</button>}
       </Row>
       {cliTool?.available && (
-        <Row label="Command Line" hint={cliTool.stale ? "This version's man pages need linking." : "Completions and man pages."}>
+        <Row label="Command Line" hint={cliTool.stale ? "The man pages of this version require linking." : "Completions and man pages."}>
           {cliTool.stale && <button className="btn small primary" onClick={() => cli(true)}>Update</button>}
           {cliTool.installed
             ? <button className="btn small" onClick={() => cli(false)}>Remove</button>
@@ -265,7 +265,7 @@ function DisplayName({ shell }: { shell: Shell }) {
     setSaving(true);
     try {
       await api.account.setName(text.trim() || null);
-      shell.toast(text.trim() ? `Your display name is ${text.trim()}` : "Your display name is cleared");
+      shell.toast(text.trim() ? `Display name set to ${text.trim()}` : "Display name cleared");
     } catch (e) { shell.fail(e); }
     setSaving(false);
   };
@@ -300,7 +300,7 @@ function Account({ shell }: { shell: Shell }) {
         <div className="body">
           <div className="t"><span className="nm">{a.name ?? `@${a.login}`}</span>{a.id !== null && (isOwner(a, Number(a.id)) || a.orgs.some((o) => o.admin)) && <AdminBadge />}</div>
           <div className="s">{a.name ? `@${a.login} · ` : ""}{a.server?.replace(/^https?:\/\//, "")}{a.org ? ` · ${a.org}` : ""}
-            {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
+            {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · server unreachable, retrying" : ""}</div>
         </div>
       </div>
       <div className="sect">Profile</div>
@@ -342,7 +342,7 @@ function Account({ shell }: { shell: Shell }) {
       </>}
       <div style={{ padding: "8px 16px" }}>
         <button className="btn big danger" onClick={async () => {
-          if (await api.confirm("This device disconnects from your account. Your other devices and collaborators won't be able to reach it until you sign in again.", "Sign out?", "Sign Out"))
+          if (await api.confirm("This device disconnects from the account. The account's other devices and collaborators cannot reach it until it signs in again.", "Sign out?", "Sign Out"))
             run(() => api.account.signOut());
         }}>Sign Out</button>
       </div>
@@ -418,7 +418,7 @@ function Organization({ shell, id }: { shell: Shell; id: number }) {
                       m.admin
                         ? { label: "Make Inviter", onClick: () => run(() => api.account.setRole(o.id, m.accountId, "inviter"), `@${m.login} is now an Inviter`) }
                         : { label: "Make Admin", onClick: () => run(() => api.account.setRole(o.id, m.accountId, "admin"), `@${m.login} is now an Admin`) },
-                      { label: "Remove Role", danger: true, onClick: () => run(() => api.account.setRole(o.id, m.accountId, null), `@${m.login} has no role any more`) },
+                      { label: "Remove Role", danger: true, onClick: () => run(() => api.account.setRole(o.id, m.accountId, null), `@${m.login} no longer has a role`) },
                     ]} />
                   </div>
                 )}
@@ -434,8 +434,8 @@ function Organization({ shell, id }: { shell: Shell; id: number }) {
       ))}
       {appoint && (
         <TextDialog title={appoint.role === "admin" ? `Add an Admin of ${appoint.org.login}` : `Add an Inviter of ${appoint.org.login}`}
-          label="Their GitHub username (a member who has signed in)" initial="" okLabel="Add"
-          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username: letters, digits and dashes")}
+          label="GitHub username of a member who has signed in" initial="" okLabel="Add"
+          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username consists of letters, digits and dashes.")}
           onClose={() => setAppoint(null)}
           onOk={(login) => { const { org, role } = appoint; setAppoint(null); appointMember(org, role, login); }} />
       )}
@@ -450,7 +450,7 @@ function ChatStorage() {
   if (!use && !error) return null;
   return (
     <Row label="Space Used" hint={use ? `Messages ${bytes(use.messages)} · received attachments ${bytes(use.attachments)}` : undefined}>
-      <div className="val">{use ? bytes(use.messages + use.attachments) : "Couldn't be measured"}</div>
+      <div className="val">{use ? bytes(use.messages + use.attachments) : "Could not be measured"}</div>
     </Row>
   );
 }
@@ -458,7 +458,7 @@ function ChatStorage() {
 /** The Notifications card's line: on or off, and what stays when off. */
 function notificationsSummary(n: NotificationSettings): string {
   if (!n.enabled) return "Off · calls, file offers and new devices only";
-  const parts = ["On", ...(n.sound ? [] : ["sound off"]), ...(n.ring ? [] : ["calls don't ring here"])];
+  const parts = ["On", ...(n.sound ? [] : ["sound off"]), ...(n.ring ? [] : ["calls do not ring here"])];
   return parts.join(" · ");
 }
 
@@ -502,7 +502,7 @@ function Notifications({ shell }: { shell: Shell }) {
       {/* Approvers: an organization's Admins and Inviters, or the server's Owners. */}
       {(orgs.some((o) => o.admin || o.inviter) || (snap.account.id !== null && isOwner(snap.account, Number(snap.account.id))))
         && sw("invitationsToApprove", "Invitations to Approve")}
-      {orgs.length > 0 && sw("invitationDecisions", "Decisions on My Invitations")}
+      {orgs.length > 0 && sw("invitationDecisions", "Decisions on Invitation Requests")}
       <div className="sect">Security</div>
       <div className="hint">Devices waiting to join the account and new sign-ins always notify.</div>
     </Page>
@@ -610,8 +610,8 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
           actions={<NewDesk shell={shell} />} readOnly />
       )}
       {!st.unavailable && <Desks shell={shell} />}
-      <Row label="Keep screens on while I use this desk">
-        <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while I use this desk" />
+      <Row label="Keep screens on while this desk is in use">
+        <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while this desk is in use" />
       </Row>
       <div className="sect">Natural Scrolling on Other Devices</div>
       <Row label="Mouse">
@@ -644,7 +644,7 @@ function Network({ shell }: { shell: Shell }) {
           set={(v) => d.set("transport", v)} />
       </Row>
       <Row label="Server">
-        <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Can't reach it"}</div>
+        <div className="val">{shell.snap.account.status === "online" ? <><span className="ok">●</span> Connected</> : shell.snap.account.status === "connecting" ? "Connecting…" : "Unreachable"}</div>
       </Row>
     </Page>
   );
@@ -663,8 +663,8 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Remote Access">
       <div className="sect">Keyboard and Mouse</div>
-      <Row label="Allow control from my devices" hint={st.controlledBy ? "Change it from this computer" : undefined}>
-        <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from my devices"
+      <Row label="Allow control from the account's devices" hint={st.controlledBy ? "Changeable only on this computer." : undefined}>
+        <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from the account's devices"
           set={(v) => api.setKeyboardMouse(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad).catch(shell.fail)} />
       </Row>
       {!st.unavailable && !st.canInject && (
@@ -673,11 +673,11 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         </Row>
       )}
       <div className="sect">SSH and Tunnels</div>
-      <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Lets your devices remotely access this device over SSH."}>
+      <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Permits your devices to access this device over SSH."}>
         <Switch on={t.allow} label="SSH and Tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
       </Row>
       {t.allow && <>
-        <Row label="Listening Ports" hint="Your devices can connect to services on these ports.">
+        <Row label="Listening Ports" hint="Your devices may connect to services on these ports.">
           <PortList shell={shell} listen={false} now={t.connect} />
         </Row>
         <Row label="Incoming Ports" hint="Access services on a remote device bound to an incoming port.">
@@ -692,7 +692,7 @@ function RemoteAccess({ shell }: { shell: Shell }) {
       <CollaboratorAccess shell={shell} id={shell.snap.me.id} online />
       {service?.available && <>
         <div className="sect">Reachable</div>
-        <Row label={service.label} hint={service.stale ? "The service needs this version." : service.hint}>
+        <Row label={service.label} hint={service.stale ? "The service requires an update to this version." : service.hint}>
           {service.stale && (
             <button className="btn small primary" onClick={async () => {
               try {
@@ -710,8 +710,8 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         </Row>
         {login && (login.available || login.on) && (
           <Row label="Type at the login screen" hint={login.on && !login.mine
-            ? `Turned on by ${login.owner}: only they can turn it off.`
-            : "Your other devices can type at the login screen, before anyone logs in."}>
+            ? `Turned on by ${login.owner}. Only ${login.owner} can turn it off.`
+            : "The account's other devices may type at the login screen before any user logs in."}>
             <Switch on={login.on} disabled={login.on && !login.mine} label="Type at the login screen" set={async (v) => {
               try {
                 shell.toast(await api.setLoginScreen(v));
@@ -740,7 +740,7 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Remote Desktop">
       <div className="sect">This Screen</div>
-      <Row label="Allow Remote Desktop" hint="Your devices can view and control this screen.">
+      <Row label="Allow Remote Desktop" hint="The account's other devices may view and control this screen.">
         <Switch on={r.allow} label="Allow Remote Desktop" set={(v) => set(v, r.lockOnDisconnect)} />
       </Row>
       {r.allow && (
@@ -813,15 +813,15 @@ function Folders({ shell }: { shell: Shell }) {
   const edit = (i: number, patch: Partial<Settings["shares"][number]>) => d.set("shares", shares.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <Page shell={shell} title="Shared Folders" edit={d}>
-      <div className="hint" style={{ paddingTop: 12 }}>Your devices only.</div>
-      {shares.length === 0 && <div className="empty">Nothing shared yet.</div>}
+      <div className="hint" style={{ paddingTop: 12 }}>Shared with the account's devices only.</div>
+      {shares.length === 0 && <div className="empty">No shared folders.</div>}
       {shares.map((sh, i) => (
         <div key={i} className="prow" style={{ alignItems: "flex-start" }}>
           <span className="set" style={{ padding: 0, minHeight: 0 }}><span className="ico"><FolderSimpleIcon size={18} /></span></span>
           <div className="body vstack" style={{ gap: 6 }}>
             <input value={sh.name} aria-label="Name shown to your other devices" onChange={(e) => edit(i, { name: e.target.value })} />
             <span className="faint mono truncate" title={sh.path}>{sh.path}</span>
-            <label className="check faint"><input type="checkbox" checked={sh.writable} onChange={(e) => edit(i, { writable: e.target.checked })} />Writable: your other devices can add and change files here</label>
+            <label className="check faint"><input type="checkbox" checked={sh.writable} onChange={(e) => edit(i, { writable: e.target.checked })} />Writable: the account's other devices may add and change files</label>
           </div>
           <button className="btn round" title="Stop sharing" aria-label={`Stop sharing ${sh.name}`} onClick={() => d.set("shares", shares.filter((_, j) => j !== i))}>
             <TrashIcon size={15} />

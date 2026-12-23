@@ -71,8 +71,8 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
 
         {contact?.org && (
           <div className="org-note">
-            <div className="hint">Through {contact.org}, without an invitation: this ends if you no longer share an organization.</div>
-            <button className="btn small" onClick={() => run(() => api.account.addCollaborator(contact.login), `@${contact.login} stays a collaborator`)}>Keep as Collaborator</button>
+            <div className="hint">Through {contact.org}, without an invitation. This ends if you no longer share an organization.</div>
+            <button className="btn small" onClick={() => run(() => api.account.addCollaborator(contact.login), `@${contact.login} remains a collaborator`)}>Keep as Collaborator</button>
           </div>
         )}
 
@@ -114,7 +114,7 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
         )}
 
         {files.length > 0 && <>
-          <div className="sect">Shared files · {files.length}</div>
+          <div className="sect">Shared Files · {files.length}</div>
           {files.slice(0, 4).map((m) => (
             <div key={m.id} className="prow clickable" title="Open" onClick={() => api.openFile(m.device, m.id).catch(shell.fail)}>
               <FileTextIcon size={17} color="var(--dim)" />
@@ -129,14 +129,14 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
         <div className="actions-foot">
           {!owner && (
             <button className="btn danger" onClick={async () => {
-              if (await api.confirm(`You and ${convo.name} will no longer be able to message each other or send files, and their invitations will be ignored. They won't be told.`, `Block ${convo.name}?`, "Block")) {
+              if (await api.confirm(`You and ${convo.name} can no longer message each other or send files. Invitations from ${convo.name} are ignored. ${convo.name} is not notified.`, `Block ${convo.name}?`, "Block")) {
                 close();
                 run(() => api.account.block(accountId), `Blocked ${convo.name}`);
               }
             }}><ProhibitIcon size={16} />Block</button>
           )}
           <button className="btn danger" onClick={async () => {
-            if (await api.confirm(`You and ${convo.name} will no longer be able to message each other or send files.`, `Remove ${convo.name}?`, "Remove")) {
+            if (await api.confirm(`You and ${convo.name} can no longer message each other or send files.`, `Remove ${convo.name}?`, "Remove")) {
               close();
               run(() => api.account.removeCollaborator(accountId), `Removed ${convo.name}`);
             }

@@ -106,7 +106,7 @@ function AccessDialog({ guest, people, save, close }: {
       <label className="field" style={{ marginTop: 0 }}>Ports
         <input value={ports} placeholder="5432, 8000-8100, udp/53" className={wrong ? "invalid" : ""}
           onChange={(e) => setPorts(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") ok(); }} />
-        <span className="faint">{wrong ?? "Services on these ports may have no sign-in."}</span>
+        <span className="faint">{wrong ?? "Services on these ports may not require sign-in."}</span>
       </label>
       {failed && <div className="hint" role="alert">{failed}</div>}
       <div className="actions">

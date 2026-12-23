@@ -23,7 +23,7 @@ export function PromptDialog({ prompt, later, fail }: { prompt: Prompt; later: (
 
   return (
     <Modal onClose={later} width={460}>
-      <h2>{prompt.peerName} wants to send you files</h2>
+      <h2>{prompt.peerName} offers files</h2>
       <div className="body" style={{ maxHeight: 150, marginTop: 6 }}>
         {prompt.items.map((it) => <div key={it} className="truncate" style={{ minHeight: 22 }} title={it}>{it}</div>)}
       </div>

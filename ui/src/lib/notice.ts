@@ -1,7 +1,7 @@
 // The Privacy & Security notice's text (from docs/security-notice.md). Its
 // version: raise it when the text changes, and the bubble shows again.
 
-export const NOTICE_VERSION = 5;
+export const NOTICE_VERSION = 6;
 
 export type System = "macos" | "windows" | "linux-x11" | "linux-wayland";
 /** A point, or a point with sub-points. `*italic*`, `**bold**`. */
@@ -12,7 +12,7 @@ export const GENERAL: Item[] = [
   "Collaborators can send messages and offer files and folders. Each transfer, which may contain several files and folders, must be accepted, and is saved to a folder you choose. Chat attachments of up to 10 MB are received without confirmation, and stored with the chat history. Collaborators have no access to your files.",
   "On a server that serves GitHub organizations, the members of each of your organizations see your login and name in its directory once you have signed in. They do not see your devices, or your other organizations. Unless the organization's Admins require invitations, they can write to you without one, and then have a collaborator's access.",
   "Messages reach every online device in your account. A file offered to you is delivered to the first of your devices that accepts it.",
-  "With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
+  "With *Allow control from the account's devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer. Collaborators' devices never receive input control.",
   "When control passes between devices, the text on the clipboard is transferred to the device receiving control.",
   "SSH and tunnels are disabled until enabled under *Settings → Remote Access*.",
   "All connections are end-to-end encrypted. Devices connect directly when possible. Otherwise, the relay forwards traffic it cannot decrypt. The server coordinates connections and stores account data, but cannot read files or messages.",

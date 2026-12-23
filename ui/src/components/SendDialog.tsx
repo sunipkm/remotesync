@@ -112,7 +112,7 @@ export function SendDialog(props: {
           <div style={{ maxHeight: 170, overflowY: "auto" }}>
             {options.length === 0 && (
               <div className="empty">
-                {iSend ? "No devices or collaborators to send to yet." : "This device only receives files, so it can't send any."}
+                {iSend ? "No devices or collaborators to send to yet." : "This device only receives files. Sending is not supported."}
               </div>
             )}
             {options.map((o) => {
@@ -155,7 +155,7 @@ export function SendDialog(props: {
                 </div>
               )}
               {dest && (
-                <label className="check" style={{ marginTop: 6 }} title="Remove files not in source (rsync --delete)">
+                <label className="check" style={{ marginTop: 6 }} title="Removes files that are not in the source.">
                   <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
                 </label>
               )}

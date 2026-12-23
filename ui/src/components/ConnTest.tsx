@@ -101,7 +101,7 @@ export function ConnTestSheet({ t, again, close }: { t: ConnTest; again: (() => 
       <h2>{t.device}</h2>
       <div className="verdict" style={best ? undefined : { background: "var(--danger-soft)" }}>
         <span className={`dot ${best ? (t.best === "relay" ? "warn" : "ok") : "danger"}`} style={{ width: 11, height: 11 }} />
-        <span className="w">{t.best ? WAY[t.best] : "Can't reach it"}</span>
+        <span className="w">{t.best ? WAY[t.best] : "Unreachable"}</span>
         {best && <span className="faint">{ms(best.ms)}</span>}
       </div>
       <div className="actions">

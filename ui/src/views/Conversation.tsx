@@ -102,7 +102,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
       const paths = await api.pickFiles();
       if (!paths.length) return;
       const skipped = await api.sendAttachments(peer, paths);
-      if (skipped) shell.toast(`${skipped === 1 ? "A folder wasn't" : `${skipped} folders weren't`} attached: use Send for folders`, false);
+      if (skipped) shell.toast(`${skipped === 1 ? "A folder was" : `${skipped} folders were`} not attached. Use Send for folders.`, false);
     } catch (e) {
       shell.fail(e);
     }
@@ -118,7 +118,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
     for (const f of files) {
       const name = pastedName(f);
       if (f.size > PASTE_MAX) {
-        shell.toast(`${name} is too large to paste: attach it instead`, false);
+        shell.toast(`${name} is too large to paste. Attach it instead.`, false);
         continue;
       }
       staged.push({ id: nextPending++, file: f, name, preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null });
@@ -213,12 +213,12 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
         className="messages"
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
       >
-        {loadError && <div className="empty danger" style={{ alignSelf: "center", marginTop: 20 }}>Couldn't load messages: {loadError}</div>}
+        {loadError && <div className="empty danger" style={{ alignSelf: "center", marginTop: 20 }}>Could not load messages: {loadError}</div>}
         {!loadError && messages.length === 0 && (
           <div className="placeholder">
             <div className="big"><PaperPlaneTiltIcon size={28} /></div>
-            <h3>{own ? "Notes to yourself" : "No messages yet"}</h3>
-            {own && <div>Send yourself notes, links and files, synchronized across your user devices.</div>}
+            <h3>No messages yet</h3>
+            {own && <div>Notes, links and files sent here are synchronized across your user devices.</div>}
           </div>
         )}
         {messages.map((m, i) => {
@@ -251,7 +251,7 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
                 {showMeta && <div className="meta-line">
                   {time(m.ts)}
                   {m.outgoing && m.status === "sending" && <ClockIcon size={12} aria-label="Sending" />}
-                  {m.outgoing && m.status === "waiting" && <span title={own ? "Queued: Delivered when device comes online" : "Queued: Delivered when collaborator comes online"}><CheckIcon size={12} aria-label="Sent" /></span>}
+                  {m.outgoing && m.status === "waiting" && <span title={own ? "Queued. Delivered when the device comes online." : "Queued. Delivered when the collaborator comes online."}><CheckIcon size={12} aria-label="Sent" /></span>}
                   {m.outgoing && m.status === "delivered" && <span title="Delivered"><ChecksIcon size={13} aria-label="Delivered" /></span>}
                   {m.outgoing && m.status === "read" && (
                     <span title="Read" style={{ color: "var(--accent)" }}><ChecksIcon size={13} weight="bold" aria-label="Read" /></span>
@@ -329,7 +329,7 @@ function base64(f: File): Promise<string> {
       const url = String(r.result);
       resolve(url.slice(url.indexOf(",") + 1));
     };
-    r.onerror = () => reject(r.error ?? new Error(`Couldn't read ${f.name || "the pasted item"}`));
+    r.onerror = () => reject(r.error ?? new Error(`Could not read ${f.name || "the pasted item"}`));
     r.readAsDataURL(f);
   });
 }
@@ -396,7 +396,7 @@ function Body({ peer, m, zoom, fail }: { peer: string; m: Message; zoom: (url: s
             // Copied from another of this account's devices, which has the file.
             ? <button className="btn" style={{ alignSelf: "flex-start", marginTop: 4 }} onClick={() => api.fetchCopy(peer, m.id).catch(fail)}>Get from Your Other Device</button>
             : <span className="faint">No longer available</span>}
-        {m.status === "awaiting" && <span className="faint">Waiting for them to accept</span>}
+        {m.status === "awaiting" && <span className="faint">Awaiting acceptance</span>}
         {m.status === "declined" && <span className="faint">Declined</span>}
       </div>
     </div>

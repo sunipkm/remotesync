@@ -60,7 +60,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
     setChecking(true);
     try {
       const [ok, total] = await api.syncNow();
-      shell.toast(total === 0 ? "No other devices yet" : `${ok} of ${plural(total, "device")} reachable`);
+      shell.toast(total === 0 ? "No other devices" : `${ok} of ${plural(total, "device")} reachable`);
     } catch (e) {
       shell.fail(e);
     } finally {
@@ -77,14 +77,14 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
         </button>
       </div>
       <div className="list-scroll">
-        {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Server unreachable. Local devices still work.</div>}
+        {a.status === "offline" && <div className="hint" title={a.detail ?? ""}>Server unreachable. Local devices remain available.</div>}
         {a.status === "unverified" && (
           <div className="error" title={a.detail ?? ""}>
-            The server could not prove it is the server this device signed in to, and is not trusted. Local devices still work.
+            The server could not prove it is the server this device signed in to, and is not trusted. Local devices remain available.
             Sign out and sign in again only if the server's database was replaced.
           </div>
         )}
-        <div className="sect">This device</div>
+        <div className="sect">This Device</div>
         <div className="prow">
           <DevIcon p={{ online: true, name: snap.me.name }} />
           <div className="body">
@@ -94,7 +94,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           {meKey && <div className="acts-r"><button className="btn small" onClick={() => setRenamingMe(true)}>Rename</button></div>}
         </div>
 
-        {waiting.length > 0 && <div className="sect">Waiting to join · {waiting.length}</div>}
+        {waiting.length > 0 && <div className="sect">Waiting to Join · {waiting.length}</div>}
         {waiting.map((d) => (
           <div key={d.key} className="prow">
             <DevIcon p={{ online: d.online, name: d.name }} />
@@ -104,7 +104,7 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
             </div>
             <div className="acts-r" style={{ display: "flex", gap: 6 }}>
               <button className="btn small primary" onClick={async () => {
-                if (await api.confirm(`${d.name} (${d.shortId}) becomes one of your devices: it can reach your files, keyboard and mouse. Approve it only if it's yours.`, `Approve ${d.name}?`, "Approve"))
+                if (await api.confirm(`${d.name} (${d.shortId}) becomes one of your devices. It gains access to your files, keyboard and mouse. Approve it only if it is yours.`, `Approve ${d.name}?`, "Approve"))
                   api.account.approve(d.key).then(() => shell.toast(`Approved ${d.name}`), shell.fail);
               }}>Approve</button>
               <button className="btn small danger" onClick={() => {
@@ -114,14 +114,14 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
           </div>
         ))}
 
-        <div className="sect">My devices · {mine.length}</div>
-        {mine.length === 0 && <div className="empty">{q ? `No device called “${q.trim()}”.` : `Sign in on your other computers as @${a.login} and they'll show up here.`}</div>}
+        <div className="sect">My Devices · {mine.length}</div>
+        {mine.length === 0 && <div className="empty">{q ? `No device named “${q.trim()}”.` : `Other computers signed in as @${a.login} appear here.`}</div>}
         {mine.map(row)}
 
-        {managed.length > 0 && <div className="sect">Managed devices · {managed.length}</div>}
+        {managed.length > 0 && <div className="sect">Managed Devices · {managed.length}</div>}
         {managed.map(row)}
 
-        {keys.length > 0 && <div className="sect">Keys waiting to be used · {keys.length}</div>}
+        {keys.length > 0 && <div className="sect">Keys Waiting to Be Used · {keys.length}</div>}
         {keys.map((k) => (
           <div key={k.id} className="prow">
             <div className="devicon"><TerminalWindowIcon size={19} /></div>
@@ -176,7 +176,7 @@ const canViewScreen = (p: Peer) => !p.contact && !p.caps && !p.cli;
  *  the user is told first. */
 async function viewScreen(shell: Shell, p: Peer) {
   if (p.path === "relay" && !await api.confirm(
-    `${p.name} is reached only through the relay, which is slow, and the session ends after 5 minutes.`,
+    `${p.name} is reachable only through the relay. Sessions through the relay are slower, and end after 5 minutes.`,
     "Control through the relay?",
     "Control",
   )) return;
@@ -281,7 +281,7 @@ function KeyboardMouseSection({ shell, p }: { shell: Shell; p: Peer }) {
     : link.why;
   return (
     <>
-      <div className="sect">Keyboard and mouse</div>
+      <div className="sect">Keyboard and Mouse</div>
       {st.unavailable ? <div className="hint">{st.unavailable}</div> : (
         <>
           {placed && <div className="set"><div className="lbl">Connection</div><div className="val">{status}</div></div>}
@@ -323,7 +323,7 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
   const [hours, setHours] = useState(24);
   const clean = name.trim();
   const problem = clean.length < NAME_MIN ? `At least ${NAME_MIN} characters.`
-    : shell.snap.account.keys.some((k) => k.label.toLowerCase() === clean.toLowerCase()) ? "You already have a key with this name."
+    : shell.snap.account.keys.some((k) => k.label.toLowerCase() === clean.toLowerCase()) ? "A key with this name exists."
     : null;
   // Its capabilities next, on their own page: no key without them.
   const next = () => {
@@ -336,7 +336,7 @@ function AddCliDevice({ shell, close }: { shell: Shell; close: () => void }) {
       <h2>Add a managed device</h2>
       <div className="faint">Creates a one-time key that enrolls a managed device.</div>
       <label className="field">Name
-        <input value={name} placeholder="Usually the device's name, e.g. lab-nas01" data-autofocus
+        <input value={name} placeholder="The device's name, such as lab-nas01" data-autofocus
           onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && next()} />
       </label>
       {name !== "" && problem && <div className="faint">{problem}</div>}
@@ -371,7 +371,7 @@ export function NewKeyDialog({ shell }: { shell: Shell }) {
       <div className="faint">Fingerprint {k.fingerprint}</div>
       <div className="actions">
         <button className="btn" onClick={() => navigator.clipboard.writeText(k.key)
-          .then(() => shell.toast("Key copied"), () => shell.toast("Couldn't copy: select the key and copy it", false))}>Copy Key</button>
+          .then(() => shell.toast("Key copied"), () => shell.toast("Copy failed. Select the key and copy it manually.", false))}>Copy Key</button>
         <button className="btn primary" onClick={done}>Done</button>
       </div>
     </Modal>
@@ -388,7 +388,7 @@ function ImportCaps({ shell, except, pick, close }: {
   return (
     <Modal onClose={close} width={420} sheet>
       <h2>Import</h2>
-      {from.length === 0 ? <div className="faint">No managed device has capabilities yet.</div> : (
+      {from.length === 0 ? <div className="faint">No managed device has capabilities.</div> : (
         <div className="vstack" style={{ gap: 6 }}>
           {from.map((p) => (
             <button key={p.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => {
@@ -434,7 +434,7 @@ function CapsView({ shell, title, start, editable, except, saveLabel, save, back
   const [importing, setImporting] = useState(false);
   const dirty = JSON.stringify(caps) !== JSON.stringify(start);
   useEffect(() => {
-    shell.setLeaveGuard(dirty ? () => api.confirm("Your changes to its capabilities haven't been saved.", "Discard changes?", "Discard") : null);
+    shell.setLeaveGuard(dirty ? () => api.confirm("Changes to the capabilities have not been saved.", "Discard changes?", "Discard") : null);
     return () => shell.setLeaveGuard(null);
   }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async () => {
@@ -484,7 +484,7 @@ export function CapsPage({ shell, id }: { shell: Shell; id: string }) {
   return (
     <CapsView shell={shell} title={`Capabilities · ${p.name}`} start={start} editable={!!p.capsEditable && !!p.key}
       except={p.id} saveLabel="Save" back={() => shell.open({ kind: "device", id })}
-      note={p.capsUnverified ? "Not signed by this server: not used, and can't be changed here." : undefined}
+      note={p.capsUnverified ? "Not signed by this server. These capabilities are not used, and cannot be changed here." : undefined}
       save={(c) => api.account.setCaps(p.key!, c)} />
   );
 }
@@ -506,10 +506,10 @@ export function ManagedCapsPage({ shell, devKey }: { shell: Shell; devKey: strin
   if (!d) return null;
   const mine = String(d.sponsorId) === shell.snap.account.id;
   const takeOver = async () => {
-    if (!await api.confirm(`${d.name} moves to your account: you become its sponsor, and @${d.sponsor} can no longer change it.`, `Take over ${d.name}?`, "Take Over")) return;
+    if (!await api.confirm(`${d.name} moves to your account, with you as its sponsor. @${d.sponsor} can no longer change it.`, `Take over ${d.name}?`, "Take Over")) return;
     try {
       await api.account.takeOver(d.key);
-      shell.toast(`${d.name} is now yours`);
+      shell.toast(`${d.name} moved to your account`);
       shell.open({ kind: "settings", page: "managed" });
     } catch (e) {
       shell.fail(e);
@@ -518,7 +518,7 @@ export function ManagedCapsPage({ shell, devKey }: { shell: Shell; devKey: strin
   return (
     <CapsView shell={shell} title={`${d.name}@${d.sponsor}`} start={d.caps ?? {}} editable={!!d.caps}
       saveLabel="Save" back={() => shell.open({ kind: "settings", page: "managed" })}
-      note={d.caps ? undefined : "Not signed by this server: not used, and can't be changed here."}
+      note={d.caps ? undefined : "Not signed by this server. These capabilities are not used, and cannot be changed here."}
       lists={mine ? undefined : { devices: [], people: [{ id: d.sponsorId, name: `@${d.sponsor}`, sponsor: true }], cliDevices: [] }}
       extra={mine ? undefined : <button className="btn" onClick={takeOver}>Take Over</button>}
       save={(c) => api.account.setCaps(d.key, c)} />

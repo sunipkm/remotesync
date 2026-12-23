@@ -103,7 +103,7 @@ export function TransfersList({ shell, current }: { shell: Shell; current: numbe
         <Modal onClose={() => setLog(false)} width={640}>
           <h2>Activity log</h2>
           <div className="body selectable mono dim" style={{ gap: 3, maxHeight: "60vh" }}>
-            {snap.log.length === 0 && <span>Nothing yet.</span>}
+            {snap.log.length === 0 && <span>No activity.</span>}
             {snap.log.map((l, i) => <span key={i}>{l}</span>)}
           </div>
           <div className="actions"><button className="btn primary" onClick={() => setLog(false)}>Done</button></div>
@@ -122,7 +122,7 @@ export function TransferPage({ shell, id }: { shell: Shell; id: number }) {
   const s = t.summary;
   const discard = async () => {
     const ok = await api.confirm(
-      "Files and folders created during this transfer, including partial transfers, will be deleted. Files present before beginning of transfer are not accessed.",
+      "Files and folders created during this transfer, including partial transfers, will be deleted. Files present before the transfer began are not accessed.",
       `Discard ${t.label}?`, "Discard",
     );
     if (!ok) return;

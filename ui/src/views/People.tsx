@@ -62,13 +62,13 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
           </div>
         ))}
 
-        {waiting > 0 && <div className="sect">Waiting for you</div>}
+        {waiting > 0 && <div className="sect">Pending</div>}
         {putOff.map((p) => (
           <div key={`p${p.id}`} className="prow">
             <Avatar id={null} login={p.peerName} size={38} />
             <div className="body">
               <div className="t"><span className="nm">{p.peerName}</span></div>
-              <div className="s">Wants to send you {plural(p.totalFiles, "file")} · {bytes(p.totalBytes)}</div>
+              <div className="s">Offers {plural(p.totalFiles, "file")} · {bytes(p.totalBytes)}</div>
             </div>
             <div className="acts-r"><button className="btn small primary" onClick={() => shell.reviewPrompt(p.id)}>Review</button></div>
           </div>
@@ -78,16 +78,16 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             <Avatar id={String(i.accountId)} login={i.login} size={38} />
             <div className="body">
               <div className="t"><span className="nm">@{i.login}</span>{isAdmin(a, i.accountId) && <AdminBadge />}</div>
-              <div className="s">Wants to collaborate</div>
+              <div className="s">Asks to collaborate</div>
             </div>
             <div className="acts-r">
-              <button className="btn small primary" onClick={() => run(() => api.account.answer(i.accountId, true), `You're now collaborating with @${i.login}`)}>Accept</button>
+              <button className="btn small primary" onClick={() => run(() => api.account.answer(i.accountId, true), `Collaborating with @${i.login}`)}>Accept</button>
               <Menu label={`More for @${i.login}`} button={<DotsThreeIcon size={18} />} items={[
                 { label: "Decline", onClick: () => run(() => api.account.answer(i.accountId, false)) },
                 ...(isOwner(a, i.accountId) ? [] : [{
                   label: "Block", danger: true,
                   onClick: async () => {
-                    if (await api.confirm(`Invitations from @${i.login} will be ignored from now on. They won't be told.`, `Block @${i.login}?`, "Block"))
+                    if (await api.confirm(`Invitations from @${i.login} are ignored from now on. @${i.login} is not notified.`, `Block @${i.login}?`, "Block"))
                       run(() => api.account.block(i.accountId), `Blocked @${i.login}`);
                   },
                 }]),
@@ -100,14 +100,14 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             <Avatar id={String(i.accountId)} login={i.login} size={38} />
             <div className="body">
               <div className="t"><span className="nm">@{i.login}</span>{isAdmin(a, i.accountId) && <AdminBadge />}</div>
-              <div className="s">You invited them · waiting</div>
+              <div className="s">Invited · waiting for a reply</div>
             </div>
           </div>
         ))}
 
         <div className="sect">Collaborators · {collaborators.length}</div>
         {collaborators.length === 0 && (
-          <div className="empty">{q ? `No one called “${q.trim()}”.` : "Invite a collaborator by their GitHub username."}</div>
+          <div className="empty">{q ? `No person named “${q.trim()}”.` : "Invite a collaborator by their GitHub username."}</div>
         )}
         {collaborators.map((person) => {
           const devices = devicesOf(person.devices);

@@ -143,7 +143,7 @@ pub async fn check(app: &AppHandle) -> UpdateDto {
             log::warn!("update check: {e}");
             publish(app, |s| {
                 s.busy = None;
-                s.error = Some(format!("Couldn't check for updates: {e}"));
+                s.error = Some(format!("Could not check for updates: {e}"));
                 s.checked_ms = Some(now_ms());
             })
         }
@@ -183,13 +183,13 @@ pub async fn install(
 ) -> Result<(), String> {
     // A daemon's transfers carry on while the app restarts.
     if matches!(engine, crate::commands::Engine::Local(_)) && transfers_running(node) {
-        return Err("Transfers are running: update once they finish (or cancel them).".into());
+        return Err("Transfers are running. Update after they finish, or cancel them.".into());
     }
     let Some(update) = app.state::<Updates>().pending.locked().clone() else {
-        return Err("No update to install: check again.".into());
+        return Err("No update to install. Check again.".into());
     };
     if app.state::<Updates>().get().busy.is_some() {
-        return Err("Already busy with the update.".into());
+        return Err("An update is already in progress.".into());
     }
     publish(app, |s| {
         s.busy = Some("downloading");

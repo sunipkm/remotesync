@@ -37,7 +37,7 @@ export function UpdatesSection({ shell }: { shell: Shell }) {
       <AppMark size={60} />
       <div className="nm">RemoteSync {u?.current ?? ""}</div>
       {u && <div className="faint selectable">{u.current.includes("+") ? "" : `${u.commit} · `}devices {u.deviceProtocol} · server {u.serverProtocol}</div>}
-      {!u && error && <div className="faint">Couldn't check for updates: {error}</div>}
+      {!u && error && <div className="faint">Could not check for updates: {error}</div>}
       {u && (
         <div className="banner" style={{ width: "100%", margin: "8px 0 0", background: u.available ? "var(--accent-soft)" : "var(--raised)" }}>
           <div className="grow" style={{ textAlign: "left" }}>

@@ -27,7 +27,7 @@ The sheet it opens has the same title.
   Unless the organization's Admins require invitations, they can write to you without one, and then have a collaborator's access.
 - Messages reach every online device in your account.
   A file offered to you is delivered to the first of your devices that accepts it.
-- With *Allow control from my devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer.
+- With *Allow control from the account's devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer.
   Collaborators' devices never receive input control.
 - When control passes between devices, the text on the clipboard is transferred to the device receiving control.
 - SSH and tunnels are disabled until enabled under *Settings → Remote Access*.
