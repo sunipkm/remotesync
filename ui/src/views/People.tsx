@@ -18,7 +18,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
   const { snap } = shell;
   const a = snap.account;
   const [q, setQ] = useState("");
-  const collaborators = snap.people.filter((p) => p.id !== a.id && matches(q, p.name));
+  const collaborators = snap.people.filter((p) => p.id !== a.id && (matches(q, p.name) || (!!p.displayName && matches(q, p.displayName))));
   const devicesOf = (ids: string[]) => snap.peers.filter((d) => ids.includes(d.id));
   const putOff = snap.prompts.filter((p) => shell.later.has(p.id));
   const invitesIn = a.invitesIn.filter((i) => matches(q, i.login));
@@ -117,10 +117,10 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             <div key={person.id} className={`item ${current === key ? "sel" : ""}`} onClick={() => shell.openChat(key)}>
               <Avatar id={person.id} login={person.name} presence={presence} size={42} />
               <div className="body">
-                <div className="l1"><span className="nm">@{person.name}</span>{isAdmin(a, Number(person.id)) && <AdminBadge />}</div>
+                <div className="l1"><span className="nm">{person.displayName ?? `@${person.name}`}</span>{isAdmin(a, Number(person.id)) && <AdminBadge />}</div>
                 <div className="l2">{presence === "busy"
                   ? <><span className="st-busy-text">Busy</span>{person.busyReason ? ` · ${person.busyReason}` : ""}</>
-                  : <>{PRESENCE[presence]} · {plural(devices.length, "device")}{org(person.id) ? ` · ${org(person.id)}` : ""}</>}</div>
+                  : <>{person.displayName ? `@${person.name} · ` : ""}{PRESENCE[presence]} · {plural(devices.length, "device")}{org(person.id) ? ` · ${org(person.id)}` : ""}</>}</div>
               </div>
             </div>
           );

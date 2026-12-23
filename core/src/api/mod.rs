@@ -96,6 +96,10 @@ fn set_org_settings(node: &Arc<Node>, org: u64, settings: OrgSettingsDto) -> Res
     node.set_org_settings(org, settings.into()).map_err(plain)
 }
 
+fn account_set_name(node: &Arc<Node>, name: Option<String>) -> Res<()> {
+    node.set_display_name(name).map_err(plain)
+}
+
 fn set_away_minutes(node: &Arc<Node>, minutes: u32) -> Res<()> {
     node.set_away_minutes(minutes).map_err(plain)
 }
@@ -808,6 +812,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "speed_progress" => speed_progress(device_id: String);
         "speed_cancel" => speed_cancel(device_id: String);
         "set_away_minutes" => set_away_minutes(minutes: u32);
+        "account_set_name" => account_set_name(name: Option<String>);
         "org_directory" => org_directory(org: u64, query: String, page: u32).await;
         "set_org_settings" => set_org_settings(org: u64, settings: OrgSettingsDto);
         "org_converse" => org_converse(account: u64, org: u64).await;

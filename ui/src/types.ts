@@ -99,6 +99,12 @@ export interface AccountState {
   serverBuild: { version: string; commit: string; protocol: string } | null;
   /** Known once signed in (also while the server is unreachable). */
   login: string | null;
+  /** The name others see: the display name set, else the GitHub profile name (null: the login). */
+  name?: string | null;
+  /** The display name as set, and the GitHub profile name; `names`: the server keeps display names. */
+  displayName?: string | null;
+  githubName?: string | null;
+  names?: boolean;
   /** The account's ID: the person in `people` that is "My devices". */
   id: string | null;
   org: string | null;
@@ -148,7 +154,7 @@ export interface ManagedDevice { key: string; shortId: string; name: string; spo
 export interface Guest { account: number; login: string; ssh: boolean; ports: string[] }
 /** A collaborator; `org`: begun through that organization without an
  *  invitation, so it ends when the two no longer share one. */
-export interface AccountContact { accountId: number; login: string; devices: number; online: number; org?: string | null; admin?: boolean }
+export interface AccountContact { accountId: number; login: string; name?: string | null; devices: number; online: number; org?: string | null; admin?: boolean }
 export interface AccountRef { accountId: number; login: string }
 /** An organization's settings; its owners change them. */
 export interface OrgSettings { directMessages: boolean; everyoneGroup: boolean; groupsByAdmins: boolean; directoryForAdmins: boolean; vetted: boolean }
@@ -332,6 +338,8 @@ export interface Person {
   id: string;
   /** GitHub login. */
   name: string;
+  /** The name to show: their display name, or GitHub profile name. */
+  displayName?: string | null;
   devices: string[];
   /** Busy (Do not disturb) until then (Unix ms), and why. */
   busyUntilMs?: number | null;
