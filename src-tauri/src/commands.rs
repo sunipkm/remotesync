@@ -445,9 +445,26 @@ pub async fn open_arrange_window(app: tauri::AppHandle, desk: Option<String>) ->
 /// itself.
 #[tauri::command]
 pub fn view_screen(device: String, name: String) -> Res<()> {
+    spawn_viewer(&["view", &device, "--title", &name])
+}
+
+/// A share from the call's other device (parked as `id`), from `from`: the
+/// viewer takes it.
+pub fn view_share(id: u64, from: &str) -> Res<()> {
+    spawn_viewer(&[
+        "view",
+        "--share",
+        &id.to_string(),
+        "--title",
+        &format!("{from} (shared)"),
+    ])
+}
+
+/// The viewer process with `args`; it says its errors itself.
+fn spawn_viewer(args: &[&str]) -> Res<()> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut viewer = std::process::Command::new(exe)
-        .args(["view", &device, "--title", &name])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("Could not start the viewer: {e}"))?;
@@ -525,6 +542,27 @@ pub fn call_decline(id: u64) -> Res<()> {
 pub fn call_mute(muted: bool) -> Res<()> {
     if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         c.set_muted(muted);
+    }
+    Ok(())
+}
+
+/// Shares a screen or a window with the call's other device: the system's
+/// picker first.
+#[tauri::command]
+pub fn call_share() -> Res<()> {
+    let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match call {
+        Some(c) => c
+            .share(&remotesync_core::config::home_dir())
+            .map_err(|e| format!("{e:#}")),
+        None => Err("No call is in progress".into()),
+    }
+}
+
+#[tauri::command]
+pub fn call_stop_sharing() -> Res<()> {
+    if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        c.stop_sharing();
     }
     Ok(())
 }

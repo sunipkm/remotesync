@@ -18,6 +18,8 @@ export const APP_COMMANDS = new Set([
   "call_decline",
   "call_mute",
   "call_hang_up",
+  "call_share",
+  "call_stop_sharing",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -169,6 +171,9 @@ export const api = {
     decline: (id: number) => call<void>("call_decline", { id }),
     mute: (muted: boolean) => call<void>("call_mute", { muted }),
     hangUp: () => call<void>("call_hang_up"),
+    /** Shares a screen or a window with the call's other device (the system's picker first). */
+    share: () => call<void>("call_share"),
+    stopSharing: () => call<void>("call_stop_sharing"),
   },
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),

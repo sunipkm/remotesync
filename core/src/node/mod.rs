@@ -236,6 +236,13 @@ pub enum UiEvent {
     CallGone {
         id: u64,
     },
+    /// The other device of a call shares its screen or a window: `id` is
+    /// the share's parked stream, for the viewer to take (`remotesync view
+    /// --share <id>`).
+    IncomingShare {
+        id: u64,
+        from: String,
+    },
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {

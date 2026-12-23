@@ -12,6 +12,7 @@ mod jitter;
 mod native;
 mod opus;
 mod rtp;
+pub mod share;
 mod wire;
 
 use std::sync::Arc;
@@ -50,6 +51,7 @@ pub fn register(node: &Arc<Node>) {
             }
         }
     });
+    share::register(node);
 }
 
 async fn put(s: &mut remotesync_core::transport::Stream, msg: &Msg) -> Result<()> {
@@ -62,6 +64,7 @@ async fn put(s: &mut remotesync_core::transport::Stream, msg: &Msg) -> Result<()
 /// takes it, or [`RING_FOR`].
 async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
     let ServiceConn {
+        peer_id,
         peer_name,
         mut stream,
         ..
@@ -88,7 +91,7 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
         return Ok(());
     }
     put(&mut stream, &Msg::Ringing).await?;
-    let (id, mut claims) = relay::offer(KIND);
+    let (id, mut claims) = relay::offer(KIND, &peer_id);
     log::info!("call: {peer_name} is calling: remotesync call answer {id}");
     let say = |e: UiEvent| {
         if let Some(n) = node.upgrade() {
@@ -148,6 +151,12 @@ pub enum Event {
     Ended {
         why: String,
     },
+    /// This side shares its screen or a window (or no longer: why, in
+    /// words, empty when this side stopped).
+    Sharing {
+        on: bool,
+        why: String,
+    },
 }
 
 /// Who learns what becomes of a call.
@@ -162,6 +171,10 @@ pub struct Control {
     events: Events,
     /// Every link of the call: while it rings, one for each device rung.
     links: Mutex<Vec<Arc<Link>>>,
+    /// The other device, once connected (a name or ID).
+    peer: Mutex<Option<String>>,
+    /// This side's share, while it runs.
+    sharing: Mutex<Option<share::Sharing>>,
 }
 
 impl Control {
@@ -172,7 +185,64 @@ impl Control {
             over: AtomicBool::new(false),
             events,
             links: Mutex::new(Vec::new()),
+            peer: Mutex::new(None),
+            sharing: Mutex::new(None),
         })
+    }
+
+    /// Shares a screen or a window with the other device: the system's
+    /// picker first. Reported as [`Event::Sharing`].
+    pub fn share(self: &Arc<Self>, home: &std::path::Path) -> Result<()> {
+        let peer = self
+            .peer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "The call is not connected, or the other device requires a newer RemoteSync"
+                )
+            })?;
+        let mut sharing = self.sharing.lock().unwrap_or_else(|e| e.into_inner());
+        if sharing.is_some() {
+            return Ok(());
+        }
+        let c = self.clone();
+        let started = share::start(
+            home,
+            &peer,
+            Box::new(move |why| {
+                c.sharing.lock().unwrap_or_else(|e| e.into_inner()).take();
+                c.say(Event::Sharing { on: false, why });
+            }),
+        )?;
+        *sharing = Some(started);
+        drop(sharing);
+        self.say(Event::Sharing {
+            on: true,
+            why: String::new(),
+        });
+        Ok(())
+    }
+
+    /// Whether this side shares.
+    pub fn is_sharing(&self) -> bool {
+        self.sharing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Stops this side's share, if one runs.
+    pub fn stop_sharing(&self) {
+        if let Some(s) = self
+            .sharing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            s.stop();
+        }
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -429,6 +499,7 @@ fn talk(
     // Media as datagrams where the path carries them (a lost packet is
     // skipped, not waited for), else on the stream; taken either way.
     let datagrams = link.has_datagrams();
+    *c.peer.lock().unwrap_or_else(|e| e.into_inner()) = link.peer().map(str::to_string);
     c.say(Event::Connected { datagrams });
     let lost = Arc::new(AtomicBool::new(false));
     {
@@ -493,6 +564,7 @@ fn talk(
     } else {
         why
     };
+    c.stop_sharing();
     // Its threads may still hold it: stopped here, so that a recording is
     // finished and the echo canceller unloaded before the program ends.
     audio.stop();
@@ -515,7 +587,7 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
     let events: Events = Arc::new(move |e| match e {
         Event::Ringing => println!("Ringing…"),
         Event::Connected { datagrams } => println!(
-            "Connected{}. Type m and Enter to mute or unmute. Enter alone hangs up.",
+            "Connected{}. Type m and Enter to mute or unmute, s and Enter to share a screen or stop sharing. Enter alone hangs up.",
             if datagrams {
                 " (media as datagrams)"
             } else {
@@ -527,6 +599,9 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
         Event::Ended { why } => {
             let _ = done_tx.send(why);
         }
+        Event::Sharing { on: true, .. } => println!("Sharing."),
+        Event::Sharing { on: false, why } if why.is_empty() => println!("Sharing stopped."),
+        Event::Sharing { on: false, why } => println!("{why}."),
     });
     let started = Instant::now();
     let control = match (arg(2), arg(3)) {
@@ -558,7 +633,7 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
         }
     };
     {
-        let c = control.clone();
+        let (c, home) = (control.clone(), home.clone());
         let _ = std::thread::Builder::new()
             .name("call-keys".into())
             .spawn(move || {
@@ -570,6 +645,13 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
                             let muted = !c.muted();
                             c.set_muted(muted);
                             println!("{}", if muted { "Muted." } else { "Unmuted." });
+                        }
+                        Ok(_) if line.trim() == "s" => {
+                            if c.is_sharing() {
+                                c.stop_sharing();
+                            } else if let Err(e) = c.share(&home) {
+                                eprintln!("{e:#}.");
+                            }
                         }
                         _ => {
                             c.hang_up();

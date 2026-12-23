@@ -16,12 +16,12 @@ pub mod wire;
 mod audio;
 #[cfg_attr(target_os = "macos", path = "capture_mac.rs")]
 #[cfg_attr(windows, path = "capture_win.rs")]
-mod capture;
+pub(crate) mod capture;
 #[cfg(target_os = "linux")]
 mod capture_kms;
 #[cfg_attr(target_os = "macos", path = "encode_mac.rs")]
 #[cfg_attr(windows, path = "encode_win.rs")]
-mod encode;
+pub(crate) mod encode;
 mod host;
 mod lock;
 #[cfg(windows)]
@@ -46,6 +46,8 @@ mod playback;
 mod screen;
 mod timing;
 mod viewer;
+
+pub(crate) use viewer::{Connect as ViewerConnect, Connection as ViewerConnection};
 
 use std::sync::Arc;
 
@@ -176,16 +178,43 @@ pub fn main_if_view() -> Option<i32> {
     }
     let mut rest = args.get(2..).unwrap_or_default().iter();
     let (mut device, mut title, mut view_only, mut record) = (None, None, false, None);
-    let mut poke = false;
+    let (mut poke, mut share) = (false, None);
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--view-only" => view_only = true,
+            "--share" => share = rest.next().and_then(|v| v.parse::<u64>().ok()),
             "--title" => title = rest.next().cloned(),
             "--record" => record = rest.next().cloned(),
             "--poke" => poke = true,
             _ if device.is_none() && !a.starts_with('-') => device = Some(a.clone()),
             _ => device = None,
         }
+    }
+    // A share from the other device of a call (see `call::share`).
+    if let Some(id) = share {
+        let home = remotesync_core::config::home_dir();
+        let title = title.unwrap_or_else(|| "Shared screen".into());
+        remotesync_core::cli::log_to(&home, "remotesync-viewer.log");
+        let viewed = crate::call::share::viewer_connection(&home, id).and_then(|connect| {
+            let first = connect()?;
+            viewer::run(
+                &format!("RemoteSync: {title}"),
+                crate::call::share::viewer_hello(),
+                first,
+                connect,
+            )
+        });
+        return Some(match viewed {
+            Ok(()) => 0,
+            // Stopped by the sharer, or its stream gone with the call: the
+            // window closes without a word.
+            Err(e) if crate::call::share::ended_quietly(&format!("{e:#}")) => 0,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                alert(&format!("RemoteSync: {title}"), &format!("{e:#}"));
+                1
+            }
+        });
     }
     let Some(device) = device else {
         eprintln!("usage: remotesync view <device> [--view-only] [--title <device@user>]");
