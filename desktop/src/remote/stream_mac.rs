@@ -61,7 +61,7 @@ pub fn request_permission() {
     }
 }
 
-fn message(error: &NSError) -> String {
+pub(crate) fn message(error: &NSError) -> String {
     error.localizedDescription().to_string()
 }
 
@@ -177,6 +177,25 @@ impl Stream {
         kind: SCStreamOutputType,
         on_sample: impl Fn(&CMSampleBuffer) + Send + Sync + 'static,
     ) -> Result<Stream> {
+        // SAFETY: a new filter of a display ScreenCaptureKit listed.
+        let filter = unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                display,
+                &NSArray::new(),
+            )
+        };
+        Stream::start_filter(&filter, configuration, kind, on_sample)
+    }
+
+    /// Captures what `filter` selects (a display, a window, an application,
+    /// as the system's picker chose), as [`Stream::start`] does.
+    pub fn start_filter(
+        filter: &SCContentFilter,
+        configuration: &SCStreamConfiguration,
+        kind: SCStreamOutputType,
+        on_sample: impl Fn(&CMSampleBuffer) + Send + Sync + 'static,
+    ) -> Result<Stream> {
         let stopped = Stopped::default();
         let output = Output::alloc().set_ivars(Ivars {
             on_sample: Box::new(on_sample),
@@ -188,14 +207,9 @@ impl Stream {
         // SAFETY: new objects, configured before they're shared; the output
         // outlives the stream (both are kept, or dropped here together).
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                display,
-                &NSArray::new(),
-            );
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
-                &filter,
+                filter,
                 configuration,
                 Some(ProtocolObject::from_ref(&*output)),
             );
