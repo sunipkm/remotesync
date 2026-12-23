@@ -47,7 +47,7 @@ mod screen;
 mod timing;
 mod viewer;
 
-pub(crate) use viewer::{Connect as ViewerConnect, Connection as ViewerConnection};
+pub(crate) use viewer::{Connect as ViewerConnect, Connection as ViewerConnection, NoReconnect};
 
 use std::sync::Arc;
 

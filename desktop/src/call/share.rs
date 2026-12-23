@@ -338,7 +338,7 @@ pub fn viewer_connection(home: &Path, id: u64) -> Result<crate::remote::ViewerCo
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            .ok_or_else(|| anyhow!("the share ended"))?;
+            .ok_or_else(|| crate::remote::NoReconnect(SHARE_ENDED.into()))?;
         let sender = link.clone();
         Ok(crate::remote::ViewerConnection {
             reader: Box::new(link.reader()),
@@ -347,6 +347,10 @@ pub fn viewer_connection(home: &Path, id: u64) -> Result<crate::remote::ViewerCo
     }))
 }
 
+/// What a share's viewer says when its stream ended (a share is not
+/// reconnected): the window closes without a word.
+const SHARE_ENDED: &str = "the share ended";
+
 /// What the sharer says when it stops on purpose (its viewer's window then
 /// closes without a word).
 const STOPPED: &str = "Sharing stopped";
@@ -354,7 +358,7 @@ const STOPPED: &str = "Sharing stopped";
 /// Whether a share's viewer ended without anything to tell its user: the
 /// sharer stopped, or the share's stream ended with the call.
 pub fn ended_quietly(why: &str) -> bool {
-    why == STOPPED || why.contains("the share ended")
+    why == STOPPED || why == SHARE_ENDED
 }
 
 /// What the viewer of a share asks for.

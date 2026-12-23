@@ -662,6 +662,13 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
             });
     }
     let why = done_rx.recv().unwrap_or_default();
+    // A share ends with the call: given a moment to tell its viewer, before
+    // this process (and the share's thread) ends.
+    control.stop_sharing();
+    let until = Instant::now() + Duration::from_secs(2);
+    while control.is_sharing() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let secs = started.elapsed().as_secs();
     Some(if why.is_empty() || why.contains("hung up") {
         if !why.is_empty() {
