@@ -589,6 +589,7 @@ pub struct Settings {
 pub struct NotificationsDto {
     pub enabled: bool,
     pub show_text: bool,
+    pub sound: bool,
     pub in_front: bool,
     pub people: bool,
     pub my_devices: bool,
@@ -604,6 +605,7 @@ impl NotificationsDto {
         NotificationsDto {
             enabled: n.enabled,
             show_text: n.show_text,
+            sound: n.sound,
             in_front: n.in_front,
             people: n.people,
             my_devices: n.my_devices,
@@ -619,6 +621,7 @@ impl NotificationsDto {
     pub fn apply(&self, n: &mut crate::notifications::Notifications) {
         n.enabled = self.enabled;
         n.show_text = self.show_text;
+        n.sound = self.sound;
         n.in_front = self.in_front;
         n.people = self.people;
         n.my_devices = self.my_devices;

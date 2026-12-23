@@ -3,7 +3,10 @@ resolver = "3"
 # iroh/ is iroh 1.7.0 with RemoteSync's changes (iroh/README.md), a path
 # dependency of remotesync-net with a version of its own. It is kept out of the
 # workspace so that its tests and lints, which are iroh's, are not run here.
-exclude = ["iroh"]
+# user-notify/ is user-notify 0.4.2 with RemoteSync's changes
+# (user-notify/README.md), a path dependency of remotesync-core, kept out for
+# the same reason.
+exclude = ["iroh", "user-notify"]
 members = ["core", "net", "coord", "input", "desktop", "server", "cli", "stream", "src-tauri"]
 
 [workspace.package]

@@ -265,6 +265,8 @@ export interface Settings {
 export interface NotificationSettings {
   enabled: boolean;
   showText: boolean;
+  /** System notifications make the system's notification sound. */
+  sound: boolean;
   /** System notifications also while the window is in front. */
   inFront: boolean;
   people: boolean;

@@ -96,7 +96,7 @@ function snapshot(): Snapshot {
     settings: {
       name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
       closeToTray: true, readReceipts: true, chatKeepDays: 0, transport: "auto", respectGitignore: true,
-      notifications: { enabled: true, showText: true, inFront: false, people: true, myDevices: true, ring: true, transfers: true,
+      notifications: { enabled: true, showText: true, sound: true, inFront: false, people: true, myDevices: true, ring: true, transfers: true,
         collaboratorRequests: true, invitationsToApprove: true, invitationDecisions: true },
       shares: [
         { name: "Home", path: "/Users/you", writable: true },

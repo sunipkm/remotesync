@@ -21,6 +21,8 @@ pub struct Notifications {
     /// A message's notification and pop-up show its text, not only who
     /// sent it.
     pub show_text: bool,
+    /// System notifications make the system's notification sound.
+    pub sound: bool,
     /// System notifications also while the window is in front (else the
     /// in-app pop-ups only).
     pub in_front: bool,
@@ -49,6 +51,7 @@ impl Default for Notifications {
         Notifications {
             enabled: true,
             show_text: true,
+            sound: true,
             in_front: false,
             people: true,
             my_devices: true,
