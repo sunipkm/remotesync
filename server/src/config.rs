@@ -201,7 +201,7 @@ impl Config {
             && r.quic_listen.is_some()
             && self.cert.is_none()
         {
-            bail!("relay: quic_listen (address discovery) needs a certificate");
+            bail!("relay: quic_listen (address discovery) requires a certificate");
         }
         Ok(())
     }

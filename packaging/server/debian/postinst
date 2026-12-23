@@ -18,8 +18,8 @@ if [ "$1" = configure ]; then
         fi
     fi
     if [ ! -f /etc/remotesync/server.toml ]; then
-        echo "RemoteSync server installed. Next: sudo remotesync-server setup"
-        echo "(it first lists the DNS, firewall and GitHub steps to do by hand)"
+        echo "RemoteSync server installed. To configure it, run: sudo remotesync-server setup"
+        echo "The setup first lists the DNS, firewall and GitHub steps that are performed manually."
     fi
 fi
 exit 0

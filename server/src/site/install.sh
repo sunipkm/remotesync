@@ -29,11 +29,11 @@ for arg in "$@"; do
   case "$arg" in
   --cli) cli=true ;;
   --uninstall) uninstall=true ;;
-  *) die "unknown option: $arg (use --cli, and --uninstall with it)" ;;
+  *) die "unknown option: $arg (supported: --cli, and --uninstall with --cli)" ;;
   esac
 done
 if $uninstall && ! $cli; then
-  die "--uninstall is for --cli: remove the app with your package manager"
+  die "--uninstall requires --cli: remove the app with the package manager"
 fi
 
 unit_path=/etc/systemd/system/remotesync@.service
@@ -64,7 +64,7 @@ install_docs() {
 # The user the service runs as: whoever ran this (through sudo, too).
 cli_user() {
   user=${SUDO_USER:-$(id -un)}
-  [ "$user" != root ] || die "run this as the user RemoteSync is for (it asks for sudo itself)"
+  [ "$user" != root ] || die "run this script as the user RemoteSync is installed for (the script requests sudo when required)"
   printf '%s' "$user"
 }
 
@@ -82,15 +82,15 @@ cli_uninstall() {
     "$(dirname "$bash_comp")/rss" "$(dirname "$zsh_comp")/_rss" "$(dirname "$fish_comp")/rss.fish" \
     "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1 "$man_dir"/rss.1 "$man_dir"/rss-*.1
   if [ -d /run/systemd/system ]; then as_root systemctl daemon-reload; fi
-  say "Removed RemoteSync. Your RemoteSync home (~/.config/remotesync) is still there."
+  say "Removed RemoteSync. The RemoteSync home (~/.config/remotesync) is kept."
 }
 
 cli_install() {
-  [ -x /usr/bin/remotesync ] && die "RemoteSync is installed here from a package (the app or remotesync-cli): update it with your package manager"
+  [ -x /usr/bin/remotesync ] && die "RemoteSync is installed on this system from a package (the app or remotesync-cli): update it with the package manager"
   case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=aarch64 ;;
-  *) die "no RemoteSync command line for $(uname -m) yet" ;;
+  *) die "the RemoteSync command line is not available for $(uname -m)" ;;
   esac
   user=$(cli_user)
   fetch "cli-linux-$arch" "$tmp/remotesync"
@@ -104,7 +104,7 @@ cli_install() {
   case "$want" in
   *[!0-9a-f]* | "") die "no checksum for this download: see $base" ;;
   esac
-  [ "$want" = "$got" ] || die "the download doesn't match its checksum"
+  [ "$want" = "$got" ] || die "the download does not match its checksum"
   chmod 755 "$tmp/remotesync"
   as_root install -m 755 "$tmp/remotesync" "$bin_path"
   as_root ln -sf "$bin_path" "$rss_path"
@@ -112,7 +112,7 @@ cli_install() {
   install_docs
 
   if [ ! -d /run/systemd/system ]; then
-    say "No systemd here: run 'remotesync daemon' yourself to keep RemoteSync running."
+    say "systemd is not available: run 'remotesync daemon' to keep RemoteSync running."
     return
   fi
   cat >"$tmp/unit" <<UNIT
@@ -160,18 +160,18 @@ fi
 
 fetch() {
   say "Downloading RemoteSync ($1)..."
-  get "$base/download/$1" "$2" || die "couldn't download it: see $base"
+  get "$base/download/$1" "$2" || die "could not download the file: see $base"
 }
 
 if $cli; then
-  [ "$(uname -s)" = Linux ] || die "--cli is for Linux; on this system, install the app"
+  [ "$(uname -s)" = Linux ] || die "--cli is supported only on Linux: on this system, install the app"
   if $uninstall; then cli_uninstall; else cli_install; fi
   exit 0
 fi
 
 case "$(uname -s)" in
 Darwin)
-  [ "$(uname -m)" = arm64 ] || die "RemoteSync for macOS needs an Apple silicon Mac"
+  [ "$(uname -m)" = arm64 ] || die "RemoteSync for macOS requires an Apple silicon Mac"
   fetch macos "$tmp/RemoteSync.dmg"
   mkdir "$tmp/mnt"
   hdiutil attach -nobrowse -readonly -noverify -quiet -mountpoint "$tmp/mnt" "$tmp/RemoteSync.dmg"
@@ -204,7 +204,7 @@ Linux)
     fetch rpm "$tmp/remotesync.rpm"
     as_root zypper --non-interactive install --allow-unsigned-rpm "$tmp/remotesync.rpm"
   else
-    die "no apt, dnf or zypper here: download a package from $base"
+    die "apt, dnf or zypper is required: download a package from $base"
   fi
   say "Installed. Open RemoteSync from your applications menu."
   ;;

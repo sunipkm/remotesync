@@ -91,7 +91,7 @@ pub(crate) enum AccountCmd {
         login: String,
     },
     /// Show a device's capabilities as JSON, or set them from JSON (`-` reads standard input).
-    /// Setting them is permitted to the device's sponsor, an admin, or its manager.
+    /// Setting them is permitted to the device's sponsor, an Owner, or its manager.
     Caps {
         device: String,
         json: Option<String>,

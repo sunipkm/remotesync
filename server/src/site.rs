@@ -200,7 +200,7 @@ impl Site {
         let downloads = if self.has_downloads() {
             include_str!("site/downloads.html").to_string()
         } else {
-            r#"<p class="off">Ask whoever runs this server for the RemoteSync app.</p>"#.to_string()
+            r#"<p class="off">The RemoteSync app is available from the administrator of this server.</p>"#.to_string()
         };
         let source = match &self.repo {
             Some(repo) => format!(

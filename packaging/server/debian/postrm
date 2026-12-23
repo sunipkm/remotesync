@@ -10,7 +10,7 @@ case "$1" in
     purge)
         rm -rf /etc/remotesync
         if [ -d /var/lib/remotesync ]; then
-            echo "Kept /var/lib/remotesync (the accounts database); delete it to start over."
+            echo "Kept /var/lib/remotesync (the accounts database). Delete it to begin with an empty database."
         fi
         ;;
 esac

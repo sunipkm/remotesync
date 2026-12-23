@@ -365,7 +365,7 @@ async fn sign_in_introduce_relay_and_remove() {
             _ => None,
         })
         .await;
-    assert!(err.contains("Not allowed"), "{err}");
+    assert!(err.contains("Not permitted"), "{err}");
     // ...and A's endpoint refuses it even with A's address in hand.
     rc.add_peer(&ra.addr()).unwrap();
     assert!(rc.connect(&a.id.public_key()).await.is_err());
@@ -1130,7 +1130,7 @@ async fn the_directory_and_an_owners_settings() {
             _ => None,
         })
         .await;
-    assert!(refused.contains("Only the Admins"), "{refused}");
+    assert!(refused.contains("requires the Admin role"), "{refused}");
 
     // An owner does: the members' devices hear, and the rule holds.
     ann.client.send(ClientMsg::OrgSettings {
@@ -1147,7 +1147,11 @@ async fn the_directory_and_an_owners_settings() {
     bob.client.send(search(3, ""));
     let (members, _, error) = bob.wait(reply(3)).await;
     assert!(members.is_empty());
-    assert!(error.unwrap_or_default().contains("Only the Admins"));
+    assert!(
+        error
+            .unwrap_or_default()
+            .contains("requires the Admin role")
+    );
     ann.client.send(search(4, ""));
     let (members, _, error) = ann.wait(reply(4)).await;
     assert_eq!((members.len(), error), (2, None));
@@ -1681,7 +1685,7 @@ async fn members_converse_while_they_share_an_organization() {
         account: 99,
         org: lab,
     });
-    assert!(ann.wait(error).await.contains("isn't a member"));
+    assert!(ann.wait(error).await.contains("is not a member"));
 
     // By invitation only: refused.
     ann.client.send(ClientMsg::OrgSettings {
@@ -1812,11 +1816,7 @@ async fn members_invite_with_vetting_and_the_first_decision_holds() {
         account: 7,
         role: Some(OrgRole::Admin),
     });
-    assert!(
-        bob.wait(error)
-            .await
-            .contains("Only the organization's Admins")
-    );
+    assert!(bob.wait(error).await.contains("requires the Admin role"));
 
     // Ann approves; Cy, deciding after her, is told so.
     ann.client.send(ClientMsg::Decide {
@@ -1859,7 +1859,7 @@ async fn members_invite_with_vetting_and_the_first_decision_holds() {
         request: r.id,
         approve: true,
     });
-    assert!(ann.wait(error).await.contains("GitHub refused"));
+    assert!(ann.wait(error).await.contains("GitHub rejected"));
     bob.wait(|m| {
         mine(m).and_then(|r: Vec<InviteRequest>| {
             r.into_iter()
@@ -1891,7 +1891,7 @@ async fn members_invite_with_vetting_and_the_first_decision_holds() {
     assert!(
         bob.wait(error)
             .await
-            .contains("isn't a member of your organizations")
+            .contains("is not a member of your organizations")
     );
     bob.client.send(ClientMsg::Converse {
         account: 6,

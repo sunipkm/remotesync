@@ -473,7 +473,7 @@ pub fn report(v: &View, running: bool) -> String {
             v.relay_now
         );
     } else {
-        out += "Now      the server isn't running (kept totals only)\n";
+        out += "Now      the server is not running (stored totals only)\n";
     }
     out += "\n";
     let mut rows = rows(v);

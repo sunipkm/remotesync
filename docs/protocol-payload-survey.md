@@ -114,7 +114,7 @@ Write a code in **Proposed**, or new wording, or `-`.
 | This account has too many devices. Remove one first.                                                             | Devices limit exceeded. Remove a device first.                           |
 | This device waits for approval on one of your others                                                             | This device requires approval from another personal device.              |
 | A device renames itself: update RemoteSync to rename it from here                                                | Update RemoteSync: Device name is assigned on-device only.               |
-| Do not disturb lasts up to 24 hours                                                                              |                                                                          |
+| Do not disturb is limited to 24 hours                                                                            |                                                                          |
 | This account is banned from this server.                                                                         |                                                                          |
 | This account was deleted by the server's administrator.                                                          |                                                                          |
 | This account was banned by the server's administrator.                                                           | [Is this not redundant?]                                                 |
@@ -123,33 +123,33 @@ Write a code in **Proposed**, or new wording, or `-`.
 | too many sign-ins in progress; try again shortly                                                                 | sign-in attempt quota exceeded: retry shortly                            |
 | sign-in timed out                                                                                                |                                                                          |
 | {name} is offline                                                                                                |                                                                          |
-| not allowed to connect to that device                                                                            |                                                                          |
+| Not permitted to connect to that device                                                                          |                                                                          |
 | only a device that both sends and receives can approve devices                                                   | Only a device with send/receive permissions can approve new devices.     |
 | only a device that both sends and receives can create enrollment keys                                            | Only a device with send/receive permissions can  create enrollment keys. |
 | a service account's keys come from the server's administrator                                                    | Server administrator assigns service account keys.                       |
 | too many enrollment keys; revoke some first                                                                      | Enrollment key quota exceeded: Revoke unused keys.                       |
 | no live enrollment key “{which}” on that account                                                                 |                                                                          |
-| You can close this tab and go back to RemoteSync. *(sign-in web page, not the protocol)*                         |                                                                          |
+| Close this tab and return to RemoteSync. *(sign-in web page, not the protocol)*                                  |                                                                          |
 
 ### Only a Buggy or Hostile Client Sees These
 
-| Now                                              | Proposed |
-| ------------------------------------------------ | -------- |
-| no hello                                         |          |
-| expected hello                                   |          |
-| proof of key failed                              |          |
-| account gone                                     |          |
-| too many messages                                |          |
-| unexpected message                               |          |
-| presence for another key                         |          |
-| too many addresses                               |          |
-| no such invitation                               |          |
-| enrollment keys are handled on the connection    |          |
-| not a key request                                |          |
-| malformed enrollment key                         |          |
-| no such device on this account                   |          |
-| account {account} isn't banned *(admin command)* |          |
-| message too large                                |          |
+| Now                                               | Proposed |
+| ------------------------------------------------- | -------- |
+| no hello                                          |          |
+| expected hello                                    |          |
+| proof of key failed                               |          |
+| account gone                                      |          |
+| too many messages                                 |          |
+| unexpected message                                |          |
+| presence for another key                          |          |
+| too many addresses                                |          |
+| no such invitation                                |          |
+| enrollment keys are handled on the connection     |          |
+| not a key request                                 |          |
+| malformed enrollment key                          |          |
+| no such device on this account                    |          |
+| account {account} is not banned *(admin command)* |          |
+| message too large                                 |          |
 
 ## 5. Device ↔ Device Strings (postcard)
 

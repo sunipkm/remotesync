@@ -26,93 +26,109 @@ struct Cli {
 enum Cmd {
     /// Run the server.
     Serve,
-    /// Completions for your shell. bash or zsh: `source <(remotesync-server
-    /// completions zsh)`; fish: `remotesync-server completions fish | source`
-    /// (the .deb installs them).
+    /// Print completions for a shell.
+    /// For bash or zsh, run `source <(remotesync-server completions zsh)`.
+    /// For fish, run `remotesync-server completions fish | source`.
+    /// The .deb package installs them.
     Completions { shell: clap_complete::Shell },
-    /// Man pages and completion scripts, into DIR (for the .deb).
+    /// Write man pages and completion scripts into DIR (used by the .deb
+    /// package).
     #[command(hide = true)]
     GenDocs { dir: PathBuf },
-    /// Configure this server (after installing the .deb), then open the screen.
+    /// Configure this server after installing the .deb package, then open
+    /// the administration TUI.
     Setup,
-    /// Screen on the running server: accounts, devices, connections, log.
+    /// Open the administration TUI of the running server: accounts,
+    /// devices, connections and the log.
     Tui {
-        /// The admin socket (default: the config's `admin_socket`).
+        /// The administration socket (default: `admin_socket` in the
+        /// configuration file).
         #[arg(long)]
         socket: Option<PathBuf>,
     },
     /// List accounts and their device counts.
     Accounts,
-    /// List an account's devices: ID, name, state, platform, and how it
-    /// signed in (user or managed; "(assumed)" when not recorded).
+    /// List an account's devices: ID, name, state, platform, and how each
+    /// device signed in (user or managed).
+    /// "(assumed)" marks a device for which this was not recorded.
     Devices { login: String },
-    /// Record how a device signed in, for one registered before that was
-    /// recorded (`devices` shows it as assumed).
+    /// Record how a device signed in, for a device registered before this
+    /// was recorded.
+    /// `devices` shows such a device as assumed.
     Device {
         #[command(subcommand)]
         cmd: DeviceCmd,
     },
-    /// End every session of an account (its devices must sign in again).
+    /// End every session of an account.
+    /// The account's devices must sign in again.
     Revoke { login: String },
     /// Delete an account, its devices and contacts.
     DeleteAccount { login: String },
-    /// Delete an account and refuse it from now on (by its GitHub ID, so
-    /// renaming doesn't get around it).
+    /// Delete an account and reject it from then on.
+    /// The ban applies to the GitHub ID, so renaming the GitHub account does
+    /// not lift it.
     Ban { login: String },
-    /// Lift a ban (login or ID, as `bans` lists them).
+    /// Lift a ban, by login or ID as `bans` lists them.
     Unban { login: String },
     /// List banned accounts.
     Bans,
-    /// Make an account one of the server's Owners: an Admin of every
-    /// organization, shown as Admin next to its name so people know whom to
-    /// reach out to, and never blocked. `--remove`: no longer.
+    /// Make an account one of the server's Owners.
+    /// An Owner is an Admin of every organization, is shown with the Admin
+    /// badge as the person to contact, and cannot be blocked.
+    /// `--remove` revokes the Owner status.
     #[command(alias = "tag-admin")]
     Owner {
         login: String,
         #[arg(long)]
         remove: bool,
     },
-    /// Install the latest release (as root: sudo remotesync-server update).
+    /// Install the latest release.
+    /// Requires root: `sudo remotesync-server update`.
     Update {
-        /// Only say whether there's one.
+        /// Only report whether a newer release exists.
         #[arg(long)]
         check: bool,
-        /// Don't ask.
+        /// Do not ask for confirmation.
         #[arg(long)]
         yes: bool,
     },
-    /// Traffic, connections and load: hourly totals (no names).
+    /// Show traffic, connections and load as hourly totals, without account
+    /// or device names.
     Stats {
-        /// As JSON.
+        /// Print as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Make a service account: for machines (instruments, a NAS) that sign
-    /// in only with enrollment keys you create, never through GitHub.
+    /// Create a service account.
+    /// A service account is intended for machines, such as instruments or a
+    /// NAS, that sign in only with enrollment keys and never through GitHub.
     Service { name: String },
-    /// Change the key capabilities are signed with (the old one vouches
-    /// for it, so devices follow); used from the next restart.
+    /// Replace the Capability Signing Key (CSK).
+    /// The previous key vouches for the new one, so devices accept it.
+    /// The new key takes effect at the next restart.
     RotateCapsKey,
-    /// Enrollment keys: each signs in one device of an account, with a role.
+    /// Manage enrollment keys.
+    /// Each key signs in one device of an account, with a role.
     Key {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
-    /// The GitHub organizations whose members may sign in (none: any GitHub
-    /// user).
+    /// Manage the GitHub organizations whose members may sign in.
+    /// Without any organization, any GitHub user may sign in.
     Org {
         #[command(subcommand)]
         cmd: OrgCmd,
     },
-    /// Keep a GitHub token (read from the standard input) for looking up
-    /// the people invited who haven't signed in, when the inviter's own
-    /// token can't be used. `--remove` deletes it.
+    /// Store a GitHub token, read from standard input, for looking up invited
+    /// people who have not signed in.
+    /// The server uses it when the inviter's token cannot be used.
+    /// `--remove` deletes it.
     GithubToken {
         #[arg(long)]
         remove: bool,
     },
-    /// Copy the database, as it is now, into backups/ beside it (the
-    /// server keeps running).
+    /// Copy the current database into backups/ in the database's directory.
+    /// The server continues running.
     Backup {
         /// Keep only the newest N backups.
         #[arg(long)]
@@ -124,31 +140,34 @@ enum Cmd {
 enum OrgCmd {
     /// List the organizations, with the accounts recorded as their members.
     List,
-    /// Add an organization, by its GitHub login: its members may sign in.
+    /// Add an organization by its GitHub login.
+    /// Its members may then sign in.
     Add { login: String },
-    /// Remove an organization: accounts left without any membership are
-    /// signed out.
+    /// Remove an organization.
+    /// Accounts left without any membership are signed out.
     Remove {
         login: String,
-        /// Confirms it.
+        /// Confirm the removal.
         #[arg(long)]
         yes: bool,
     },
-    /// Check every account's membership of an organization now (after its
-    /// owners approved the app, or people joined or left on GitHub), keeping
-    /// its token, roles and settings.
+    /// Check every account's membership of an organization now.
+    /// Use it after the organization's owners approve the app, or after
+    /// people join or leave the organization on GitHub.
+    /// The organization's token, roles and settings are kept.
     Check { login: String },
-    /// Keep the token that invites members to an organization from the app,
-    /// read from the standard input: a fine-grained token of one of its
-    /// owners, with the organization's Members permission (write).
-    /// `--remove` forgets it.
+    /// Store the token used to invite members to an organization from the
+    /// app, read from standard input.
+    /// It must be a fine-grained token of one of the organization's owners,
+    /// with the organization's Members permission (write).
+    /// `--remove` deletes it.
     Token {
         login: String,
         #[arg(long)]
         remove: bool,
     },
-    /// Give a member a role in an organization: admin (its settings, roles
-    /// and invitations), inviter (invitations without vetting), or none.
+    /// Give a member a role in an organization: admin (settings, roles and
+    /// invitations), inviter (invitations without vetting), or none.
     Role {
         org: String,
         login: String,
@@ -171,7 +190,7 @@ fn org_role(s: &str) -> Option<remotesync_coord::proto::OrgRole> {
 fn read_token() -> Result<String> {
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
-        println!("Paste the token, then Enter:");
+        println!("Paste the token, then press Enter:");
     }
     let mut token = String::new();
     std::io::stdin().read_line(&mut token)?;
@@ -184,13 +203,16 @@ fn read_token() -> Result<String> {
 
 #[derive(Subcommand)]
 enum DeviceCmd {
-    /// Signed in with an enrollment key: it does not act as its account's
-    /// person (no keys, devices, capabilities or collaborators to manage).
+    /// Record the device as a managed device, signed in with an enrollment
+    /// key.
+    /// A managed device does not act for the account's person, and does not
+    /// manage keys, devices, capabilities or collaborators.
     Managed {
         /// The device's ID, or its beginning, as `devices` lists it.
         device: String,
     },
-    /// Signed in through GitHub as its account's person.
+    /// Record the device as a user device, signed in through GitHub as the
+    /// account's person.
     User {
         /// The device's ID, or its beginning, as `devices` lists it.
         device: String,
@@ -222,21 +244,24 @@ fn device_key<'a>(keys: impl Iterator<Item = &'a str>, id: &str) -> Result<Strin
 
 #[derive(Subcommand)]
 enum KeyCmd {
-    /// Create a key (shown once) for an account: its login, service
-    /// account name or ID.
+    /// Create a key for an account, given by login, service account name or
+    /// ID.
+    /// The key is shown once.
     Create {
         account: String,
-        /// The key's name, unique among the account's keys (6+ characters).
+        /// The key's name, unique among the account's keys (at least 6
+        /// characters).
         #[arg(long)]
         name: String,
-        /// Hours until it expires; 0: until it's used or revoked.
+        /// Hours until the key expires; 0 keeps it until it is used or revoked.
         #[arg(long, default_value_t = 24)]
         hours: u32,
         /// What the device may do: sender, receiver or both.
         #[arg(long, default_value = "both")]
         role: Role,
         /// The device enrolls and configures a fleet of devices (Manage),
-        /// such as a NASd system and its instruments; with Stream In.
+        /// such as a NASd system and its instruments.
+        /// Includes Stream In.
         #[arg(long)]
         manage: bool,
     },
@@ -323,7 +348,7 @@ fn main() -> Result<()> {
         #[cfg(not(unix))]
         {
             let _ = (gh, remove);
-            anyhow::bail!("keeping a GitHub token needs a Unix server");
+            anyhow::bail!("storing a GitHub token requires a Unix server");
         }
     }
     if let Cmd::Update { check, yes } = cli.cmd {
@@ -380,18 +405,18 @@ fn main() -> Result<()> {
             let key = device_key(keys.iter().map(String::as_str), id)?;
             let (_, name) = db.set_device_user(&key, !managed)?;
             let kind = if managed { "managed" } else { "user" };
-            println!("{name} is recorded as a {kind} device (the server isn't running).");
+            println!("{name} is recorded as a {kind} device (the server is not running).");
         }
         Cmd::Revoke { login } => {
             let a = find(&db, &login)?;
             db.delete_sessions_of_account(a.id)?;
             db.delete_keys_of_account(a.id)?;
-            println!("Signed out @{} (the server isn't running).", a.login);
+            println!("Signed out @{} (the server is not running).", a.login);
         }
         Cmd::DeleteAccount { login } => {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
-            println!("Deleted @{} (the server isn't running).", a.login);
+            println!("Deleted @{} (the server is not running).", a.login);
         }
         Cmd::Stats { json } => {
             let stats =
@@ -411,7 +436,7 @@ fn main() -> Result<()> {
             let a = find(&db, &login)?;
             db.delete_account(a.id)?;
             db.ban(a.id, &a.login)?;
-            println!("Banned @{} (the server isn't running).", a.login);
+            println!("Banned @{} (the server is not running).", a.login);
         }
         Cmd::Unban { login } => {
             let id = banned_id(&db.bans()?, &login)?;
@@ -422,14 +447,14 @@ fn main() -> Result<()> {
         Cmd::RotateCapsKey => {
             let key = db.rotate_caps_key()?;
             println!(
-                "New key for capabilities: {}…, vouched for by the old one (the server isn't running).",
+                "New Capability Signing Key: {}…, vouched for by the previous key (the server is not running).",
                 &key[..16]
             );
         }
         Cmd::Owner { login, remove } => {
             let a = db.set_owner(find(&db, &login)?.id, !remove)?;
             println!(
-                "@{} is {} (the server isn't running).",
+                "@{} is {} (the server is not running).",
                 a.login,
                 if remove {
                     "no longer an Owner"
@@ -447,7 +472,7 @@ fn main() -> Result<()> {
                 let orgs = db.orgs()?;
                 let members = db.org_members()?;
                 if orgs.is_empty() {
-                    println!("No organization recorded (the server isn't running).");
+                    println!("No organization recorded (the server is not running).");
                 }
                 for o in orgs {
                     let n = members.get(&o.id).copied().unwrap_or(0);
@@ -455,7 +480,7 @@ fn main() -> Result<()> {
                 }
             }
             OrgCmd::Add { .. } => {
-                bail!("adding an organization looks it up on GitHub: start the server first")
+                bail!("adding an organization requires a GitHub lookup: start the server first")
             }
             OrgCmd::Token { .. } => {
                 bail!("a token is checked with GitHub: start the server first")
@@ -471,7 +496,7 @@ fn main() -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("no organization {org} recorded"))?;
                 db.set_role(o.id, find(&db, &login)?.id, org_role(&role), 0)?;
                 println!(
-                    "@{login}: {role} of {} (the server isn't running).",
+                    "@{login}: {role} of {} (the server is not running).",
                     o.login
                 );
             }
@@ -479,7 +504,7 @@ fn main() -> Result<()> {
                 if !yes {
                     bail!(
                         "removing {login} signs out its members who have no other organization \
-                         here: add --yes to go ahead"
+                         on this server: add --yes to confirm"
                     );
                 }
                 let org = db
@@ -499,7 +524,7 @@ fn main() -> Result<()> {
                 }
                 println!(
                     "Removed {}; signed out {ended} account(s) without another organization \
-                     (the server isn't running).",
+                     (the server is not running).",
                     org.login
                 );
             }
@@ -626,7 +651,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                 if !yes {
                     bail!(
                         "removing {login} signs out its members who have no other organization \
-                         here: add --yes to go ahead"
+                         on this server: add --yes to confirm"
                     );
                 }
                 Some(Request::RemoveOrg {
@@ -639,7 +664,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
     if let Some(req) = plain {
         match rt.block_on(ask(sock, Some(req)))? {
             Some((_, Some(message))) => println!("{message}"),
-            _ => bail!("the server didn't answer"),
+            _ => bail!("the server did not answer"),
         }
         return Ok(Some(()));
     }
@@ -717,7 +742,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
         }
     };
     if let Some((_, Some(message))) = rt.block_on(ask(sock, Some(req)))? {
-        println!("{message}; its devices are disconnected.");
+        println!("{message}; associated devices are disconnected.");
     }
     Ok(Some(()))
 }
@@ -733,7 +758,7 @@ fn banned_id(bans: &[remotesync_server::db::Ban], which: &str) -> Result<u64> {
     bans.iter()
         .find(|b| b.id.to_string() == which || b.login.eq_ignore_ascii_case(which))
         .map(|b| b.id)
-        .ok_or_else(|| anyhow::anyhow!("@{which} isn't banned"))
+        .ok_or_else(|| anyhow::anyhow!("@{which} is not banned"))
 }
 
 fn print_bans(bans: &[remotesync_server::db::Ban]) {
@@ -775,7 +800,7 @@ fn tui(socket: &std::path::Path) -> Result<()> {
 
 #[cfg(not(unix))]
 fn tui(_: &std::path::Path) -> Result<()> {
-    bail!("the admin screen needs a Unix system")
+    bail!("the administration TUI requires a Unix system")
 }
 
 #[cfg(unix)]
@@ -787,7 +812,7 @@ fn setup(config: &std::path::Path) -> Result<()> {
 
 #[cfg(not(unix))]
 fn setup(_: &std::path::Path) -> Result<()> {
-    bail!("setup needs a Linux server")
+    bail!("setup requires a Linux server")
 }
 
 /// Into `dir`: `man/remotesync-server.1` and one page per visible command,
