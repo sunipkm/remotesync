@@ -33,6 +33,7 @@ pub mod kvm;
 pub mod loginscreen;
 pub mod naming;
 pub mod node;
+pub mod notifications;
 pub mod notify;
 pub mod power;
 pub mod proof;

@@ -34,6 +34,12 @@ pub enum Update {
         peer: String,
         name: String,
         preview: String,
+        /// Its conversation (`Config::convo_of`), and whether it is the
+        /// account's own devices': for the notification settings.
+        #[serde(default)]
+        convo: String,
+        #[serde(default)]
+        own: bool,
     },
     /// A prompt that appeared (an incoming offer): what to notify with.
     Prompt {
@@ -187,10 +193,13 @@ impl Hub {
                 let u = match event {
                     UiEvent::Chat(peer) => {
                         let (name, preview) = chat_text(node, &peer);
+                        let (convo, own) = node.config.locked().convo_of(&peer);
                         Update::Chat {
                             peer,
                             name,
                             preview,
+                            convo,
+                            own,
                         }
                     }
                     event => Update::Event { event },

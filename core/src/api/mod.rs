@@ -377,6 +377,27 @@ fn chat_mark_read(node: &Arc<Node>, peer: String) -> Res<()> {
     Ok(())
 }
 
+/// Mutes conversation `convo` until `until` (ms since the epoch; 0: until
+/// unmuted), or unmutes it (`None`).
+fn chat_mute(node: &Arc<Node>, convo: String, until: Option<i64>) -> Res<()> {
+    {
+        let mut c = node.config.locked();
+        match until {
+            Some(t) => {
+                c.notifications.muted.insert(convo, t.max(0));
+            }
+            None => {
+                c.notifications.muted.remove(&convo);
+            }
+        }
+        let now = crate::chat::now_ms();
+        c.notifications.muted = c.notifications.live_mutes(now);
+    }
+    node.save_config().map_err(plain)?;
+    node.notify();
+    Ok(())
+}
+
 /// The local file of a chat attachment: looked up by message, never taken
 /// from the frontend, so the webview can only reach files chat references.
 pub fn message_file(node: &Node, peer: &str, id: &str) -> Option<PathBuf> {
@@ -467,6 +488,7 @@ fn save_settings(node: &Arc<Node>, settings: Settings) -> Res<()> {
         c.chat_keep_days = settings.chat_keep_days;
         c.transport = settings.transport;
         c.respect_gitignore = settings.respect_gitignore;
+        settings.notifications.apply(&mut c.notifications);
         c.shares = settings
             .shares
             .iter()
@@ -813,6 +835,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "chat_delete_chat" => chat_delete_chat(peer: String);
         "chat_delete_range" => chat_delete_range(peer: String, from: i64, to: i64);
         "chat_mark_read" => chat_mark_read(peer: String);
+        "chat_mute" => chat_mute(convo: String, until: Option<i64>);
         "chat_file" => chat_file(peer: String, id: String);
         "chat_accept_file" => chat_accept_file(peer: String, id: String).await;
         "chat_decline_file" => chat_decline_file(peer: String, id: String).await;

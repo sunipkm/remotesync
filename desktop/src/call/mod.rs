@@ -72,6 +72,16 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
     if !matches!(offer, Msg::Offer { .. }) {
         bail!("not a call");
     }
+    // Not rung here (Settings → Notifications): the caller rings the
+    // person's other devices.
+    if node
+        .upgrade()
+        .is_some_and(|n| n.config.lock().is_ok_and(|c| !c.notifications.ring))
+    {
+        put(&mut stream, &Msg::NoAnswer).await?;
+        log::info!("call: {peer_name} called; calls don't ring this device");
+        return Ok(());
+    }
     if relay::running(KIND) > 0 {
         put(&mut stream, &Msg::Busy).await?;
         log::info!("call: {peer_name} called while another call runs: busy");

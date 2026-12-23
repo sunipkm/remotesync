@@ -78,3 +78,32 @@ export function TextDialog({ title, label, initial, okLabel, validate, onOk, onC
     </Modal>
   );
 }
+
+/** Mute a conversation: for how long. `onMute` gets when it ends (ms since
+ *  the epoch; 0: until unmuted). */
+export function MuteDialog({ name, onMute, onClose }: { name: string; onMute: (until: number) => void; onClose: () => void }) {
+  const hour = 3600_000;
+  const choices: [string, number][] = [["1 Hour", hour], ["8 Hours", 8 * hour], ["1 Day", 24 * hour], ["Until Unmuted", 0]];
+  return (
+    <Modal onClose={onClose} width={400}>
+      <h2>Mute {name}</h2>
+      <div className="faint">Its messages arrive and count as unread, without notifications or pop-ups.</div>
+      <div className="mute-choices">
+        {choices.map(([label, span]) => (
+          <button key={label} className="btn" onClick={() => onMute(span ? Date.now() + span : 0)}>{label}</button>
+        ))}
+      </div>
+      <div className="actions">
+        <button className="btn" onClick={onClose}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Until when a mute holds, in words: "until unmuted", "until 14:30", "until Tue 09:00". */
+export function mutedUntil(until: number): string {
+  if (until === 0) return "Until unmuted";
+  const d = new Date(until);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `Until ${time}` : `Until ${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}

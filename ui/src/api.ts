@@ -147,6 +147,8 @@ export const api = {
   /** Deletes the messages sent from `from` up to `to` (ms), on all your devices. */
   deleteRange: (peer: string, from: number, to: number) => call<void>("chat_delete_range", { peer, from, to }),
   markRead: (peer: string) => call<void>("chat_mark_read", { peer }),
+  /** Mutes conversation `convo` until `until` (ms; 0: until unmuted), or unmutes it (null). */
+  mute: (convo: string, until: number | null) => call<void>("chat_mute", { convo, until }),
   openFile: (peer: string, id: string) => call<void>("chat_open_file", { peer, id }),
   /** Download / turn down a file a contact offered in chat. */
   acceptFile: (peer: string, id: string) => call<void>("chat_accept_file", { peer, id }),

@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use remotesync_core::api::dto::NotificationsDto;
 use remotesync_core::node::{Node, UiEvent};
+use remotesync_core::notifications::{Kind, Shown};
 use remotesync_core::notify::{self, Action};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -506,6 +508,9 @@ enum Todo {
         peer: String,
         name: String,
         preview: String,
+        /// Its conversation, and whether it is the own devices'.
+        convo: String,
+        own: bool,
     },
     Prompt {
         title: String,
@@ -566,11 +571,7 @@ fn start_pump(
                 let todos: Vec<Todo> = std::mem::take(&mut *pending.locked());
                 for t in todos {
                     match t {
-                        Todo::Chat {
-                            peer,
-                            name,
-                            preview,
-                        } => chat_arrived(&app, &node, peer, name, preview),
+                        t @ Todo::Chat { .. } => chat_arrived(&app, &node, t),
                         Todo::Prompt { title, body } => prompt_arrived(&app, &node, &title, &body),
                     }
                 }
@@ -603,6 +604,19 @@ fn follow(app: &AppHandle, node: &Arc<Node>, remote: &Remote, pending: &Mutex<Ve
                         }
                     }
                 }
+                // The notification settings, decided here.
+                if let Some(n) = state
+                    .pointer("/settings/notifications")
+                    .and_then(|v| serde_json::from_value::<NotificationsDto>(v.clone()).ok())
+                {
+                    n.apply(&mut node.config.locked().notifications);
+                }
+                if let Some(m) = state
+                    .pointer("/muted")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                {
+                    node.config.locked().notifications.muted = m;
+                }
                 // The window's own setting, kept here for closing.
                 if let Some(b) = state
                     .pointer("/settings/closeToTray")
@@ -618,10 +632,14 @@ fn follow(app: &AppHandle, node: &Arc<Node>, remote: &Remote, pending: &Mutex<Ve
                 peer,
                 name,
                 preview,
+                convo,
+                own,
             } => pending.locked().push(Todo::Chat {
                 peer,
                 name,
                 preview,
+                convo,
+                own,
             }),
             Update::Prompt { title, body, .. } => {
                 pending.locked().push(Todo::Prompt { title, body })
@@ -672,7 +690,18 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
         }
         UiEvent::Chat(peer) => {
             let (name, preview) = events::chat_text(node, &peer);
-            chat_arrived(app, node, peer, name, preview);
+            let (convo, own) = node.config.locked().convo_of(&peer);
+            chat_arrived(
+                app,
+                node,
+                Todo::Chat {
+                    peer,
+                    name,
+                    preview,
+                    convo,
+                    own,
+                },
+            );
         }
         UiEvent::OpenChat(peer) => {
             show_window(app);
@@ -716,8 +745,10 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             let body = format!(
                 "\"{name}\" signed in with a GitHub code or token. Approve it only if it's yours."
             );
-            let _ = app.emit(
-                "notice",
+            announce(
+                app,
+                node,
+                Kind::Security,
                 Notice {
                     kind: "deviceWaiting",
                     title: title.clone(),
@@ -725,15 +756,14 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                     key: Some(key),
                 },
             );
-            if !in_front(app) {
-                alert(app, node, &title, &body, Action::Show, None);
-            }
         }
         UiEvent::NewDevice { key, name } => {
             let title = "New device on your account".to_string();
             let body = format!("\"{name}\" signed in. If it isn't yours, remove it.");
-            let _ = app.emit(
-                "notice",
+            announce(
+                app,
+                node,
+                Kind::Security,
                 Notice {
                     kind: "newDevice",
                     title: title.clone(),
@@ -741,15 +771,14 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                     key: Some(key),
                 },
             );
-            if !in_front(app) {
-                alert(app, node, &title, &body, Action::Show, None);
-            }
         }
         UiEvent::CollaboratorRequest(login) => {
             let title = format!("@{login} wants to collaborate");
             let body = "Accept or decline under Collaborators.".to_string();
-            let _ = app.emit(
-                "notice",
+            announce(
+                app,
+                node,
+                Kind::CollaboratorRequest,
                 Notice {
                     kind: "collaborator",
                     title: title.clone(),
@@ -757,15 +786,14 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                     key: None,
                 },
             );
-            if !in_front(app) {
-                alert(app, node, &title, &body, Action::Show, None);
-            }
         }
         UiEvent::InviteRequest { org, from, invitee } => {
             let title = format!("@{from} asks to invite {invitee} to {org}");
             let body = "Approve or decline under People.".to_string();
-            let _ = app.emit(
-                "notice",
+            announce(
+                app,
+                node,
+                Kind::InvitationToApprove,
                 Notice {
                     kind: "inviteRequest",
                     title: title.clone(),
@@ -773,9 +801,6 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                     key: None,
                 },
             );
-            if !in_front(app) {
-                alert(app, node, &title, &body, Action::Show, None);
-            }
         }
         UiEvent::IncomingCall { id, from } => {
             let title = format!("{from} is calling");
@@ -796,8 +821,10 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             let _ = app.emit("call-gone", id);
         }
         UiEvent::InviteDecided(what) => {
-            let _ = app.emit(
-                "notice",
+            announce(
+                app,
+                node,
+                Kind::InvitationDecided,
                 Notice {
                     kind: "inviteDecided",
                     title: what.clone(),
@@ -805,9 +832,6 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                     key: None,
                 },
             );
-            if !in_front(app) {
-                alert(app, node, &what, "", Action::Show, None);
-            }
         }
         UiEvent::HandOver => {
             if remotesync_core::enroll::state().enabled {
@@ -817,7 +841,7 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
         }
         UiEvent::TransferFinished { title, body, place } => {
             // In front, the Transfers view and its badge say it all.
-            if !in_front(app) {
+            if shown(app, node, &Kind::TransferFinished).system {
                 let action = place.map_or(Action::Transfers, Action::Reveal);
                 alert(app, node, &title, &body, action, None);
             }
@@ -825,18 +849,45 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
     }
 }
 
-fn chat_arrived(app: &AppHandle, node: &Node, peer: String, name: String, preview: String) {
-    if in_front(app) {
-        // The frontend shows a pop-up unless that chat is open.
-        let _ = app.emit(
-            "chat-message",
-            ChatEvent {
-                peer,
-                name,
-                preview,
-            },
-        );
+/// How `kind` alerts now (`notifications.rs`).
+fn shown(app: &AppHandle, node: &Node, kind: &Kind) -> Shown {
+    node.config
+        .locked()
+        .notifications
+        .shown(kind, in_front(app), remotesync_core::chat::now_ms())
+}
+
+/// A notice: its in-app pop-up and its system notification, as the
+/// notification settings say.
+fn announce(app: &AppHandle, node: &Node, kind: Kind, notice: Notice) {
+    let shown = shown(app, node, &kind);
+    if shown.system {
+        alert(app, node, &notice.title, &notice.body, Action::Show, None);
+    }
+    if shown.in_app {
+        let _ = app.emit("notice", notice);
+    }
+}
+
+fn chat_arrived(app: &AppHandle, node: &Node, chat: Todo) {
+    let Todo::Chat {
+        peer,
+        name,
+        preview,
+        convo,
+        own,
+    } = chat
+    else {
+        return;
+    };
+    let kind = Kind::Message { convo: &convo, own };
+    let shown = shown(app, node, &kind);
+    let preview = if node.config.locked().notifications.show_text {
+        preview
     } else {
+        "New message".to_string()
+    };
+    if shown.system {
         alert(
             app,
             node,
@@ -846,13 +897,24 @@ fn chat_arrived(app: &AppHandle, node: &Node, peer: String, name: String, previe
             Some(&peer),
         );
     }
+    if shown.in_app && in_front(app) {
+        // The frontend shows a pop-up unless that chat is open.
+        let _ = app.emit(
+            "chat-message",
+            ChatEvent {
+                peer,
+                name,
+                preview,
+            },
+        );
+    }
 }
 
 /// An incoming offer needs an answer within two minutes:
 /// notify when the window isn't in front (or pop it if the OS can't).
 fn prompt_arrived(app: &AppHandle, node: &Node, title: &str, body: &str) {
-    if in_front(app) {
-        return; // the dialog itself is showing
+    if !shown(app, node, &Kind::Offer).system {
+        return; // in front, the dialog itself shows
     }
     if notify::available() {
         notify::send(node, title, body, Action::Show, None);

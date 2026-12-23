@@ -428,6 +428,7 @@ impl Ui {
                 peer,
                 name,
                 preview,
+                ..
             } => {
                 let open = self.open.as_deref() == Some(peer.as_str())
                     || self.open.as_deref().is_some_and(|o| {

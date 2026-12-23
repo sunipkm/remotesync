@@ -11,9 +11,10 @@ import type { Message } from "../types";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { RoleBadge } from "../components/Bits";
 import { DeleteMessagesDialog } from "../components/DeleteMessagesDialog";
+import { MuteDialog } from "../components/Modal";
 import { canBrowse, canSendTo } from "../components/DeviceActions";
 import { ContextMenu, Menu, type MenuItem } from "../components/Menu";
-import { summary, type Convo } from "../lib/convos";
+import { isMuted, summary, type Convo } from "../lib/convos";
 import { bytes, day, plural, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
 import { PRESENCE, devicePresence, personStatus } from "../lib/presence";
@@ -38,6 +39,8 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [muting, setMuting] = useState(false);
+  const muted = isMuted(snap, peer);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -195,9 +198,14 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
             },
           },
           ...(own ? [] : [{ label: shell.isPinned(peer) ? "Unpin" : "Pin to Top", onClick: () => shell.togglePin(peer) }]),
+          muted
+            ? { label: "Unmute", onClick: () => { api.mute(peer, null).catch(shell.fail); } }
+            : { label: "Mute…", onClick: () => setMuting(true) },
           { label: "Delete Messages…", danger: true, onClick: () => setDeleting(true) },
           { label: own ? "Delete All Messages…" : "Delete Chat…", danger: true, onClick: () => { deleteChat(); } },
         ]} />
+        {muting && <MuteDialog name={convo.name} onClose={() => setMuting(false)}
+          onMute={(until) => { setMuting(false); api.mute(peer, until).catch(shell.fail); }} />}
         {deleting && <DeleteMessagesDialog shell={shell} peer={peer} name={convo.name} own={own} close={() => setDeleting(false)} />}
       </div>
       <div

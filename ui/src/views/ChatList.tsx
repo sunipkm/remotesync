@@ -2,14 +2,14 @@
 // latest message. Snapped narrow, only the pictures show.
 
 import { useState } from "react";
-import { ArrowsDownUpIcon, MagnifyingGlassIcon, PushPinIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowsDownUpIcon, BellSlashIcon, MagnifyingGlassIcon, PushPinIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { DevIcon, RoleBadge, SearchBox, matches } from "../components/Bits";
 import { ContextMenu, type MenuItem } from "../components/Menu";
-import { conversations, summary, type Convo } from "../lib/convos";
+import { conversations, isMuted, summary, type Convo } from "../lib/convos";
 import { PrivacyBanner } from "../components/PrivacyNotice";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react";
 import { DndButton, useUntil } from "../components/Dnd";
@@ -103,7 +103,8 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
         onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, key: c.key }); }}>
         <ConvoMark convo={c} size={42} />
         <div className="body">
-          <div className="l1"><span className="nm">{c.name}</span>{admin && <AdminBadge />}{!c.person && <RoleBadge role={c.devices[0].role} />}</div>
+          <div className="l1"><span className="nm">{c.name}</span>{admin && <AdminBadge />}{!c.person && <RoleBadge role={c.devices[0].role} />}
+            {isMuted(snap, c.key) && <BellSlashIcon size={13} className="muted-mark" aria-label="Muted" />}</div>
           <div className="l2">{preview}</div>
         </div>
         <div className="meta">
