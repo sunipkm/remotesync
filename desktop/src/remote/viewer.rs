@@ -30,6 +30,19 @@ pub static LOOP_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// computer restarted and shows its login screen, the network changed),
 /// trying every [`RETRY`].
 const RECONNECT_FOR: Duration = Duration::from_secs(180);
+
+/// A [`Connect`]'s answer that no new connection will come (a call's share
+/// is not reconnected): the session ends at once, with these words.
+#[derive(Debug)]
+pub struct NoReconnect(pub String);
+
+impl std::fmt::Display for NoReconnect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoReconnect {}
 const RETRY: Duration = Duration::from_secs(2);
 
 /// Opens a connection to the host.
@@ -521,6 +534,10 @@ impl View {
                         Ok(Ok(g)) => break Incoming::Again(Box::new(g)),
                         // The host answered, and said no.
                         Ok(Err(why)) => break Incoming::Ended(why),
+                        // No connection will come.
+                        Err(e) if e.downcast_ref::<NoReconnect>().is_some() => {
+                            break Incoming::Ended(e.to_string());
+                        }
                         // Not there yet (starting again, the network).
                         Err(e) if Instant::now() + RETRY > until => {
                             break Incoming::Ended(format!("could not connect again: {e:#}"));
