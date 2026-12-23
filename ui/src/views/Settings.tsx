@@ -269,7 +269,7 @@ function DisplayName({ shell }: { shell: Shell }) {
     } catch (e) { shell.fail(e); }
     setSaving(false);
   };
-  const fallback = a.githubName ? `your GitHub name, ${a.githubName}` : `your username, @${a.login}`;
+  const fallback = a.githubName ? `the GitHub name, ${a.githubName},` : `the username, @${a.login},`;
   return (
     <>
       <div className="set col">
@@ -280,7 +280,7 @@ function DisplayName({ shell }: { shell: Shell }) {
           {changed && <button className="btn primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>}
         </div>
       </div>
-      <div className="hint" style={{ marginTop: -6 }}>Collaborators and organizations see it with your username. When empty, they see {fallback}.</div>
+      <div className="hint" style={{ marginTop: -6 }}>Shown to collaborators and organization members with the username. When empty, {fallback} is shown.</div>
     </>
   );
 }
@@ -477,16 +477,16 @@ function Notifications({ shell }: { shell: Shell }) {
   const muted = Object.entries(snap.muted ?? {});
   return (
     <Page shell={shell} title="Notifications" edit={d}>
-      <div className="sect">On this device</div>
-      {sw("enabled", "Notifications", "Off silences everything below except calls, file offers and new devices on your account.")}
-      {sw("showText", "Show Message Text", "Off shows who wrote, not what.")}
-      {sw("sound", "Sound", "The system's notification sound.")}
-      {sw("inFront", "When the App Is in Front", "Also show system notifications, not only the app's pop-ups.")}
+      <div className="sect">On This Device</div>
+      {sw("enabled", "Notifications", "When off, only calls, file offers and new devices on the account notify.")}
+      {sw("showText", "Show Message Text", "When off, notifications show the sender without the message text.")}
+      {sw("sound", "Sound", "Notifications play the system's notification sound.")}
+      {sw("inFront", "When the App Is in Front", "System notifications are also shown while the window is in front.")}
       <div className="sect">Messages</div>
       {sw("people", "People")}
       {sw("myDevices", "My Devices")}
       {muted.length > 0 && <>
-        <div className="sect">Muted chats</div>
+        <div className="sect">Muted Chats</div>
         {muted.map(([key, until]) => (
           <Row key={key} label={names.get(key) ?? key} hint={mutedUntil(until)}>
             <button className="btn small" onClick={() => api.mute(key, null).catch(shell.fail)}>Unmute</button>
@@ -494,17 +494,17 @@ function Notifications({ shell }: { shell: Shell }) {
         ))}
       </>}
       <div className="sect">Calls</div>
-      {sw("ring", "Ring on This Device", "When off, calls ring your other devices only.")}
+      {sw("ring", "Ring on This Device", "When off, calls ring only the account's other devices.")}
       <div className="sect">Files</div>
-      {sw("transfers", "Finished Transfers", "File offers always notify: they expire after two minutes.")}
-      <div className="sect">People and organizations</div>
+      {sw("transfers", "Finished Transfers", "File offers always notify. They expire after two minutes.")}
+      <div className="sect">People and Organizations</div>
       {sw("collaboratorRequests", "Collaborator Requests")}
       {/* Approvers: an organization's Admins and Inviters, or the server's Owners. */}
       {(orgs.some((o) => o.admin || o.inviter) || (snap.account.id !== null && isOwner(snap.account, Number(snap.account.id))))
         && sw("invitationsToApprove", "Invitations to Approve")}
       {orgs.length > 0 && sw("invitationDecisions", "Decisions on My Invitations")}
       <div className="sect">Security</div>
-      <div className="hint">A device waiting to join your account and a new sign-in always notify.</div>
+      <div className="hint">Devices waiting to join the account and new sign-ins always notify.</div>
     </Page>
   );
 }
@@ -613,7 +613,7 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       <Row label="Keep screens on while I use this desk">
         <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while I use this desk" />
       </Row>
-      <div className="sect">Natural scrolling on other devices</div>
+      <div className="sect">Natural Scrolling on Other Devices</div>
       <Row label="Mouse">
         <Switch on={km.naturalScrollingMouse} set={(v) => set(km.allowControl, v, km.naturalScrollingTrackpad)} label="Natural scrolling, mouse" />
       </Row>
@@ -662,7 +662,7 @@ function RemoteAccess({ shell }: { shell: Shell }) {
   useEffect(() => { api.loginScreenState().then(setLogin).catch(() => setLogin(null)); }, [service?.enabled]);
   return (
     <Page shell={shell} title="Remote Access">
-      <div className="sect">Keyboard and mouse</div>
+      <div className="sect">Keyboard and Mouse</div>
       <Row label="Allow control from my devices" hint={st.controlledBy ? "Change it from this computer" : undefined}>
         <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from my devices"
           set={(v) => api.setKeyboardMouse(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad).catch(shell.fail)} />
@@ -739,7 +739,7 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
   const bitrate = (video: number, audio: number) => { api.setRemoteDesktopBitrates(video, audio).catch(shell.fail); };
   return (
     <Page shell={shell} title="Remote Desktop">
-      <div className="sect">This screen</div>
+      <div className="sect">This Screen</div>
       <Row label="Allow Remote Desktop" hint="Your devices can view and control this screen.">
         <Switch on={r.allow} label="Allow Remote Desktop" set={(v) => set(v, r.lockOnDisconnect)} />
       </Row>
@@ -754,7 +754,7 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
         </Row>
       )}
       {r.videoKbps !== undefined && r.audioKbps !== undefined && <>
-        <div className="sect">Control of other devices</div>
+        <div className="sect">Control of Other Devices</div>
         <Row label="Video Bitrate" hint="In Mbit/s. Takes effect with the next session.">
           <Seg<number> value={r.videoKbps} label="Video Bitrate" options={bitrates([5000, 10000, 20000, 50000], r.videoKbps, (k) => String(k / 1000))}
             set={(v) => bitrate(v, r.audioKbps ?? 128)} />
@@ -851,7 +851,7 @@ function About({ shell }: { shell: Shell }) {
       <div className="sect">Server</div>
       <div className="set"><div className="lbl">Address</div><div className="val selectable">{snap.account.server?.replace(/^https?:\/\//, "") ?? "Not signed in"}</div></div>
       <div className="set"><div className="lbl">Version</div><div className="val selectable">{serverVersion(snap.account.serverBuild, snap.account.status === "online")}</div></div>
-      <div className="sect">This device</div>
+      <div className="sect">This Device</div>
       <div className="set col"><div className="lbl">Device ID</div><div className="mono selectable wrap-anywhere dim" style={{ fontSize: 11.5 }}>{snap.me.id}</div></div>
       <div className="set"><div className="lbl">Source Code</div><div className="val"><a onClick={() => { api.openUrl(REPO).catch(shell.fail); }}>{REPO.replace("https://", "")}</a></div></div>
       <div className="set"><div className="lbl">License</div><div className="val">MIT</div></div>

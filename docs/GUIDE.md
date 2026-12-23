@@ -523,7 +523,7 @@ The notification of a completed download shows the file in its folder, as a doub
 | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | Notifications               | When off, only calls, file offers and new devices on the account notify                                      |
 | Show Message Text           | When off, a message's notification and pop-up show its sender and "New message"                              |
-| Sound                       | System notifications make the system's notification sound                                                    |
+| Sound                       | Notifications play the system's notification sound                                                           |
 | When the App Is in Front    | System notifications are also shown while the window is in front                                             |
 | People                      | Messages from collaborators                                                                                  |
 | My Devices                  | Messages in the conversation of your own devices                                                             |

@@ -87,7 +87,7 @@ export function MuteDialog({ name, onMute, onClose }: { name: string; onMute: (u
   return (
     <Modal onClose={onClose} width={400}>
       <h2>Mute {name}</h2>
-      <div className="faint">Its messages arrive and count as unread, without notifications or pop-ups.</div>
+      <div className="faint">Messages in a muted chat arrive and count as unread, without notifications or pop-ups.</div>
       <div className="mute-choices">
         {choices.map(([label, span]) => (
           <button key={label} className="btn" onClick={() => onMute(span ? Date.now() + span : 0)}>{label}</button>
