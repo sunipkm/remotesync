@@ -363,7 +363,7 @@ pub fn build_manifest(sources: &[PathBuf], gitignore: bool) -> Result<Manifest> 
     for src in sources {
         let name = src
             .file_name()
-            .ok_or_else(|| anyhow!("can't send {} (no file name)", src.display()))?
+            .ok_or_else(|| anyhow!("cannot send {} (no file name)", src.display()))?
             .to_string_lossy()
             .into_owned();
         if m.roots.contains(&name) {

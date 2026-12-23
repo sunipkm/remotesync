@@ -95,10 +95,10 @@ impl Node {
         Err(match failure {
             ConnectFailure::Refused => anyhow!("{label} is offline"),
             ConnectFailure::Timeout => anyhow!("{label} is unreachable"),
-            ConnectFailure::Other => anyhow!("Couldn't connect to {label}"),
+            ConnectFailure::Other => anyhow!("Could not connect to {label}"),
             ConnectFailure::Version => anyhow!(
-                "{label} runs a RemoteSync that can't talk to this one (this one speaks \
-                 protocol {}, majors from {}): update the older of the two",
+                "{label} runs a RemoteSync version that is incompatible with this one (this one \
+                 supports protocol {}, major versions from {}). Update the older of the two.",
                 PROTOCOL.current,
                 PROTOCOL.min_major
             ),

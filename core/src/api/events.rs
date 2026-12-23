@@ -58,7 +58,7 @@ pub fn prompt_text(kind: &PromptKind) -> (String, String) {
             total_bytes,
             ..
         } => (
-            format!("{peer_name} wants to send you files"),
+            format!("{peer_name} offers files"),
             format!(
                 "{} item{} · {}",
                 items.len(),
@@ -125,7 +125,7 @@ impl Hub {
             .name("front-ends".into())
             .spawn(move || h.run(&node));
         if let Err(e) = started {
-            log::error!("front ends won't get updates: {e}");
+            log::error!("front ends will not receive updates: {e}");
         }
         hub
     }

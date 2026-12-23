@@ -173,7 +173,7 @@ impl Writer {
                 if line.contains(&b'\n')
                     || serde_json::from_slice::<serde_json::Value>(line).is_err()
                 {
-                    bail!("a JSONL record that isn't one line of JSON");
+                    bail!("a JSONL record that is not one line of JSON");
                 }
                 o.out.write_all(line)?;
                 o.out.write_all(b"\n")?;

@@ -78,12 +78,12 @@ impl FromStr for Port {
         let (udp, n) = match s.split_once('/') {
             Some(("udp", n)) => (true, n),
             Some(("tcp", n)) => (false, n),
-            Some((p, _)) => bail!("{p:?} isn't tcp or udp"),
+            Some((p, _)) => bail!("{p:?} is not tcp or udp"),
             None => (false, s),
         };
-        let number: u16 = n.parse().map_err(|_| anyhow!("{s:?} isn't a port"))?;
+        let number: u16 = n.parse().map_err(|_| anyhow!("{s:?} is not a port"))?;
         if number == 0 {
-            bail!("port 0 isn't a port");
+            bail!("port 0 is not a valid port");
         }
         Ok(Port { udp, number })
     }
@@ -663,7 +663,7 @@ impl Node {
         };
         // A managed device that may only SSH to some devices.
         if ssh && theirs.is_some_and(|c| !c.ssh_out.includes(self.id())) {
-            return Some(format!("SSH from that device to {name} isn't allowed"));
+            return Some(format!("SSH from that device to {name} is not permitted"));
         }
         // A managed device's capabilities decide: SSH apart (its
         // sponsor, and the collaborators SSH In names), ports by Accept.
@@ -682,13 +682,13 @@ impl Node {
             };
             if !ok {
                 return Some(if ssh {
-                    format!("SSH into {name} isn't allowed")
+                    format!("SSH into {name} is not permitted")
                 } else if grant == crate::config::Grant::Refused {
                     "Not allowed".to_string()
                 } else if listen {
-                    format!("Listening on port {port} isn't allowed there")
+                    format!("Listening on port {port} is not permitted there")
                 } else {
-                    format!("Port {port} isn't allowed there")
+                    format!("Port {port} is not permitted there")
                 });
             }
             if !chosen {
@@ -713,13 +713,13 @@ impl Node {
         if !allowed {
             return Some(if self.cli_default() {
                 format!(
-                    "{} allows only your authorized devices by default: execute `remotesync tunnel allow on` there to allow others",
+                    "{} permits only your authorized devices by default. To permit others, run `remotesync tunnel allow on` on that device.",
                     self.name()
                 )
             } else {
                 format!(
-                    "{} doesn't allow tunnels: turn them on there (`remotesync tunnel allow on`, \
-                     or Settings → Network)",
+                    "{} does not permit tunnels. Turn them on there (`remotesync tunnel allow on`, \
+                     or Settings → Network).",
                     self.name()
                 )
             });
@@ -734,9 +734,9 @@ impl Node {
         let list = if listen { &t.listen } else { &t.connect };
         if !list.iter().any(|r| r.allows(port)) {
             return Some(if listen {
-                format!("Listening on port {port} isn't allowed there")
+                format!("Listening on port {port} is not permitted there")
             } else {
-                format!("Port {port} isn't allowed there")
+                format!("Port {port} is not permitted there")
             });
         }
         None
@@ -932,7 +932,7 @@ impl Node {
                 if let Some(r) = e.downcast_ref::<crate::service::Rejected>()
                     && r.no_service()
                 {
-                    bail!("Too old: update RemoteSync there");
+                    bail!("The RemoteSync version on that device is too old. Update it there.");
                 }
                 return Err(e);
             }
@@ -1054,7 +1054,7 @@ impl Node {
                 while matches!(control.read(&mut sink).await, Ok(n) if n > 0) {}
                 bail!("{device} stopped it")
             }
-            _ => bail!("one side has to be here"),
+            _ => bail!("one end must be here"),
         }
     }
 }
@@ -1118,12 +1118,12 @@ impl Node {
         let from = if t.allow {
             "on"
         } else if self.cli_default() {
-            "from your authorized devices (a headless device's default)"
+            "from your authorized devices (the default on a headless device)"
         } else {
             "off"
         };
         format!(
-            "Tunnels from your devices: {}\nListening ports (they connect to these here): {}\nIncoming ports (they attach theirs to these here): {}",
+            "Tunnels from your devices: {}\nListening ports (your devices connect to these on this device): {}\nIncoming ports (your devices attach their ports to these on this device): {}",
             from,
             if !t.allow && self.cli_default() {
                 "any".to_string()
@@ -1161,10 +1161,10 @@ impl Node {
             return Ok(text);
         }
         Ok(if hosts.is_empty() {
-            "No devices yet: run it again once your other devices are signed in.".into()
+            "No devices. Run the command again after your other devices have signed in.".into()
         } else {
             format!(
-                "Wrote {} and included it from {}.\nYour devices: {}\nTry: ssh {}",
+                "Wrote {} and included it from {}.\nYour devices: {}\nTo connect, run: ssh {}",
                 file.display(),
                 config.display(),
                 hosts.join(", "),
@@ -1404,7 +1404,9 @@ pub fn parse_rules(
     resolve: impl Fn(&str) -> Result<String>,
 ) -> Result<Vec<Rule>> {
     if args.is_empty() || !args.len().is_multiple_of(3) {
-        bail!("forward what? e.g. `dragonfly:5432 to here:5432` or `here:3000 to dragonfly:3000`");
+        bail!(
+            "no rule given: for example, `dragonfly:5432 to here:5432` or `here:3000 to dragonfly:3000`"
+        );
     }
     let mut rules = Vec::new();
     for w in args.chunks(3) {
@@ -1414,13 +1416,9 @@ pub fn parse_rules(
         let (fd, fp) = parse_end(&w[0])?;
         let (td, tp) = parse_end(&w[2])?;
         match (&fd, &td) {
-            (None, None) => bail!("{} to {}: one side has to be another device", w[0], w[2]),
+            (None, None) => bail!("{} to {}: one end must be another device", w[0], w[2]),
             (Some(_), Some(_)) => {
-                bail!(
-                    "{} to {}: one side has to be here (between two others: later)",
-                    w[0],
-                    w[2]
-                )
+                bail!("{} to {}: one end must be here", w[0], w[2])
             }
             _ => {}
         }
@@ -1628,7 +1626,7 @@ pub mod relay {
                             }
                         }
                         Ok(Frame::Bytes(_)) => break "the program ended it".to_string(),
-                        Err(e) => break format!("the program went away ({e})"),
+                        Err(e) => break format!("the program disconnected ({e})"),
                     }
                 };
                 let _ = rt.block_on(wr.shutdown());
@@ -1654,12 +1652,12 @@ pub mod relay {
             match got {
                 Got::Read(Ok(n)) if n > 0 => {
                     if write_chunk(&mut c, buf.get(..n).unwrap_or_default()).is_err() {
-                        break "the program went away".to_string();
+                        break "the program disconnected".to_string();
                     }
                 }
                 Got::Datagram(Some(d)) => {
                     if write_datagram(&mut c, &d).is_err() {
-                        break "the program went away".to_string();
+                        break "the program disconnected".to_string();
                     }
                 }
                 // The connection's datagrams ended: the stream goes on,

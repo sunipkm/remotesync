@@ -342,7 +342,9 @@ pub async fn expect_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
         Msg::Error(e) => bail!("{e}"),
         Msg::Rejected(e) => Err(crate::service::Rejected(e).into()),
         Msg::Unsupported { version } => {
-            bail!("the other device's RemoteSync (protocol {version}) can't do this yet; update it")
+            bail!(
+                "the other device's RemoteSync (protocol {version}) does not support this: update it"
+            )
         }
         m => Ok(m),
     }

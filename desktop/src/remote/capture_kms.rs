@@ -520,7 +520,7 @@ impl Capture {
         let memory = frame.peek_memory(0);
         let dmabuf = memory
             .downcast_memory_ref::<gstreamer_allocators::DmaBufMemory>()
-            .context("the encoder's frame isn't a DMA-BUF")?;
+            .context("the encoder's frame is not a DMA-BUF")?;
         let fd = dmabuf.fd();
         let (w, h) = self.out;
         let plane = |i: usize| PlaneDesc {
@@ -584,7 +584,7 @@ impl Capture {
             gl.delete_framebuffer(fbo);
             gl.delete_texture(texture);
             if !complete {
-                bail!("the encoder's frame can't be drawn into");
+                bail!("the encoder's frame cannot be drawn into");
             }
         }
         Ok(())

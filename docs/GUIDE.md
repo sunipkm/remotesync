@@ -357,7 +357,7 @@ It is equivalent to `remotesync rss`.
 It requires no SSH configuration.
 
 ```sh
-rss list                                  # your devices, and collaborators' that let you in
+rss list                                  # your devices, and collaborators' devices that permit you access
 rss laptop                                # SSH with your keys and options
 rss me@laptop -N -L 8080:localhost:80     # SSH forwarding: port 8080 here to laptop's port 80
 rss cp ./photos laptop:Home/Pictures      # copy; --mirror removes extra files

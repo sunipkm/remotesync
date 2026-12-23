@@ -95,10 +95,10 @@ pub fn state() -> ServiceState {
 #[cfg(target_os = "linux")]
 pub fn set(on: bool) -> Result<String> {
     if !state().available {
-        bail!("RemoteSync's service isn't installed here");
+        bail!("RemoteSync's service is not installed on this device");
     }
     let Some(unit) = unit() else {
-        bail!("can't tell which user this is");
+        bail!("could not determine the current user");
     };
     let verb = if on { "enable" } else { "disable" };
     let status = std::process::Command::new("pkexec")
@@ -107,10 +107,12 @@ pub fn set(on: bool) -> Result<String> {
     match status {
         Ok(s) if s.success() => Ok(if on { ON } else { OFF }.into()),
         // pkexec: the dialog was dismissed, or not authorized.
-        Ok(s) if matches!(s.code(), Some(126 | 127)) => bail!("Not changed: no administrator"),
+        Ok(s) if matches!(s.code(), Some(126 | 127)) => {
+            bail!("Not changed: administrator authorization was not granted")
+        }
         Ok(s) => bail!("systemctl {verb} {unit} failed ({s})"),
         Err(e) => bail!(
-            "couldn't ask for an administrator (pkexec: {e}): run sudo systemctl {verb} --now {unit}"
+            "could not request administrator authorization (pkexec: {e}). Run: sudo systemctl {verb} --now {unit}"
         ),
     }
 }
@@ -125,7 +127,7 @@ pub fn state() -> ServiceState {
         stale: false,
         label: LABEL,
         hint: if system_wide {
-            "Keeps this device's key out of other programs' reach."
+            "Keeps this device's key inaccessible to other programs."
         } else {
             "Requires RemoteSync installed for everyone on this computer."
         },
@@ -378,7 +380,7 @@ mod plain {
     /// it now.
     pub fn load() -> Result<()> {
         let (Some(path), Some(exe)) = (plist_path(), exe()) else {
-            bail!("this copy of RemoteSync can't run in the background");
+            bail!("this copy of RemoteSync does not support running in the background");
         };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -388,7 +390,7 @@ mod plain {
         launchctl(&["bootout", &target]);
         launchctl(&["enable", &target]);
         if !launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
-            bail!("launchd didn't take RemoteSync's background agent");
+            bail!("launchd did not accept RemoteSync's background agent");
         }
         Ok(())
     }

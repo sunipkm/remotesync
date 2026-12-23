@@ -278,7 +278,7 @@ impl Node {
                 .await??;
         if !manifest.skipped.is_empty() {
             self.log(format!(
-                "Skipping {} symlinks/special files (e.g. {})",
+                "Skipping {} symlinks and special files (for example, {})",
                 manifest.skipped.len(),
                 manifest.skipped[0]
             ));

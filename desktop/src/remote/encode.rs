@@ -141,7 +141,7 @@ impl Encoder {
             match Self::try_start(name, &launch) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
-                    log::info!("desktop: {name} didn't start: {e:#}");
+                    log::info!("desktop: {name} did not start: {e:#}");
                     failures.push(format!("{name}: {e:#}"));
                 }
             }

@@ -209,7 +209,7 @@ fn ask(call: &Call) -> Result<()> {
 /// Asks the service to start this user's RemoteSync now (or, `hold`, not to
 /// for a while).
 pub fn ask_service(hold: bool) -> Result<()> {
-    let user = current_user().context("can't tell which user this is")?;
+    let user = current_user().context("could not determine the current user")?;
     ask(&if hold {
         Call::HoldNode { user }
     } else {
@@ -281,7 +281,7 @@ fn virtual_display_off() {
 /// The service's pipe, checked to be the service's.
 fn open_pipe() -> Result<DuplexPipeStream<pipe_mode::Bytes>> {
     let conn = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(PIPE)
-        .context("RemoteSync's service isn't running")?;
+        .context("RemoteSync's service is not running")?;
     // The service's own pipe, not one another program put up under its
     // name.
     let server = conn.server_process_id()?;
@@ -290,7 +290,7 @@ fn open_pipe() -> Result<DuplexPipeStream<pipe_mode::Bytes>> {
         .query_status()?
         .process_id;
     if service != Some(server) {
-        bail!("the console pipe isn't RemoteSync's service's (process {server})");
+        bail!("the console pipe does not belong to RemoteSync's service (process {server})");
     }
     Ok(conn)
 }
@@ -464,14 +464,14 @@ fn token_user(token: HANDLE) -> Result<String> {
     let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
     if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0
     {
-        bail!("can't read the token's user ({})", unsafe {
+        bail!("cannot read the token's user ({})", unsafe {
             GetLastError()
         });
     }
     let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
     let mut s: *mut u16 = std::ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut s) } == 0 {
-        bail!("can't read the SID");
+        bail!("cannot read the SID");
     }
     let sid = unsafe { widestring::U16CStr::from_ptr_str(s) }.to_string_lossy();
     unsafe { LocalFree(s.cast()) };
@@ -481,11 +481,11 @@ fn token_user(token: HANDLE) -> Result<String> {
 fn process_user(pid: u32) -> Result<String> {
     let process = Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
     if process.0.is_null() {
-        bail!("can't open process {pid}");
+        bail!("cannot open process {pid}");
     }
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
-        bail!("can't read process {pid}'s user");
+        bail!("cannot read process {pid}'s user");
     }
     let token = Owned(token);
     token_user(token.0)
@@ -495,7 +495,7 @@ fn process_user(pid: u32) -> Result<String> {
 fn own_sid() -> Result<String> {
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        bail!("can't read this process's user");
+        bail!("cannot read this process's user");
     }
     let token = Owned(token);
     token_user(token.0)
@@ -578,7 +578,9 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             log::warn!("console agent: refused process {pid} of {user}: not a node it started");
             write_frame(
                 &mut conn,
-                &Msg::Failed("only RemoteSync's service's own node gets the console".into()),
+                &Msg::Failed(
+                    "only a node started by RemoteSync's service receives the console".into(),
+                ),
             )?;
             return Ok(());
         }
@@ -607,7 +609,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             if console().is_none_or(|(_, u)| u != user) {
                 write_frame(
                     &mut conn,
-                    &Msg::Failed("only the console's user gets a virtual display".into()),
+                    &Msg::Failed("only the console's user receives a virtual display".into()),
                 )?;
                 return Ok(());
             }
@@ -624,7 +626,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             return Ok(());
         }
         _ => {
-            write_frame(&mut conn, &Msg::Failed("say hello first".into()))?;
+            write_frame(&mut conn, &Msg::Failed("expected a hello first".into()))?;
             return Ok(());
         }
     }
@@ -633,7 +635,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
         _ => {
             let _ = write_frame(
                 &mut conn,
-                &Msg::Failed("this user isn't on the computer's screen now".into()),
+                &Msg::Failed("this user is not on the computer's screen".into()),
             );
             return Ok(());
         }
@@ -749,7 +751,7 @@ const BACKOFF: Duration = Duration::from_secs(30);
 /// node only, and only if enrolled.
 fn node_request(sid: &str, hold: bool) -> Result<()> {
     if !user_dir(sid).is_dir() {
-        bail!("this user doesn't keep RemoteSync running");
+        bail!("this user does not keep RemoteSync running");
     }
     let mut held = HELD.locked();
     held.retain(|(u, _)| u != sid);
@@ -846,7 +848,7 @@ fn start_node(sid: &str) -> Result<Node> {
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
         if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
             UnloadUserProfile(token.0, profile);
-            bail!("can't make {user}'s environment ({})", GetLastError());
+            bail!("cannot make {user}'s environment ({})", GetLastError());
         }
         let started = spawn_protected(&token, sid, home, env);
         DestroyEnvironmentBlock(env);
@@ -901,7 +903,7 @@ unsafe fn spawn_protected(
         };
         let (mut in_r, mut in_w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
         if CreatePipe(&mut in_r, &mut in_w, &inherit, 0) == 0 {
-            bail!("can't make the node's pipe");
+            bail!("cannot make the node's pipe");
         }
         let (in_r, in_w) = (Owned(in_r), Owned(in_w));
         SetHandleInformation(in_w.0, HANDLE_FLAG_INHERIT, 0);
@@ -941,7 +943,7 @@ unsafe fn spawn_protected(
             &mut pi,
         ) == 0
         {
-            bail!("can't start the node ({})", GetLastError());
+            bail!("cannot start the node ({})", GetLastError());
         }
         CloseHandle(pi.hThread);
         drop(in_r);
@@ -1008,7 +1010,7 @@ fn s4u_logon(user: &str) -> Result<Owned> {
         let mut mode = 0u32;
         let s = LsaRegisterLogonProcess(&lsa_string(process_name), &mut lsa, &mut mode);
         if s != 0 {
-            return Err(err("can't reach LSA", s));
+            return Err(err("cannot reach LSA", s));
         }
         struct Lsa(HANDLE);
         impl Drop for Lsa {
@@ -1101,7 +1103,7 @@ fn s4u_logon(user: &str) -> Result<Owned> {
             }
             last = s;
         }
-        Err(err(&format!("can't log {user} on"), last))
+        Err(err(&format!("cannot log {user} on"), last))
     }
 }
 
@@ -1115,7 +1117,7 @@ fn load_profile(token: &Owned, user: &str) -> Result<HANDLE> {
     info.dwFlags = 1; // PI_NOUI
     info.lpUserName = name.as_mut_ptr();
     if unsafe { LoadUserProfileW(token.0, &mut info) } == 0 {
-        bail!("can't load {user}'s profile ({})", unsafe {
+        bail!("cannot load {user}'s profile ({})", unsafe {
             GetLastError()
         });
     }
@@ -1130,7 +1132,7 @@ struct AsClient;
 impl AsClient {
     fn new(conn: &DuplexPipeStream<pipe_mode::Bytes>) -> Result<AsClient> {
         if unsafe { ImpersonateNamedPipeClient(conn.as_handle().as_raw_handle() as HANDLE) } == 0 {
-            bail!("can't act as the user ({})", unsafe { GetLastError() });
+            bail!("cannot act as the user ({})", unsafe { GetLastError() });
         }
         Ok(AsClient)
     }
@@ -1149,7 +1151,7 @@ impl Drop for AsClient {
 fn enroll_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str, home: &Path) -> Result<()> {
     use remotesync_net::identity::{CERT_FILE, HELD_FILE, KEY_FILE};
     if !system_wide() {
-        bail!("RemoteSync isn't installed for everyone on this computer");
+        bail!("RemoteSync is not installed for everyone on this computer");
     }
     if !home.is_absolute() {
         bail!("not a folder: {}", home.display());
@@ -1292,7 +1294,9 @@ fn make_private_dir(dir: &Path) -> Result<()> {
         }
         let w = widestring::U16CString::from_os_str(d.as_os_str())?;
         if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 && !d.is_dir() {
-            bail!("can't make {} ({})", d.display(), unsafe { GetLastError() });
+            bail!("cannot make {} ({})", d.display(), unsafe {
+                GetLastError()
+            });
         }
     }
     Ok(())
@@ -1314,7 +1318,7 @@ fn spawn_agent(session: u32) -> Result<Agent> {
     unsafe {
         let mut own: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) == 0 {
-            bail!("can't open the service's token ({})", GetLastError());
+            bail!("cannot open the service's token ({})", GetLastError());
         }
         let own = Owned(own);
         let mut token: HANDLE = std::ptr::null_mut();
@@ -1327,7 +1331,7 @@ fn spawn_agent(session: u32) -> Result<Agent> {
             &mut token,
         ) == 0
         {
-            bail!("can't copy the service's token ({})", GetLastError());
+            bail!("cannot copy the service's token ({})", GetLastError());
         }
         let token = Owned(token);
         if SetTokenInformation(
@@ -1338,7 +1342,7 @@ fn spawn_agent(session: u32) -> Result<Agent> {
         ) == 0
         {
             bail!(
-                "can't move the token to session {session} ({})",
+                "cannot move the token to session {session} ({})",
                 GetLastError()
             );
         }
@@ -1351,11 +1355,11 @@ fn spawn_agent(session: u32) -> Result<Agent> {
         let (mut in_r, mut in_w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
         let (mut out_r, mut out_w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
         if CreatePipe(&mut in_r, &mut in_w, &sa, 0) == 0 {
-            bail!("can't make the agent's pipes");
+            bail!("cannot make the agent's pipes");
         }
         let (in_r, in_w) = (Owned(in_r), Owned(in_w));
         if CreatePipe(&mut out_r, &mut out_w, &sa, 0) == 0 {
-            bail!("can't make the agent's pipes");
+            bail!("cannot make the agent's pipes");
         }
         let (out_r, out_w) = (Owned(out_r), Owned(out_w));
         // Our ends stay here.
@@ -1388,7 +1392,7 @@ fn spawn_agent(session: u32) -> Result<Agent> {
             &mut pi,
         ) == 0
         {
-            bail!("can't start the console agent ({})", GetLastError());
+            bail!("cannot start the console agent ({})", GetLastError());
         }
         CloseHandle(pi.hThread);
         // Its ends are its own now.

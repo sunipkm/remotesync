@@ -437,7 +437,7 @@ impl View {
             title
         };
         let title = if self.asked_control && !self.input && !self.reconnecting {
-            format!("{title} — View only: that computer couldn't take input")
+            format!("{title} — View only: that computer does not accept input")
         } else {
             title
         };
@@ -523,7 +523,7 @@ impl View {
                         Ok(Err(why)) => break Incoming::Ended(why),
                         // Not there yet (starting again, the network).
                         Err(e) if Instant::now() + RETRY > until => {
-                            break Incoming::Ended(format!("couldn't connect again: {e:#}"));
+                            break Incoming::Ended(format!("could not connect again: {e:#}"));
                         }
                         Err(_) => std::thread::sleep(RETRY),
                     }
@@ -816,7 +816,7 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 && view.window.is_none()
                 && let Err(e) = view.open_window(event_loop, n)
             {
-                self.ended = Some(format!("couldn't open the window: {e:#}"));
+                self.ended = Some(format!("could not open the window: {e:#}"));
                 view.close();
             }
         }

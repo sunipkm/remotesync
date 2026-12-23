@@ -143,7 +143,7 @@ mod imp {
             .arg(modes)
             .status();
         if !r.is_ok_and(|s| s.success()) {
-            log::info!("couldn't switch the Finder Quick Action on");
+            log::info!("could not switch the Finder Quick Action on");
         }
     }
 
@@ -524,7 +524,7 @@ fn register_desktop_entry(data_home: &Path) -> Result<()> {
     if let Some(packaged) = packaged_entry(&system_dirs, &path_dirs, &exe) {
         if remove_own_entry(data_home, &desktop_path) {
             log::info!(
-                "removed this app's own launcher: {} is installed",
+                "removed this app's launcher: {} is installed",
                 packaged.display()
             );
         }

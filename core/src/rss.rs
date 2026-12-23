@@ -24,8 +24,8 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "rss",
     about = "RemoteSync Shell: ssh, tunnels and copies to your devices, through RemoteSync",
-    after_help = "rss DEVICE [ssh arguments]: ssh to one of your devices (e.g. rss laptop, \
-                  rss me@laptop uptime, rss laptop -L 8080:localhost:80)",
+    after_help = "rss DEVICE [ssh arguments] runs ssh to one of your devices (for example, \
+                  rss laptop, rss me@laptop uptime, rss laptop -L 8080:localhost:80).",
     allow_external_subcommands = true
 )]
 pub struct Rss {
@@ -35,29 +35,31 @@ pub struct Rss {
 
 #[derive(Subcommand)]
 enum RssCmd {
-    /// Sign in to your RemoteSync account, or out.
+    /// Sign in to your RemoteSync account, or sign out.
     Auth {
         #[command(subcommand)]
         cmd: AuthCmd,
     },
-    /// Copy to or from a device: SRC… DEVICE:PATH, or DEVICE:PATH… DEST
-    /// (only what changed moves; transfers resume).
+    /// Copy to or from a device: SRC… DEVICE:PATH, or DEVICE:PATH… DEST.
+    /// Only changes are transferred, and interrupted transfers resume.
     Cp {
         #[arg(required = true, num_args = 2..)]
         paths: Vec<String>,
-        /// Make the destination match: delete what the source doesn't have.
+        /// Make the destination match the source by deleting what the source does not have.
         #[arg(long)]
         mirror: bool,
-        /// Copy files .gitignore excludes too.
+        /// Also copy files that .gitignore excludes.
         #[arg(long)]
         include_ignored: bool,
     },
-    /// Forward ports: `here:8080 to laptop:80` (a port here reaches one
-    /// there), `laptop:9000 to here:3000` (the other way), `udp:` for UDP;
-    /// several at once. Runs until Ctrl+C.
+    /// Forward ports.
+    /// `here:8080 to laptop:80` makes a port on this device reach a port on the other device.
+    /// `laptop:9000 to here:3000` forwards in the opposite direction.
+    /// `udp:` selects UDP, and several rules may be given at once.
+    /// Runs until Ctrl+C.
     Tunnel {
-        /// Reach `here:` services on this network too (not only this
-        /// computer).
+        /// Also reach `here:` services on this network, not only on this
+        /// computer.
         #[arg(long)]
         lan: bool,
         #[arg(required = true, num_args = 1..)]
@@ -66,21 +68,21 @@ enum RssCmd {
     /// List a device's folder: DEVICE[:PATH].
     Ls {
         target: String,
-        /// Hidden files too.
+        /// Include hidden files.
         #[arg(short, long)]
         all: bool,
     },
-    /// Your devices, and collaborators' that let you in over SSH or tunnels, with whether each is reachable.
+    /// List your devices, and collaborators' devices that permit you access over SSH or tunnels, with whether each is reachable.
     List,
-    /// Speed and latency to a device (idle, and while transferring).
+    /// Measure the speed and latency to a device, idle and while transferring.
     Speedtest {
         device: String,
         /// Megabytes each way.
         #[arg(long, default_value_t = crate::speed::DEFAULT_MB)]
         mb: u64,
     },
-    /// Put your ssh public key in your authorized_keys on a device, as
-    /// ssh-copy-id does (on Windows too): logs in with ssh first.
+    /// Add your ssh public key to authorized_keys on a device, including a Windows device.
+    /// Logs in with ssh first.
     CopyId {
         /// [USER@]DEVICE (a collaborator's: NAME@SPONSOR)
         device: String,
@@ -89,7 +91,7 @@ enum RssCmd {
         #[arg(short = 'i')]
         key: Option<std::path::PathBuf>,
     },
-    /// Completions for your shell: `source <(rss completions zsh)`.
+    /// Print completions for a shell: `source <(rss completions zsh)`.
     Completions { shell: clap_complete::Shell },
     #[command(external_subcommand)]
     Ssh(Vec<OsString>),
@@ -97,26 +99,27 @@ enum RssCmd {
 
 #[derive(Subcommand)]
 enum AuthCmd {
-    /// Sign in: asks how (a code to enter on GitHub, a GitHub token, or an
-    /// enrollment key from one of your devices), unless told.
+    /// Sign in.
+    /// Unless an option selects the method, asks for one: a code to enter on GitHub, a GitHub token, or an enrollment key from one of your devices.
     Login {
-        /// The account server, e.g. https://sync.example.org (asked if not
-        /// given and not signed in before).
+        /// The coordination server, such as https://sync.example.org.
+        /// Asked for if not given and not signed in before.
         server: Option<String>,
-        /// Sign in with a web browser, on any device (a code to enter).
+        /// Sign in with a web browser on any device, by entering a code.
         #[arg(long, conflicts_with_all = ["with_token", "key"])]
         web: bool,
-        /// Read a GitHub token from stdin (scripts: `rss auth login
-        /// --with-token < token.txt`).
+        /// Read a GitHub token from standard input, for scripts: `rss auth login
+        /// --with-token < token.txt`.
         #[arg(long, conflicts_with = "key")]
         with_token: bool,
         /// An enrollment key (`rsk_…`) made on one of your devices.
         #[arg(long)]
         key: Option<String>,
     },
-    /// Sign out (this device leaves the account).
+    /// Sign out.
+    /// This device leaves the account.
     Logout,
-    /// Who's signed in, where.
+    /// Show which account is signed in, and on which server.
     Status,
 }
 
@@ -148,7 +151,9 @@ fn cp_args(paths: &[String], mirror: bool, ignored: bool) -> Result<Vec<String>>
     match remote(dst) {
         Some((host, to)) => {
             if srcs.iter().any(|s| remote(s).is_some()) {
-                bail!("from one device to another: copy through this one");
+                bail!(
+                    "copying from one device to another is not supported: copy through this device"
+                );
             }
             args.extend(["push".into(), host.into()]);
             args.extend(srcs.iter().cloned());
@@ -159,11 +164,13 @@ fn cp_args(paths: &[String], mirror: bool, ignored: bool) -> Result<Vec<String>>
         None => {
             let remotes: Vec<(&str, &str)> = srcs.iter().filter_map(|s| remote(s)).collect();
             if remotes.len() != srcs.len() {
-                bail!("one side must be a device: DEVICE:PATH (e.g. laptop:Home/notes.txt)");
+                bail!(
+                    "the source or the destination must be a device: DEVICE:PATH (for example, laptop:Home/notes.txt)"
+                );
             }
             let host = remotes[0].0;
             if remotes.iter().any(|(h, _)| *h != host) {
-                bail!("from one device at a time");
+                bail!("copy from one device at a time");
             }
             args.extend(["pull".into(), host.into()]);
             args.extend(remotes.iter().map(|(_, p)| p.to_string()));
@@ -235,8 +242,8 @@ fn run(rss: Rss) -> Result<i32> {
     match rss.cmd {
         None => {
             eprintln!(
-                "rss: no device given: `rss DEVICE` to ssh to it, `rss list` for your devices, \
-                 `rss --help` for the rest"
+                "rss: no device given. Run `rss DEVICE` to connect with ssh, `rss list` to list \
+                 your devices, or `rss --help` for all commands."
             );
             Ok(2)
         }
@@ -337,7 +344,7 @@ fn ssh_destination(args: &[String]) -> Result<usize> {
             return if i + 1 < args.len() {
                 Ok(i + 1)
             } else {
-                bail!("ssh to which device?")
+                bail!("no device given for ssh")
             };
         }
         let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
@@ -355,7 +362,9 @@ fn ssh_destination(args: &[String]) -> Result<usize> {
                 attached
             };
             if c == 'J' {
-                bail!("-J (ProxyJump) isn't for rss: RemoteSync is the way to the device");
+                bail!(
+                    "-J (ProxyJump) is not supported by rss: RemoteSync provides the path to the device"
+                );
             }
             if c == 'o' {
                 let name = value
@@ -364,14 +373,16 @@ fn ssh_destination(args: &[String]) -> Result<usize> {
                     .unwrap_or_default()
                     .to_lowercase();
                 if name == "proxycommand" || name == "proxyjump" {
-                    bail!("-o {name} isn't for rss: RemoteSync is the way to the device");
+                    bail!(
+                        "-o {name} is not supported by rss: RemoteSync provides the path to the device"
+                    );
                 }
             }
             break;
         }
         i += 1;
     }
-    bail!("ssh to which device?")
+    bail!("no device given for ssh")
 }
 
 /// The ssh program on the PATH, or how to get one.
@@ -389,7 +400,7 @@ fn find_ssh() -> Result<std::path::PathBuf> {
         "Settings → System → Optional features → Add a feature → OpenSSH Client \
          (or, as an administrator: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0)"
     } else if cfg!(target_os = "macos") {
-        "macOS comes with it: check that /usr/bin is on your PATH"
+        "macOS includes it: check that /usr/bin is on your PATH"
     } else {
         "sudo apt install openssh-client (Debian, Ubuntu), sudo dnf install openssh-clients \
          (Fedora), or your system's OpenSSH client package"
@@ -487,7 +498,7 @@ fn copy_id(dest: &str, key: Option<&Path>) -> Result<i32> {
     }
     let status = child.wait()?;
     if status.success() {
-        eprintln!("Now try: rss {dest}");
+        eprintln!("To connect, run: rss {dest}");
     }
     Ok(status.code().unwrap_or(1))
 }
@@ -499,7 +510,7 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
         .into_iter()
         .map(|a| {
             a.into_string()
-                .map_err(|_| anyhow::anyhow!("an argument isn't text"))
+                .map_err(|_| anyhow::anyhow!("an argument is not valid text"))
         })
         .collect::<Result<_>>()?;
     let at = ssh_destination(&args)?;

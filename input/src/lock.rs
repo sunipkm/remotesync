@@ -119,7 +119,7 @@ mod imp {
                     return Ok(());
                 }
             }
-            anyhow::bail!("asked the desktop to lock, but it doesn't say that it did")
+            anyhow::bail!("asked the desktop to lock, but it does not say that it did")
         })
     }
 
@@ -222,6 +222,6 @@ mod imp {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     pub fn lock() -> anyhow::Result<()> {
-        anyhow::bail!("locking the screen isn't available on this system yet")
+        anyhow::bail!("locking the screen is not available on this system yet")
     }
 }

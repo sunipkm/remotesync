@@ -34,7 +34,7 @@ impl Encoder {
             )
         };
         if enc.is_null() || error != unsafe_opus::OPUS_OK {
-            bail!("Opus's encoder didn't start ({error})");
+            bail!("Opus's encoder did not start ({error})");
         }
         // SAFETY: requests with an integer, on a valid encoder.
         unsafe {
@@ -67,7 +67,7 @@ impl Encoder {
             )
         };
         if n < 0 {
-            bail!("Opus couldn't encode ({n})");
+            bail!("Opus could not encode ({n})");
         }
         out.truncate(n as usize);
         Ok(out)
@@ -92,7 +92,7 @@ impl Decoder {
         // SAFETY: libopus's own constructor.
         let dec = unsafe { unsafe_opus::opus_decoder_create(RATE, 1, &mut error) };
         if dec.is_null() || error != unsafe_opus::OPUS_OK {
-            bail!("Opus's decoder didn't start ({error})");
+            bail!("Opus's decoder did not start ({error})");
         }
         Ok(Decoder(dec))
     }

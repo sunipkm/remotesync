@@ -246,7 +246,7 @@ async fn run() {
         .await
         .map(|_| ())
         .expect_err("refused");
-    assert!(e.to_string().contains("doesn't allow tunnels"), "{e:#}");
+    assert!(e.to_string().contains("does not permit tunnels"), "{e:#}");
 
     // On, but only 22 by default.
     box_.tunnel_settings(&["on".into()], true).unwrap();
@@ -255,7 +255,7 @@ async fn run() {
         .await
         .map(|_| ())
         .expect_err("refused");
-    assert!(e.to_string().contains("isn't allowed"), "{e:#}");
+    assert!(e.to_string().contains("is not permitted"), "{e:#}");
 
     // Allowed: a tunnel to it carries bytes both ways (what ssh's
     // ProxyCommand gets).
@@ -527,7 +527,7 @@ fn headless_devices_let_authorized_devices_in() {
                 .await
                 .map(|_| ())
                 .expect_err("refused");
-            assert!(e.to_string().contains("doesn't allow tunnels"), "{e:#}");
+            assert!(e.to_string().contains("does not permit tunnels"), "{e:#}");
         });
 }
 
@@ -603,7 +603,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             let n = t.read(&mut buf).await.unwrap();
             assert_eq!(&buf[..n], b"nas:hi");
             let e = refused(laptop.tunnel_to(&nid, other).await.map(|_| ()));
-            assert!(e.contains("isn't allowed"), "{e}");
+            assert!(e.contains("is not permitted"), "{e}");
             let e = format!(
                 "{:#}",
                 laptop.list(&nid, "").await.expect_err("no browsing")
@@ -650,7 +650,8 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             // answers here is another matter).
             for n in [&laptop, &bob] {
                 if let Err(e) = n.tunnel_to(&nid, 22).await {
-                    assert!(!e.to_string().contains("allowed"), "{e:#}");
+                    let e = e.to_string();
+                    assert!(!e.contains("allowed") && !e.contains("permitted"), "{e}");
                 }
             }
             // An open tunnel closes once its entry is gone.
@@ -836,10 +837,11 @@ fn a_collaborator_is_let_in_to_a_user_device() {
             assert_eq!(remotesync_core::guests::guests_text(&list), "@bob: SSH");
             assert_eq!(studio.config.locked().tunnel.guests, list);
             if let Err(e) = bob.tunnel_to(&sid, 22).await {
-                assert!(!e.to_string().contains("allowed"), "{e:#}");
+                let e = e.to_string();
+                assert!(!e.contains("allowed") && !e.contains("permitted"), "{e}");
             }
             let e = refused(bob.tunnel_to(&sid, echo).await.map(|_| ()));
-            assert!(e.contains("isn't allowed"), "{e}");
+            assert!(e.contains("is not permitted"), "{e}");
 
             // The person is named, and not only the device.
             #[cfg(unix)]
@@ -870,9 +872,9 @@ fn a_collaborator_is_let_in_to_a_user_device() {
             let e = refused(bob.tunnel_to(&sid, 22).await.map(|_| ()));
             assert!(e.contains("SSH into"), "{e}");
             let e = refused(bob.tunnel_to(&sid, other).await.map(|_| ()));
-            assert!(e.contains("isn't allowed"), "{e}");
+            assert!(e.contains("is not permitted"), "{e}");
             let e = refused(laptop.tunnel_to(&sid, echo).await.map(|_| ()));
-            assert!(e.contains("doesn't allow tunnels"), "{e}");
+            assert!(e.contains("does not permit tunnels"), "{e}");
             // Bob can't open a port there, nor see or change who's let in.
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let rule = parse_rules(

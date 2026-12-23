@@ -164,8 +164,8 @@ Write a code in **Proposed**, or new wording, or `-`.
 | Needs permission there | kvm.rs | Input permissions required|
 | No such forward | tunnel.rs | invalid endpoint|
 | {name} lets only your app devices in: `remotesync tunnel allow on` there for all | tunnel.rs | {name} only  allows personal devices by default: execute `remotesync tunnel allow on` to allow CLI devices |
-| Listening on port {port} isn't allowed there | tunnel.rs | |
-| Port {port} isn't allowed there | tunnel.rs | |
+| Listening on port {port} is not permitted there | tunnel.rs | |
+| Port {port} is not permitted there | tunnel.rs | |
 
 "Too old: update RemoteSync there" in kvm.rs is created locally and never sent.
 

@@ -360,7 +360,7 @@ fn adapter_count() -> usize {
 fn trial() -> String {
     let enc = match Encoder::start((640, 360), (640, 360), 30, 2000) {
         Ok(e) => e,
-        Err(e) => return format!("didn't start: {e:#}"),
+        Err(e) => return format!("did not start: {e:#}"),
     };
     let (mut frames, mut keys, mut first) = (0, 0, String::new());
     let mut failed = None;
@@ -958,7 +958,7 @@ impl Mft {
                 )
             };
             if let Err(e) = r {
-                log::info!("desktop: {}: the bitrate wasn't taken: {e}", self.name);
+                log::info!("desktop: {}: the bitrate was not taken: {e}", self.name);
             }
         }
     }

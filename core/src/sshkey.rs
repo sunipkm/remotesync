@@ -44,14 +44,14 @@ pub fn parse_key(line: &str) -> Result<String> {
         bail!("not a public key (TYPE KEY [comment])");
     };
     if !TYPES.contains(&kind) {
-        bail!("not a public key type ssh takes plainly: {kind}");
+        bail!("not a public key type that ssh accepts: {kind}");
     }
     if data.len() < 16
         || !data
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))
     {
-        bail!("the key's data isn't base64");
+        bail!("the key's data is not base64");
     }
     Ok(line.to_string())
 }
@@ -68,7 +68,7 @@ pub fn read_key(file: Option<&Path>) -> Result<String> {
                 .map(|f| ssh.join(f))
                 .find(|p| p.is_file())
                 .context(
-                    "no ~/.ssh/id_ed25519.pub (make one: ssh-keygen -t ed25519), or give -i FILE",
+                    "no ~/.ssh/id_ed25519.pub: create one with ssh-keygen -t ed25519, or give -i FILE",
                 )?
         }
     };
@@ -104,7 +104,7 @@ $conf = Join-Path $env:ProgramData 'ssh\sshd_config'
 $adminFile = (Test-Path $conf) -and (Select-String -Path $conf -Pattern '^\s*Match\s+Group\s+administrators' -Quiet)
 if ($inAdmins -and $adminFile) {
   $f = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-  if (-not $elevated) { "You're an administrator: Windows' sshd reads your keys from $f, which this ssh session (not elevated) can't change"; exit 1 }
+  if (-not $elevated) { "This user is an administrator. The Windows sshd reads the keys of administrators from $f, which this ssh session (not elevated) cannot change."; exit 1 }
 } else {
   $d = Join-Path $HOME '.ssh'
   New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -117,7 +117,7 @@ if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $add = "`n" + $add }
 [IO.File]::AppendAllText($f, $add)
 if ($inAdmins -and $adminFile) {
   icacls.exe $f /inheritance:r /grant '*S-1-5-18:F' /grant '*S-1-5-32-544:F' | Out-Null
-  if ($LASTEXITCODE -ne 0) { "Added the key, but couldn't set the permissions sshd needs on $f"; exit 1 }
+  if ($LASTEXITCODE -ne 0) { "Added the key, but could not set the permissions sshd requires on $f"; exit 1 }
 }
 "Added the key to $f"
 "#;

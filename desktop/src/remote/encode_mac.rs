@@ -102,7 +102,7 @@ impl Encoder {
         let Some(session) = NonNull::new(session).filter(|_| status == 0) else {
             // SAFETY: made above, given to no session.
             drop(unsafe { Box::from_raw(out) });
-            bail!("this Mac's H.264 encoder didn't start ({status})");
+            bail!("this Mac's H.264 encoder did not start ({status})");
         };
         let encoder = Encoder {
             // SAFETY: created (+1), now owned here.
@@ -158,7 +158,7 @@ impl Encoder {
             for (key, value) in settings {
                 let status = VTSessionSetProperty(&encoder.session, key, Some(value));
                 if status != 0 {
-                    log::info!("desktop: VideoToolbox: {key} wasn't taken ({status})");
+                    log::info!("desktop: VideoToolbox: {key} was not taken ({status})");
                 }
             }
         }
@@ -212,7 +212,7 @@ impl Encoder {
                 Some(&rate),
             );
             if status != 0 {
-                bail!("VideoToolbox didn't take the bitrate ({status})");
+                bail!("VideoToolbox did not take the bitrate ({status})");
             }
             let _ = VTSessionSetProperty(
                 &self.session,
@@ -290,7 +290,7 @@ fn access_unit(sample: &CMSampleBuffer) -> Result<Encoded> {
         let to = NonNull::from(bytes.as_mut_slice()).cast();
         let status = block.copy_data_bytes(0, len, to);
         if status != 0 {
-            bail!("an encoded frame couldn't be read ({status})");
+            bail!("an encoded frame could not be read ({status})");
         }
         let time = sample.presentation_time_stamp();
         (bytes, u64::try_from(time.value).unwrap_or(0))

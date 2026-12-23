@@ -79,7 +79,7 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
         .is_some_and(|n| n.config.lock().is_ok_and(|c| !c.notifications.ring))
     {
         put(&mut stream, &Msg::NoAnswer).await?;
-        log::info!("call: {peer_name} called; calls don't ring this device");
+        log::info!("call: {peer_name} called; calls do not ring this device");
         return Ok(());
     }
     if relay::running(KIND) > 0 {
@@ -299,7 +299,7 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
         bail!(
             "{}",
             best.map(|(w, _)| w)
-                .unwrap_or_else(|| "Nobody answered".into())
+                .unwrap_or_else(|| "No device answered".into())
         );
     };
     // The others stop ringing.
@@ -463,7 +463,7 @@ fn talk(
             break String::new();
         }
         if lost.load(Ordering::Relaxed) {
-            break "The other side hung up".to_string();
+            break "The peer hung up".to_string();
         }
         let want = c.muted();
         if want != muted {
@@ -515,15 +515,15 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
     let events: Events = Arc::new(move |e| match e {
         Event::Ringing => println!("Ringing…"),
         Event::Connected { datagrams } => println!(
-            "Connected{}. Type m and Enter to mute or unmute; Enter alone hangs up.",
+            "Connected{}. Type m and Enter to mute or unmute. Enter alone hangs up.",
             if datagrams {
                 " (media as datagrams)"
             } else {
                 " (media on the stream)"
             }
         ),
-        Event::PeerMuted { muted: true } => println!("(the other side muted)"),
-        Event::PeerMuted { muted: false } => println!("(the other side unmuted)"),
+        Event::PeerMuted { muted: true } => println!("(the peer muted)"),
+        Event::PeerMuted { muted: false } => println!("(the peer unmuted)"),
         Event::Ended { why } => {
             let _ = done_tx.send(why);
         }
@@ -553,7 +553,7 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
         }
         _ => {
             return Some(usage(
-                "remotesync call <device>… (each rings; the first to answer takes it) | answer <id> | decline <id>",
+                "remotesync call <device>… (each device rings, and the first to answer takes the call) | answer <id> | decline <id>",
             ));
         }
     };

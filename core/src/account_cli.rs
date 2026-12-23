@@ -34,12 +34,12 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
             Status::SignIn(url) if !shown => {
                 match node.account.locked().code.clone() {
                     Some(code) => outln!(
-                        "Your one-time code: {code}\n\nOpen {url} (on this or any other device) \
-                         and enter it.\n"
+                        "One-time code: {code}\n\nOpen {url} on this or any other device, \
+                         and enter the code.\n"
                     ),
                     None => outln!(
-                        "Open this link in a browser, on this or any other device, to sign \
-                         in:\n\n  {url}\n"
+                        "To sign in, open this link in a browser on this or any other \
+                         device:\n\n  {url}\n"
                     ),
                 }
                 outln!("Waiting…");
@@ -49,8 +49,8 @@ pub(crate) async fn wait_signed_in(node: &Arc<Node>) -> Result<()> {
                 outln!("Signed in as @{}.", login.unwrap_or_default());
                 if pending {
                     outln!(
-                        "This device ({}, {}) waits for approval. On one of your devices, approve \
-                         it under Devices, or run\n  remotesync account approve \"{}\"",
+                        "This device ({}, {}) is waiting for approval. On one of your devices, \
+                         approve it under Devices, or run\n  remotesync account approve \"{}\"",
                         node.name(),
                         identity::short_id(node.id()),
                         node.name()
@@ -75,11 +75,11 @@ fn require_online(node: &Node) -> Result<()> {
         Status::SignedOut => bail!("Not signed in (see `remotesync login`)"),
         Status::SignIn(url) => bail!("Sign-in not finished: open {url}"),
         Status::Denied(r) => bail!("{r} Sign in again with `remotesync login`."),
-        Status::Connecting => bail!("Couldn't reach the account server"),
-        Status::Offline(e) => bail!("Couldn't reach the account server: {e}"),
+        Status::Connecting => bail!("Could not reach the coordination server"),
+        Status::Offline(e) => bail!("Could not reach the coordination server: {e}"),
         Status::Unverified(e) => bail!(
-            "Refused the account server: {e}. Sign out and sign in again only if the server's \
-             database was replaced."
+            "The coordination server was rejected: {e}. Sign out and sign in again only if the \
+             server's database was replaced."
         ),
     }
 }
@@ -100,7 +100,7 @@ fn find_device(node: &Node, query: &str) -> Result<DeviceInfo> {
     match matches.as_slice() {
         [d] => Ok((*d).clone()),
         [] => bail!("no device of your account matches {query:?}"),
-        _ => bail!("{query:?} matches several devices; use its ID"),
+        _ => bail!("{query:?} matches several devices: give the device ID"),
     }
 }
 
@@ -242,7 +242,7 @@ fn print_status(node: &Node) {
     }
     for a in &st.contacts.invites_in {
         outln!(
-            "\n@{} wants to collaborate: remotesync account answer {} [--decline]",
+            "\n@{} asks to collaborate: remotesync account answer {} [--decline]",
             a.login,
             a.login
         );
@@ -285,10 +285,10 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         AccountCmd::Approve { device } => {
             let d = find_device(node, &device)?;
             if d.status != DeviceStatus::Pending {
-                bail!("{} isn't waiting for approval", d.name);
+                bail!("{} is not waiting for approval", d.name);
             }
             node.approve_account_device(&d.key)?;
-            outln!("Approved {}: it's one of your devices now.", d.name);
+            outln!("Approved {}. It is now one of your devices.", d.name);
         }
         AccountCmd::Remove { device } => {
             let d = find_device(node, &device)?;
@@ -303,7 +303,8 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
         AccountCmd::Add { login } => {
             node.invite_contact(&login)?;
             outln!(
-                "Asked @{} to collaborate; they'll see it when they're next online, or when they first sign in.",
+                "Asked @{} to collaborate. The request is shown when @{} is next online, or signs in for the first time.",
+                login.trim_start_matches('@'),
                 login.trim_start_matches('@')
             );
         }
@@ -372,7 +373,7 @@ pub(crate) async fn run(node: &Arc<Node>, cmd: Option<AccountCmd>) -> Result<()>
                         bail!("{e}");
                     }
                     if tokio::time::Instant::now() > deadline {
-                        bail!("the server didn't answer");
+                        bail!("the server did not answer");
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 };
@@ -410,7 +411,7 @@ fn find_org(node: &Node, login: &str) -> Result<remotesync_coord::proto::Org> {
     let st = node.account.locked();
     if st.orgs.is_empty() {
         bail!(
-            "this account belongs to no organization on the server (or the server needs an update)"
+            "this account belongs to no organization on the server, or the server requires an update"
         );
     }
     st.orgs
@@ -513,7 +514,7 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
             let m = find_member(node, &o, &login).await?;
             node.converse(m.account.id, o.id).await?;
             outln!(
-                "You and @{} can write to each other now: remotesync msg {} <text>",
+                "You and @{} may now message each other: remotesync msg {} <text>",
                 m.account.login,
                 m.account.login
             );
@@ -522,7 +523,7 @@ async fn org(node: &Arc<Node>, cmd: OrgCmd) -> Result<()> {
             let o = find_org(node, &org)?;
             if node.invite_member(o.id, &invitee).await? {
                 outln!(
-                    "Asked to invite {invitee} to {}: an Admin or Inviter approves it first.",
+                    "Requested an invitation of {invitee} to {}. An Admin or Inviter must approve it first.",
                     o.login
                 );
             } else {
@@ -661,7 +662,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
         match node.connect_punched(&d.key).await {
             Ok(s) => Some(s),
             Err(e) => {
-                outln!("no path of our own: {e:#}");
+                outln!("no direct path: {e:#}");
                 None
             }
         }
@@ -780,12 +781,12 @@ pub(crate) fn rss_login(
         args.push("--code".into());
     } else {
         if !std::io::stdin().is_terminal() {
-            bail!("say how to sign in: --web, --with-token (reading stdin) or --key KEY");
+            bail!("choose how to sign in: --web, --with-token (reading stdin) or --key KEY");
         }
-        eprintln!("? How would you like to sign in to {server}?");
+        eprintln!("? Choose how to sign in to {server}:");
         eprintln!("  1. With a web browser: a code to enter on GitHub, on any device");
         eprintln!(
-            "  2. Paste a GitHub token (scopes read:user, and read:org if the server needs an organisation)"
+            "  2. Paste a GitHub token (scopes read:user, and read:org if the server requires an organization)"
         );
         if keys {
             eprintln!(

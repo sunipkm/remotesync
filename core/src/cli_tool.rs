@@ -165,7 +165,7 @@ fn as_admin(script: &str) -> Result<()> {
     let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
     let apple = format!(
         "do shell script \"{escaped}\" with administrator privileges \
-         with prompt \"RemoteSync wants to set up the remotesync command.\""
+         with prompt \"RemoteSync requests permission to install the remotesync command.\""
     );
     let out = std::process::Command::new("osascript")
         .args(["-e", &apple])
@@ -177,7 +177,7 @@ fn as_admin(script: &str) -> Result<()> {
     let err = String::from_utf8_lossy(&out.stderr);
     // -128: the dialog was cancelled.
     if err.contains("-128") {
-        bail!("Not changed: no administrator");
+        bail!("Not changed: administrator authorization was not granted");
     }
     bail!("{}", err.trim())
 }
@@ -189,7 +189,7 @@ pub fn install() -> Result<String> {
     let exe = crate::fsutil::current_exe()?;
     let docs = write_docs()?;
     as_admin(&install_script(&exe, &docs, &pages(&docs)))?;
-    Ok("remotesync is ready in Terminal (open a new window)".into())
+    Ok("The remotesync command is installed. Open a new Terminal window to use it.".into())
 }
 
 #[cfg(target_os = "macos")]

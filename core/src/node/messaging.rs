@@ -175,7 +175,7 @@ impl Node {
             let why = if taken {
                 "accepted on another of their devices"
             } else {
-                "that file isn't offered any more"
+                "that file is no longer offered"
             };
             write_msg(&mut stream, &Msg::Error(why.into())).await?;
             stream.finish().await;
@@ -272,7 +272,7 @@ impl Node {
             }
             _ => None,
         }) else {
-            bail!("that file isn't waiting to be accepted");
+            bail!("that file is not waiting to be accepted");
         };
         self.set_chat_status(peer, id, chat::Status::Receiving);
         let res = self.fetch_offered(peer, id, &name, size).await;
@@ -352,7 +352,7 @@ impl Node {
             .get(peer, id)
             .is_some_and(|m| !m.outgoing && m.status == chat::Status::Offered);
         if !offered {
-            bail!("that file isn't waiting to be accepted");
+            bail!("that file is not waiting to be accepted");
         }
         self.set_chat_status(peer, id, chat::Status::Declined);
         let tell = async {
@@ -367,7 +367,7 @@ impl Node {
             anyhow::Ok(())
         };
         if let Err(e) = tell.await {
-            log::info!("couldn't tell the sender about the declined file: {e:#}");
+            log::info!("could not tell the sender about the declined file: {e:#}");
         }
         Ok(())
     }

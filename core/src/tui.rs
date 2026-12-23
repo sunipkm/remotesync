@@ -395,7 +395,7 @@ impl Ui {
                 self.bell = true;
                 self.note = Some((
                     true,
-                    format!("{} wants to send you files: see Offers (3)", p.peer_name),
+                    format!("{} offers files. See Offers (3).", p.peer_name),
                     Instant::now(),
                 ));
             }
@@ -685,7 +685,7 @@ impl Ui {
                             "send_files",
                             json!({ "target": { "device": device }, "paths": [path], "dest": null,
                                     "delete": false, "includeIgnored": false }),
-                            note(format!("Sending to {name}: see Transfers (2)")),
+                            note(format!("Sending to {name}. See Transfers (2).")),
                         )]
                     }
                     For::Pull { peer, paths } => {
@@ -697,7 +697,7 @@ impl Ui {
                             "pull",
                             json!({ "peer": peer, "paths": paths, "dest": dest,
                                     "delete": false, "includeIgnored": false }),
-                            note("Getting the files: see Transfers (2)"),
+                            note("Getting the files. See Transfers (2)."),
                         )]
                     }
                     For::Accept(id) => {
@@ -705,7 +705,7 @@ impl Ui {
                         vec![call(
                             "answer_prompt",
                             json!({ "id": id, "accept": true, "dest": dest }),
-                            note("Accepted: see Transfers (2)"),
+                            note("Accepted. See Transfers (2)."),
                         )]
                     }
                 };
@@ -727,7 +727,10 @@ impl Ui {
                     return Vec::new();
                 };
                 if p.contact {
-                    self.say(false, "A collaborator's device: send files or chat (s, m)");
+                    self.say(
+                        false,
+                        "A collaborator's device supports only sending files and chat (s, m)",
+                    );
                     return Vec::new();
                 }
                 self.browse = Some(Browse {
@@ -926,7 +929,7 @@ impl Ui {
                     return vec![call(
                         "answer_prompt",
                         json!({ "id": p.id, "accept": false, "dest": null }),
-                        note("Turned down"),
+                        note("Declined"),
                     )];
                 }
             }
@@ -1002,7 +1005,7 @@ impl Ui {
                     let (cmd, done) = if accept {
                         ("chat_accept_file", "Downloading")
                     } else {
-                        ("chat_decline_file", "Turned down")
+                        ("chat_decline_file", "Declined")
                     };
                     return vec![call(cmd, json!({ "peer": conv, "id": m.id }), note(done))];
                 }
@@ -1165,7 +1168,7 @@ fn keys_help(ui: &Ui) -> String {
         }
         Tab::Devices => format!("Enter browse · s send · m message · {tabs}"),
         Tab::Transfers => format!("c cancel · r resume · d delete · x clear finished · {tabs}"),
-        Tab::Offers => format!("a accept · t accept into… · r turn down · {tabs}"),
+        Tab::Offers => format!("a accept · t accept into… · r decline · {tabs}"),
         Tab::Chats if ui.open.is_some() => {
             "Enter send · /file PATH · /accept · /decline · Esc back".into()
         }
@@ -1200,7 +1203,7 @@ fn draw_devices(f: &mut Frame, area: Rect, ui: &Ui) {
     let devices = ui.view.devices();
     if devices.is_empty() {
         let msg = if ui.view.account.login.is_none() {
-            "Not signed in: remotesync login SERVER (see remotesync login --help)"
+            "Not signed in. Run remotesync login SERVER (see remotesync login --help)."
         } else {
             "No other devices yet"
         };
@@ -1420,10 +1423,7 @@ fn bar(fraction: f64, width: usize) -> String {
 
 fn draw_offers(f: &mut Frame, area: Rect, ui: &Ui) {
     if ui.view.prompts.is_empty() {
-        f.render_widget(
-            Paragraph::new("Nobody is offering you files").block(block("Offers")),
-            area,
-        );
+        f.render_widget(Paragraph::new("No offers").block(block("Offers")), area);
         return;
     }
     let items: Vec<ListItem> = ui
@@ -1442,7 +1442,7 @@ fn draw_offers(f: &mut Frame, area: Rect, ui: &Ui) {
                         p.peer_name.clone(),
                         Style::new().add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!(" wants to send you {what}")),
+                    Span::raw(format!(" offers {what}")),
                 ]),
                 Line::from(Span::styled(
                     format!(
@@ -1469,7 +1469,7 @@ fn draw_chats(f: &mut Frame, area: Rect, ui: &Ui) {
     let chats = ui.chats();
     if chats.is_empty() {
         f.render_widget(
-            Paragraph::new("No chats yet: m on a device (1) to start one").block(block("Chats")),
+            Paragraph::new("No chats. Press m on a device (1) to start one.").block(block("Chats")),
             area,
         );
         return;
@@ -1531,7 +1531,7 @@ fn draw_chat(f: &mut Frame, area: Rect, ui: &Ui, conv: &str) {
         let status = match m.status.as_str() {
             "failed" => format!(" [not delivered: {}]", m.error.clone().unwrap_or_default()),
             "offered" => " [offered: /accept or /decline]".into(),
-            "awaiting" => " [waiting for them to accept]".into(),
+            "awaiting" => " [waiting for acceptance]".into(),
             "declined" => " [declined]".into(),
             "receiving" | "sending" => m
                 .progress
@@ -1581,7 +1581,7 @@ enum Got {
 /// `remotesync tui`.
 pub fn run(home: &Path) -> Result<()> {
     if !std::io::stdout().is_terminal() {
-        bail!("the TUI needs a terminal");
+        bail!("the TUI requires a terminal");
     }
     if crate::api::client::running(home).is_none() {
         start_daemon(home)?;
@@ -1667,12 +1667,12 @@ pub fn run(home: &Path) -> Result<()> {
 /// Nothing's running for this user: offer to start `remotesync daemon` in
 /// the background (it keeps running after the TUI ends).
 fn start_daemon(home: &Path) -> Result<()> {
-    eprint!("RemoteSync isn't running. Start it in the background (remotesync daemon)? [Y/n] ");
+    eprint!("RemoteSync is not running. Start it in the background (remotesync daemon)? [Y/n] ");
     let _ = std::io::stderr().flush();
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     if answer.trim().to_lowercase().starts_with('n') {
-        bail!("RemoteSync isn't running");
+        bail!("RemoteSync is not running");
     }
     let exe = crate::fsutil::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
@@ -1699,7 +1699,7 @@ fn start_daemon(home: &Path) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    bail!("RemoteSync didn't start: see remotesync daemon")
+    bail!("RemoteSync did not start. See remotesync daemon.")
 }
 
 #[cfg(test)]
@@ -1791,7 +1791,7 @@ mod tests {
         assert!(s.contains("photos") && s.contains("50%"), "{s}");
         ui.on_key(key(KeyCode::Char('3')));
         let s = screen(&ui);
-        assert!(s.contains("bob-pc wants to send you report.pdf"), "{s}");
+        assert!(s.contains("bob-pc offers report.pdf"), "{s}");
         ui.on_key(key(KeyCode::Char('4')));
         let s = screen(&ui);
         assert!(s.contains("@bob") && s.contains("hi there"), "{s}");

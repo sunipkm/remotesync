@@ -100,7 +100,7 @@ impl Player {
                 format
             }
         }
-        .context("the host's sound format isn't playable here")?;
+        .context("the host's sound format is not playable here")?;
         // SAFETY: a standard format (32-bit float, deinterleaved).
         let output = unsafe {
             AVAudioFormat::initStandardFormatWithSampleRate_channels(
@@ -124,7 +124,7 @@ impl Player {
             engine.connect_to_format(&node, &engine.mainMixerNode(), Some(&output));
             engine.startAndReturnError().map_err(|e| {
                 anyhow!(
-                    "the sound output didn't start: {}",
+                    "the sound output did not start: {}",
                     e.localizedDescription()
                 )
             })?;

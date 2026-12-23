@@ -94,11 +94,11 @@ const LOGGED_IN: &str = "Someone logged in on this computer: connect again in a 
 fn lock_screen() {
     let run = || match lock_now() {
         Ok(()) => log::info!("desktop: locked the screen: the last session ended"),
-        Err(e) => log::warn!("desktop: the screen wasn't locked: {e:#}"),
+        Err(e) => log::warn!("desktop: the screen was not locked: {e:#}"),
     };
     let thread = std::thread::Builder::new().name("desktop-lock".into());
     if let Err(e) = thread.spawn(run) {
-        log::warn!("desktop: the screen wasn't locked: {e}");
+        log::warn!("desktop: the screen was not locked: {e}");
     }
 }
 
@@ -382,7 +382,7 @@ async fn session(
             .and_then(|d| {
                 // macOS drops input without its permission, and says nothing.
                 if cfg!(target_os = "macos") && !d.access().inject {
-                    anyhow::bail!("macOS doesn't let RemoteSync control this Mac (Accessibility)");
+                    anyhow::bail!("macOS does not let RemoteSync control this Mac (Accessibility)");
                 }
                 Ok(d)
             })
@@ -617,7 +617,7 @@ async fn session(
                         );
                         (pipeline, frames) = (p, rx);
                     }
-                    Err(e) => log::info!("desktop: capture didn't start again: {e:#}"),
+                    Err(e) => log::info!("desktop: capture did not start again: {e:#}"),
                 }
             }
         }

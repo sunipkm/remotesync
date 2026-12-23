@@ -73,13 +73,13 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         if super::host::AGENT.load(std::sync::atomic::Ordering::Relaxed) {
             // The console agent is SYSTEM: it switches the display itself.
             super::vdisplay::set(Some((w, h))).context(
-                "this computer has no display turned on, and RemoteSync's virtual display isn't \
+                "this computer has no display turned on, and RemoteSync's virtual display is not \
              available",
             )?;
             Box::new(OwnDisplay)
         } else {
             Box::new(remotesync_core::winservice::virtual_display(w, h).context(
-                "this computer has no display turned on, and RemoteSync's virtual display isn't \
+                "this computer has no display turned on, and RemoteSync's virtual display is not \
              available",
             )?)
         };
@@ -89,7 +89,7 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         let waited = started.elapsed();
         if waited > std::time::Duration::from_secs(15) {
             bail!(
-                "the virtual display is on, but Windows doesn't show the desktop on it \
+                "the virtual display is on, but Windows does not show the desktop on it \
                  (Display settings may list it as not in use)"
             );
         }

@@ -645,7 +645,7 @@ impl Node {
             .unwrap_or_default();
         for ob in all {
             if let Err(e) = ob.persist() {
-                log::warn!("stream {}: keeping what's in memory: {e:#}", ob.def.name);
+                log::warn!("stream {}: keeping what is in memory: {e:#}", ob.def.name);
             }
         }
     }
@@ -773,7 +773,7 @@ impl Node {
         let mut idle_since = std::time::Instant::now();
         let result: Result<()> = loop {
             if reader.is_finished() {
-                break Err(anyhow::anyhow!("the receiver went away"));
+                break Err(anyhow::anyhow!("the receiver disconnected"));
             }
             for (from, to) in ob.take_dropped() {
                 wire::write(&mut wr, &Up::Dropped { from, to }).await?;

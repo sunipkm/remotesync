@@ -170,7 +170,7 @@ mod imp {
                                     held = rt.block_on(inhibit(&conn));
                                     if held.is_none() {
                                         log::info!(
-                                            "keeping the display on: the desktop doesn't offer it"
+                                            "keeping the display on: the desktop does not offer it"
                                         );
                                     }
                                 }

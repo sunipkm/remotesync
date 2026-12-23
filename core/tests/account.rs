@@ -508,13 +508,13 @@ async fn service_account_roles_services_and_transfer_events() {
         .open_service(&inst_id, "test.ingest/1", Flow::Send)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("doesn't send"), "{e:#}");
+    assert!(format!("{e:#}").contains("does not send"), "{e:#}");
     let e = inst
         .node
         .open_service(&nas_id, "test.ingest/1", Flow::Receive)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("doesn't take files in"), "{e:#}");
+    assert!(format!("{e:#}").contains("does not receive files"), "{e:#}");
 
     // Files: the instrument pushes, the NAS hears what arrived.
     let ended: Arc<std::sync::Mutex<Vec<TransferEnded>>> = Default::default();

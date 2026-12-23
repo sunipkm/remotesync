@@ -196,7 +196,7 @@ fn samples(sample: &CMSampleBuffer) -> Result<Vec<i16>> {
     // SAFETY: as above.
     let _block = NonNull::new(block).map(|b| unsafe { CFRetained::from_raw(b) });
     if status != 0 {
-        bail!("a sample's sound couldn't be read ({status})");
+        bail!("a sample's sound could not be read ({status})");
     }
     let floats = |b: &AudioBuffer| -> &[f32] {
         if b.mData.is_null() {
@@ -403,7 +403,7 @@ fn mute_default_output() -> Result<Option<String>> {
         None,
     )
     .context("no sound output")?;
-    let muted: u32 = get(device, mute_address(), None).context("it can't be muted")?;
+    let muted: u32 = get(device, mute_address(), None).context("it cannot be muted")?;
     if muted != 0 {
         return Ok(None);
     }

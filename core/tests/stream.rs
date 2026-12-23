@@ -623,7 +623,7 @@ async fn handover() {
             .any(|s| {
                 s.last_error
                     .as_deref()
-                    .is_some_and(|e| e.contains("No program takes incoming streams"))
+                    .is_some_and(|e| e.contains("No program is taking incoming streams"))
             })
     })
     .await;
@@ -922,7 +922,7 @@ async fn bus() {
     drop(offer);
     call("camera/end");
     let r = result(next("the interrupted call", &answer(slow)).await);
-    assert_eq!(r, Err("The program offering commands went away".into()));
+    assert_eq!(r, Err("The program offering commands disconnected".into()));
     next("no provider", &state(true, false)).await;
 
     // The capability is withdrawn: what is not given is not sent, and the

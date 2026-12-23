@@ -56,7 +56,7 @@ impl Node {
 fn version_refusal(protocol: u32) -> Option<String> {
     (protocol != proto::PROTOCOL).then(|| {
         format!(
-            "this program speaks version {protocol} of the stream protocol, and RemoteSync version {}: update {}",
+            "this program supports version {protocol} of the stream protocol, and RemoteSync version {}: update {}",
             proto::PROTOCOL,
             if protocol < proto::PROTOCOL {
                 "the program's remotesync-stream library"
@@ -109,7 +109,7 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
             let caller = node.tunnel_caller(from);
             return answer(r.socket(), &Reply::Caller { caller });
         }
-        _ => bail!("a stream's opening first"),
+        _ => bail!("expected a stream's opening first"),
     };
     if let Some(why) = version_refusal(open.protocol) {
         answer(r.socket(), &Reply::Refused { why })?;

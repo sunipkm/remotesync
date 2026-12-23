@@ -427,7 +427,7 @@ impl Decoder {
                 }
             }
         }
-        bail!("the decoder's output doesn't settle")
+        bail!("the decoder's output does not settle")
     }
 }
 

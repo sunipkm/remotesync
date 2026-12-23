@@ -266,7 +266,7 @@ impl Desktop for X11Desktop {
             Ok(Err(e)) => Err(e),
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                bail!("couldn't take the keyboard and mouse")
+                bail!("could not take the keyboard and mouse")
             }
         }
     }

@@ -88,7 +88,7 @@ impl Node {
             bail!("the away time is 1 to {AWAY_MINUTES_MAX} minutes");
         }
         if self.account.locked().away_minutes.is_none() {
-            bail!("the server doesn't keep an away time: update it");
+            bail!("the server does not support an away time: update it");
         }
         self.send_server(ClientMsg::SetAwayMinutes { minutes })
     }
@@ -100,7 +100,7 @@ impl Node {
     pub fn set_display_name(&self, name: Option<String>) -> Result<()> {
         use remotesync_coord::proto::NAME_MAX;
         if self.account.locked().names.is_none() {
-            bail!("the server doesn't keep display names: update it");
+            bail!("the server does not support display names: update it");
         }
         let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
         if name.as_ref().is_some_and(|n| n.chars().count() > NAME_MAX) {
@@ -114,7 +114,7 @@ impl Node {
     pub fn set_busy(&self, minutes: Option<u32>, reason: Option<String>) -> Result<()> {
         use remotesync_coord::proto::{BUSY_MAX_MS, BUSY_REASON_MAX};
         if !self.account.locked().busy_kept {
-            bail!("the server doesn't keep Do not disturb: update it");
+            bail!("the server does not support Do not disturb: update it");
         }
         let until_ms = match minutes {
             Some(m) => {

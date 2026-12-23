@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(
             choose(&both, true),
             Some(AudioCodec::Opus),
-            "the route doesn't matter"
+            "the route does not matter"
         );
         let aac_or_pcm = [AudioCodec::Aac, AudioCodec::Pcm];
         assert_eq!(choose(&aac_or_pcm, false), Some(AudioCodec::Pcm));

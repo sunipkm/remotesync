@@ -101,7 +101,7 @@ pub fn adopt(node: &Arc<Node>, env: BTreeMap<String, String>) -> bool {
     if env == current() && node.desktop_working() {
         return false;
     }
-    node.log("Your desktop session is here: restarting to share its keyboard and mouse");
+    node.log("The desktop session started: restarting to share its keyboard and mouse");
     restart_soon(node, env)
 }
 
@@ -112,7 +112,7 @@ pub fn session_ended(node: &Arc<Node>) -> bool {
     if !cfg!(target_os = "linux") || !DAEMON.load(Ordering::Relaxed) {
         return false;
     }
-    node.log("Your desktop session ended: restarting for the next one");
+    node.log("The desktop session ended: restarting for the next one");
     restart_soon(node, current())
 }
 
@@ -137,7 +137,7 @@ fn restart(env: &BTreeMap<String, String>) {
     let exe = match crate::fsutil::current_exe() {
         Ok(p) => p,
         Err(e) => {
-            log::error!("can't restart for the desktop session: {e}");
+            log::error!("cannot restart for the desktop session: {e}");
             return;
         }
     };
@@ -151,7 +151,7 @@ fn restart(env: &BTreeMap<String, String>) {
     }
     let e = cmd.exec();
     log::error!(
-        "can't restart {} for the desktop session: {e}",
+        "cannot restart {} for the desktop session: {e}",
         exe.display()
     );
 }
