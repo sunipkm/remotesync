@@ -601,7 +601,11 @@ impl App {
                 away,
             },
         );
-        log::info!("online: {name} ({}) of @{}", &key[..8], acct.login);
+        log::info!(
+            "online: {name} ({}) of @{}",
+            crate::short(&key, 8),
+            acct.login
+        );
         self.push_devices(account);
         self.push_contacts(account);
         self.push_to_contacts(account);
@@ -674,7 +678,10 @@ impl App {
         };
         match self.db.register_device(account, new, max, caps, pending)? {
             Registered::Ok(d) if d.status == DeviceStatus::Pending => {
-                log::info!("{} waits for approval on account {account}", &key[..8]);
+                log::info!(
+                    "{} waits for approval on account {account}",
+                    crate::short(key, 8)
+                );
             }
             Registered::Ok(_) => {}
             Registered::OtherAccount => {
@@ -913,7 +920,7 @@ impl App {
                     }
                     if matches!(msg, ClientMsg::SignOut) {
                         self.db.delete_session(token)?;
-                        log::info!("signed out: {}", &key[..8]);
+                        log::info!("signed out: {}", crate::short(key, 8));
                         return Ok(());
                     }
                     // Waiting for approval: only about itself.
@@ -1092,7 +1099,11 @@ impl App {
                 if let Some(c) = self.conns.locked().get_mut(&conn_id) {
                     c.asleep = asleep;
                 }
-                log::info!("{}: {}", &key[..8], if asleep { "asleep" } else { "awake" });
+                log::info!(
+                    "{}: {}",
+                    crate::short(key, 8),
+                    if asleep { "asleep" } else { "awake" }
+                );
                 self.push_devices(account);
                 self.push_to_contacts(account);
             }
@@ -1105,7 +1116,11 @@ impl App {
                     _ => false,
                 };
                 if changed {
-                    log::debug!("{}: {}", &key[..8], if away { "away" } else { "back" });
+                    log::debug!(
+                        "{}: {}",
+                        crate::short(key, 8),
+                        if away { "away" } else { "back" }
+                    );
                     self.push_devices(account);
                     self.push_to_contacts(account);
                 }
@@ -1165,7 +1180,7 @@ impl App {
                 if self.db.approve_device(account, &target)? {
                     log::info!(
                         "{} approved {} ({})",
-                        &key[..8],
+                        crate::short(key, 8),
                         &target[..8.min(target.len())],
                         d.name
                     );
@@ -1204,7 +1219,11 @@ impl App {
                 }
                 match self.db.set_caps(&target, caps)? {
                     Some(owner) => {
-                        log::info!("{} set the capabilities of {}", &key[..8], &target[..8]);
+                        log::info!(
+                            "{} set the capabilities of {}",
+                            crate::short(key, 8),
+                            crate::short(&target, 8)
+                        );
                         self.push_devices(owner);
                         self.push_to_contacts(owner);
                     }
@@ -1227,7 +1246,11 @@ impl App {
                 let from = self
                     .db
                     .move_device(&target, account, &collaborators, &managed)?;
-                log::info!("admin {} took over {}", &key[..8], &target[..8]);
+                log::info!(
+                    "admin {} took over {}",
+                    crate::short(key, 8),
+                    crate::short(&target, 8)
+                );
                 // It reconnects, on its new account.
                 self.conns.locked().retain(|_, c| c.key != target);
                 for a in [from, account] {
@@ -1418,7 +1441,10 @@ impl App {
         };
         self.db
             .create_key(id, account, &label, hash, expires, gives)?;
-        log::info!("enrollment key {id} ({label}) created by {}", &me[..8]);
+        log::info!(
+            "enrollment key {id} ({label}) created by {}",
+            crate::short(me, 8)
+        );
         self.push_keys(account);
         Ok(ServerMsg::KeyCreated { id: id.into() })
     }
@@ -1795,11 +1821,11 @@ impl App {
             }
             Request::RotateCapsKey => {
                 let key = self.db.rotate_caps_key()?;
-                log::info!("admin: new key for capabilities {}", &key[..16]);
+                log::info!("admin: new key for capabilities {}", crate::short(&key, 16));
                 Ok(format!(
                     "New Capability Signing Key: {}…, vouched for by the previous key. \
                      Restart the server to use it",
-                    &key[..16]
+                    crate::short(&key, 16)
                 ))
             }
             Request::CreateService { name } => {

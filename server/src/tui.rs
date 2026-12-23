@@ -393,7 +393,7 @@ fn clock(ms: i64) -> String {
 }
 
 fn short(key: &str) -> &str {
-    &key[..12.min(key.len())]
+    crate::short(key, 12)
 }
 
 fn draw(f: &mut Frame, ui: &Ui) {
