@@ -143,6 +143,7 @@ pub fn start(_home: &Path, _peer: &str, _ended: Box<dyn FnOnce(String) + Send>) 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>) -> Result<()> {
     let mut source = source::pick()?;
+    log::info!("share: picked; opening the stream to {peer}");
     let link = Arc::new(Link::open(home, peer, SERVICE).map_err(|e| {
         if format!("{e:#}").contains("No service") {
             anyhow!("The other device requires a newer RemoteSync to show shared screens")
@@ -189,11 +190,19 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>) -> Result<()> {
             }
         }
     };
+    log::info!("share: the viewer is connected");
     if !hello.codecs.contains(&Codec::H264) {
         link.close();
         bail!("The other device does not decode H.264");
     }
     let sent = send_pictures(&link, source.as_mut(), stop);
+    log::info!(
+        "share: sending ended ({})",
+        match &sent {
+            Ok(()) => "stopped".to_string(),
+            Err(e) => format!("{e:#}"),
+        }
+    );
     let why = match &sent {
         Ok(()) => STOPPED.to_string(),
         Err(e) => format!("{STOPPED}: {e:#}"),
