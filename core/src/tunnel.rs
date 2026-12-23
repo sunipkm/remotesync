@@ -1597,7 +1597,7 @@ pub mod relay {
 
     /// Relays chunks between `conn` and `stream` until either side ends.
     pub fn pipe(rt: &tokio::runtime::Handle, conn: Arc<dyn Conn>, stream: Stream) {
-        pipe_with(rt, conn, stream, None);
+        let _ = pipe_with(rt, conn, stream, None);
     }
 
     /// [`pipe`], with the stream's datagrams too (as datagram chunks).
@@ -1606,8 +1606,8 @@ pub mod relay {
         conn: Arc<dyn Conn>,
         stream: Stream,
         datagrams: Option<remotesync_net::transport::Datagrams>,
-    ) {
-        let datagrams = datagrams.map(Arc::new);
+    ) -> String {
+        let mut datagrams = datagrams.map(Arc::new);
         let up_datagrams = datagrams.clone();
         let (mut rd, mut wr) = tokio::io::split(stream);
         let up = {
@@ -1615,11 +1615,11 @@ pub mod relay {
             let rt = rt.clone();
             std::thread::spawn(move || {
                 let mut c = Io(&*conn);
-                loop {
+                let why = loop {
                     match read_frame(&mut c) {
                         Ok(Frame::Bytes(d)) if !d.is_empty() => {
-                            if rt.block_on(wr.write_all(&d)).is_err() {
-                                break;
+                            if let Err(e) = rt.block_on(wr.write_all(&d)) {
+                                break format!("sending to the device failed ({e})");
                             }
                         }
                         Ok(Frame::Datagram(d)) => {
@@ -1627,10 +1627,12 @@ pub mod relay {
                                 let _ = dg.send(&d);
                             }
                         }
-                        _ => break,
+                        Ok(Frame::Bytes(_)) => break "the program ended it".to_string(),
+                        Err(e) => break format!("the program went away ({e})"),
                     }
-                }
+                };
                 let _ = rt.block_on(wr.shutdown());
+                why
             })
         };
         let mut buf = vec![0u8; 64 * 1024];
@@ -1639,7 +1641,7 @@ pub mod relay {
             Read(std::io::Result<usize>),
             Datagram(Option<bytes::Bytes>),
         }
-        loop {
+        let down = loop {
             let got = rt.block_on(async {
                 match &datagrams {
                     Some(dg) => tokio::select! {
@@ -1652,21 +1654,26 @@ pub mod relay {
             match got {
                 Got::Read(Ok(n)) if n > 0 => {
                     if write_chunk(&mut c, buf.get(..n).unwrap_or_default()).is_err() {
-                        break;
+                        break "the program went away".to_string();
                     }
                 }
                 Got::Datagram(Some(d)) => {
                     if write_datagram(&mut c, &d).is_err() {
-                        break;
+                        break "the program went away".to_string();
                     }
                 }
-                // The connection's datagrams ended: the stream goes on.
-                Got::Datagram(None) => {}
-                _ => break,
+                // The connection's datagrams ended: the stream goes on,
+                // without them (else their end is met again at once).
+                Got::Datagram(None) => datagrams = None,
+                Got::Read(Ok(_)) => break "the device ended it".to_string(),
+                Got::Read(Err(e)) => break format!("the device's stream failed ({e})"),
             }
-        }
+        };
         let _ = write_chunk(&mut c, &[]);
-        let _ = up.join();
+        let up = up
+            .join()
+            .unwrap_or_else(|_| "the relay's thread failed".to_string());
+        format!("from the device: {down}; to the device: {up}")
     }
 
     /// The running instance's side of `remotesync forward`: runs the rules,
