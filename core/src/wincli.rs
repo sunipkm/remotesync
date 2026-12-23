@@ -255,12 +255,14 @@ pub fn install(exe: &Path) -> Result<String> {
         });
     }
     let completions = if shells.is_empty() {
-        " (completions: PowerShell doesn't run scripts here; see `rss completions powershell`)"
+        " (without completions: PowerShell does not run scripts on this computer; see `rss completions powershell`)"
             .to_string()
     } else {
         format!(", with completions in {}", shells.join(" and "))
     };
-    Ok(format!("rss is on your PATH (new terminals){completions}."))
+    Ok(format!(
+        "rss is on your PATH in new terminals{completions}."
+    ))
 }
 
 /// Takes rss off the PATH and its completions out of PowerShell.
@@ -290,7 +292,7 @@ pub fn uninstall(exe: &Path) -> Result<String> {
         }
     }
     let _ = std::fs::remove_file(completions_file());
-    Ok("Took rss off your PATH.".into())
+    Ok("Removed rss from your PATH.".into())
 }
 
 #[cfg(test)]

@@ -341,7 +341,7 @@ impl Store {
         }
         self.db
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("chat history isn't open"))
+            .ok_or_else(|| anyhow::anyhow!("chat history is not open"))
     }
 
     /// One conversation, oldest first, from the database.

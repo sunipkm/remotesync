@@ -77,7 +77,7 @@ unsafe impl<T> Send for Handed<T> {}
 pub fn displays() -> Result<Vec<Retained<SCDisplay>>> {
     if !may_capture() {
         bail!(
-            "this Mac doesn't let RemoteSync record its screen: allow it on the Mac, in \
+            "this Mac does not permit RemoteSync to record its screen: allow it on the Mac, in \
              RemoteSync's Settings → Remote Desktop, then restart RemoteSync there"
         );
     }
@@ -98,7 +98,7 @@ pub fn displays() -> Result<Vec<Retained<SCDisplay>>> {
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&done) };
     let Handed(content) = answer
         .recv_timeout(ANSWER)
-        .context("macOS didn't list the displays")?
+        .context("macOS did not list the displays")?
         .map_err(|e| anyhow!("the displays: {e}"))?;
     // SAFETY: plain properties.
     let mut all = unsafe { content.displays() }.to_vec();
@@ -222,7 +222,7 @@ impl Stream {
         };
         match answer
             .recv_timeout(ANSWER)
-            .context("macOS didn't start capturing")?
+            .context("macOS did not start capturing")?
         {
             None => Ok(stream),
             Some(e) => bail!("capture: {e}"),

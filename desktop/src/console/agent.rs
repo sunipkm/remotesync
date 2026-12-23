@@ -108,7 +108,7 @@ pub fn serve(
             | Call::HoldNode { .. }
             | Call::Enroll { .. }
             | Call::Leave
-            | Call::VirtualDisplay { .. } => Msg::Failed("that's for the service".into()),
+            | Call::VirtualDisplay { .. } => Msg::Failed("supported only by the service".into()),
         };
         if write_frame(&mut *w.locked(), &msg).is_err() {
             break Ok(None);
@@ -215,7 +215,7 @@ impl AgentDesktop {
         write_frame(&mut link.w, call)?;
         link.answers
             .recv_timeout(ANSWER_TIMEOUT)
-            .map_err(|_| anyhow!("the console agent didn't answer"))
+            .map_err(|_| anyhow!("the console agent did not answer"))
     }
 
     fn call(&self, call: &Call) -> Result<Msg> {

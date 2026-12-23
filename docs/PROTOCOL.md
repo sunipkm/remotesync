@@ -60,7 +60,7 @@ Versions are negotiated in the TLS handshake, through [ALPN](https://www.rfc-edi
 1. Each device offers `remotesync/<major>` for every major version it supports, newest first.
 2. The handshake selects the newest major version both offer, and every stream records it (`Stream::alpn`, `protocol::major_of`).
 3. With no common major version, the handshake fails with TLS alert 120 (`no_application_protocol`).
-   `transport::is_version_mismatch` recognizes the alert, and the app reports that the other device "runs a RemoteSync that can't talk to this one: update the older of the two".
+   `transport::is_version_mismatch` recognizes the alert, and the app reports that the other device "runs a RemoteSync version that is incompatible with this one", and asks the user to "Update the older of the two".
 
 The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-editor.org/rfc/rfc6762) record (`v`).
 

@@ -107,7 +107,7 @@ mod imp {
         {
             log::debug!("idle: no X11 screensaver extension ({e:#})");
         }
-        log::info!("idle: can't tell here");
+        log::info!("idle: cannot tell here");
         set_polled(None);
     }
 

@@ -501,7 +501,7 @@ impl Node {
         include_ignored: bool,
     ) -> Result<Option<Stream>> {
         if !paired {
-            reject(&mut stream, "Only the owner's devices can do this").await?;
+            reject(&mut stream, "Permitted only for the owner's devices").await?;
             return Ok(Some(stream));
         }
         let cfg = self.config.locked().clone();
@@ -509,7 +509,7 @@ impl Node {
             .iter()
             .map(|p| {
                 if p.trim_matches('/').is_empty() {
-                    bail!("pick something inside a share");
+                    bail!("select an item inside a share");
                 }
                 fsutil::resolve_share_path(&cfg, p, false)
             })
@@ -725,7 +725,7 @@ impl Node {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        log::warn!("{}: old transfer didn't stop", t.label);
+        log::warn!("{}: old transfer did not stop", t.label);
     }
 
     /// Prompts the user, but gives up as soon as the remote side hangs up

@@ -65,7 +65,7 @@ impl Remote {
     /// a while, and don't hold each other up). Blocking.
     pub fn call(&self, cmd: &str, args: Value) -> Res<Value> {
         let mut conn = crate::ipc::connect(&self.home)
-            .ok_or_else(|| "RemoteSync isn't running".to_string())?;
+            .ok_or_else(|| "RemoteSync is not running".to_string())?;
         let line = ask_line(
             &mut conn,
             &IpcRequest::Engine {
@@ -83,7 +83,7 @@ impl Remote {
     /// daemon goes away (returns then). Blocking.
     pub fn subscribe(&self, mut each: impl FnMut(Update)) -> Res<()> {
         let mut conn = crate::ipc::connect(&self.home)
-            .ok_or_else(|| "RemoteSync isn't running".to_string())?;
+            .ok_or_else(|| "RemoteSync is not running".to_string())?;
         let mut line = serde_json::to_string(&IpcRequest::Subscribe).map_err(|e| e.to_string())?;
         line.push('\n');
         conn.write_all(line.as_bytes()).map_err(|e| e.to_string())?;

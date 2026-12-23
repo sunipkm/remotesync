@@ -170,7 +170,7 @@ async fn run() {
 
     // No name: refused, nothing changes.
     let e = laptop.rename_device(&box_key, "   ").await.unwrap_err();
-    assert!(e.to_string().contains("can't be empty"), "{e:#}");
+    assert!(e.to_string().contains("must not be empty"), "{e:#}");
     assert_eq!(box_.config.locked().name, "box-offline-name");
 }
 

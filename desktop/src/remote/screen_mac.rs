@@ -216,7 +216,7 @@ fn sample(format: &CMFormatDescription, nals: &[&[u8]]) -> Result<CFRetained<CMS
         CMBlockBuffer::replace_data_bytes(NonNull::from(avcc.as_slice()).cast(), &block, 0, len)
     };
     if status != 0 {
-        bail!("couldn't fill the block buffer ({status})");
+        bail!("could not fill the block buffer ({status})");
     }
     let mut sample: *mut CMSampleBuffer = std::ptr::null_mut();
     let sizes = [len];

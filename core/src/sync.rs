@@ -773,7 +773,7 @@ where
                         .get(idx as usize)
                         .map(|e| e.path.as_str())
                         .unwrap_or("?");
-                    log::warn!("sender couldn't read {name}: {reason}");
+                    log::warn!("sender could not read {name}: {reason}");
                     summary.files_failed += 1;
                     prog.done_files.fetch_add(1, Ordering::Relaxed);
                 }

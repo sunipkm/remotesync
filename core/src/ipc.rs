@@ -239,7 +239,7 @@ fn ours(conn: &Stream) -> bool {
         let Stream::NamedPipe(pipe) = conn;
         let ok = crate::winservice::owned_by_me(pipe.as_handle().as_raw_handle());
         if !ok {
-            log::warn!("the control pipe isn't this user's: not using it");
+            log::warn!("the control pipe is not this user's: not using it");
         }
         ok
     }
@@ -449,7 +449,7 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
     // Without it a second launch can't hand over to this one; the app
     // still works.
     if let Err(e) = started {
-        log::warn!("single-instance socket unavailable: couldn't start its thread: {e}");
+        log::warn!("single-instance socket unavailable: could not start its thread: {e}");
     }
 }
 
@@ -473,7 +473,7 @@ pub fn serve_app(listener: Listener, node: Arc<Node>) {
                     Ok(req @ (IpcRequest::Show | IpcRequest::Send { .. })) => handle(&node, req),
                     Ok(_) => IpcResponse {
                         ok: false,
-                        message: "not here: this is the app's window".into(),
+                        message: "not here: this is the app window".into(),
                     },
                     Err(e) => IpcResponse {
                         ok: false,
@@ -486,7 +486,7 @@ pub fn serve_app(listener: Listener, node: Arc<Node>) {
             }
         });
     if let Err(e) = started {
-        log::warn!("app socket: couldn't start its thread: {e}");
+        log::warn!("app socket: could not start its thread: {e}");
     }
 }
 
@@ -589,7 +589,7 @@ pub fn describe_prompt(kind: &PromptKind) -> String {
             default_dest,
             ..
         } => format!(
-            "{peer_name} wants to send {} ({} files, {}) → {}",
+            "{peer_name} offers {} ({} files, {}) → {}",
             items.join(", "),
             total_files,
             crate::fsutil::human_bytes(*total_bytes),

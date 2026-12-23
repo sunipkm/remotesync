@@ -65,7 +65,7 @@ pub fn set(enabled: bool) -> Result<String> {
         if let Some(at) = imp::location() {
             imp::disable(&at)?;
         }
-        Ok("RemoteSync won't start at login".into())
+        Ok("RemoteSync will not start at login".into())
     }
 }
 
@@ -181,7 +181,7 @@ mod mainapp {
                 unsafe { service.unregisterAndReturnError() }
                     .map_err(|e| anyhow!("{}", e.localizedDescription()))?;
             }
-            Ok("RemoteSync won't start at login".into())
+            Ok("RemoteSync will not start at login".into())
         }
     }
 }

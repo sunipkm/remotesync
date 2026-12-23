@@ -50,7 +50,7 @@ fn peer(s: &UnixStream) -> Result<(i32, u32)> {
     };
     if r != 0 {
         bail!(
-            "can't tell who connected: {}",
+            "cannot tell who connected: {}",
             std::io::Error::last_os_error()
         );
     }
@@ -64,11 +64,11 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
         Err(e) => return Some(format!("{e:#}")),
     };
     if uid != owner.uid {
-        return Some(format!("user {uid} isn't the setting's owner"));
+        return Some(format!("user {uid} is not the setting's owner"));
     }
     if !loginscreen::in_unit_of(pid, &owner.user) {
         return Some(format!(
-            "process {pid} isn't {}'s RemoteSync running from boot",
+            "process {pid} is not {}'s RemoteSync running from boot",
             owner.user
         ));
     }

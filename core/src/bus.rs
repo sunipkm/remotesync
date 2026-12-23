@@ -170,7 +170,7 @@ pub(crate) fn serve_provider(node: &Weak<Node>, mut r: FdReader) -> Result<()> {
     // Those waiting for an answer get none.
     h.calls.clear();
     h.followers.iter().for_each(|f| f.arrived.notify_one());
-    log::info!("bus: the program offering topics and commands went away");
+    log::info!("bus: the program offering topics and commands disconnected");
     result
 }
 
@@ -372,7 +372,7 @@ async fn answered_in_time(
 ) -> Outcome {
     match tokio::time::timeout(CALL_TIME, rx).await {
         Ok(Ok(r)) => r,
-        Ok(Err(_)) => Err("The program offering commands went away".into()),
+        Ok(Err(_)) => Err("The program offering commands disconnected".into()),
         Err(_) => {
             hub.locked().calls.remove(&id);
             Err(format!("{command} was not answered in time"))

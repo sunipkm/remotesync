@@ -79,7 +79,7 @@ impl Link {
     fn send_frame(&self, frame: Frame) -> Result<()> {
         self.out
             .send(frame)
-            .map_err(|_| anyhow!("the program taking incoming streams went away"))
+            .map_err(|_| anyhow!("the program taking incoming streams disconnected"))
     }
 }
 
@@ -123,7 +123,7 @@ pub(super) fn serve_consumer(node: &Weak<Node>, mut r: FdReader) -> Result<()> {
     LINKS.locked().remove(&home);
     link.sessions.locked().clear();
     let _ = r.socket().shutdown(std::net::Shutdown::Both);
-    log::info!("stream socket: the program taking incoming streams went away");
+    log::info!("stream socket: the program taking incoming streams disconnected");
     result
 }
 
@@ -169,7 +169,7 @@ fn read_answers(link: &Link, r: &mut FdReader) -> Result<()> {
 async fn answer(rx: &mut mpsc::UnboundedReceiver<Answer>) -> Result<Answer> {
     match tokio::time::timeout(ANSWER_WAIT, rx.recv()).await {
         Ok(Some(a)) => Ok(a),
-        Ok(None) => bail!("the program taking incoming streams went away"),
+        Ok(None) => bail!("the program taking incoming streams disconnected"),
         Err(_) => bail!("the program taking incoming streams does not answer"),
     }
 }
@@ -331,7 +331,10 @@ impl Node {
                 session
                     .link
                     .send(&Incoming::Discard { sid: session.sid }, &[])?;
-                return Ok(fail("the receiving program answered wrongly".into(), true));
+                return Ok(fail(
+                    "the receiving program sent an invalid answer".into(),
+                    true,
+                ));
             }
             (other, _) => bail!("unexpected {other:?}"),
         };
@@ -377,7 +380,7 @@ impl Node {
             session
                 .link
                 .send(&Incoming::Discard { sid: session.sid }, &[])?;
-            return Ok(fail("its content doesn't match its hash".into(), true));
+            return Ok(fail("its content does not match its hash".into(), true));
         }
         session
             .link
@@ -406,7 +409,7 @@ impl Node {
         }
         if hasher.finalize().to_hex().as_str() != hash {
             return Ok(Down::Fail {
-                why: "its content doesn't match its hash".into(),
+                why: "its content does not match its hash".into(),
                 retry: true,
             });
         }
@@ -468,7 +471,7 @@ impl Node {
                         wire::write(&mut wr, &Down::Acked { through }).await?;
                     }
                     Some(other) => break Err(anyhow!("unexpected {other:?}")),
-                    None => break Err(anyhow!("the program taking incoming streams went away")),
+                    None => break Err(anyhow!("the program taking incoming streams disconnected")),
                 },
             }
         };

@@ -128,9 +128,9 @@ pub fn none_here(name: &str) -> String {
     } else if cfg!(windows) {
         "add Settings → System → Optional features → OpenSSH Server, and start it"
     } else {
-        "install and start OpenSSH's server (e.g. sudo apt install openssh-server)"
+        "install and start the OpenSSH server (for example, sudo apt install openssh-server)"
     };
-    format!("No ssh server is running on {name}: {how} there")
+    format!("No ssh server is running on {name}. To start one, {how} on that device.")
 }
 
 #[cfg(test)]

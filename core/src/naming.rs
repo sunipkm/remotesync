@@ -76,7 +76,7 @@ impl Node {
     /// Renames this device: its own name, on the LAN and on the account.
     pub fn rename_self(self: &Arc<Self>, name: &str) -> Result<()> {
         if name.trim().is_empty() {
-            bail!("Device name can't be empty");
+            bail!("A device name must not be empty");
         }
         let name = clean_name(name);
         let old = {
@@ -116,9 +116,11 @@ impl Node {
             .await
             .map_err(|e| match e.downcast_ref::<crate::service::Rejected>() {
                 Some(r) if r.no_service() => {
-                    anyhow!("{current} has to update RemoteSync to be renamed from here")
+                    anyhow!(
+                        "{current} requires an update of RemoteSync to be renamed from this device"
+                    )
                 }
-                _ => anyhow!("{current} isn't online: rename it when it is"),
+                _ => anyhow!("{current} is not online. Rename it when it is online."),
             })?;
         write_text(&mut s, name).await?;
         match s.read_u8().await? {

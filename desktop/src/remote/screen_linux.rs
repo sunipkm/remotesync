@@ -204,7 +204,7 @@ impl Decoder {
                     log::info!("viewer: decoding with {name}");
                     return Ok(d);
                 }
-                Err(e) => log::info!("viewer: {name} didn't start: {e:#}"),
+                Err(e) => log::info!("viewer: {name} did not start: {e:#}"),
             }
         }
         bail!(

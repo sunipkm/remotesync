@@ -75,7 +75,7 @@ pub fn install(folder: &Path) -> Result<String> {
     // instead: worth going on.
     if let Err(e) = trust_publisher(&folder.join("MttVDD.cat")) {
         step(&format!(
-            "its publisher isn't trusted ({e:#}): Windows asks instead"
+            "its publisher is not trusted ({e:#}): Windows asks instead"
         ));
     }
     step("writing its settings");
@@ -103,7 +103,7 @@ pub fn install(folder: &Path) -> Result<String> {
 /// (the driver package stays in Windows' store, unused).
 pub fn uninstall() -> Result<String> {
     if !ours() {
-        return Ok("RemoteSync's virtual display isn't installed".into());
+        return Ok("RemoteSync's virtual display is not installed".into());
     }
     if let Some(dev) = find_device()? {
         dev.call(DIF_REMOVE)?;
@@ -117,7 +117,7 @@ pub fn uninstall() -> Result<String> {
 pub fn set(size: Option<(u32, u32)>) -> Result<()> {
     if !ours() {
         bail!(
-            "RemoteSync's virtual display isn't installed (it comes with the installation for \
+            "RemoteSync's virtual display is not installed (it comes with the installation for \
              everyone)"
         );
     }
@@ -191,12 +191,12 @@ fn wait_started() -> Result<()> {
         }
         if std::time::Instant::now() > deadline {
             bail!(
-                "Windows didn't start the virtual display: {}",
+                "Windows did not start the virtual display: {}",
                 match problem.0 {
                     14 => "it wants a restart first (problem 14)".to_string(),
-                    10 => "its driver didn't start (problem 10)".to_string(),
-                    22 => "it's disabled (problem 22)".to_string(),
-                    28 => "its driver isn't installed (problem 28)".to_string(),
+                    10 => "its driver did not start (problem 10)".to_string(),
+                    22 => "it is disabled (problem 22)".to_string(),
+                    28 => "its driver is not installed (problem 28)".to_string(),
                     52 => "Windows refused the driver's signature (problem 52)".to_string(),
                     0 => "it gave no reason".to_string(),
                     n => format!("problem {n}"),
@@ -538,7 +538,7 @@ fn trust_publisher(catalog: &Path) -> Result<()> {
         };
         let done = (|| -> Result<()> {
             if signed.is_null() {
-                bail!("the catalog isn't signed (content type {})", kind.0);
+                bail!("the catalog is not signed (content type {})", kind.0);
             }
             // The signer, found among the catalog's certificates however
             // the signature names it (issuer and serial, or key ID), and

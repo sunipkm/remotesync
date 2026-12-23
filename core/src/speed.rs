@@ -248,7 +248,7 @@ impl Node {
         tokio::select! {
             r = self.speed_test_run(id, bytes, run.clone()) => r,
             _ = run.cancel.notified() => bail!("cancelled"),
-            _ = stalled => bail!("the test stalled: nothing moved for {} s", STALL.as_secs()),
+            _ = stalled => bail!("the test stalled: no data was transferred for {} s", STALL.as_secs()),
         }
     }
 

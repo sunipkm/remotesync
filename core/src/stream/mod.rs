@@ -231,7 +231,7 @@ pub(crate) async fn upload(node: &Node, device: &str, name: &str, folder: PathBu
         .ok_or_else(|| anyhow::anyhow!("no device {device:?}"))?;
     let folder = crate::term::absolute(folder)?;
     if !folder.is_dir() {
-        bail!("{} isn't a folder", folder.display());
+        bail!("{} is not a folder", folder.display());
     }
     let w = Watch {
         device: id,
@@ -257,7 +257,7 @@ pub(crate) async fn upload(node: &Node, device: &str, name: &str, folder: PathBu
         })
         .await?;
     outln!(
-        "{} files, {:.1} MB: {device} has them all",
+        "{} files, {:.1} MB: {device} has received all of them",
         done.files.len(),
         done.bytes as f64 / 1e6
     );
@@ -355,7 +355,7 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("no device {device:?}"))?;
             let folder = crate::term::absolute(folder)?;
             if !folder.is_dir() {
-                bail!("{} isn't a folder", folder.display());
+                bail!("{} is not a folder", folder.display());
             }
             let sent = sent.map(crate::term::absolute).transpose()?;
             if let Some(s) = &sent {
@@ -407,7 +407,7 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
             if connected {
                 "connected"
             } else {
-                "none connected: streams wait"
+                "none connected: streams are held"
             }
         );
     } else {
@@ -417,7 +417,7 @@ pub(crate) fn cli(node: &Arc<Node>, cmd: crate::cli::StreamCmd) -> Result<()> {
                 r.display(),
                 cfg.streams.staging_dir().unwrap_or_default().display()
             ),
-            None => outln!("Incoming streams: refused (no repository)"),
+            None => outln!("Incoming streams: rejected (no repository)"),
         }
     }
     outln!(
@@ -558,7 +558,7 @@ fn send_stdin(
         *p = pack;
     }
     let mut s = remotesync_stream::Stream::open(&open)
-        .map_err(|e| anyhow::anyhow!("{e} (is RemoteSync running?)"))?;
+        .map_err(|e| anyhow::anyhow!("{e} (RemoteSync may not be running)"))?;
     for line in std::io::stdin().lock().split(b'\n') {
         let mut line = line?;
         if format == Format::Raw {
@@ -574,7 +574,7 @@ fn send_stdin(
 
 #[cfg(not(unix))]
 fn send_stdin(_: &str, _: &str, _: &str, _: &str, _: bool, _: bool) -> Result<()> {
-    bail!("stream send needs the stream socket, which this system doesn't have yet")
+    bail!("stream send requires the stream socket, which is not supported on this system")
 }
 
 #[cfg(test)]

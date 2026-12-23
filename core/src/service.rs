@@ -368,7 +368,7 @@ pub mod relay {
             }
             let _ = conn.flush_out();
         };
-        let gone = || format!("nothing waits as {id} (answered elsewhere, or given up)");
+        let gone = || format!("nothing is waiting as {id} (answered elsewhere, or abandoned)");
         let Some((kind, offerer)) = parked(|p| p.offered.remove(&id)) else {
             answer(false, gone());
             return;
@@ -416,7 +416,7 @@ pub mod relay {
         /// [`super::Rejected`]'s words are in the message).
         pub fn open(home: &Path, device: &str, service: &str) -> Result<Link> {
             let mut conn =
-                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
+                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync is not running"))?;
             let said = crate::tunnel::client::ask_message(
                 &mut conn,
                 &crate::ipc::IpcRequest::Service {
@@ -430,7 +430,7 @@ pub mod relay {
         /// Takes the incoming stream offered as `id` (see [`offer`]).
         pub fn take(home: &Path, id: u64) -> Result<Link> {
             let mut conn =
-                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync isn't running"))?;
+                crate::ipc::connect(home).ok_or_else(|| anyhow!("RemoteSync is not running"))?;
             let said = crate::tunnel::client::ask_message(
                 &mut conn,
                 &crate::ipc::IpcRequest::Take { id },

@@ -454,9 +454,9 @@ impl Node {
                 "{}",
                 st.server_error
                     .take()
-                    .unwrap_or_else(|| "the directory isn't available".into())
+                    .unwrap_or_else(|| "the directory is not available".into())
             )),
-            Err(_) => bail!("the account server didn't answer"),
+            Err(_) => bail!("the coordination server did not answer"),
         }
     }
 
@@ -478,7 +478,7 @@ impl Node {
                 .ok_or_else(|| anyhow!("not a member of that organization"))?;
             if !o.settings.direct_messages {
                 bail!(
-                    "in {}, members message each other by invitation only: add them as a collaborator",
+                    "in {}, members message each other by invitation only: add the member as a collaborator",
                     o.login
                 );
             }
@@ -496,7 +496,7 @@ impl Node {
                 bail!("{e}");
             }
         }
-        bail!("the conversation couldn't begin: try again later")
+        bail!("the conversation could not begin: try again later")
     }
 
     /// Changes organization `org`'s settings (its owners only; the server
@@ -515,7 +515,7 @@ impl Node {
             .map(|o| o.admin);
         match admin {
             None => bail!("not a member of that organization"),
-            Some(false) => bail!("only its Admins change an organization's settings"),
+            Some(false) => bail!("changing an organization's settings requires the Admin role"),
             Some(true) => self.send_server(ClientMsg::OrgSettings { org, settings }),
         }
     }
@@ -535,7 +535,7 @@ impl Node {
             .iter()
             .any(|o| o.id == org && o.admin);
         if !admin {
-            bail!("only its Admins change an organization's roles");
+            bail!("changing an organization's roles requires the Admin role");
         }
         self.send_server(ClientMsg::SetRole { org, account, role })
     }
@@ -548,7 +548,7 @@ impl Node {
         let id = {
             let mut st = self.account.locked();
             if !st.orgs.iter().any(|o| o.id == org && o.invites) {
-                bail!("this organization doesn't take invitations from RemoteSync");
+                bail!("this organization does not accept invitations from RemoteSync");
             }
             st.next_directory += 1;
             let id = st.next_directory;
@@ -569,7 +569,7 @@ impl Node {
         match answer {
             Ok(Ok(Ok(pending))) => Ok(pending),
             Ok(Ok(Err(why))) => bail!("{why}"),
-            _ => bail!("the account server didn't answer"),
+            _ => bail!("the coordination server did not answer"),
         }
     }
 
@@ -590,7 +590,7 @@ impl Node {
                 return Ok(());
             }
         }
-        bail!("the account server didn't answer")
+        bail!("the coordination server did not answer")
     }
 
     pub(crate) fn send_server(&self, msg: ClientMsg) -> Result<()> {
@@ -1105,14 +1105,14 @@ impl Node {
         }
         for (key, name) in waiting {
             self.log(format!(
-                "\"{name}\" wants to join your account (signed in with a GitHub code or token). \
-                 Approve it only if it's yours."
+                "\"{name}\" requests to join your account (signed in with a GitHub code or token). \
+                 Approve it only if it is yours."
             ));
             self.push_ui_event(UiEvent::DeviceWaiting { key, name });
         }
         for (key, name) in joined {
             self.log(format!(
-                "New device \"{name}\" signed in to your account. If it isn't yours, remove it."
+                "New device \"{name}\" signed in to your account. If it is not yours, remove it."
             ));
             self.push_ui_event(UiEvent::NewDevice { key, name });
         }
@@ -1192,7 +1192,7 @@ impl Node {
             self.log(l);
         }
         for login in requests {
-            self.log(format!("@{login} wants to collaborate with you"));
+            self.log(format!("@{login} asks to collaborate"));
             self.push_ui_event(UiEvent::CollaboratorRequest(login));
         }
         self.update_allow();
@@ -1238,7 +1238,7 @@ impl Node {
                 let what = match &r.state {
                     RequestState::Pending => continue,
                     RequestState::Sent { by } => format!(
-                        "@{} approved your invitation of {}: GitHub sent it",
+                        "@{} approved your invitation of {}. GitHub sent the invitation.",
                         by.login, r.invitee
                     ),
                     RequestState::Declined { by } => {
@@ -1480,7 +1480,7 @@ fn next_caps_key(kept: Option<&str>, info: &remotesync_coord::proto::ServerInfo)
             let vouched = matches!((parse(kept), parse(new)),
                 (Some(k), Some(n)) if remotesync_coord::caps::follow(&k, &n, &chain).is_some());
             if vouched {
-                log::info!("the server's key for capabilities changed, vouched for by the old one");
+                log::info!("the server's key for capabilities changed, signed by the old one");
                 Some(new.to_string())
             } else {
                 log::warn!(

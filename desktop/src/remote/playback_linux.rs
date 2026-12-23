@@ -116,7 +116,7 @@ impl Player {
         src.set_caps(Some(&caps));
         if let Err(e) = pipeline.set_state(gst::State::Playing) {
             let _ = pipeline.set_state(gst::State::Null);
-            return Err(e).context("the sound output didn't start");
+            return Err(e).context("the sound output did not start");
         }
         Ok(Player {
             pipeline,

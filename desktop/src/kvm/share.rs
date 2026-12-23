@@ -232,7 +232,7 @@ impl Kvm {
                             .get(device.as_str())
                             .is_some_and(|t| t.elapsed() > ENTER_ACK);
                     if unanswered {
-                        log::info!("keyboard and mouse: {device} didn't answer, input back here");
+                        log::info!("keyboard and mouse: {device} did not answer, input back here");
                     } else if silent {
                         log::info!("keyboard and mouse: {device} went quiet, input back here");
                     }

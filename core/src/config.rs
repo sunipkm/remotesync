@@ -382,13 +382,13 @@ impl Config {
     /// Files may go from this device to `peer`: this one sends, it receives.
     pub fn may_send_to(&self, peer: &str) -> Result<()> {
         if !self.my_caps().map_or(self.my_role().sends(), |c| c.send) {
-            bail!("this device doesn't send files");
+            bail!("this device does not send files");
         }
         if !self
             .caps_of(peer)
             .map_or(self.role_of(peer).receives(), |c| c.receive)
         {
-            bail!("that device doesn't take files in");
+            bail!("that device does not receive files");
         }
         Ok(())
     }
@@ -400,13 +400,13 @@ impl Config {
             .my_caps()
             .map_or(self.my_role().receives(), |c| c.receive)
         {
-            bail!("this device doesn't take files in");
+            bail!("this device does not receive files");
         }
         if !self
             .caps_of(peer)
             .map_or(self.role_of(peer).sends(), |c| c.send)
         {
-            bail!("that device doesn't send files");
+            bail!("that device does not send files");
         }
         Ok(())
     }
@@ -714,7 +714,7 @@ mod relation_tests {
         assert!(cfg.may_send_to("inst").is_err());
         // A receiver gives nothing out, even to a device that does both.
         let why = cfg.may_send_to("lab").unwrap_err().to_string();
-        assert!(why.contains("doesn't send"), "{why}");
+        assert!(why.contains("does not send"), "{why}");
         assert!(cfg.may_take_from("lab").is_ok());
         // As a sender itself: only out, and never to another sender.
         if let Some(a) = cfg.account.as_mut() {

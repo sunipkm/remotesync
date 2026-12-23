@@ -82,13 +82,13 @@ impl Config {
             return Some("Only the owner's devices have access".into());
         };
         if listen {
-            return Some("Listening on ports isn't allowed for collaborators there".into());
+            return Some("Listening on ports is not permitted for collaborators there".into());
         }
         if ssh {
-            return (!guest.ssh).then(|| format!("SSH into {} isn't allowed", self.name));
+            return (!guest.ssh).then(|| format!("SSH into {} is not permitted", self.name));
         }
         (!guest.ports.iter().any(|r| r.allows(port)))
-            .then(|| format!("Port {port} isn't allowed there"))
+            .then(|| format!("Port {port} is not permitted there"))
     }
 }
 
@@ -242,7 +242,7 @@ impl Node {
             let cfg = self.config.locked();
             match cfg.peer(device) {
                 Some(p) if p.relation == Relation::Device => p.name.clone(),
-                _ => bail!("That device isn't on your account"),
+                _ => bail!("That device is not on your account"),
             }
         };
         let mut s = match self.open_service(device, SERVICE, Flow::Any).await {
@@ -250,7 +250,7 @@ impl Node {
             Err(e) => match e.downcast_ref::<Rejected>() {
                 Some(r) if r.no_service() => bail!("{name} requires an update of RemoteSync"),
                 Some(r) => bail!("{}", r.0),
-                None => bail!("{name} isn't reachable"),
+                None => bail!("{name} is not reachable"),
             },
         };
         write_frame(&mut s, &ask).await?;

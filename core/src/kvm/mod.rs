@@ -17,7 +17,7 @@ pub use model::*;
 /// The service other devices' keyboards and mice come in by.
 pub const SERVICE: &str = "remotesync.input/1";
 
-const UNAVAILABLE: &str = "Keyboard and mouse sharing isn't in this build";
+const UNAVAILABLE: &str = "Keyboard and mouse sharing is not included in this build";
 
 /// Keyboard and mouse sharing for one node, from the desktop crate.
 pub trait Sharing: Send + Sync + 'static {

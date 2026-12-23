@@ -132,8 +132,9 @@ fn check_now(paths: &[PathBuf], proofs: &Proofs) -> Result<()> {
         };
         if proofs.get(&at) != Some(&fp) {
             bail!(
-                "RemoteSync can't confirm this program may read {at} itself (macOS privacy \
-                 settings): run it from a terminal that may, or try again if it just changed"
+                "RemoteSync cannot confirm that this program may read {at} (macOS privacy \
+                 settings). Run it from a terminal that has this permission, or try again if the \
+                 setting just changed."
             );
         }
     }

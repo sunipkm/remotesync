@@ -368,7 +368,7 @@ impl Desktop for WaylandDesktop {
         }
         st.pos
             .filter(|_| st.placed.is_some_and(|t| t.elapsed() < PLACED_FOR))
-            .ok_or_else(|| anyhow!("where the pointer is isn't known here"))
+            .ok_or_else(|| anyhow!("where the pointer is is not known here"))
     }
 
     fn warp(&self, x: i32, y: i32) -> Result<()> {
@@ -490,7 +490,7 @@ impl Desktop for WaylandDesktop {
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
         let mut st = self.shared.st();
         let Some(a) = st.activation.as_mut().filter(|a| !a.claimed) else {
-            bail!("the pointer isn't at an edge");
+            bail!("the pointer is not at an edge");
         };
         a.claimed = true;
         let id = a.id;
@@ -846,7 +846,7 @@ async fn start_remote_desktop(
         .await?
         .response()?;
     if !started.devices().contains(DeviceType::POINTER) {
-        bail!("the pointer wasn't allowed");
+        bail!("the pointer was not allowed");
     }
     if let (Some(path), Some(t)) = (path, started.restore_token()) {
         if let Some(dir) = path.parent() {
@@ -964,7 +964,7 @@ impl CaptureSession {
             )
             .await?;
         if !caps.contains(ic::Capabilities::POINTER) {
-            bail!("the pointer wasn't allowed");
+            bail!("the pointer was not allowed");
         }
         let zones = proxy
             .zones(&session, Default::default())
@@ -1088,7 +1088,7 @@ impl CaptureSession {
         }
         for r in ready {
             if r.await.is_err() {
-                bail!("couldn't follow the input capture portal's signals");
+                bail!("could not follow the input capture portal's signals");
             }
         }
         proxy.enable(&session, Default::default()).await?;
@@ -1348,7 +1348,7 @@ mod outputs {
         let manager = state
             .manager
             .clone()
-            .context("the compositor doesn't say where its monitors are (no xdg-output)")?;
+            .context("the compositor does not say where its monitors are (no xdg-output)")?;
         let outputs = state.outputs.clone();
         state.found = vec![
             Bounds {

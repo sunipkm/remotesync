@@ -276,10 +276,10 @@ pub fn lock_screen() -> Result<()> {
         match session_locked() {
             Some(true) => return Ok(()),
             Some(false) => std::thread::sleep(Duration::from_millis(250)),
-            None => bail!("asked Windows to lock, but its state can't be read"),
+            None => bail!("asked Windows to lock, but its state cannot be read"),
         }
     }
-    bail!("asked Windows to lock, but it didn't")
+    bail!("asked Windows to lock, but it did not")
 }
 
 /// Whether this process's session is locked, as Windows says.
@@ -499,7 +499,7 @@ impl Desktop for WindowsDesktop {
     fn warp(&self, x: i32, y: i32) -> Result<()> {
         on_input_desktop();
         if unsafe { SetCursorPos(x, y) } == 0 {
-            bail!("couldn't move the pointer");
+            bail!("could not move the pointer");
         }
         show_pointer();
         Ok(())
@@ -515,7 +515,7 @@ impl Desktop for WindowsDesktop {
                 // read back a moment later looked moved by a hand, and
                 // took input back).
                 if unsafe { SetCursorPos(to.0, to.1) } == 0 {
-                    bail!("couldn't move the pointer");
+                    bail!("could not move the pointer");
                 }
                 show_pointer();
                 return Ok(to);
@@ -620,7 +620,7 @@ impl Desktop for WindowsDesktop {
                 *HOOK.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 match other {
                     Ok(Err(e)) => Err(e),
-                    _ => bail!("couldn't take the keyboard and mouse"),
+                    _ => bail!("could not take the keyboard and mouse"),
                 }
             }
         }
@@ -719,7 +719,7 @@ fn capture_thread(centre: POINT, ready: std::sync::mpsc::Sender<Result<u32>>) {
         let keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
         if mouse_hook.is_null() || keyboard_hook.is_null() {
             unhook(mouse_hook, keyboard_hook);
-            let _ = ready.send(Err(anyhow!("couldn't hook the keyboard and mouse")));
+            let _ = ready.send(Err(anyhow!("could not hook the keyboard and mouse")));
             return;
         }
         // With this app's own window in front, Windows doesn't run the

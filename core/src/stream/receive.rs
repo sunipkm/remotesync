@@ -161,7 +161,7 @@ impl Node {
         }
         let key = (conn.peer_id.clone(), name.clone());
         if OPEN.locked().contains(&key) {
-            let why = "Already open: try again".to_string();
+            let why = "Already open. Try again.".to_string();
             wire::write(&mut s, &Down::Refused { why }).await?;
             s.finish().await;
             return Ok(());
@@ -328,7 +328,7 @@ impl Node {
         if !ok {
             std::fs::remove_file(&part)?;
             return Ok(Some(Down::Fail {
-                why: "its content doesn't match its hash".into(),
+                why: "its content does not match its hash".into(),
                 retry: true,
             }));
         }
@@ -448,7 +448,7 @@ impl Node {
     ) -> Result<()> {
         use super::handover::Session;
         let Some(link) = super::handover::link(&self.home) else {
-            let why = "No program takes incoming streams now: try again".to_string();
+            let why = "No program is taking incoming streams. Try again later.".to_string();
             wire::write(&mut s, &Down::Refused { why }).await?;
             s.finish().await;
             return Ok(());

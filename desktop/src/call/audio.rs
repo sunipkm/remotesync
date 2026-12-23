@@ -73,7 +73,7 @@ mod linux {
                     Ok(m) => Some(m),
                     Err(e) => {
                         log::warn!("call: no echo cancellation ({e:#}): use headphones");
-                        eprintln!("No echo cancellation ({e:#}): use headphones.");
+                        eprintln!("No echo cancellation ({e:#}). Headphones are recommended.");
                         None
                     }
                 }
@@ -221,7 +221,7 @@ mod linux {
         let listed = Command::new("pactl")
             .args(["list", "short", "modules"])
             .output()
-            .context("pactl (pulseaudio-utils) isn't installed")?;
+            .context("pactl (pulseaudio-utils) is not installed")?;
         for line in String::from_utf8_lossy(&listed.stdout).lines() {
             if line.contains(MIC)
                 && let Some(n) = line.split_whitespace().next().and_then(|n| n.parse().ok())
@@ -242,7 +242,7 @@ mod linux {
             .output()?;
         if !out.status.success() {
             bail!(
-                "PipeWire's echo canceller didn't load: {}",
+                "PipeWire's echo canceller did not load: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
@@ -270,7 +270,7 @@ mod other {
 
     impl Audio {
         pub fn start() -> Result<Audio> {
-            bail!("calls run on Linux for now")
+            bail!("calls are supported only on Linux")
         }
         pub fn capture(&self, _wait: Duration) -> Result<Option<Vec<u8>>> {
             Ok(None)

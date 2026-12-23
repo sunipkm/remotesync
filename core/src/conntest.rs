@@ -325,7 +325,7 @@ impl Node {
                     Way::Direct,
                     Outcome::Failed,
                     None,
-                    "the networks didn't allow it",
+                    "the networks did not permit it",
                 ),
                 step(Way::Relay, Outcome::Works, Some(connect_ms), relay),
             ],

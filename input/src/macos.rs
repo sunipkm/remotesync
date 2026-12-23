@@ -178,7 +178,7 @@ impl MacDesktop {
     fn mouse(&self, kind: CGEventType, at: (i32, i32), button: CGMouseButton) -> Result<CGEvent> {
         let point = CGPoint::new(at.0 as f64, at.1 as f64);
         CGEvent::new_mouse_event(source()?, kind, point, button)
-            .map_err(|()| anyhow!("couldn't make a mouse event"))
+            .map_err(|()| anyhow!("could not make a mouse event"))
     }
 
     fn post_button(&self, button: Button, down: bool, at: (i32, i32)) -> Result<()> {
@@ -245,7 +245,7 @@ impl MacDesktop {
             held.flags()
         };
         let e = CGEvent::new_keyboard_event(source()?, code, down)
-            .map_err(|()| anyhow!("couldn't make a key event"))?;
+            .map_err(|()| anyhow!("could not make a key event"))?;
         if modifier(code).is_some() || code == CAPS_LOCK {
             e.set_type(CGEventType::FlagsChanged);
         }
@@ -366,7 +366,7 @@ impl Desktop for MacDesktop {
                         -lines_x,
                         0,
                     )
-                    .map_err(|()| anyhow!("couldn't make a scroll event"))?;
+                    .map_err(|()| anyhow!("could not make a scroll event"))?;
                     e.post(CGEventTapLocation::HID);
                 }
             }
@@ -432,7 +432,7 @@ impl Desktop for MacDesktop {
             Ok(Err(e)) => Err(e),
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                bail!("couldn't take the keyboard and mouse")
+                bail!("could not take the keyboard and mouse")
             }
         }
     }
@@ -530,7 +530,7 @@ pub fn lock_screen() -> Result<()> {
             RTLD_LAZY,
         );
         if library.is_null() {
-            bail!("macOS' login framework isn't there");
+            bail!("macOS' login framework is not there");
         }
         let lock = dlsym(library, c"SACLockScreenImmediate".as_ptr());
         if lock.is_null() {
@@ -546,7 +546,7 @@ pub fn lock_screen() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    bail!("macOS didn't lock the screen (status {status})")
+    bail!("macOS did not lock the screen (status {status})")
 }
 
 struct MacCapture {
@@ -604,7 +604,7 @@ fn note_secure_input() {
                 })
                 .unwrap_or_else(|| "an unknown app".into());
             log::warn!(
-                "keyboard and mouse: macOS Secure Input is on, held by {holder}: keys typed from other computers are dropped until it's off"
+                "keyboard and mouse: macOS Secure Input is on, held by {holder}: keys typed from other computers are dropped until it is off"
             );
         });
 }
@@ -957,7 +957,7 @@ fn capture_loop(
     port.store(tap.port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
     let Ok(loop_source) = tap.port.create_runloop_source(0) else {
         let _ = ready.send(Err(anyhow!(
-            "couldn't start watching the keyboard and mouse"
+            "could not start watching the keyboard and mouse"
         )));
         return;
     };

@@ -28,7 +28,7 @@ pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any 
         wake()
     };
     if let Err(e) = woken {
-        log::info!("desktop: the display wasn't woken: {e:#}");
+        log::info!("desktop: the display was not woken: {e:#}");
     }
     Ok(None)
 }

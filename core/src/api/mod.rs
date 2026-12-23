@@ -473,12 +473,12 @@ fn chat_storage(node: &Arc<Node>) -> Res<ChatStorageDto> {
 
 fn save_settings(node: &Arc<Node>, settings: Settings) -> Res<()> {
     if settings.name.trim().is_empty() {
-        return Err("Device name can't be empty".into());
+        return Err("A device name must not be empty".into());
     }
     let mut names = std::collections::HashSet::new();
     for s in &settings.shares {
         if s.name.is_empty() || s.name.contains('/') || !names.insert(s.name.clone()) {
-            return Err("Share names must be unique and can't contain '/'".into());
+            return Err("Share names must be unique and must not contain '/'".into());
         }
     }
     let old_name = {
@@ -719,7 +719,7 @@ fn write_ssh_config(node: &Arc<Node>) -> Res<String> {
     let hosts = node.ssh_hosts().map_err(plain)?;
     Ok(match hosts.first() {
         None => "No devices yet".into(),
-        Some(first) => format!("Added {}. Try: ssh {first}", hosts.join(", ")),
+        Some(first) => format!("Added {}. To connect, run: ssh {first}", hosts.join(", ")),
     })
 }
 

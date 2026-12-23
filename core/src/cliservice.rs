@@ -28,12 +28,12 @@ mod imp {
                 let out = Command::new("id").arg("-un").output().ok()?;
                 Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
             });
-        let user = user.context("can't tell which user this is")?;
+        let user = user.context("could not determine the current user")?;
         if !user
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         {
-            bail!("a user name systemd can't take as it is: {user}");
+            bail!("a user name that systemd does not accept: {user}");
         }
         Ok(user)
     }
@@ -84,7 +84,9 @@ mod imp {
 
     fn systemd() -> Result<()> {
         if !Path::new("/run/systemd/system").is_dir() {
-            bail!("no systemd here: run `remotesync daemon` yourself (e.g. from your init system)");
+            bail!(
+                "systemd is not running on this device: run `remotesync daemon` by other means (for example, from the init system)"
+            );
         }
         Ok(())
     }
@@ -171,7 +173,7 @@ mod imp {
 
     pub fn on() -> Result<String> {
         bail!(
-            "running from boot this way is for Linux: on macOS and Windows, use the app's Settings"
+            "this command is supported only on Linux. On macOS and Windows, use the app's Settings."
         )
     }
     pub fn off() -> Result<String> {

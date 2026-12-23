@@ -112,10 +112,10 @@ fn greeter_x11_in(run: &Path, users: &Path) -> Result<(String, std::path::PathBu
     let session = parse(&std::fs::read_to_string(run.join("sessions").join(active))?);
     let field = |k: &str| session.get(k).map(String::as_str).unwrap_or_default();
     if field("CLASS") != "greeter" {
-        bail!("the login screen isn't on the display");
+        bail!("the login screen is not on the display");
     }
     if field("TYPE") != "x11" {
-        bail!("this computer's login screen can't be shown yet (it runs on Wayland)");
+        bail!("this computer's login screen is not supported (it runs on Wayland)");
     }
     // GDM keeps the login screen's cookie in its runtime directory.
     let auth = users.join(field("UID")).join("gdm/Xauthority");
@@ -125,7 +125,7 @@ fn greeter_x11_in(run: &Path, users: &Path) -> Result<(String, std::path::PathBu
     // X server started with it says which it is.
     let number = xauth_display(&file)
         .or_else(|| x_server_display(&auth))
-        .context("the login screen's display wasn't found")?;
+        .context("the login screen's display was not found")?;
     Ok((format!(":{number}"), auth))
 }
 
@@ -251,7 +251,7 @@ fn caller() -> Result<u32> {
             return Ok(uid);
         }
     }
-    bail!("run this as yourself, not as root: it asks for an administrator itself")
+    bail!("run this as your user, not as root: it requests administrator authorization itself")
 }
 
 fn is_root() -> bool {
@@ -265,10 +265,10 @@ fn elevated(verb: &str) -> Result<String> {
         .arg(exe)
         .args(["login-screen", verb])
         .output()
-        .context("couldn't ask for an administrator (pkexec)")?;
+        .context("could not request administrator authorization (pkexec)")?;
     match out.status.code() {
         Some(0) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        Some(126 | 127) => bail!("Not changed: no administrator"),
+        Some(126 | 127) => bail!("Not changed: administrator authorization was not granted"),
         _ => bail!("{}", String::from_utf8_lossy(&out.stderr).trim()),
     }
 }
@@ -292,7 +292,7 @@ pub fn on() -> Result<String> {
     let uid = caller()?;
     let user = user_name(uid).context("no account for the caller")?;
     if !is_admin(&user) {
-        bail!("{user} isn't an administrator of this computer");
+        bail!("{user} is not an administrator of this computer");
     }
     if !runs_from_boot(&user) {
         bail!("turn on Keep running when logged out first: the login screen is reached through it");
@@ -300,7 +300,11 @@ pub fn on() -> Result<String> {
     if let Some(o) = owner()
         && o.uid != uid
     {
-        bail!("{} turned this on; only they can turn it off", o.user);
+        bail!(
+            "{} turned this on. Only {} may turn it off.",
+            o.user,
+            o.user
+        );
     }
     std::fs::create_dir_all("/etc/remotesync")?;
     std::fs::write(
@@ -327,7 +331,11 @@ pub fn off() -> Result<String> {
     if let Some(o) = owner()
         && o.uid != uid
     {
-        bail!("{} turned this on; only they can turn it off", o.user);
+        bail!(
+            "{} turned this on. Only {} may turn it off.",
+            o.user,
+            o.user
+        );
     }
     remove()
 }
@@ -383,7 +391,7 @@ pub fn status() -> String {
             o.user, o.user
         ),
         Some(o) => format!(
-            "On, but {} no longer runs RemoteSync from boot: it ends when the helper next checks",
+            "On, but {} no longer runs RemoteSync from boot. The setting ends at the helper's next check.",
             o.user
         ),
         None => "Off".into(),
@@ -461,7 +469,7 @@ ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
         let why = |r: Result<(String, std::path::PathBuf)>| format!("{:#}", r.unwrap_err());
         assert!(why(greeter_x11_in(&run, &users)).contains("Wayland"));
         session("x11", "user");
-        assert!(why(greeter_x11_in(&run, &users)).contains("isn't on the display"));
+        assert!(why(greeter_x11_in(&run, &users)).contains("is not on the display"));
         session("x11", "greeter");
         std::fs::remove_file(users.join("120/gdm/Xauthority")).unwrap();
         assert!(why(greeter_x11_in(&run, &users)).contains("access"));
