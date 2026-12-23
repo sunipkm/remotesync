@@ -6,6 +6,8 @@ export interface Snapshot {
   /** `role`: what this device may do with files (its enrollment key's). */
   me: { name: string; id: string; shortId: string; port: number; role: Role; system?: "macos" | "windows" | "linux-x11" | "linux-wayland" };
   settings: Settings;
+  /** Muted conversations (by key): until when (ms; 0: until unmuted). */
+  muted?: Record<string, number>;
   peers: Peer[];
   transfers: Transfer[];
   prompts: Prompt[];
@@ -255,6 +257,24 @@ export interface Settings {
   transport: Transport;
   respectGitignore: boolean;
   shares: Share[];
+  notifications: NotificationSettings;
+}
+
+/** Settings → Notifications, on this device. Calls, file offers and new
+ *  devices on the account always notify. */
+export interface NotificationSettings {
+  enabled: boolean;
+  showText: boolean;
+  /** System notifications also while the window is in front. */
+  inFront: boolean;
+  people: boolean;
+  myDevices: boolean;
+  /** Calls ring this device. */
+  ring: boolean;
+  transfers: boolean;
+  collaboratorRequests: boolean;
+  invitationsToApprove: boolean;
+  invitationDecisions: boolean;
 }
 
 export interface Share {

@@ -3,11 +3,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, BellIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { CliToolState, Desk, LoginScreenState, Org, OrgRole, ServiceState, Settings, Transport } from "../types";
+import type { CliToolState, Desk, LoginScreenState, NotificationSettings, Org, OrgRole, ServiceState, Settings, Transport } from "../types";
+import { conversations } from "../lib/convos";
+import { mutedUntil } from "../components/Modal";
 import { AdminBadge, isOwner } from "../components/AdminBadge";
 import { Avatar } from "../components/Avatar";
 import { CollaboratorAccess } from "../components/CollaboratorAccess";
@@ -23,7 +25,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "orgs" | "general" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
+export type SettingsPage = "account" | "orgs" | "general" | "notifications" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -33,6 +35,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
     ["account", "Account", "Away, sign out, server owners", <UserIcon size={18} />],
+    ["notifications", "Notifications", notificationsSummary(snap.settings.notifications), <BellIcon size={18} />],
     ...(a.orgs.length > 0 ? [["orgs", "Organizations", a.orgs.map((o) => o.login).join(", "), <BuildingsIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
@@ -129,6 +132,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "general": return <General shell={shell} />;
     case "account": return <Account shell={shell} />;
     case "orgs": return <Organizations shell={shell} />;
+    case "notifications": return <Notifications shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
     case "remote": return <RemoteAccess shell={shell} />;
@@ -405,6 +409,58 @@ function ChatStorage() {
     <Row label="Space Used" hint={use ? `Messages ${bytes(use.messages)} · received attachments ${bytes(use.attachments)}` : undefined}>
       <div className="val">{use ? bytes(use.messages + use.attachments) : "Couldn't be measured"}</div>
     </Row>
+  );
+}
+
+/** The Notifications card's line: on or off, and what stays when off. */
+function notificationsSummary(n: NotificationSettings): string {
+  if (!n.enabled) return "Off · calls, file offers and new devices only";
+  return n.ring ? "On" : "On · calls don't ring here";
+}
+
+function Notifications({ shell }: { shell: Shell }) {
+  const d = useDraft(shell);
+  const n = d.s.notifications;
+  const set = (key: keyof NotificationSettings) => (v: boolean) => d.set("notifications", { ...n, [key]: v });
+  const sw = (key: keyof NotificationSettings, label: string, hint?: string) => (
+    <Row label={label} hint={hint}>
+      <Switch on={n[key]} set={set(key)} label={label} />
+    </Row>
+  );
+  const { snap } = shell;
+  const orgs = snap.account.orgs;
+  const names = new Map(conversations(snap).map((c) => [c.key, c.name]));
+  const muted = Object.entries(snap.muted ?? {});
+  return (
+    <Page shell={shell} title="Notifications" edit={d}>
+      <div className="sect">On this device</div>
+      {sw("enabled", "Notifications", "Off silences everything below except calls, file offers and new devices on your account.")}
+      {sw("showText", "Show Message Text", "Off shows who wrote, not what.")}
+      {sw("inFront", "When the App Is in Front", "Also show system notifications, not only the app's pop-ups.")}
+      <div className="sect">Messages</div>
+      {sw("people", "People")}
+      {sw("myDevices", "My Devices")}
+      {muted.length > 0 && <>
+        <div className="sect">Muted chats</div>
+        {muted.map(([key, until]) => (
+          <Row key={key} label={names.get(key) ?? key} hint={mutedUntil(until)}>
+            <button className="btn small" onClick={() => api.mute(key, null).catch(shell.fail)}>Unmute</button>
+          </Row>
+        ))}
+      </>}
+      <div className="sect">Calls</div>
+      {sw("ring", "Ring on This Device", "When off, calls ring your other devices only.")}
+      <div className="sect">Files</div>
+      {sw("transfers", "Finished Transfers", "File offers always notify: they expire after two minutes.")}
+      <div className="sect">People and organizations</div>
+      {sw("collaboratorRequests", "Collaborator Requests")}
+      {/* Approvers: an organization's Admins and Inviters, or the server's Owners. */}
+      {(orgs.some((o) => o.admin || o.inviter) || (snap.account.id !== null && isOwner(snap.account, Number(snap.account.id))))
+        && sw("invitationsToApprove", "Invitations to Approve")}
+      {orgs.length > 0 && sw("invitationDecisions", "Decisions on My Invitations")}
+      <div className="sect">Security</div>
+      <div className="hint">A device waiting to join your account and a new sign-in always notify.</div>
+    </Page>
   );
 }
 

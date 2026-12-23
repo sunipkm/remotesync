@@ -365,6 +365,8 @@ input[type="checkbox"] { accent-color: var(--accent-strong); width: 15px; height
    rather than each list squeezed to a sliver with a scrollbar of its own. */
 .modal .body > * { flex-shrink: 0; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.muted-mark { color: var(--faint); margin-left: 5px; flex: none; }
+.mute-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
 .modal .field { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; color: var(--dim); }
 .modal .field input { width: 100%; }
 .modal .field .seg { align-self: flex-start; }

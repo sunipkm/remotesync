@@ -92,9 +92,12 @@ function snapshot(): Snapshot {
   const signingIn = params.get("account") === "signIn";
   return {
     me: { name: "studio", id: "3484".padEnd(64, "a"), shortId: "3484-3BF9", port: 47831, role: "both", system: "linux-wayland" },
+    muted: { ...muted },
     settings: {
       name: "studio", port: 47831, downloadDir: "/Users/you/Downloads",
       closeToTray: true, readReceipts: true, chatKeepDays: 0, transport: "auto", respectGitignore: true,
+      notifications: { enabled: true, showText: true, inFront: false, people: true, myDevices: true, ring: true, transfers: true,
+        collaboratorRequests: true, invitationsToApprove: true, invitationDecisions: true },
       shares: [
         { name: "Home", path: "/Users/you", writable: true },
         { name: "Projects", path: "/Users/you/Projects", writable: false },
@@ -243,6 +246,7 @@ const km: {
 };
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
+const muted: Record<string, number> = {};
 const push = () => listeners["state"]?.forEach((cb) => cb(snapshot()));
 /** `?fail`: every action fails, to see how errors are shown. */
 const READS = ["get_state", "chat_messages", "list_dir", "update_state", "chat_storage", "list_local", "paths_info", "ui_ready", "search"];
@@ -321,6 +325,12 @@ export const mock = {
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
       case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
+      case "chat_mute": {
+        if (args.until === null) delete muted[args.convo as string];
+        else muted[args.convo as string] = args.until as number;
+        push();
+        return undefined as T;
+      }
       case "org_invite": return true as T;
       case "set_org_settings": {
         const o = orgs.find((x) => x.id === args.org);

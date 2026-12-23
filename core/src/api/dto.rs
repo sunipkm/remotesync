@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 pub struct Snapshot {
     pub me: Me,
     pub settings: Settings,
+    /// Muted conversations still muted: until when (ms since the epoch; 0:
+    /// until unmuted). Apart from the settings, which a page edits and
+    /// saves: a mute is set from its conversation, at once.
+    pub muted: std::collections::BTreeMap<String, i64>,
     pub peers: Vec<PeerDto>,
     pub transfers: Vec<TransferDto>,
     pub prompts: Vec<PromptDto>,
@@ -575,6 +579,55 @@ pub struct Settings {
     pub transport: Preference,
     pub respect_gitignore: bool,
     pub shares: Vec<ShareDto>,
+    pub notifications: NotificationsDto,
+}
+
+/// Settings → Notifications (`notifications.rs`), without the mutes
+/// (`Snapshot::muted`, set with `chat_mute`).
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationsDto {
+    pub enabled: bool,
+    pub show_text: bool,
+    pub in_front: bool,
+    pub people: bool,
+    pub my_devices: bool,
+    pub ring: bool,
+    pub transfers: bool,
+    pub collaborator_requests: bool,
+    pub invitations_to_approve: bool,
+    pub invitation_decisions: bool,
+}
+
+impl NotificationsDto {
+    pub fn of(n: &crate::notifications::Notifications) -> NotificationsDto {
+        NotificationsDto {
+            enabled: n.enabled,
+            show_text: n.show_text,
+            in_front: n.in_front,
+            people: n.people,
+            my_devices: n.my_devices,
+            ring: n.ring,
+            transfers: n.transfers,
+            collaborator_requests: n.collaborator_requests,
+            invitations_to_approve: n.invitations_to_approve,
+            invitation_decisions: n.invitation_decisions,
+        }
+    }
+
+    /// These switches over `n` (its mutes stay).
+    pub fn apply(&self, n: &mut crate::notifications::Notifications) {
+        n.enabled = self.enabled;
+        n.show_text = self.show_text;
+        n.in_front = self.in_front;
+        n.people = self.people;
+        n.my_devices = self.my_devices;
+        n.ring = self.ring;
+        n.transfers = self.transfers;
+        n.collaborator_requests = self.collaborator_requests;
+        n.invitations_to_approve = self.invitations_to_approve;
+        n.invitation_decisions = self.invitation_decisions;
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -810,6 +863,7 @@ pub fn settings(node: &Node) -> Settings {
                 writable: s.writable,
             })
             .collect(),
+        notifications: NotificationsDto::of(&c.notifications),
     }
 }
 
@@ -1005,6 +1059,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
             system: system(),
         },
         settings: settings(node),
+        muted: cfg.notifications.live_mutes(crate::chat::now_ms()),
         peers,
         transfers,
         prompts,

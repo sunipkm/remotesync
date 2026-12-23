@@ -31,6 +31,12 @@ export function conversations(snap: Snapshot): Convo[] {
   return [...people, ...singles].map((c) => ({ ...c, online: c.devices.some((d) => d.online), presence: presenceOf(c.devices, c.person) }));
 }
 
+/** Whether conversation `key` is muted now (Settings → Notifications). */
+export function isMuted(snap: Snapshot, key: string): boolean {
+  const until = snap.muted?.[key];
+  return until !== undefined && (until === 0 || until > Date.now());
+}
+
 /** The conversation a device's messages belong to. */
 export function convoOf(snap: Snapshot | null, device: string): string {
   const p = snap?.people.find((p) => p.devices.includes(device));

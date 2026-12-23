@@ -264,6 +264,7 @@ Voice calls connect two people who can message each other, from device to device
   The first device to answer takes the call, and the others stop ringing.
   A device rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
   The call fails only when every device has declined, is busy, or did not answer.
+- *Settings → Notifications → Ring on This Device* excludes a device from the devices rung.
 - During a call, a bar shows whom you talk to, the call's length and whether they muted, with *Mute* and *Hang Up*.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:
@@ -505,6 +506,36 @@ Collaborators see you as Active when any of your devices is active.
 *Do Not Disturb* changes only the status others see.
 Notifications on your devices continue.
 
+## Notifications
+
+RemoteSync shows native notifications while its window is not in front, and its own pop-ups while it is.
+Selecting a notification opens the corresponding item.
+The notification of a completed download shows the file in its folder, as a double-click on a transfer in the *Transfers* tab does.
+
+*Settings → Notifications* decides what notifies on each device:
+
+| Setting                     | Effect                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Notifications               | When off, only calls, file offers and new devices on the account notify                                      |
+| Show Message Text           | When off, a message's notification and pop-up show its sender and "New message"                              |
+| When the App Is in Front    | System notifications are also shown while the window is in front                                             |
+| People                      | Messages from collaborators                                                                                  |
+| My Devices                  | Messages in the conversation of your own devices                                                             |
+| Ring on This Device         | When off, calls are not offered on this device; the caller's other rings continue                            |
+| Finished Transfers          | A completed transfer                                                                                         |
+| Collaborator Requests       | A request to collaborate                                                                                     |
+| Invitations to Approve      | An organization invitation awaiting approval; shown to Admins, Inviters and server Owners                    |
+| Decisions on My Invitations | An invitation you requested was approved or declined; shown to members of an organization                    |
+
+- A setting that is off silences only the alert.
+  The item itself remains where it is listed: an unread conversation, the *Transfers* tab, a request.
+- Calls, file offers and new devices on the account always notify.
+  A file offer expires after two minutes, and a sign-in that you did not make must not go unnoticed.
+- *Mute…*, in a conversation's menu, mutes it for one hour, eight hours, one day, or until it is unmuted.
+  Its messages still arrive and count as unread, without notifications or pop-ups.
+  A muted conversation shows a crossed-out bell in the list; muted conversations are listed, with *Unmute*, in *Settings → Notifications*.
+- The settings and mutes apply to the device on which they are set.
+
 ## Background Operation
 
 | Setting                        | Location                   | Platforms      | Effect                                                                                                                                                                                                                         |
@@ -548,7 +579,4 @@ Otherwise, they run standalone.
 | Linux    | The tray requires StatusNotifierItem support (on GNOME, the AppIndicator extension); for Thunar, add a custom action running `remotesync send %F`        |
 | Avatars  | Profile pictures are loaded from `avatars.githubusercontent.com`; GitHub can observe these requests                                                      |
 
-**Notifications.**
-Messages, offers, new devices, requests and completed transfers produce native notifications when the window is not in the foreground.
-Selecting a notification opens the corresponding item.
-The notification of a completed download shows the file in its folder, as a double-click on a transfer in the *Transfers* tab does.
+Notifications are described in [Notifications](#notifications).

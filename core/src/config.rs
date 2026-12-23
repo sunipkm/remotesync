@@ -161,6 +161,9 @@ pub struct Config {
     /// sent as streams (see `stream`).
     #[serde(default)]
     pub streams: crate::stream::StreamSettings,
+    /// What notifies on this device (see `notifications.rs`).
+    #[serde(default)]
+    pub notifications: crate::notifications::Notifications,
 }
 
 /// Remote desktop, to this device and from it, in `config.toml`
@@ -290,6 +293,7 @@ impl Default for Config {
             remote_desktop: Default::default(),
             tunnel: Default::default(),
             streams: Default::default(),
+            notifications: Default::default(),
         }
     }
 }
@@ -628,6 +632,17 @@ impl Config {
         self.people
             .iter()
             .find(|p| p.devices.iter().any(|d| d == device))
+    }
+
+    /// The conversation `device`'s messages belong to, as the app keys it
+    /// (`person:<account ID>`, or the device's ID), and whether it is the
+    /// conversation of the account's own devices.
+    pub fn convo_of(&self, device: &str) -> (String, bool) {
+        let key = match self.person_of(device) {
+            Some(p) => format!("person:{}", p.id),
+            None => device.to_string(),
+        };
+        (key, self.is_own_device(device))
     }
 
     /// The GitHub login of the person who uses `device`; none for a managed
