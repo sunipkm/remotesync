@@ -25,6 +25,7 @@ use std::sync::{Arc, OnceLock};
 
 use user_notify::{NotificationBuilder, NotificationManager, NotificationResponseAction};
 
+use crate::Locked;
 use crate::node::{Node, UiEvent};
 
 pub const APP_ID: &str = "com.sunipkm.remotesync";
@@ -179,9 +180,11 @@ pub fn send(node: &Node, title: &str, body: &str, action: Action, thread: Option
     let Some(manager) = MANAGER.get().cloned() else {
         return;
     };
+    let sound = node.config.locked().notifications.sound;
     let mut b = NotificationBuilder::new()
         .title(title)
         .body(body)
+        .set_sound(sound)
         .set_user_info(action.encode());
     if let Some(t) = thread {
         b = b.set_thread_id(t);

@@ -415,7 +415,8 @@ function ChatStorage() {
 /** The Notifications card's line: on or off, and what stays when off. */
 function notificationsSummary(n: NotificationSettings): string {
   if (!n.enabled) return "Off · calls, file offers and new devices only";
-  return n.ring ? "On" : "On · calls don't ring here";
+  const parts = ["On", ...(n.sound ? [] : ["sound off"]), ...(n.ring ? [] : ["calls don't ring here"])];
+  return parts.join(" · ");
 }
 
 function Notifications({ shell }: { shell: Shell }) {
@@ -436,6 +437,7 @@ function Notifications({ shell }: { shell: Shell }) {
       <div className="sect">On this device</div>
       {sw("enabled", "Notifications", "Off silences everything below except calls, file offers and new devices on your account.")}
       {sw("showText", "Show Message Text", "Off shows who wrote, not what.")}
+      {sw("sound", "Sound", "The system's notification sound.")}
       {sw("inFront", "When the App Is in Front", "Also show system notifications, not only the app's pop-ups.")}
       <div className="sect">Messages</div>
       {sw("people", "People")}
