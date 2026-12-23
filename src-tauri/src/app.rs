@@ -719,14 +719,14 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 && let Err(e) = tauri_plugin_opener::open_url(&url, None::<&str>)
             {
                 node.log(format!(
-                    "Couldn't open the browser ({e}); open {url} yourself."
+                    "Could not open the browser ({e}). Open {url} manually."
                 ));
             }
         }
         // The window stays as it is, unless there's nothing to show.
         UiEvent::Reveal(place) => {
             if let Err(e) = commands::reveal(&place) {
-                node.log(format!("Couldn't show {}: {e}", place.display()));
+                node.log(format!("Could not show {}: {e}", place.display()));
                 handle_ui_event(app, node, UiEvent::OpenTransfers);
             }
         }
@@ -741,9 +741,9 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             );
         }
         UiEvent::DeviceWaiting { key, name } => {
-            let title = "A device wants to join your account".to_string();
+            let title = "A device requests to join your account".to_string();
             let body = format!(
-                "\"{name}\" signed in with a GitHub code or token. Approve it only if it's yours."
+                "\"{name}\" signed in with a GitHub code or token. Approve it only if it is yours."
             );
             announce(
                 app,
@@ -759,7 +759,7 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
         }
         UiEvent::NewDevice { key, name } => {
             let title = "New device on your account".to_string();
-            let body = format!("\"{name}\" signed in. If it isn't yours, remove it.");
+            let body = format!("\"{name}\" signed in. If it is not yours, remove it.");
             announce(
                 app,
                 node,
@@ -773,8 +773,8 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             );
         }
         UiEvent::CollaboratorRequest(login) => {
-            let title = format!("@{login} wants to collaborate");
-            let body = "Accept or decline under Collaborators.".to_string();
+            let title = format!("@{login} asks to collaborate");
+            let body = "Accept or decline under People.".to_string();
             announce(
                 app,
                 node,

@@ -95,7 +95,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
   const row = (c: Convo) => {
     const { unread, last } = summary(snap, c);
     const preview = last ? (last.outgoing ? `You: ${last.preview}` : last.preview)
-      : c.key === mine ? "Notes and files to yourself" : "No messages yet";
+      : c.key === mine ? "Notes and files across your devices" : "No messages yet";
     const admin = c.person && c.key !== mine && isAdmin(a, Number(c.person.id));
     return (
       <div key={c.key} className={`item ${current === c.key ? "sel" : ""}`} title={narrow ? c.name : undefined}
@@ -142,11 +142,11 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
           </div>
         )}
         {request && !q && (
-          <div className="banner" title={`@${request.login} wants to collaborate`}>
+          <div className="banner" title={`@${request.login} asks to collaborate`}>
             <Avatar id={String(request.accountId)} login={request.login} size={26} />
-            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{request.login}</b> wants to collaborate</div>
+            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{request.login}</b> asks to collaborate</div>
             <button className="btn small primary pill" onClick={() => api.account.answer(request.accountId, true)
-              .then(() => shell.toast(`You're now collaborating with @${request.login}`), shell.fail)}>Accept</button>
+              .then(() => shell.toast(`Collaborating with @${request.login}`), shell.fail)}>Accept</button>
             <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.answer(request.accountId, false).catch(shell.fail)}>
               <XIcon size={14} />
             </button>
@@ -168,13 +168,13 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
         {found ? (
           <>
             <div className="sect">Results</div>
-            {found.length === 0 && <div className="empty">No one called “{q.trim()}”.</div>}
+            {found.length === 0 && <div className="empty">No results for “{q.trim()}”.</div>}
             {found.map(row)}
           </>
         ) : all.length === 0 ? (
           <div className="placeholder">
             <div className="big"><UserPlusIcon size={30} /></div>
-            <h3>No one to chat with yet</h3>
+            <h3>No Chats</h3>
             <div>Sign in on your other devices, or invite a collaborator by their GitHub username.</div>
             <button className="btn primary" onClick={() => { shell.go("people"); shell.addCollaborator(); }}>Add a Collaborator</button>
           </div>

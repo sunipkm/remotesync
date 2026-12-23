@@ -139,7 +139,7 @@ The app, running in the user's session, hands the session's environment to the d
 - **The sharing computer** owns the arrangement.
   A watcher thread polls the pointer.
   At an edge with a screen beyond it, the sharer captures local input (`Desktop::capture`) and streams it to the receiving device.
-- **The receiving computer** injects what arrives through the `remotesync.input/1` service, only if *Allow control from my devices* is enabled there.
+- **The receiving computer** injects what arrives through the `remotesync.input/1` service, only if *Allow control from the account's devices* is enabled there.
 - **The most recently used computer has control.**
   A computer whose keyboard and mouse are on another device does not share its keyboard and mouse: its edges lead nowhere.
   Using a receiving computer's local mouse takes control back (`ToSource::TakenBack`): the sharer releases everything, and the receiving computer has control again.
@@ -174,7 +174,7 @@ Any other message sends the pending motion first, so the order of events is pres
   - On Windows: the time since the last input, and whether a program requests the display (asked from the user's session by the console agent).
 - **Keeping displays on** (`input/src/awake.rs`, `desktop/src/kvm/awake.rs`): while any device of a desk is in use, the others keep their displays on, and a display that turned off wakes when input arrives.
   - A device in use announces it to the desk's linked devices every 30 seconds over the `remotesync.desk-in-use/1` service.
-    A device that heard it within 75 seconds keeps its display on, unless *Keep screens on while I use this desk* is disabled there.
+    A device that heard it within 75 seconds keeps its display on, unless *Keep screens on while this desk is in use* is disabled there.
   - On macOS, a `PreventUserIdleDisplaySleep` assertion is held, and user activity is declared when input arrives, which wakes a dark display.
   - Windows holds the display-required execution state from a dedicated thread.
   - Linux uses the session's screensaver inhibitor (`org.freedesktop.ScreenSaver`, else GNOME's session manager).

@@ -62,7 +62,7 @@ export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; qu
       {shown && <>
         {error && <div className="empty">{error}</div>}
         {!error && !loading && others.length === 0 && (
-          <div className="empty">{q ? `No member called “${q}”.` : "No other member has signed in yet."}</div>
+          <div className="empty">{q ? `No member named “${q}”.` : "No other member has signed in yet."}</div>
         )}
         {others.map((m) => (
           <div key={m.accountId} className="prow">

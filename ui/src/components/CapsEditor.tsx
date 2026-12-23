@@ -195,7 +195,7 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
                 remove={() => setEntries(entries.filter((_, j) => j !== i))} />
             ))}
             {people.some((p) => p.sponsor) && !entries.some((e) => "person" in e.who && people.some((p) => p.sponsor && p.id === (e.who as { person: number }).person)) && (
-              <span className="faint">{people.find((p) => p.sponsor)!.name === "My devices" ? "My devices aren't accepted." : `${people.find((p) => p.sponsor)!.name} isn't accepted.`}</span>
+              <span className="faint">{people.find((p) => p.sponsor)!.name === "My devices" ? "My devices are not accepted." : `${people.find((p) => p.sponsor)!.name} is not accepted.`}</span>
             )}
             <div className="chips">
               {pickable.filter((p) => !entries.some((e) => same(e.who, p.who))).map((p) => (

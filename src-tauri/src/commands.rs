@@ -79,7 +79,7 @@ pub fn reveal(place: &std::path::Path) -> Res<()> {
     }
     match place.parent().filter(|d| d.is_dir()) {
         Some(dir) => tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string()),
-        None => Err(format!("{} is no longer there", place.display())),
+        None => Err(format!("{} no longer exists", place.display())),
     }
 }
 
@@ -217,7 +217,7 @@ pub async fn set_login_screen(on: bool) -> Res<String> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = on;
-        Err("that's for Linux".into())
+        Err("Supported only on Linux".into())
     }
 }
 
@@ -450,7 +450,7 @@ pub fn view_screen(device: String, name: String) -> Res<()> {
         .args(["view", &device, "--title", &name])
         .stdin(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("couldn't start the viewer: {e}"))?;
+        .map_err(|e| format!("Could not start the viewer: {e}"))?;
     // Waited for, so that it isn't left as a zombie when it ends.
     std::thread::Builder::new()
         .name("viewer-wait".into())
@@ -493,7 +493,7 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
 fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> Res<()> {
     let mut call = CALL.lock().unwrap_or_else(|e| e.into_inner());
     if call.as_ref().is_some_and(|c| !c.is_over()) {
-        return Err("Hang up the call in progress first".into());
+        return Err("A call is in progress. Hang up first.".into());
     }
     *call = Some(make());
     Ok(())

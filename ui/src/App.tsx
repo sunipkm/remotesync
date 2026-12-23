@@ -283,7 +283,7 @@ export default function App() {
           const r = routeRef.current;
           if (visibleRef.current && r?.kind === "chat") {
             api.sendAttachments(r.key, e.paths).then((skipped) => {
-              if (skipped > 0) toast(`${skipped === 1 ? "A folder wasn't" : `${skipped} folders weren't`} attached: use Send for folders`, false);
+              if (skipped > 0) toast(`${skipped === 1 ? "A folder was" : `${skipped} folders were`} not attached. Use Send for folders.`, false);
             }).catch(fail);
           } else send(e.paths);
         }
@@ -318,7 +318,7 @@ export default function App() {
       <div className="app">
         {loadError && (
           <div className="signin"><div className="signin-card">
-            <h1>RemoteSync couldn't start</h1>
+            <h1>RemoteSync could not start</h1>
             <div className="error">{loadError}</div>
             <button className="btn primary" onClick={load}>Try Again</button>
           </div></div>
@@ -394,7 +394,7 @@ export default function App() {
     <div className="main-col">
       <div className="placeholder" data-tauri-drag-region>
         <div className="big"><ChatCircleIcon size={30} /></div>
-        <div>{tab === "devices" ? "Choose a device" : tab === "transfers" ? "Choose a transfer" : tab === "people" ? "Choose someone to chat with" : "Choose a conversation"}</div>
+        <div>{tab === "devices" ? "Choose a device" : tab === "transfers" ? "Choose a transfer" : tab === "people" ? "Choose a person" : "Choose a conversation"}</div>
       </div>
     </div>
   ) : shown.kind === "chat" && convo ? (
@@ -452,8 +452,8 @@ export default function App() {
         <PromptDialog key={prompt.id} prompt={prompt} fail={fail} later={() => setLater((s) => new Set(s).add(prompt.id))} />
       )}
       {adding && (
-        <TextDialog title="Add a collaborator" label="Their GitHub username" initial="" okLabel="Send Request"
-          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username: letters, digits and dashes")}
+        <TextDialog title="Add a collaborator" label="GitHub username" initial="" okLabel="Send Request"
+          validate={(t) => (/^@?[A-Za-z0-9-]{1,39}$/.test(t) ? null : "A GitHub username consists of letters, digits and dashes.")}
           onClose={() => setAdding(false)}
           onOk={(login) => {
             setAdding(false);

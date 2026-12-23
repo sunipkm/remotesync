@@ -141,9 +141,9 @@ Enrollment keys are created on one of your devices (*Devices → Add a Managed D
   The server retains only its hash.
 - A key expires after 1 hour, 1 day, 7 days or 30 days, or does not expire.
   The command line accepts up to 720 hours, and `--hours 0` for no expiry.
-- Unused keys are listed under *Devices → Keys waiting to be used*, and revoked with *Revoke* or `remotesync account key revoke <fingerprint>`.
+- Unused keys are listed under *Devices → Keys Waiting to Be Used*, and revoked with *Revoke* or `remotesync account key revoke <fingerprint>`.
 
-A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to join → Approve*, or `remotesync account approve <device>`).
+A device signed in with a device code or token requires approval on another of your devices (*Devices → Waiting to Join → Approve*, or `remotesync account approve <device>`).
 Approve only devices you have signed in yourself, as device codes are susceptible to phishing.
 
 To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` or `remotesync service on`.
@@ -388,7 +388,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
 - The most recently used computer has control.
   <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>Super</kbd> (<kbd>⊞ Win</kbd> or <kbd>⌘</kbd>) returns control to the computer the keyboard is attached to.
 - Input sharing is supported only between devices of the same account on the same local network.
-  A computer accepts control only with *Settings → Remote Access → Allow control from my devices* enabled.
+  A computer accepts control only with *Settings → Remote Access → Allow control from the account's devices* enabled.
 - Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
 - A named desk is a profile: several profiles may hold the same devices, for example a laptop to the left of a desktop and to its right.
@@ -411,9 +411,9 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   The other devices continue to use the desk, and a pointer moved from them to the disconnected computer returns.
 - The arrangement shows each display at its physical size, independent of its resolution and scaling.
   If a display of a computer does not report its size, that computer's displays are sized by their scaling.
-- Displays on a desk remain on while any of its computers is in use (*Keep screens on while I use this desk*).
+- Displays on a desk remain on while any of its computers is in use (*Keep screens on while this desk is in use*).
 - Keys are transmitted as physical key codes, so each computer applies its local keyboard layout.
-- Scroll direction on other devices is configured separately for mouse and trackpad (*Natural scrolling on other devices*).
+- Scroll direction on other devices is configured separately for mouse and trackpad (*Natural Scrolling on Other Devices*).
 
 | Platform      | Notes                                                                                                                                                                                                       |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -519,19 +519,19 @@ The notification of a completed download shows the file in its folder, as a doub
 
 *Settings → Notifications* decides what notifies on each device:
 
-| Setting                     | Effect                                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Notifications               | When off, only calls, file offers and new devices on the account notify                                      |
-| Show Message Text           | When off, a message's notification and pop-up show its sender and "New message"                              |
-| Sound                       | Notifications play the system's notification sound                                                           |
-| When the App Is in Front    | System notifications are also shown while the window is in front                                             |
-| People                      | Messages from collaborators                                                                                  |
-| My Devices                  | Messages in the conversation of your own devices                                                             |
-| Ring on This Device         | When off, calls are not offered on this device; the caller's other rings continue                            |
-| Finished Transfers          | A completed transfer                                                                                         |
-| Collaborator Requests       | A request to collaborate                                                                                     |
-| Invitations to Approve      | An organization invitation awaiting approval; shown to Admins, Inviters and server Owners                    |
-| Decisions on My Invitations | An invitation you requested was approved or declined; shown to members of an organization                    |
+| Setting                            | Effect                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Notifications                      | When off, only calls, file offers and new devices on the account notify                                      |
+| Show Message Text                  | When off, a message's notification and pop-up show its sender and "New message"                              |
+| Sound                              | Notifications play the system's notification sound                                                           |
+| When the App Is in Front           | System notifications are also shown while the window is in front                                             |
+| People                             | Messages from collaborators                                                                                  |
+| My Devices                         | Messages in the conversation of your own devices                                                             |
+| Ring on This Device                | When off, calls are not offered on this device; the caller's other rings continue                            |
+| Finished Transfers                 | A completed transfer                                                                                         |
+| Collaborator Requests              | A request to collaborate                                                                                     |
+| Invitations to Approve             | An organization invitation awaiting approval; shown to Admins, Inviters and server Owners                    |
+| Decisions on Invitation Requests   | An invitation you requested was approved or declined; shown to members of an organization                    |
 
 - A setting that is off silences only the alert.
   The item itself remains where it is listed: an unread conversation, the *Transfers* tab, a request.

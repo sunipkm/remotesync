@@ -25,7 +25,7 @@ export function InviteMemberDialog({ shell, close }: { shell: Shell; close: () =
     try {
       const invitee = text.replace(/^@/, "");
       const pending = await api.account.inviteMember(o.id, invitee);
-      shell.toast(pending ? `Asked to invite ${invitee}: an Admin or Inviter of ${o.login} approves it first` : `GitHub sent ${invitee} an invitation to ${o.login}`);
+      shell.toast(pending ? `Requested an invitation for ${invitee}. An Admin or Inviter of ${o.login} approves it first.` : `GitHub sent ${invitee} an invitation to ${o.login}`);
       close();
     } catch (e) {
       shell.fail(e);
@@ -49,7 +49,7 @@ export function InviteMemberDialog({ shell, close }: { shell: Shell; close: () =
       </label>
       {text !== "" && !valid && <div className="faint">A GitHub username (letters, digits and dashes) or an email address</div>}
       <div className="faint">
-        {o ? `GitHub invites them to ${o.login}; once they accept, they can sign in.` : ""}
+        {o ? `GitHub sends an invitation to ${o.login}. After accepting it, the invitee may sign in.` : ""}
         {vetted ? " An Admin or Inviter approves the invitation first." : ""}
       </div>
       <div className="actions">

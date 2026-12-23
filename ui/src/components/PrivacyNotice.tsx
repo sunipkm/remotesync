@@ -48,7 +48,7 @@ export function PrivacySheet({ system, close, accept }: { system?: System; close
       <h2>Privacy & Security</h2>
       <div className="notice-scroll">
         <Items items={GENERAL} />
-        <div className="sect">Platform-specific</div>
+        <div className="sect">Platform-Specific</div>
         {systems.map((s) => (
           <div key={s.system}>
             <button className="notice-row" aria-expanded={shown === s.system} onClick={() => setShown(shown === s.system ? null : s.system)}>

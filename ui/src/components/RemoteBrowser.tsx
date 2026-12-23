@@ -57,7 +57,7 @@ function ResizeHandle({ widths, index, set }: { widths: Widths; index: number; s
   };
   const up = () => { drag.current = null; };
   return (
-    <span className="col-resize" role="separator" aria-orientation="vertical" title="Drag to resize; double-click for the usual width"
+    <span className="col-resize" role="separator" aria-orientation="vertical" title="Drag to resize. Double-click to restore the default width."
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       onDoubleClick={() => { const next = [...widths] as Widths; next[index] = WIDTHS[index]; set(next); }}
       onClick={(e) => e.stopPropagation()} />
@@ -168,7 +168,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
           <input
             value={filter}
             placeholder="Filter this folder"
-            title="Enter: search subfolders"
+            title="Press Enter to search subfolders."
             aria-label="Filter"
             style={{ width: 260 }}
             onChange={(e) => { setFilter(e.target.value); if (search) setSearch(null); }}
@@ -221,7 +221,7 @@ export function RemoteBrowser(p: RemoteBrowserProps) {
         {rows.state === "loading" && <div className="empty hstack"><span className="spinner" />Loading…</div>}
         {rows.state === "error" && <div className="empty danger">{rows.error}</div>}
         {rows.state === "ok" && rows.data.length === 0 && (
-          <div className="empty">{search || filter ? "Nothing matches" : atRoot ? `${p.peerName} doesn't share any folders yet.` : "This folder is empty"}</div>
+          <div className="empty">{search || filter ? "Nothing matches" : atRoot ? `${p.peerName} does not share any folders.` : "This folder is empty"}</div>
         )}
         {rows.state === "ok" &&
           arrange(rows.data, p.opts).map((g) => (

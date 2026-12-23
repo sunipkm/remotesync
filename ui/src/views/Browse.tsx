@@ -50,8 +50,8 @@ export function BrowsePage({ shell, peer }: { shell: Shell; peer: string | null 
       </div>
       {!info ? (
         <div className="placeholder">
-          {snap.me.role === "sender" ? "This device only sends files, so it can't download from your other devices."
-            : "No Device Available."}
+          {snap.me.role === "sender" ? "This device only sends files. Downloading from other devices is not supported."
+            : "No device available."}
         </div>
       ) : (
         <>
@@ -63,7 +63,7 @@ export function BrowsePage({ shell, peer }: { shell: Shell; peer: string | null 
             <span className="dim">
               {n === 0 ? "Select files or folders to download" : `${plural(n, "item")} selected${size ? ` · ${bytes(size)}+` : ""}`}
             </span>
-            <label className="check" title="Remove files not in source (rsync --delete)">
+            <label className="check" title="Removes files that are not in the source.">
               <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />Mirror
             </label>
             <label className="check" title="Ignores .gitignore">
