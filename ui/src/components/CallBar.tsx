@@ -2,7 +2,7 @@
 // side's microphone, and Mute and Hang Up.
 
 import { useEffect, useState } from "react";
-import { MicrophoneIcon, MicrophoneSlashIcon, PhoneDisconnectIcon } from "@phosphor-icons/react";
+import { MicrophoneIcon, MicrophoneSlashIcon, MonitorArrowUpIcon, PhoneDisconnectIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 
 export interface CallView {
@@ -12,6 +12,8 @@ export interface CallView {
   since: number | null;
   muted: boolean;
   peerMuted: boolean;
+  /** This side shares a screen or a window. */
+  sharing?: boolean;
 }
 
 function clock(ms: number): string {
@@ -31,12 +33,17 @@ export function CallBar({ call, setMuted, fail }: { call: CallView; setMuted: (m
   return (
     <div className="call-bar" role="status">
       <div className="grow truncate">
-        <b>{call.peer}</b> · {status}{call.peerMuted ? " · muted" : ""}
+        <b>{call.peer}</b> · {status}{call.peerMuted ? " · muted" : ""}{call.sharing ? " · sharing" : ""}
       </div>
       <button className={`btn round ${call.muted ? "on" : ""}`} title={call.muted ? "Unmute" : "Mute"} aria-label={call.muted ? "Unmute" : "Mute"}
         aria-pressed={call.muted} disabled={call.state !== "connected"}
         onClick={() => { const m = !call.muted; setMuted(m); api.calls.mute(m).catch(fail); }}>
         {call.muted ? <MicrophoneSlashIcon size={17} /> : <MicrophoneIcon size={17} />}
+      </button>
+      <button className={`btn round ${call.sharing ? "on" : ""}`} title={call.sharing ? "Stop Sharing" : "Share Screen"}
+        aria-label={call.sharing ? "Stop sharing" : "Share screen"} aria-pressed={!!call.sharing} disabled={call.state !== "connected"}
+        onClick={() => (call.sharing ? api.calls.stopSharing() : api.calls.share()).catch(fail)}>
+        <MonitorArrowUpIcon size={17} />
       </button>
       <button className="btn round danger-fill" title="Hang Up" aria-label="Hang up" onClick={() => api.calls.hangUp().catch(fail)}>
         <PhoneDisconnectIcon size={17} />

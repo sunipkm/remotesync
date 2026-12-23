@@ -6972,6 +6972,7 @@ name = "remotesync-desktop"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "block2 0.6.2",
  "dispatch2",
  "drm",

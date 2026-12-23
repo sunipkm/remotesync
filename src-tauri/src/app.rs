@@ -73,6 +73,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::call_decline,
             commands::call_mute,
             commands::call_hang_up,
+            commands::call_share,
+            commands::call_stop_sharing,
             commands::paths_info,
             commands::account_open_sign_in,
             commands::pick_items,
@@ -819,6 +821,11 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
         }
         UiEvent::CallGone { id } => {
             let _ = app.emit("call-gone", id);
+        }
+        UiEvent::IncomingShare { id, from } => {
+            if let Err(e) = commands::view_share(id, &from) {
+                log::warn!("share from {from}: {e}");
+            }
         }
         UiEvent::InviteDecided(what) => {
             announce(

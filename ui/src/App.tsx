@@ -223,10 +223,12 @@ export default function App() {
           if (c.why) toast(`Call with ${c.peer}: ${c.why}`, false);
           return;
         }
+        if (c.state === "sharing" && !c.on && c.why) toast(c.why, false);
         setCall((now) => {
           const base: CallView = now ?? { peer: c.peer, state: "calling", since: null, muted: false, peerMuted: false };
           if (c.state === "ringing") return { ...base, peer: c.peer, state: "ringing" };
           if (c.state === "connected") return { ...base, peer: c.peer, state: "connected", since: Date.now() };
+          if (c.state === "sharing") return { ...base, sharing: c.on };
           return { ...base, peerMuted: c.muted };
         });
       }),

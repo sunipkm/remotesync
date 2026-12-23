@@ -38,6 +38,9 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 gstreamer-allocators = "0.25"
+# A call's share: the ScreenCast portal's picker and PipeWire stream
+# (call/share.rs).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
 # The screen through KMS where X11 can't capture it (remote/capture_kms.rs):
 # DRM, and EGL/GLES loaded at run time.
 drm = "0.14"

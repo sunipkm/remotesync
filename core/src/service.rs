@@ -259,6 +259,8 @@ pub mod relay {
 
     /// The answer's word for a path with datagrams.
     const WITH_DATAGRAMS: &str = "ok, with datagrams";
+    /// Before the device a taken stream came from, in the answer.
+    const FROM: &str = "; from ";
 
     /// The running instance's side of [`crate::ipc::IpcRequest::Service`]:
     /// opens `service` on `device` (a name or ID), answers, then relays
@@ -296,7 +298,13 @@ pub mod relay {
                     .into(),
                 );
                 log::info!("service {service} on {device}: relaying");
+                let opened = parked(|p| {
+                    p.next += 1;
+                    p.opened.insert(p.next, (service.clone(), id.clone()));
+                    p.next
+                });
                 let ended = pipe_with(&rt, conn, stream, datagrams);
+                parked(|p| p.opened.remove(&opened));
                 log::info!("service {service} on {device}: ended ({ended})");
             }
             Err(e) => answer(false, format!("{e:#}")),
@@ -310,12 +318,19 @@ pub mod relay {
     /// A program's claim: where the stream goes.
     pub type Claim = std::sync::mpsc::Sender<crate::transport::Stream>;
 
+    /// An offered stream: its kind, the device it comes from (an ID), and
+    /// where a claim goes.
+    type Offered = (&'static str, String, tokio::sync::mpsc::Sender<Claim>);
+
     #[derive(Default)]
     struct Parked {
         next: u64,
-        offered: std::collections::HashMap<u64, (&'static str, tokio::sync::mpsc::Sender<Claim>)>,
-        /// Taken and running: their kinds.
-        running: std::collections::HashMap<u64, &'static str>,
+        offered: std::collections::HashMap<u64, Offered>,
+        /// Taken and running: their kinds, and the devices they come from.
+        running: std::collections::HashMap<u64, (&'static str, String)>,
+        /// Streams this computer's programs opened ([`serve`]) and still
+        /// relayed: their services, and the devices (IDs) they go to.
+        opened: std::collections::HashMap<u64, (String, String)>,
     }
 
     fn parked<T>(f: impl FnOnce(&mut Parked) -> T) -> T {
@@ -330,12 +345,13 @@ pub mod relay {
     /// offerer keeps the stream meanwhile (it may read a cancel on it), and
     /// hands it over when a claim arrives on the receiver; [`withdraw`] ends
     /// the offer.
-    pub fn offer(kind: &'static str) -> (u64, tokio::sync::mpsc::Receiver<Claim>) {
+    /// `peer`: the device (an ID) it comes from.
+    pub fn offer(kind: &'static str, peer: &str) -> (u64, tokio::sync::mpsc::Receiver<Claim>) {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let id = parked(|p| {
             p.next += 1;
             let id = p.next;
-            p.offered.insert(id, (kind, tx));
+            p.offered.insert(id, (kind, peer.to_string(), tx));
             id
         });
         (id, rx)
@@ -348,7 +364,17 @@ pub mod relay {
 
     /// How many streams of `kind` were taken and still run.
     pub fn running(kind: &str) -> usize {
-        parked(|p| p.running.values().filter(|k| **k == kind).count())
+        parked(|p| p.running.values().filter(|(k, _)| *k == kind).count())
+    }
+
+    /// Whether a stream with device `peer` (an ID) runs: one of `kind` that
+    /// it opened and a program took, or one of `service` that a program of
+    /// this computer opened to it.
+    pub fn with(kind: &str, service: &str, peer: &str) -> bool {
+        parked(|p| {
+            p.running.values().any(|(k, d)| *k == kind && d == peer)
+                || p.opened.values().any(|(s, d)| s == service && d == peer)
+        })
     }
 
     /// The running instance's side of [`crate::ipc::IpcRequest::Take`]:
@@ -369,7 +395,7 @@ pub mod relay {
             let _ = conn.flush_out();
         };
         let gone = || format!("nothing is waiting as {id} (answered elsewhere, or abandoned)");
-        let Some((kind, offerer)) = parked(|p| p.offered.remove(&id)) else {
+        let Some((kind, peer, offerer)) = parked(|p| p.offered.remove(&id)) else {
             answer(false, gone());
             return;
         };
@@ -382,16 +408,19 @@ pub mod relay {
             answer(false, gone());
             return;
         };
-        parked(|p| p.running.insert(id, kind));
+        parked(|p| p.running.insert(id, (kind, peer.clone())));
         let datagrams = stream.datagrams(&node.rt);
+        // The device it comes from, after the path's word (see `Link::new`).
         answer(
             true,
-            (if datagrams.is_some() {
-                WITH_DATAGRAMS
-            } else {
-                "ok"
-            })
-            .into(),
+            format!(
+                "{}{FROM}{peer}",
+                if datagrams.is_some() {
+                    WITH_DATAGRAMS
+                } else {
+                    "ok"
+                }
+            ),
         );
         log::info!("{kind} {id}: taken, relaying");
         let ended = pipe_with(&node.rt, conn, stream, datagrams);
@@ -408,6 +437,8 @@ pub mod relay {
         datagrams: bool,
         /// Datagrams that arrived, as the reader meets them.
         arrived: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
+        /// The device at the other end (a name or ID), where known.
+        peer: Option<String>,
     }
 
     impl Link {
@@ -424,7 +455,9 @@ pub mod relay {
                     service: service.into(),
                 },
             )?;
-            Ok(Link::new(conn, &said))
+            let mut link = Link::new(conn, &said);
+            link.peer = Some(device.to_string());
+            Ok(link)
         }
 
         /// Takes the incoming stream offered as `id` (see [`offer`]).
@@ -438,13 +471,26 @@ pub mod relay {
             Ok(Link::new(conn, &said))
         }
 
+        /// `said`: the answer, the path's word then, from a parked stream,
+        /// [`FROM`] and the device it came from.
         fn new(conn: interprocess::local_socket::Stream, said: &str) -> Link {
+            let (word, peer) = match said.split_once(FROM) {
+                Some((w, p)) => (w, Some(p.to_string())),
+                None => (said, None),
+            };
             Link {
                 conn: Arc::new(conn),
                 writing: std::sync::Mutex::new(()),
-                datagrams: said == WITH_DATAGRAMS,
+                datagrams: word == WITH_DATAGRAMS,
                 arrived: Arc::new(std::sync::Mutex::new(None)),
+                peer,
             }
+        }
+
+        /// The device at the other end: the one opened, or the one a taken
+        /// stream came from (None from an older RemoteSync).
+        pub fn peer(&self) -> Option<&str> {
+            self.peer.as_deref()
         }
 
         /// Whether the path carries datagrams.
