@@ -973,7 +973,7 @@ fn secure_attention(desktop: Option<&dyn remotesync_input::Desktop>) -> Result<(
 }
 
 /// The viewer's input, on this screen.
-fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
+pub(crate) fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
     let done = match msg {
         ToHost::Pointer { x, y } => {
             let at = |frac: f32, origin: i32, size: u32| {
@@ -995,7 +995,9 @@ fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: ToHost) {
         | ToHost::Bitrate(_)
         | ToHost::Sound(_)
         | ToHost::Ping(_)
-        | ToHost::SecureAttention => Ok(()),
+        | ToHost::SecureAttention
+        | ToHost::RequestControl
+        | ToHost::ReleaseControl => Ok(()),
     };
     if let Err(e) = done {
         // Once for each reason in a row: every event may fail.

@@ -104,6 +104,10 @@ enum Incoming {
     Ended(String),
     /// The answer to a ping (the round trip's time, for the statistics).
     Pong(u64),
+    /// A call's share: control may be asked for, or not.
+    Controllable(bool),
+    /// A call's share: control granted, or taken back.
+    Control(bool),
     /// The session button was pressed (macOS: its target says so).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenMenu,
@@ -154,6 +158,8 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
         | ToViewer::Route { .. }
         | ToViewer::AudioFormat { .. }
         | ToViewer::Audio { .. }
+        | ToViewer::Controllable(_)
+        | ToViewer::Control(_)
         | ToViewer::Pong(_) => Err("the device sent the session before answering".into()),
     })
 }
@@ -229,6 +235,8 @@ pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Re
             size: g.size,
             input: g.input,
             asked_control: hello.control,
+            controllable: false,
+            requested: false,
             send: g.send,
             window: None,
             screen: None,
@@ -303,6 +311,8 @@ fn read_frames(
             ToViewer::Audio { data, .. } => Incoming::Audio(data),
             ToViewer::Ended(why) | ToViewer::Refused(why) => Incoming::Ended(why),
             ToViewer::Pong(id) => Incoming::Pong(id),
+            ToViewer::Controllable(c) => Incoming::Controllable(c),
+            ToViewer::Control(on) => Incoming::Control(on),
             ToViewer::Granted { .. } => continue,
         };
         let ended = matches!(event, Incoming::Ended(_));
@@ -402,6 +412,10 @@ struct View {
     /// Control was asked for (if `input` is false, the host couldn't take
     /// input).
     asked_control: bool,
+    /// A call's share whose screen may be controlled, and whether control
+    /// was requested and waits for the sharer's answer.
+    controllable: bool,
+    requested: bool,
     send: Sender,
     /// Before its window: it is dropped first (it draws there).
     screen: Option<Screen>,
@@ -451,6 +465,10 @@ impl View {
         };
         let title = if self.asked_control && !self.input && !self.reconnecting {
             format!("{title} — View only: that computer does not accept input")
+        } else if self.controllable && self.input {
+            format!("{title} — In control")
+        } else if self.controllable && self.requested {
+            format!("{title} — Control requested")
         } else {
             title
         };
@@ -725,6 +743,7 @@ impl App {
             },
             current: view.monitor,
             button: self.button_shown,
+            control: view.controllable.then_some(view.input),
         };
         let chosen = match super::menu::show(&window, at, &state) {
             Ok(c) => c,
@@ -788,6 +807,22 @@ impl App {
             Choice::ReleaseKeys => {
                 for v in &self.views {
                     v.tell(&ToHost::ReleaseAll);
+                }
+            }
+            Choice::RequestControl => {
+                if let Some(v) = self.views.get_mut(n) {
+                    v.tell(&ToHost::RequestControl);
+                    v.requested = true;
+                    v.retitle();
+                }
+            }
+            Choice::ReleaseControl => {
+                if let Some(v) = self.views.get_mut(n) {
+                    v.tell(&ToHost::ReleaseAll);
+                    v.tell(&ToHost::ReleaseControl);
+                    v.input = false;
+                    v.requested = false;
+                    v.retitle();
                 }
             }
             Choice::Button(on) => {
@@ -872,6 +907,20 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                     view.stats.ping = None;
                     view.retitle();
                 }
+            }
+            Incoming::Controllable(c) => {
+                view.controllable = c;
+                // For tests without anyone at the menu.
+                if c && std::env::var_os("REMOTESYNC_REQUEST_CONTROL").is_some() {
+                    view.tell(&ToHost::RequestControl);
+                    view.requested = true;
+                }
+                view.retitle();
+            }
+            Incoming::Control(on) => {
+                view.input = on;
+                view.requested = false;
+                view.retitle();
             }
             Incoming::OpenMenu => {
                 if let Some(w) = view.window.clone() {

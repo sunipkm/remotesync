@@ -452,7 +452,11 @@ export type CallUpdate =
   | { peer: string; state: "peerMuted"; muted: boolean }
   | { peer: string; state: "ended"; why: string }
   /** This side shares a screen or a window, or no longer does (`why`: empty when stopped here). */
-  | { peer: string; state: "sharing"; on: boolean; why: string };
+  | { peer: string; state: "sharing"; on: boolean; why: string }
+  /** The other device asks to control this side's shared screen. */
+  | { peer: string; state: "controlRequested" }
+  /** The other device controls this side's shared screen, or no longer. */
+  | { peer: string; state: "controlled"; on: boolean };
 
 export interface Notice {
   kind: "newDevice" | "deviceWaiting" | "collaborator" | "inviteRequest" | "inviteDecided" | "call";

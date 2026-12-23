@@ -643,6 +643,25 @@ pub async fn call_share() -> Res<()> {
     }
 }
 
+/// Answers the other device's request to control the shared screen.
+#[tauri::command]
+pub fn call_answer_control(allow: bool) -> Res<()> {
+    let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match call {
+        Some(c) => c.answer_control(allow).map_err(|e| format!("{e:#}")),
+        None => Err("No call is in progress".into()),
+    }
+}
+
+/// Takes control of the shared screen back.
+#[tauri::command]
+pub fn call_take_back() -> Res<()> {
+    if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        c.take_back_control();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn call_stop_sharing() -> Res<()> {
     if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {

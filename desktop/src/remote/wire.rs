@@ -141,6 +141,12 @@ pub enum ToViewer {
     Ended(String),
     /// The answer to [`ToHost::Ping`], at once.
     Pong(u64),
+    /// From a call's share: whether control may be asked for (a whole
+    /// screen is shared, not a window).
+    Controllable(bool),
+    /// From a call's share: the viewer controls the shared screen from now
+    /// on (granted), or no longer (taken back, or ended).
+    Control(bool),
 }
 
 /// From the viewer.
@@ -174,6 +180,12 @@ pub enum ToHost {
     /// Ctrl+Alt+Del: Windows' secure attention sequence (the service sends
     /// it); Linux's key combination.
     SecureAttention,
+    /// To a call's share that says it is [`ToViewer::Controllable`]: the
+    /// viewer asks to control the shared screen; the sharer answers with
+    /// [`ToViewer::Control`].
+    RequestControl,
+    /// The viewer gives control back.
+    ReleaseControl,
 }
 
 /// A message from the host, read blocking. A `Granted` from a host from
