@@ -309,6 +309,12 @@ fn page(status: StatusCode, p: Page) -> Response {
 
 use site::escape;
 
+/// The first `n` characters of a key, for logs and listings; the whole
+/// key when it is shorter (never panics).
+pub fn short(key: &str, n: usize) -> &str {
+    key.get(..n).unwrap_or(key)
+}
+
 #[cfg(test)]
 mod page_tests {
     use super::*;

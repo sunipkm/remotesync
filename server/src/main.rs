@@ -389,7 +389,7 @@ fn main() -> Result<()> {
             for d in db.devices(a.id)? {
                 println!(
                     "{}  {:<24} {:<16} {}",
-                    &d.key[..16],
+                    remotesync_server::short(&d.key, 16),
                     d.name,
                     d.platform,
                     db.device_kind(&d.key).unwrap_or_default()
@@ -448,7 +448,7 @@ fn main() -> Result<()> {
             let key = db.rotate_caps_key()?;
             println!(
                 "New Capability Signing Key: {}…, vouched for by the previous key (the server is not running).",
-                &key[..16]
+                remotesync_server::short(&key, 16)
             );
         }
         Cmd::Owner { login, remove } => {
@@ -691,7 +691,7 @@ fn through_server(cfg: &Config, cmd: &Cmd) -> Result<Option<()>> {
                 };
                 println!(
                     "{}  {:<24} {:<8} {:<16} {}",
-                    &d.key[..16],
+                    remotesync_server::short(&d.key, 16),
                     d.name,
                     state,
                     d.platform,

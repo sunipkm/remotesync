@@ -42,7 +42,7 @@ impl AccessControl for Gate {
             }
             Access::Allow
         } else {
-            log::debug!("relay: rejected {}", &key[..8]);
+            log::debug!("relay: rejected {}", crate::short(&key, 8));
             Access::Deny {
                 reason: Some("not signed in".into()),
             }
