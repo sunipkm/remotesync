@@ -516,7 +516,11 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
 /// The sharing control's size, in logical pixels, and its distance from the
 /// top of the screen (below macOS's menu bar).
 const SHARE_CONTROL: (f64, f64) = (300.0, 44.0);
-const SHARE_CONTROL_TOP: f64 = if cfg!(target_os = "macos") { 36.0 } else { 12.0 };
+const SHARE_CONTROL_TOP: f64 = if cfg!(target_os = "macos") {
+    36.0
+} else {
+    12.0
+};
 
 /// While this device shares: a small window that stays on top, with the
 /// share's time and Stop Sharing, for when the app's window is hidden or
