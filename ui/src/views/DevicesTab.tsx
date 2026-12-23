@@ -4,7 +4,7 @@
 // everything that can be done with it.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, MonitorIcon, PaperPlaneTiltIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsClockwiseIcon, CaretRightIcon, FolderSimpleIcon, MonitorIcon, PaperPlaneTiltIcon, PhoneIcon, PulseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import type { Caps, Peer, Role } from "../types";
@@ -53,6 +53,13 @@ export function DevicesTab({ shell, current }: { shell: Shell; current: string |
         <div className="l2"><DeviceStatus p={p} /></div>
       </div>
       <CaretRightIcon size={15} color="var(--faint)" />
+      {/* A call to this one of your devices (one with someone at it). */}
+      {!isManaged(p) && !p.cli && (
+        <button className="btn round" title="Voice Call" aria-label={`Voice call ${p.name}`} disabled={!p.online || shell.inCall}
+          onClick={(e) => { e.stopPropagation(); shell.startCall([p.id], p.name); }}>
+          <PhoneIcon size={16} />
+        </button>
+      )}
     </div>
   );
 
