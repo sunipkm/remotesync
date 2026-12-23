@@ -28,7 +28,7 @@ mod lock;
 #[path = "sas_win.rs"]
 mod sas;
 #[cfg(target_os = "macos")]
-mod stream_mac;
+pub(crate) mod stream_mac;
 #[cfg(windows)]
 #[path = "vdisplay_win.rs"]
 pub mod vdisplay;
