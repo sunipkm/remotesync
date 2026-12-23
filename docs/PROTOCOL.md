@@ -9,7 +9,7 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.6     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.7     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
@@ -290,3 +290,12 @@ JSON message names below are the values of the `t` field.
   The first decision holds: the server applies decisions one at a time, and answers a later one with `error` naming who decided first.
   An approved request is sent to GitHub then; if GitHub refuses it, its state becomes `failed`, and the approver receives `error`.
 - A request not decided within 30 days expires.
+
+**1.7**
+
+- `name { name }` from a user device sets the account's display name, at most 64 characters, or clears it when `name` is absent.
+  The server trims it and removes control characters; a name left empty clears it.
+- The server stores the display name with the account, apart from the GitHub profile name, which each sign-in renews.
+- `Account::name` carries the display name when one is set, and the GitHub profile name otherwise, wherever an account appears.
+- `name { name, github }` from the server carries the display name as set, and the GitHub profile name, to the account's devices after `busy` in the welcome and whenever the display name changes.
+  The server then sends `contacts` to the account's devices and to its collaborators.
