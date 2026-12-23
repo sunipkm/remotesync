@@ -295,7 +295,9 @@ pub mod relay {
                     })
                     .into(),
                 );
-                pipe_with(&rt, conn, stream, datagrams);
+                log::info!("service {service} on {device}: relaying");
+                let ended = pipe_with(&rt, conn, stream, datagrams);
+                log::info!("service {service} on {device}: ended ({ended})");
             }
             Err(e) => answer(false, format!("{e:#}")),
         }
@@ -391,7 +393,9 @@ pub mod relay {
             })
             .into(),
         );
-        pipe_with(&node.rt, conn, stream, datagrams);
+        log::info!("{kind} {id}: taken, relaying");
+        let ended = pipe_with(&node.rt, conn, stream, datagrams);
+        log::info!("{kind} {id}: ended ({ended})");
         parked(|p| p.running.remove(&id));
     }
 

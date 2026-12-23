@@ -107,6 +107,7 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
     relay::withdraw(id);
     match then {
         Then::Claimed(claim) => {
+            log::info!("call: from {peer_name}: answered here ({id})");
             let _ = claim.send(stream);
             return Ok(());
         }
@@ -303,7 +304,10 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
         others
     };
     for l in others {
-        let _ = send(&l, &Msg::End);
+        match send(&l, &Msg::End) {
+            Ok(()) => log::info!("call: answered elsewhere: another device told to stop ringing"),
+            Err(e) => log::warn!("call: answered elsewhere: telling another device failed: {e:#}"),
+        }
         l.close();
     }
     talk(link, reader, c)
