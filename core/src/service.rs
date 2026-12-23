@@ -303,7 +303,8 @@ pub mod relay {
                     p.opened.insert(p.next, (service.clone(), id.clone()));
                     p.next
                 });
-                let ended = pipe_with(&rt, conn, stream, datagrams);
+                // Its program hears whether it goes through the relay.
+                let ended = pipe_with(&rt, conn, stream, datagrams, true);
                 parked(|p| p.opened.remove(&opened));
                 log::info!("service {service} on {device}: ended ({ended})");
             }
@@ -423,7 +424,7 @@ pub mod relay {
             ),
         );
         log::info!("{kind} {id}: taken, relaying");
-        let ended = pipe_with(&node.rt, conn, stream, datagrams);
+        let ended = pipe_with(&node.rt, conn, stream, datagrams, false);
         log::info!("{kind} {id}: ended ({ended})");
         parked(|p| p.running.remove(&id));
     }
@@ -439,6 +440,9 @@ pub mod relay {
         arrived: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
         /// The device at the other end (a name or ID), where known.
         peer: Option<String>,
+        /// The stream goes through the relay, as the running RemoteSync last
+        /// said (its route chunks, which readers meet).
+        relayed: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Link {
@@ -484,7 +488,14 @@ pub mod relay {
                 datagrams: word == WITH_DATAGRAMS,
                 arrived: Arc::new(std::sync::Mutex::new(None)),
                 peer,
+                relayed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
+        }
+
+        /// Whether the stream goes through the relay, as last heard: a
+        /// link opened to a device hears it while something reads it.
+        pub fn relayed(&self) -> bool {
+            self.relayed.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         /// The device at the other end: the one opened, or the one a taken
@@ -532,6 +543,7 @@ pub mod relay {
                 chunk: Vec::new(),
                 at: 0,
                 arrived: self.arrived.clone(),
+                relayed: self.relayed.clone(),
             }
         }
     }
@@ -542,6 +554,7 @@ pub mod relay {
         chunk: Vec<u8>,
         at: usize,
         arrived: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
+        relayed: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Read for LinkReader {
@@ -565,6 +578,10 @@ pub mod relay {
                         {
                             let _ = to.send(d);
                         }
+                    }
+                    Frame::Route(relayed) => {
+                        self.relayed
+                            .store(relayed, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             }

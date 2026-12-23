@@ -1465,11 +1465,25 @@ pub mod relay {
         w.flush()
     }
 
+    /// A route's chunk: its length has the second bit set, and its one byte
+    /// says whether the stream goes through the relay.
+    const ROUTE: u32 = 1 << 30;
+
+    /// The stream's path, as a chunk of its own: whether it goes through the
+    /// relay (sent to programs of service links, see [`pipe_with`]).
+    pub fn write_route(w: &mut impl Write, relayed: bool) -> std::io::Result<()> {
+        w.write_all(&(1 | ROUTE).to_be_bytes())?;
+        w.write_all(&[u8::from(relayed)])?;
+        w.flush()
+    }
+
     /// What a chunk carries.
     pub enum Frame {
         /// The stream's bytes; empty at the end.
         Bytes(Vec<u8>),
         Datagram(Vec<u8>),
+        /// The stream's path changed: through the relay, or not.
+        Route(bool),
     }
 
     /// The next chunk, of the stream's bytes or a datagram.
@@ -1484,13 +1498,16 @@ pub mod relay {
         }
         let len = u32::from_be_bytes(len);
         let datagram = len & DATAGRAM != 0;
-        let len = (len & !DATAGRAM) as usize;
+        let route = len & ROUTE != 0;
+        let len = (len & !DATAGRAM & !ROUTE) as usize;
         if len > 1 << 20 {
             return Err(std::io::Error::other("chunk too large"));
         }
         let mut buf = vec![0; len];
         r.read_exact(&mut buf)?;
-        Ok(if datagram {
+        Ok(if route {
+            Frame::Route(buf.first() == Some(&1))
+        } else if datagram {
             Frame::Datagram(buf)
         } else {
             Frame::Bytes(buf)
@@ -1595,16 +1612,21 @@ pub mod relay {
 
     /// Relays chunks between `conn` and `stream` until either side ends.
     pub fn pipe(rt: &tokio::runtime::Handle, conn: Arc<dyn Conn>, stream: Stream) {
-        let _ = pipe_with(rt, conn, stream, None);
+        let _ = pipe_with(rt, conn, stream, None, false);
     }
 
-    /// [`pipe`], with the stream's datagrams too (as datagram chunks).
+    /// [`pipe`], with the stream's datagrams too (as datagram chunks), and,
+    /// with `routes`, its path: whether it goes through the relay, at the
+    /// start and whenever that changes (as route chunks).
     pub fn pipe_with(
         rt: &tokio::runtime::Handle,
         conn: Arc<dyn Conn>,
         stream: Stream,
         datagrams: Option<remotesync_net::transport::Datagrams>,
+        routes: bool,
     ) -> String {
+        use remotesync_net::transport::Kind;
+        let mut path = routes.then(|| stream.path());
         let mut datagrams = datagrams.map(Arc::new);
         let up_datagrams = datagrams.clone();
         let (mut rd, mut wr) = tokio::io::split(stream);
@@ -1625,6 +1647,8 @@ pub mod relay {
                                 let _ = dg.send(&d);
                             }
                         }
+                        // Programs send none (the path is the device's to say).
+                        Ok(Frame::Route(_)) => {}
                         Ok(Frame::Bytes(_)) => break "the program ended it".to_string(),
                         Err(e) => break format!("the program disconnected ({e})"),
                     }
@@ -1638,15 +1662,31 @@ pub mod relay {
         enum Got {
             Read(std::io::Result<usize>),
             Datagram(Option<bytes::Bytes>),
+            /// The path changed (None: it no longer can).
+            Route(bool),
+        }
+        let relayed = |p: &Option<remotesync_net::transport::PathWatch>| {
+            p.as_ref().is_some_and(|w| w.kind() == Kind::Relay)
+        };
+        if path.is_some() && write_route(&mut c, relayed(&path)).is_err() {
+            path = None;
         }
         let down = loop {
             let got = rt.block_on(async {
-                match &datagrams {
-                    Some(dg) => tokio::select! {
-                        r = rd.read(&mut buf) => Got::Read(r),
-                        d = dg.recv() => Got::Datagram(d),
-                    },
-                    None => Got::Read(rd.read(&mut buf).await),
+                tokio::select! {
+                    r = rd.read(&mut buf) => Got::Read(r),
+                    d = async {
+                        match &datagrams {
+                            Some(dg) => dg.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => Got::Datagram(d),
+                    p = async {
+                        match path.as_mut() {
+                            Some(w) => w.changed().await.is_some(),
+                            None => std::future::pending().await,
+                        }
+                    } => Got::Route(p),
                 }
             });
             match got {
@@ -1663,6 +1703,13 @@ pub mod relay {
                 // The connection's datagrams ended: the stream goes on,
                 // without them (else their end is met again at once).
                 Got::Datagram(None) => datagrams = None,
+                Got::Route(true) => {
+                    if write_route(&mut c, relayed(&path)).is_err() {
+                        break "the program disconnected".to_string();
+                    }
+                }
+                // The path can't change any more.
+                Got::Route(false) => path = None,
                 Got::Read(Ok(_)) => break "the device ended it".to_string(),
                 Got::Read(Err(e)) => break format!("the device's stream failed ({e})"),
             }
@@ -1902,6 +1949,23 @@ pub mod client {
 
 #[cfg(test)]
 mod tests {
+    /// A relay's chunks keep their kinds: the stream's bytes, a datagram and
+    /// a route each read back as themselves, in order.
+    #[test]
+    fn route_chunks_read_back() {
+        use super::relay::{Frame, read_frame, write_chunk, write_datagram, write_route};
+        let mut out = Vec::new();
+        write_chunk(&mut out, b"bytes").unwrap();
+        write_route(&mut out, true).unwrap();
+        write_datagram(&mut out, b"media").unwrap();
+        write_route(&mut out, false).unwrap();
+        let mut r = out.as_slice();
+        assert!(matches!(read_frame(&mut r).unwrap(), Frame::Bytes(b) if b == b"bytes"));
+        assert!(matches!(read_frame(&mut r).unwrap(), Frame::Route(true)));
+        assert!(matches!(read_frame(&mut r).unwrap(), Frame::Datagram(d) if d == b"media"));
+        assert!(matches!(read_frame(&mut r).unwrap(), Frame::Route(false)));
+    }
+
     use super::*;
 
     /// An ssh server is told by its greeting; a service that waits for

@@ -45,6 +45,10 @@ const WAIT_FOR_VIEWER: Duration = Duration::from_secs(30);
 const MAX_SIZE: (u32, u32) = (1920, 1080);
 const FPS: u32 = 30;
 const KBPS: u32 = 2_500;
+/// The bitrate through the relay, which other devices share (the calls
+/// proposal's decision): less sharp, and slower to settle after a change.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const RELAY_KBPS: u32 = 500;
 
 /// Takes shares on `node`: from the other device of a call only, parked
 /// for the user's app.
@@ -237,9 +241,14 @@ struct Encoding {
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl Encoding {
-    fn start(link: &Arc<Link>, input: (u32, u32), stop: &Arc<AtomicBool>) -> Result<Encoding> {
+    fn start(
+        link: &Arc<Link>,
+        input: (u32, u32),
+        kbps: u32,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<Encoding> {
         let output = sent_size(input);
-        let encoder = Arc::new(Encoder::start(input, output, FPS, KBPS)?);
+        let encoder = Arc::new(Encoder::start(input, output, FPS, kbps)?);
         let halt = Arc::new(AtomicBool::new(false));
         let (enc, link, own, all) = (encoder.clone(), link.clone(), halt.clone(), stop.clone());
         let thread = std::thread::Builder::new()
@@ -319,9 +328,22 @@ fn send_pictures(
         }],
         live: false,
     })?)?;
-    let mut encoding = Encoding::start(link, size, stop)?;
+    // Through the relay, at its bitrate; at the full one again once the path
+    // is direct (the link hears its path as it is read).
+    let wanted = |link: &Link| if link.relayed() { RELAY_KBPS } else { KBPS };
+    let mut kbps = wanted(link);
+    log::info!("share: at {kbps} kbit/s");
+    let mut encoding = Encoding::start(link, size, kbps, stop)?;
     encoding.encoder.push(picture)?;
     while !stop.load(Ordering::Relaxed) && !source.finished() {
+        let now = wanted(link);
+        if now != kbps {
+            kbps = now;
+            log::info!("share: at {kbps} kbit/s (the path changed)");
+            if let Err(e) = encoding.encoder.set_kbps(kbps) {
+                log::info!("share: the bitrate: {e:#}");
+            }
+        }
         let Some((picture, size)) = source.next(Duration::from_millis(200))? else {
             continue;
         };
@@ -329,7 +351,7 @@ fn send_pictures(
             encoding.finish();
             let (width, height) = sent_size(size);
             link.send(&frame(&ToViewer::Resized { width, height })?)?;
-            encoding = Encoding::start(link, size, stop)?;
+            encoding = Encoding::start(link, size, kbps, stop)?;
         }
         encoding.encoder.push(picture)?;
     }
