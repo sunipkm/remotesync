@@ -269,6 +269,7 @@ Voice calls connect two people who can message each other, from device to device
   The first device to answer takes the call, and the others stop ringing.
   A device rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
   The call fails only when every device has declined, is busy, or did not answer.
+- *Voice Call*, beside each of your own devices under *Devices*, calls that device alone (headless and managed devices have none).
 - *Settings → Notifications → Ring on This Device* excludes a device from the devices rung.
 - During a call, a bar shows whom you talk to, the call's length and whether they muted, with *Mute* and *Hang Up*.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
