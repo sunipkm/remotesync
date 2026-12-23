@@ -523,15 +523,11 @@ const SHARE_CONTROL_TOP: f64 = if cfg!(target_os = "macos") { 36.0 } else { 12.0
 /// covered. Kept out of the share itself where the system allows (Windows,
 /// macOS), so a shared monitor does not show it. Closed when sharing ends.
 fn share_control(app: &tauri::AppHandle, open: bool) {
-    // On a thread of its own: building or closing a window waits for the
-    // main thread, which the caller may be (a command) or wait on.
+    // On the async runtime, as the Arrange window is built: building or
+    // closing a window waits for the main thread, which the caller may be
+    // (a command) or wait on.
     let app = app.clone();
-    let spawned = std::thread::Builder::new()
-        .name("share-control".into())
-        .spawn(move || share_control_now(&app, open));
-    if let Err(e) = spawned {
-        log::warn!("the sharing control: {e}");
-    }
+    tauri::async_runtime::spawn(async move { share_control_now(&app, open) });
 }
 
 fn share_control_now(app: &tauri::AppHandle, open: bool) {
@@ -539,13 +535,18 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     let existing = app.get_webview_window("share-control");
     if !open {
         if let Some(w) = existing {
-            let _ = w.close();
+            match w.close() {
+                Ok(()) => log::info!("the sharing control: closed"),
+                Err(e) => log::warn!("the sharing control: closing: {e}"),
+            }
         }
         return;
     }
     if existing.is_some() {
+        log::info!("the sharing control: open already");
         return;
     }
+    log::info!("the sharing control: opening");
     let (width, height) = SHARE_CONTROL;
     let x = app
         .primary_monitor()
@@ -568,8 +569,9 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     .content_protected(true)
     .focused(false)
     .build();
-    if let Err(e) = built {
-        log::warn!("the sharing control: {e}");
+    match built {
+        Ok(_) => log::info!("the sharing control: open"),
+        Err(e) => log::warn!("the sharing control: {e}"),
     }
 }
 
