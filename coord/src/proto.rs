@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 6),
+    current: Version::new(1, 7),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -46,6 +46,8 @@ pub const SERVER_PROOF_LEN: usize = 32;
 pub struct Account {
     pub id: u64,
     pub login: String,
+    /// The name to show: the display name its user set (protocol 1.7),
+    /// else its GitHub profile name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// One of the server's Owners, appointed by its administrator: whom
@@ -65,6 +67,9 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_reason: Option<String>,
 }
+
+/// The longest display name, in characters (protocol 1.7).
+pub const NAME_MAX: usize = 64;
 
 /// The longest one can be busy for at a time, and the longest reason.
 pub const BUSY_MAX_MS: i64 = 24 * 3600 * 1000;
@@ -384,6 +389,14 @@ pub enum ClientMsg {
     #[serde(rename = "away_time")]
     SetAwayMinutes {
         minutes: u32,
+    },
+    /// The account's display name, at most [`NAME_MAX`] characters, or
+    /// none (`None`: its GitHub profile name is shown, or its login);
+    /// others see it as [`Account::name`] (protocol 1.7).
+    #[serde(rename = "name")]
+    SetName {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Do not disturb until then (Unix milliseconds, at most
     /// [`BUSY_MAX_MS`] ahead), or no longer (`None`); others see the
@@ -721,6 +734,15 @@ pub enum ServerMsg {
     #[serde(rename = "away_time")]
     AwayMinutes {
         minutes: u32,
+    },
+    /// The account's display name as set (see [`ClientMsg::SetName`]), and
+    /// its GitHub profile name: after `Welcome`, and whenever it changes
+    /// (protocol 1.7).
+    Name {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<String>,
     },
     /// The account's Do not disturb (see [`ClientMsg::SetBusy`]): after
     /// `Welcome`, and whenever it changes (protocol 1.2).

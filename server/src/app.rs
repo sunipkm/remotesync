@@ -574,6 +574,15 @@ impl App {
         .await?;
         let (until_ms, reason) = self.db.busy(account)?;
         send(ws, &ServerMsg::Busy { until_ms, reason }).await?;
+        let (display, github) = self.db.names(account)?;
+        send(
+            ws,
+            &ServerMsg::Name {
+                name: display,
+                github,
+            },
+        )
+        .await?;
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -1121,6 +1130,17 @@ impl App {
                 self.db.set_busy(account, until_ms, reason.clone())?;
                 let reason = reason.filter(|_| until_ms.is_some());
                 self.send_account(account, &ServerMsg::Busy { until_ms, reason });
+                self.push_to_contacts(account);
+            }
+            ClientMsg::SetName { name } => {
+                self.sponsor_device(account, key)?;
+                let name = name
+                    .map(|n| clean_display_name(&n))
+                    .filter(|n| !n.is_empty());
+                self.db.set_display_name(account, name)?;
+                let (name, github) = self.db.names(account)?;
+                self.send_account(account, &ServerMsg::Name { name, github });
+                self.push_contacts(account);
                 self.push_to_contacts(account);
             }
             ClientMsg::SetAwayMinutes { minutes } => {
@@ -2781,6 +2801,18 @@ impl App {
         let (a, _) = self.db.device(key).ok()??;
         self.db.account(a).ok()?
     }
+}
+
+/// A display name as kept: trimmed, without control characters, at most
+/// [`remotesync_coord::proto::NAME_MAX`] characters.
+fn clean_display_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(remotesync_coord::proto::NAME_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// A device's newest connection that published an address.

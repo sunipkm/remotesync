@@ -184,7 +184,11 @@ fn membership_key(account: u64, org: u64) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AccountRec {
     login: String,
+    /// The GitHub profile name, from the last sign-in.
     name: Option<String>,
+    /// The display name its user set: shown instead of `name`.
+    #[serde(default)]
+    display_name: Option<String>,
     /// GitHub token (scope `read:org`), kept only with an organisation
     /// configured, for the membership re-check.
     gh_token: Option<String>,
@@ -468,7 +472,7 @@ fn account_of(id: u64, a: &AccountRec) -> Account {
     Account {
         id,
         login: a.login.clone(),
-        name: a.name.clone(),
+        name: a.display_name.clone().or_else(|| a.name.clone()),
         owner: a.owner,
         busy_until_ms: a.busy_until_ms.filter(|t| *t > now_ms()),
         busy_reason: a
@@ -753,6 +757,7 @@ impl Db {
                 None => AccountRec {
                     login: a.login.clone(),
                     name: a.name.clone(),
+                    display_name: None,
                     gh_token: None,
                     gh_refresh: None,
                     gh_expires_ms: None,
@@ -846,6 +851,19 @@ impl Db {
         })
     }
 
+    /// Sets the account's display name, or clears it (`None`).
+    pub fn set_display_name(&self, id: u64, name: Option<String>) -> Result<()> {
+        self.update_account(id, |a| a.display_name = name)
+    }
+
+    /// The account's display name as set, and its GitHub profile name.
+    pub fn names(&self, id: u64) -> Result<(Option<String>, Option<String>)> {
+        Ok(self
+            .read::<AccountRec>(ACCOUNTS, &id.to_string())?
+            .map(|a| (a.display_name, a.name))
+            .unwrap_or_default())
+    }
+
     pub fn set_away_minutes(&self, id: u64, minutes: u32) -> Result<()> {
         self.update_account(id, |a| a.away_minutes = Some(minutes))
     }
@@ -904,6 +922,7 @@ impl Db {
                 &AccountRec {
                     login: name.into(),
                     name: None,
+                    display_name: None,
                     gh_token: None,
                     gh_refresh: None,
                     gh_expires_ms: None,
@@ -2653,6 +2672,34 @@ mod tests {
             login: login.into(),
             ..Default::default()
         }
+    }
+
+    /// A display name set is shown instead of the GitHub name, and stays
+    /// when the person signs in again; cleared, the GitHub name returns.
+    #[test]
+    fn a_display_name_outlasts_sign_in() {
+        let db = Db::memory().unwrap();
+        let gh = Account {
+            name: Some("Ann Lee".into()),
+            ..acct(1, "ann")
+        };
+        db.upsert_account(&gh, None).unwrap();
+        assert_eq!(
+            db.account(1).unwrap().unwrap().name.as_deref(),
+            Some("Ann Lee")
+        );
+        db.set_display_name(1, Some("Ann".into())).unwrap();
+        db.upsert_account(&gh, None).unwrap();
+        assert_eq!(db.account(1).unwrap().unwrap().name.as_deref(), Some("Ann"));
+        assert_eq!(
+            db.names(1).unwrap(),
+            (Some("Ann".into()), Some("Ann Lee".into()))
+        );
+        db.set_display_name(1, None).unwrap();
+        assert_eq!(
+            db.account(1).unwrap().unwrap().name.as_deref(),
+            Some("Ann Lee")
+        );
     }
 
     #[test]
