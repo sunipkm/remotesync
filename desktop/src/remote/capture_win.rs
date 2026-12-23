@@ -400,7 +400,11 @@ fn outputs() -> Result<Vec<(Monitor, IDXGIAdapter1, IDXGIOutput)>> {
 }
 
 /// A texture the CPU reads the desktop's pictures from.
-fn staging_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+pub(crate) fn staging_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,

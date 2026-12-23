@@ -283,7 +283,7 @@ Voice calls connect two people who can message each other, from device to device
   On macOS, sharing requires macOS 14 or later, and uses the system's content-sharing picker, which chooses a window, an application or a display.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.
-  Sharing from Windows is not yet supported; Windows views shared screens.
+  On Windows, the system's capture picker (Windows.Graphics.Capture) chooses a window or a monitor, and Windows draws a border around what is shared.
   The other device must run a RemoteSync version that supports sharing.
 - `remotesync call <device>…` calls from a terminal, ringing each device named, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.
   During a call in a terminal, m and Enter mutes or unmutes, and s and Enter starts or stops sharing.
