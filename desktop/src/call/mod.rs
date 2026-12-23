@@ -147,7 +147,7 @@ pub enum Event {
     PeerMuted {
         muted: bool,
     },
-    /// Over: why, in words (empty when this side hung up).
+    /// Over: why, in words (empty when either side hung up).
     Ended {
         why: String,
     },
@@ -551,6 +551,8 @@ fn talk(
     *c.peer.lock().unwrap_or_else(|e| e.into_inner()) = link.peer().map(str::to_string);
     c.say(Event::Connected { datagrams });
     let lost = Arc::new(AtomicBool::new(false));
+    // The other side hung up (said so), rather than the connection failing.
+    let ended_there = Arc::new(AtomicBool::new(false));
     {
         let (arrived, audio) = (link.datagrams(), audio.clone());
         std::thread::Builder::new()
@@ -563,6 +565,7 @@ fn talk(
     }
     {
         let (audio, lost, c) = (audio.clone(), lost.clone(), c.clone());
+        let ended_there = ended_there.clone();
         std::thread::Builder::new()
             .name("call-receive".into())
             .spawn(move || {
@@ -570,11 +573,15 @@ fn talk(
                     match read::<Msg>(&mut reader) {
                         Ok(Msg::Media(rtp)) => audio.play(&rtp),
                         Ok(Msg::Muted(muted)) => c.say(Event::PeerMuted { muted }),
-                        Ok(Msg::End) | Err(_) => break,
+                        Ok(Msg::End) => {
+                            ended_there.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        Err(_) => break,
                         Ok(_) => {}
                     }
                 }
-                lost.store(true, Ordering::Relaxed);
+                lost.store(true, Ordering::SeqCst);
             })?;
     }
     let mut muted = false;
@@ -582,8 +589,13 @@ fn talk(
         if c.hung_up.load(Ordering::Relaxed) {
             break String::new();
         }
-        if lost.load(Ordering::Relaxed) {
-            break "The peer hung up".to_string();
+        // The other side hanging up is an ordinary end, as hanging up here
+        // is (no reason given); a failed connection is not.
+        if ended_there.load(Ordering::SeqCst) {
+            break String::new();
+        }
+        if lost.load(Ordering::SeqCst) {
+            break "The connection to the other device was lost".to_string();
         }
         let want = c.muted();
         if want != muted {
@@ -732,10 +744,7 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let secs = started.elapsed().as_secs();
-    Some(if why.is_empty() || why.contains("hung up") {
-        if !why.is_empty() {
-            println!("{why}.");
-        }
+    Some(if why.is_empty() {
         println!("Call ended after {}:{:02}.", secs / 60, secs % 60);
         0
     } else {

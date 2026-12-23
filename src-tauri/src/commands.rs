@@ -644,8 +644,12 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     )
     .title("Sharing")
     .inner_size(width, height)
+    // Its size held (GTK otherwise makes an unresizable window without
+    // decorations as tall as it likes).
+    .min_inner_size(width, height)
+    .max_inner_size(width, height)
     .position(x.max(0.0), SHARE_CONTROL_TOP)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
@@ -657,6 +661,7 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     match built.build() {
         Ok(w) => {
             let _ = w.show();
+            let _ = w.set_size(tauri::LogicalSize::new(width, height));
             log::info!(
                 "the sharing control: open (visible {:?}, at {:?}, {:?})",
                 w.is_visible(),
