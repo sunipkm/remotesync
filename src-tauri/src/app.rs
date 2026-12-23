@@ -77,6 +77,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::call_stop_sharing,
             commands::call_answer_control,
             commands::call_take_back,
+            commands::call_state,
+            commands::call_show,
             commands::paths_info,
             commands::account_open_sign_in,
             commands::pick_items,
@@ -153,6 +155,12 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
                     set_in_dock(window.app_handle(), false);
                 }
             }
+            // Closing the call window hangs up (as in other call programs).
+            if let WindowEvent::CloseRequested { .. } = event
+                && window.label() == "call"
+            {
+                let _ = commands::call_hang_up();
+            }
             if let WindowEvent::Destroyed = event
                 && window.label() != "main"
                 && !other_window_open(window.app_handle(), window.label())
@@ -216,7 +224,7 @@ fn other_window_open(app: &AppHandle, label: &str) -> bool {
 
 /// macOS: in the Dock (and Cmd+Tab) while a window is open; with none,
 /// RemoteSync keeps running in the menu bar alone.
-fn set_in_dock(app: &AppHandle, show: bool) {
+pub(crate) fn set_in_dock(app: &AppHandle, show: bool) {
     #[cfg(target_os = "macos")]
     {
         let policy = if show {

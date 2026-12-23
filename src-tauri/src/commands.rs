@@ -489,8 +489,56 @@ struct CallUpdate {
     event: remotesync_desktop::call::Event,
 }
 
-/// The window hears of the call (`call` events); once it's over, it's
-/// forgotten here.
+/// The call in progress as the call window shows it (`call_state`, and the
+/// `call-state` event at every change).
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CallState {
+    /// With whom.
+    peer: String,
+    /// `calling` (ringing the other side), `ringing` (the other side
+    /// rings), `connecting` (answered here) or `connected`.
+    stage: &'static str,
+    /// When it connected (Unix time in milliseconds).
+    since: Option<u64>,
+    muted: bool,
+    peer_muted: bool,
+    /// This side shares a screen or a window.
+    sharing: bool,
+    /// The other device controls the shared screen.
+    controlled: bool,
+    /// The other device asks to control the shared screen.
+    control_requested: bool,
+}
+
+static CALL_STATE: std::sync::Mutex<Option<CallState>> = std::sync::Mutex::new(None);
+
+/// The call in progress, for the call window when it opens.
+#[tauri::command]
+pub fn call_state() -> Option<CallState> {
+    CALL_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Changes the call's state and tells the windows.
+fn update_call_state(app: &tauri::AppHandle, change: impl FnOnce(&mut Option<CallState>)) {
+    use tauri::Emitter;
+    let now = {
+        let mut state = CALL_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        change(&mut state);
+        state.clone()
+    };
+    let _ = app.emit("call-state", now);
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// The windows hear of the call (`call` and `call-state` events); once it's
+/// over, it's forgotten here and its window closes.
 fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call::Events {
     use remotesync_desktop::call::Event;
     use tauri::Emitter;
@@ -502,6 +550,37 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
             Event::Sharing { on: true, .. } => share_control(&app, true),
             Event::Sharing { on: false, .. } | Event::Ended { .. } => share_control(&app, false),
             _ => {}
+        }
+        update_call_state(&app, |state| {
+            if matches!(event, Event::Ended { .. }) {
+                *state = None;
+                return;
+            }
+            let Some(s) = state.as_mut() else { return };
+            match &event {
+                Event::Ringing => s.stage = "ringing",
+                Event::Connected { .. } => {
+                    s.stage = "connected";
+                    s.since = Some(unix_ms());
+                }
+                Event::PeerMuted { muted } => s.peer_muted = *muted,
+                Event::Sharing { on, .. } => {
+                    s.sharing = *on;
+                    s.controlled &= *on;
+                    s.control_requested &= *on;
+                }
+                Event::ControlRequested => s.control_requested = true,
+                Event::Controlled { on } => {
+                    s.controlled = *on;
+                    s.control_requested = false;
+                }
+                Event::Ended { .. } => {}
+            }
+        });
+        if matches!(event, Event::Ended { .. }) {
+            call_window(&app, None);
+        } else if matches!(event, Event::ControlRequested) {
+            call_window(&app, Some(peer.clone()));
         }
         let _ = app.emit(
             "call",
@@ -589,12 +668,98 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     }
 }
 
-fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> Res<()> {
+/// The call window's size, in logical pixels, and its smallest.
+const CALL_WINDOW: (f64, f64) = (380.0, 460.0);
+const CALL_WINDOW_MIN: (f64, f64) = (300.0, 360.0);
+
+/// The call window, with `peer` (opened, or brought to the front if open),
+/// or none (closed). Closing it hangs up (see `app`).
+fn call_window(app: &tauri::AppHandle, peer: Option<String>) {
+    // On the async runtime, as the sharing control is built.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { call_window_now(&app, peer) });
+}
+
+fn call_window_now(app: &tauri::AppHandle, peer: Option<String>) {
+    use tauri::Manager;
+    let existing = app.get_webview_window("call");
+    let Some(peer) = peer else {
+        if let Some(w) = existing {
+            match w.destroy() {
+                Ok(()) => log::info!("the call window: closed"),
+                Err(e) => log::warn!("the call window: closing: {e}"),
+            }
+        }
+        return;
+    };
+    crate::app::set_in_dock(app, true);
+    if let Some(w) = existing {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let (width, height) = CALL_WINDOW;
+    let (min_width, min_height) = CALL_WINDOW_MIN;
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "call",
+        tauri::WebviewUrl::App("index.html?window=call".into()),
+    )
+    .title(format!("Call with {peer}"))
+    .inner_size(width, height)
+    .min_inner_size(min_width, min_height)
+    .center()
+    .build();
+    match built {
+        Ok(_) => log::info!("the call window: open"),
+        Err(e) => log::warn!("the call window: {e}"),
+    }
+}
+
+/// Brings the call window to the front.
+#[tauri::command]
+pub fn call_show(app: tauri::AppHandle) -> Res<()> {
+    let peer = CALL_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|s| s.peer.clone());
+    match peer {
+        Some(p) => {
+            call_window(&app, Some(p));
+            Ok(())
+        }
+        None => Err("No call is in progress".into()),
+    }
+}
+
+fn start_call(
+    app: &tauri::AppHandle,
+    peer: &str,
+    stage: &'static str,
+    make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>,
+) -> Res<()> {
     let mut call = CALL.lock().unwrap_or_else(|e| e.into_inner());
     if call.as_ref().is_some_and(|c| !c.is_over()) {
         return Err("A call is in progress. Hang up first.".into());
     }
+    // The state first: the call's first news may come before `make` returns.
+    update_call_state(app, |state| {
+        *state = Some(CallState {
+            peer: peer.to_string(),
+            stage,
+            since: None,
+            muted: false,
+            peer_muted: false,
+            sharing: false,
+            controlled: false,
+            control_requested: false,
+        });
+    });
     *call = Some(make());
+    drop(call);
+    call_window(app, Some(peer.to_string()));
     Ok(())
 }
 
@@ -604,14 +769,20 @@ fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> 
 #[tauri::command]
 pub fn call_place(app: tauri::AppHandle, devices: Vec<String>, name: String) -> Res<()> {
     let home = remotesync_core::config::home_dir();
-    start_call(|| remotesync_desktop::call::place(&home, &devices, call_events(app, name)))
+    let events = call_events(app.clone(), name.clone());
+    start_call(&app, &name, "calling", || {
+        remotesync_desktop::call::place(&home, &devices, events)
+    })
 }
 
 /// Answers incoming call `id`, from `from`.
 #[tauri::command]
 pub fn call_answer(app: tauri::AppHandle, id: u64, from: String) -> Res<()> {
     let home = remotesync_core::config::home_dir();
-    start_call(|| remotesync_desktop::call::answer(&home, id, call_events(app, from)))
+    let events = call_events(app.clone(), from.clone());
+    start_call(&app, &from, "connecting", || {
+        remotesync_desktop::call::answer(&home, id, events)
+    })
 }
 
 #[tauri::command]
@@ -621,10 +792,15 @@ pub fn call_decline(id: u64) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn call_mute(muted: bool) -> Res<()> {
+pub fn call_mute(app: tauri::AppHandle, muted: bool) -> Res<()> {
     if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         c.set_muted(muted);
     }
+    update_call_state(&app, |state| {
+        if let Some(s) = state.as_mut() {
+            s.muted = muted;
+        }
+    });
     Ok(())
 }
 
@@ -645,7 +821,12 @@ pub async fn call_share() -> Res<()> {
 
 /// Answers the other device's request to control the shared screen.
 #[tauri::command]
-pub fn call_answer_control(allow: bool) -> Res<()> {
+pub fn call_answer_control(app: tauri::AppHandle, allow: bool) -> Res<()> {
+    update_call_state(&app, |state| {
+        if let Some(s) = state.as_mut() {
+            s.control_requested = false;
+        }
+    });
     let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match call {
         Some(c) => c.answer_control(allow).map_err(|e| format!("{e:#}")),

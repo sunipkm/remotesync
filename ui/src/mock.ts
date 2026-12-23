@@ -326,6 +326,14 @@ export const mock = {
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
       case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
+      // `?window=call&calls=share|request`: the call window with a call to look at.
+      case "call_state": {
+        if (params.get("window") !== "call") return null as T;
+        const look = params.get("calls");
+        return { peer: "Ann's MacBook", stage: "connected", since: Date.now() - 754e3, muted: look === "share", peerMuted: look !== null,
+          sharing: look !== null, controlled: false, controlRequested: look === "request" } as T;
+      }
+      case "call_show": case "call_share": case "call_stop_sharing": case "call_answer_control": case "call_take_back": return undefined as T;
       case "account_set_name": {
         displayName = (args.name as string | null) ?? null;
         push();

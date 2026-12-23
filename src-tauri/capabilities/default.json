@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window (and the screen arrangement and sharing control windows): app commands, file/folder pickers, confirmations, opening links, its title (who is signed in).",
-  "windows": ["main", "arrange", "share-control"],
+  "description": "The main window (and the screen arrangement, sharing control and call windows): app commands, file/folder pickers, confirmations, opening links, its title (who is signed in).",
+  "windows": ["main", "arrange", "share-control", "call"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
