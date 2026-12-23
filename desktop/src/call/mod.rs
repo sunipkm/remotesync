@@ -208,10 +208,15 @@ impl Control {
             return Ok(());
         }
         let c = self.clone();
+        log::info!("call: sharing with {peer}");
         let started = share::start(
             home,
             &peer,
             Box::new(move |why| {
+                log::info!(
+                    "call: the share ended ({})",
+                    if why.is_empty() { "stopped" } else { &why }
+                );
                 c.sharing.lock().unwrap_or_else(|e| e.into_inner()).take();
                 c.say(Event::Sharing { on: false, why });
             }),
@@ -235,13 +240,17 @@ impl Control {
 
     /// Stops this side's share, if one runs.
     pub fn stop_sharing(&self) {
-        if let Some(s) = self
+        match self
             .sharing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            s.stop();
+            Some(s) => {
+                log::info!("call: stopping the share");
+                s.stop();
+            }
+            None => log::debug!("call: no share to stop"),
         }
     }
 

@@ -570,11 +570,21 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .content_protected(true)
-    .focused(false)
-    .build();
-    match built {
-        Ok(_) => log::info!("the sharing control: open"),
+    .content_protected(true);
+    // Not taking the focus from the window in front, where that does not
+    // keep it hidden (on Windows, a window built unfocused may never show).
+    #[cfg(not(windows))]
+    let built = built.focused(false);
+    match built.build() {
+        Ok(w) => {
+            let _ = w.show();
+            log::info!(
+                "the sharing control: open (visible {:?}, at {:?}, {:?})",
+                w.is_visible(),
+                w.outer_position(),
+                w.outer_size()
+            );
+        }
         Err(e) => log::warn!("the sharing control: {e}"),
     }
 }
