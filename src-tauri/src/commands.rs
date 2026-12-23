@@ -492,10 +492,16 @@ struct CallUpdate {
 /// The window hears of the call (`call` events); once it's over, it's
 /// forgotten here.
 fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call::Events {
+    use remotesync_desktop::call::Event;
     use tauri::Emitter;
     Arc::new(move |event| {
-        if matches!(event, remotesync_desktop::call::Event::Ended { .. }) {
+        if matches!(event, Event::Ended { .. }) {
             *CALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        match &event {
+            Event::Sharing { on: true, .. } => share_control(&app, true),
+            Event::Sharing { on: false, .. } | Event::Ended { .. } => share_control(&app, false),
+            _ => {}
         }
         let _ = app.emit(
             "call",
@@ -505,6 +511,54 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
             },
         );
     })
+}
+
+/// The sharing control's size, in logical pixels, and its distance from the
+/// top of the screen (below macOS's menu bar).
+const SHARE_CONTROL: (f64, f64) = (300.0, 44.0);
+const SHARE_CONTROL_TOP: f64 = if cfg!(target_os = "macos") { 36.0 } else { 12.0 };
+
+/// While this device shares: a small window that stays on top, with the
+/// share's time and Stop Sharing, for when the app's window is hidden or
+/// covered. Kept out of the share itself where the system allows (Windows,
+/// macOS), so a shared monitor does not show it. Closed when sharing ends.
+fn share_control(app: &tauri::AppHandle, open: bool) {
+    use tauri::Manager;
+    let existing = app.get_webview_window("share-control");
+    if !open {
+        if let Some(w) = existing {
+            let _ = w.close();
+        }
+        return;
+    }
+    if existing.is_some() {
+        return;
+    }
+    let (width, height) = SHARE_CONTROL;
+    let x = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| (f64::from(m.size().width) / m.scale_factor() - width) / 2.0)
+        .unwrap_or(200.0);
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "share-control",
+        tauri::WebviewUrl::App("index.html?window=share-control".into()),
+    )
+    .title("Sharing")
+    .inner_size(width, height)
+    .position(x.max(0.0), SHARE_CONTROL_TOP)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .content_protected(true)
+    .focused(false)
+    .build();
+    if let Err(e) = built {
+        log::warn!("the sharing control: {e}");
+    }
 }
 
 fn start_call(make: impl FnOnce() -> Arc<remotesync_desktop::call::Control>) -> Res<()> {

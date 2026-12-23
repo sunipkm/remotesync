@@ -525,4 +525,9 @@ fieldset.plain:disabled .chip { cursor: default; }
   min-width: 280px; max-width: min(520px, 92vw); padding: 6px 8px 6px 14px; border-radius: 22px; background: var(--raised); box-shadow: 0 6px 22px var(--shadow); border: 1px solid var(--border); font-size: 13px; }
 .call-bar .btn.round.on { background: var(--accent-soft); color: var(--accent); }
 .btn.round.danger-fill { background: #d93636; color: #fff; }
+.btn.danger-fill { background: #d93636; color: #fff; }
+.btn.danger-fill:hover { background: #c22e2e; }
+.share-control { position: fixed; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px;
+  background: var(--raised); color: var(--text); font-size: 13px; user-select: none; cursor: default; }
+.share-control .share-dot { color: #d93636; flex: none; }
 .btn.round.danger-fill:hover { background: #c22e2e; }

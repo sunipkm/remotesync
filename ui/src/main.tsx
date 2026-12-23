@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ArrangeWindow } from "./views/ArrangeWindow";
+import { ShareControl } from "./views/ShareControl";
 import "./styles.css";
 import { applyAccent, applyTheme } from "./lib/prefs";
 
@@ -27,9 +28,12 @@ if (!import.meta.env.DEV) {
   });
 }
 
+const view = new URLSearchParams(location.search).get("window");
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {/* The screen arrangement's own window (Settings → Keyboard and Mouse). */}
-    {new URLSearchParams(location.search).get("window") === "arrange" ? <ArrangeWindow /> : <App />}
+    {/* The screen arrangement's own window (Settings → Keyboard and Mouse),
+        and the sharing control (while this device shares in a call). */}
+    {view === "arrange" ? <ArrangeWindow /> : view === "share-control" ? <ShareControl /> : <App />}
   </React.StrictMode>,
 );
