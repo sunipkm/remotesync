@@ -14,6 +14,8 @@ export interface CallView {
   peerMuted: boolean;
   /** This side shares a screen or a window. */
   sharing?: boolean;
+  /** The other device controls the shared screen. */
+  controlled?: boolean;
 }
 
 function clock(ms: number): string {
@@ -33,13 +35,16 @@ export function CallBar({ call, setMuted, fail }: { call: CallView; setMuted: (m
   return (
     <div className="call-bar" role="status">
       <div className="grow truncate">
-        <b>{call.peer}</b> · {status}{call.peerMuted ? " · muted" : ""}{call.sharing ? " · sharing" : ""}
+        <b>{call.peer}</b> · {status}{call.peerMuted ? " · muted" : ""}{call.sharing ? (call.controlled ? " · controlled" : " · sharing") : ""}
       </div>
       <button className={`btn round ${call.muted ? "on" : ""}`} title={call.muted ? "Unmute" : "Mute"} aria-label={call.muted ? "Unmute" : "Mute"}
         aria-pressed={call.muted} disabled={call.state !== "connected"}
         onClick={() => { const m = !call.muted; setMuted(m); api.calls.mute(m).catch(fail); }}>
         {call.muted ? <MicrophoneSlashIcon size={17} /> : <MicrophoneIcon size={17} />}
       </button>
+      {call.controlled && (
+        <button className="btn small danger-fill" onClick={() => api.calls.takeBack().catch(fail)}>Take Back Control</button>
+      )}
       <button className={`btn round ${call.sharing ? "on" : ""}`} title={call.sharing ? "Stop Sharing" : "Share Screen"}
         aria-label={call.sharing ? "Stop sharing" : "Share screen"} aria-pressed={!!call.sharing} disabled={call.state !== "connected"}
         onClick={() => (call.sharing ? api.calls.stopSharing() : api.calls.share()).catch(fail)}>

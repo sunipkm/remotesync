@@ -284,6 +284,11 @@ Voice calls connect two people who can message each other, from device to device
   While sharing, a small window stays on top of the others with the share's time and *Stop Sharing*, so that sharing can be stopped while the app's window is hidden or covered.
   On macOS and Windows, that window is kept out of the shared picture; on Linux, a shared monitor shows it.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
+- While a whole screen is shared, the other device may ask for control with *Request Control*, in the viewer's session menu.
+  The sharer allows or declines it; while allowed, the other device's mouse and keyboard act on the shared screen, and the pointer stays within it.
+  The sharer takes control back with *Take Back Control*, in the call bar or the sharing control, or by pressing both Shift keys together, except on Wayland, which does not let programs read the keyboard.
+  The sharer's own typing does not end control, and control ends with the share or the call.
+  A shared window cannot be controlled.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.
   Through the relay, which other devices share, the picture is limited to 500 kbit/s, and returns to the full bitrate when a direct path is found.
   On Windows, the system's capture picker (Windows.Graphics.Capture) chooses a window or a monitor, and Windows draws a border around what is shared.

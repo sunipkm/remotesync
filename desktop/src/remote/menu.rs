@@ -28,6 +28,9 @@ pub struct State {
     pub current: usize,
     /// The session button is shown.
     pub button: bool,
+    /// A call's share whose screen may be controlled: whether this viewer
+    /// controls it (None: not such a share).
+    pub control: Option<bool>,
 }
 
 /// What was chosen.
@@ -42,6 +45,8 @@ pub enum Choice {
     ReleaseKeys,
     Button(bool),
     Disconnect,
+    RequestControl,
+    ReleaseControl,
 }
 
 impl Choice {
@@ -56,6 +61,8 @@ impl Choice {
             Choice::ReleaseKeys => "release".into(),
             Choice::Button(on) => format!("button:{on}"),
             Choice::Disconnect => "disconnect".into(),
+            Choice::RequestControl => "request-control".into(),
+            Choice::ReleaseControl => "release-control".into(),
         }
     }
 
@@ -72,6 +79,8 @@ impl Choice {
             "release" => Choice::ReleaseKeys,
             "button" => Choice::Button(on),
             "disconnect" => Choice::Disconnect,
+            "request-control" => Choice::RequestControl,
+            "release-control" => Choice::ReleaseControl,
             _ => return None,
         })
     }
@@ -85,6 +94,17 @@ fn build(s: &State) -> Result<Menu> {
     let check = |c: Choice, text: &str, enabled: bool, checked: bool| {
         CheckMenuItem::with_id(c.id(), text, enabled, checked, None)
     };
+    match s.control {
+        Some(false) => {
+            menu.append(&item(Choice::RequestControl, "Request Control", true))?;
+            menu.append(&PredefinedMenuItem::separator())?;
+        }
+        Some(true) => {
+            menu.append(&item(Choice::ReleaseControl, "Release Control", true))?;
+            menu.append(&PredefinedMenuItem::separator())?;
+        }
+        None => {}
+    }
     if s.cad {
         menu.append(&item(
             Choice::CtrlAltDel,

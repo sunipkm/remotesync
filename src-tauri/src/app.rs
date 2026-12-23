@@ -75,6 +75,8 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::call_hang_up,
             commands::call_share,
             commands::call_stop_sharing,
+            commands::call_answer_control,
+            commands::call_take_back,
             commands::paths_info,
             commands::account_open_sign_in,
             commands::pick_items,

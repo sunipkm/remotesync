@@ -157,6 +157,13 @@ pub enum Event {
         on: bool,
         why: String,
     },
+    /// The other device asks to control this side's shared screen
+    /// ([`Control::answer_control`]).
+    ControlRequested,
+    /// The other device controls this side's shared screen, or no longer.
+    Controlled {
+        on: bool,
+    },
 }
 
 /// Who learns what becomes of a call.
@@ -209,9 +216,17 @@ impl Control {
         }
         let c = self.clone();
         log::info!("call: sharing with {peer}");
+        let news = {
+            let c = self.clone();
+            Arc::new(move |n: share::News| match n {
+                share::News::Requested => c.say(Event::ControlRequested),
+                share::News::Control(on) => c.say(Event::Controlled { on }),
+            }) as share::Notify
+        };
         let started = share::start(
             home,
             &peer,
+            news,
             Box::new(move |why| {
                 log::info!(
                     "call: the share ended ({})",
@@ -228,6 +243,31 @@ impl Control {
             why: String::new(),
         });
         Ok(())
+    }
+
+    /// Answers the other device's request to control the shared screen.
+    pub fn answer_control(&self, allow: bool) -> Result<()> {
+        match self
+            .sharing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            Some(s) => s.answer_control(allow),
+            None => bail!("Nothing is shared"),
+        }
+    }
+
+    /// Takes control of the shared screen back.
+    pub fn take_back_control(&self) {
+        if let Some(s) = self
+            .sharing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            s.take_back();
+        }
     }
 
     /// Whether this side shares.
@@ -611,6 +651,13 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
         Event::Sharing { on: true, .. } => println!("Sharing."),
         Event::Sharing { on: false, why } if why.is_empty() => println!("Sharing stopped."),
         Event::Sharing { on: false, why } => println!("{why}."),
+        Event::ControlRequested => println!(
+            "The other device asks to control the shared screen. Type c and Enter to allow, or d and Enter to decline."
+        ),
+        Event::Controlled { on: true } => println!(
+            "The other device controls the shared screen. Type t and Enter, or press both Shift keys, to take control back."
+        ),
+        Event::Controlled { on: false } => println!("Control of the shared screen ended."),
     });
     let started = Instant::now();
     let control = match (arg(2), arg(3)) {
@@ -655,6 +702,12 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
                             c.set_muted(muted);
                             println!("{}", if muted { "Muted." } else { "Unmuted." });
                         }
+                        Ok(_) if line.trim() == "c" || line.trim() == "d" => {
+                            if let Err(e) = c.answer_control(line.trim() == "c") {
+                                eprintln!("{e:#}.");
+                            }
+                        }
+                        Ok(_) if line.trim() == "t" => c.take_back_control(),
                         Ok(_) if line.trim() == "s" => {
                             if c.is_sharing() {
                                 c.stop_sharing();

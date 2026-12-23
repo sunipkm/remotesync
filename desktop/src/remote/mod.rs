@@ -22,7 +22,7 @@ mod capture_kms;
 #[cfg_attr(target_os = "macos", path = "encode_mac.rs")]
 #[cfg_attr(windows, path = "encode_win.rs")]
 pub(crate) mod encode;
-mod host;
+pub(crate) mod host;
 mod lock;
 #[cfg(windows)]
 #[path = "sas_win.rs"]

@@ -27,9 +27,10 @@ use tokio::io::AsyncReadExt;
 use crate::remote::capture::Picture;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::remote::encode::Encoder;
-use crate::remote::wire::{Codec, Hello};
+use crate::remote::wire::ToViewer as ToViewerMsg;
+use crate::remote::wire::{Codec, Hello, ToHost};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use crate::remote::wire::{Monitor, ToHost, ToViewer, frame, read};
+use crate::remote::wire::{Monitor, ToViewer, frame, read};
 
 /// The share service.
 pub const SERVICE: &str = "remotesync.share/1";
@@ -102,6 +103,162 @@ async fn offered(node: Weak<Node>, conn: ServiceConn) -> Result<()> {
     Ok(())
 }
 
+/// What a share tells its call (the app, the command line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    /// The other device asks to control the shared screen.
+    Requested,
+    /// The other device controls the shared screen from now on, or no
+    /// longer.
+    Control(bool),
+}
+
+/// Who hears a share's news.
+pub type Notify = Arc<dyn Fn(News) + Send + Sync>;
+
+/// Control of a shared screen: requested, granted or not, the input that
+/// injects the viewer's pointer and keys, and where on the desktop.
+struct Controls {
+    requested: AtomicBool,
+    granted: AtomicBool,
+    /// The shared screen, once picked (None: a window, or not yet).
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows)),
+        allow(dead_code)
+    )]
+    screen: Mutex<Option<Screen>>,
+    /// The input, opened at the first grant, and the shared screen in its
+    /// coordinates.
+    desktop: Mutex<Option<(Box<dyn remotesync_input::Desktop>, crate::remote::Rect)>>,
+    /// To the viewer.
+    link: Mutex<Option<Arc<Link>>>,
+    notify: Notify,
+}
+
+/// A shared screen, as the picker gave it: where it is on the desktop,
+/// where the system says, and its size, in the input's coordinates
+/// (pixels on Windows and Linux, points on macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub origin: Option<(i32, i32)>,
+    pub size: (u32, u32),
+}
+
+/// The display among `displays` (the input's) that is `screen`: the one at
+/// its origin, else the only one of its size, else the only one.
+fn resolve(displays: &[remotesync_input::Bounds], screen: &Screen) -> Option<crate::remote::Rect> {
+    let rect = |b: &remotesync_input::Bounds| crate::remote::Rect {
+        x: b.x,
+        y: b.y,
+        width: u32::try_from(b.width).unwrap_or(0),
+        height: u32::try_from(b.height).unwrap_or(0),
+    };
+    if let Some((x, y)) = screen.origin
+        && let Some(d) = displays.iter().find(|d| d.x == x && d.y == y)
+    {
+        return Some(rect(d));
+    }
+    let sized: Vec<_> = displays
+        .iter()
+        .filter(|d| {
+            u32::try_from(d.width).ok() == Some(screen.size.0)
+                && u32::try_from(d.height).ok() == Some(screen.size.1)
+        })
+        .collect();
+    match (sized.as_slice(), displays) {
+        ([one], _) => Some(rect(one)),
+        ([], [one]) => Some(rect(one)),
+        _ => None,
+    }
+}
+
+impl Controls {
+    fn tell(&self, msg: &ToViewerMsg) {
+        let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let (Some(link), Ok(bytes)) = (link, crate::remote::wire::frame(msg)) {
+            let _ = link.send(&bytes);
+        }
+    }
+
+    /// The sharer's answer to a request.
+    fn answer(&self, allow: bool) -> Result<()> {
+        if !self.requested.swap(false, Ordering::Relaxed) {
+            bail!("The other device has not asked for control");
+        }
+        if !allow {
+            self.tell(&ToViewerMsg::Control(false));
+            return Ok(());
+        }
+        let opened = self.open();
+        if let Err(e) = &opened {
+            log::warn!("share: control: {e:#}");
+            self.tell(&ToViewerMsg::Control(false));
+        }
+        opened?;
+        self.granted.store(true, Ordering::Relaxed);
+        log::info!("share: control granted");
+        self.tell(&ToViewerMsg::Control(true));
+        (self.notify)(News::Control(true));
+        Ok(())
+    }
+
+    /// The input, opened once, and the shared screen in its coordinates.
+    fn open(&self) -> Result<()> {
+        let mut desktop = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+        if desktop.is_some() {
+            return Ok(());
+        }
+        let screen = self
+            .screen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ok_or_else(|| anyhow!("Control requires sharing a whole screen"))?;
+        let input = remotesync_input::open()?;
+        let rect = resolve(&input.displays()?, &screen).ok_or_else(|| {
+            anyhow!("The shared screen was not found among this computer's displays")
+        })?;
+        *desktop = Some((input, rect));
+        Ok(())
+    }
+
+    /// Takes control back (the sharer, the viewer, or the share's end).
+    fn revoke(&self) {
+        self.requested.store(false, Ordering::Relaxed);
+        if self.granted.swap(false, Ordering::Relaxed) {
+            if let Some((d, _)) = self
+                .desktop
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                d.release_all();
+            }
+            log::info!("share: control taken back");
+            self.tell(&ToViewerMsg::Control(false));
+            (self.notify)(News::Control(false));
+        }
+    }
+
+    /// The viewer's input, where control is granted.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows)),
+        allow(dead_code)
+    )]
+    fn input(&self, msg: ToHost) {
+        if !self.granted.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some((d, rect)) = self
+            .desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            crate::remote::host::apply(d.as_ref(), *rect, msg);
+        }
+    }
+}
+
 /// A share in progress, from this device.
 pub struct Sharing {
     #[cfg_attr(
@@ -109,6 +266,7 @@ pub struct Sharing {
         allow(dead_code)
     )]
     stop: Arc<AtomicBool>,
+    controls: Arc<Controls>,
 }
 
 impl Sharing {
@@ -116,38 +274,85 @@ impl Sharing {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+
+    /// Answers the other device's request for control.
+    pub fn answer_control(&self, allow: bool) -> Result<()> {
+        self.controls.answer(allow)
+    }
+
+    /// Takes control of the shared screen back.
+    pub fn take_back(&self) {
+        self.controls.revoke();
+    }
+}
+
+fn controls(notify: Notify) -> Arc<Controls> {
+    Arc::new(Controls {
+        requested: AtomicBool::new(false),
+        granted: AtomicBool::new(false),
+        screen: Mutex::new(None),
+        desktop: Mutex::new(None),
+        link: Mutex::new(None),
+        notify,
+    })
 }
 
 /// Starts sharing with `peer` (a device's name or ID), on a thread of its
 /// own: the picker first, then the stream. `ended` is told why it ended
 /// (empty when this side stopped it).
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub fn start(home: &Path, peer: &str, ended: Box<dyn FnOnce(String) + Send>) -> Result<Sharing> {
+pub fn start(
+    home: &Path,
+    peer: &str,
+    notify: Notify,
+    ended: Box<dyn FnOnce(String) + Send>,
+) -> Result<Sharing> {
     let stop = Arc::new(AtomicBool::new(false));
-    let (home, peer, halt) = (home.to_path_buf(), peer.to_string(), stop.clone());
+    let controls = controls(notify);
+    let (home, peer, halt, c) = (
+        home.to_path_buf(),
+        peer.to_string(),
+        stop.clone(),
+        controls.clone(),
+    );
     std::thread::Builder::new()
         .name("call-share".into())
         .spawn(move || {
-            let why = match share(&home, &peer, &halt) {
+            let why = match share(&home, &peer, &halt, &c) {
                 Ok(()) => String::new(),
                 Err(e) => format!("{e:#}"),
             };
+            c.revoke();
             ended(why);
         })?;
-    Ok(Sharing { stop })
+    Ok(Sharing { stop, controls })
 }
 
 /// Sharing is supported on Linux, macOS and Windows.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn start(_home: &Path, _peer: &str, _ended: Box<dyn FnOnce(String) + Send>) -> Result<Sharing> {
+pub fn start(
+    _home: &Path,
+    _peer: &str,
+    _notify: Notify,
+    _ended: Box<dyn FnOnce(String) + Send>,
+) -> Result<Sharing> {
     bail!("Sharing a screen is not yet supported on this system")
 }
 
 /// The share itself, until stopped or either side ends it.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>) -> Result<()> {
+fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>, controls: &Arc<Controls>) -> Result<()> {
     let mut source = source::pick()?;
-    log::info!("share: picked; opening the stream to {peer}");
+    let screen = source.screen();
+    log::info!(
+        "share: picked {}; opening the stream to {peer}",
+        if screen.is_some() {
+            "a screen"
+        } else {
+            "a window"
+        }
+    );
+    *controls.screen.lock().unwrap_or_else(|e| e.into_inner()) = screen;
     let link = Arc::new(Link::open(home, peer, SERVICE).map_err(|e| {
         if format!("{e:#}").contains("No service") {
             anyhow!("The other device requires a newer RemoteSync to show shared screens")
@@ -155,21 +360,37 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>) -> Result<()> {
             e
         }
     })?);
-    // The viewer's messages: its hello first, then until it ends.
+    *controls.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+    // The viewer's messages: its hello first, then requests for control and
+    // its input, until it ends.
     let (hello_tx, hello_rx) = mpsc::channel::<Hello>();
     {
-        let (mut reader, halt) = (link.reader(), stop.clone());
+        let (mut reader, halt, c) = (link.reader(), stop.clone(), controls.clone());
         std::thread::Builder::new()
             .name("call-share-read".into())
             .spawn(move || {
                 if let Ok(hello) = read::<Hello>(&mut reader) {
                     let _ = hello_tx.send(hello);
                     while let Ok(msg) = read::<ToHost>(&mut reader) {
-                        if msg == ToHost::End {
-                            break;
+                        match msg {
+                            ToHost::End => break,
+                            ToHost::RequestControl => {
+                                let screen =
+                                    c.screen.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                                if screen && !c.granted.load(Ordering::Relaxed) {
+                                    log::info!("share: control requested");
+                                    c.requested.store(true, Ordering::Relaxed);
+                                    (c.notify)(News::Requested);
+                                } else if !screen {
+                                    c.tell(&ToViewerMsg::Control(false));
+                                }
+                            }
+                            ToHost::ReleaseControl => c.revoke(),
+                            other => c.input(other),
                         }
                     }
                 }
+                c.revoke();
                 halt.store(true, Ordering::Relaxed);
             })?;
     }
@@ -199,7 +420,7 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>) -> Result<()> {
         link.close();
         bail!("The other device does not decode H.264");
     }
-    let sent = send_pictures(&link, source.as_mut(), stop);
+    let sent = send_pictures(&link, source.as_mut(), stop, controls);
     log::info!(
         "share: sending ended ({})",
         match &sent {
@@ -302,6 +523,7 @@ fn send_pictures(
     link: &Arc<Link>,
     source: &mut dyn source::Source,
     stop: &Arc<AtomicBool>,
+    controls: &Arc<Controls>,
 ) -> Result<()> {
     let first = loop {
         if stop.load(Ordering::Relaxed) || source.finished() {
@@ -328,6 +550,12 @@ fn send_pictures(
         }],
         live: false,
     })?)?;
+    let screen = controls
+        .screen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    link.send(&frame(&ToViewer::Controllable(screen))?)?;
     // Through the relay, at its bitrate; at the full one again once the path
     // is direct (the link hears its path as it is read).
     let wanted = |link: &Link| if link.relayed() { RELAY_KBPS } else { KBPS };
@@ -336,6 +564,12 @@ fn send_pictures(
     let mut encoding = Encoding::start(link, size, kbps, stop)?;
     encoding.encoder.push(picture)?;
     while !stop.load(Ordering::Relaxed) && !source.finished() {
+        // Both Shift keys at once take control back (the sharer's own
+        // typing does not, so that a password prompt can be answered).
+        if controls.granted.load(Ordering::Relaxed) && keys::both_shifts() {
+            log::info!("share: both Shift keys pressed");
+            controls.revoke();
+        }
         let now = wanted(link);
         if now != kbps {
             kbps = now;
@@ -408,6 +642,62 @@ pub fn viewer_hello() -> Hello {
     }
 }
 
+/// Whether both Shift keys are held now: the sharer takes control back.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod keys {
+    #[cfg(windows)]
+    pub fn both_shifts() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LSHIFT, VK_RSHIFT};
+        // SAFETY: plain queries of two keys' state.
+        unsafe {
+            GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
+                && GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn both_shifts() -> bool {
+        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+        // kVK_Shift and kVK_RightShift.
+        let down = |key| CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, key);
+        down(0x38) && down(0x3C)
+    }
+
+    /// On X11; Wayland lets no program read the keyboard (the button
+    /// remains there).
+    #[cfg(target_os = "linux")]
+    pub fn both_shifts() -> bool {
+        use std::sync::OnceLock;
+        use x11rb::protocol::xproto::ConnectionExt;
+        use x11rb::rust_connection::RustConnection;
+        static X: OnceLock<Option<RustConnection>> = OnceLock::new();
+        let conn = X.get_or_init(|| {
+            let wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland");
+            if wayland || std::env::var_os("DISPLAY").is_none() {
+                return None;
+            }
+            x11rb::connect(None).ok().map(|(c, _)| c)
+        });
+        let Some(conn) = conn.as_ref() else {
+            return false;
+        };
+        let Ok(keys) = conn
+            .query_keymap()
+            .map_err(drop)
+            .and_then(|c| c.reply().map_err(drop))
+        else {
+            return false;
+        };
+        // Shift_L and Shift_R's keycodes (evdev's, plus 8).
+        let down = |code: usize| {
+            keys.keys
+                .get(code / 8)
+                .is_some_and(|b| (b >> (code % 8)) & 1 == 1)
+        };
+        down(50) && down(62)
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// Each system's picker and capture, behind the same names.
 mod source {
@@ -426,6 +716,12 @@ mod source {
         /// ordinary stop.
         fn finished(&self) -> bool {
             false
+        }
+
+        /// A whole screen was shared, and where (None: a window or an
+        /// application, which cannot be controlled).
+        fn screen(&self) -> Option<super::Screen> {
+            None
         }
     }
 
@@ -484,6 +780,7 @@ mod source {
             /// size (in even numbers), with that size.
             pool_size: SizeInt32,
             staging: Option<(ID3D11Texture2D, (u32, u32))>,
+            screen: Option<super::super::Screen>,
         }
 
         // SAFETY: the device is created without the single-threaded flag,
@@ -499,6 +796,10 @@ mod source {
         }
 
         impl Source for Picked {
+            fn screen(&self) -> Option<super::super::Screen> {
+                self.screen
+            }
+
             fn next(&mut self, wait: Duration) -> Result<Option<(Picture, (u32, u32))>> {
                 let until = Instant::now() + wait;
                 // A null frame (none yet) is an error to the bindings.
@@ -585,6 +886,52 @@ mod source {
             }
         }
 
+        /// The monitor of a picked item's size, where it is on the desktop:
+        /// the picker does not say whether it gave a monitor or a window,
+        /// and a window as large as a monitor is taken for one.
+        fn monitor_of(size: SizeInt32) -> Option<super::super::Screen> {
+            use windows::Win32::Foundation::{LPARAM, RECT};
+            use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+            use windows::core::BOOL;
+            unsafe extern "system" fn each(
+                _: HMONITOR,
+                _: HDC,
+                rect: *mut RECT,
+                found: LPARAM,
+            ) -> BOOL {
+                // SAFETY: the pointers Windows gives for the call, and the
+                // vector passed below, alive until EnumDisplayMonitors returns.
+                unsafe {
+                    if let (Some(r), Some(all)) =
+                        (rect.as_ref(), (found.0 as *mut Vec<RECT>).as_mut())
+                    {
+                        all.push(*r);
+                    }
+                }
+                BOOL(1)
+            }
+            let mut all: Vec<RECT> = Vec::new();
+            // SAFETY: the callback only pushes to `all`, which outlives the call.
+            let _ = unsafe {
+                EnumDisplayMonitors(
+                    None,
+                    None,
+                    Some(each),
+                    LPARAM(&mut all as *mut Vec<RECT> as isize),
+                )
+            };
+            let r = all
+                .iter()
+                .find(|r| r.right - r.left == size.Width && r.bottom - r.top == size.Height)?;
+            Some(super::super::Screen {
+                origin: Some((r.left, r.top)),
+                size: (
+                    u32::try_from(size.Width).ok()?,
+                    u32::try_from(size.Height).ok()?,
+                ),
+            })
+        }
+
         /// The window to show the picker over: the app's, in front when its
         /// user pressed Share Screen.
         fn owner() -> Result<HWND> {
@@ -657,6 +1004,7 @@ mod source {
                 session,
                 pool_size: size,
                 staging: None,
+                screen: monitor_of(size),
             }))
         }
     }
@@ -676,8 +1024,8 @@ mod source {
         use objc2_foundation::{NSError, NSObject, NSObjectProtocol};
         use objc2_screen_capture_kit::{
             SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
-            SCContentSharingPickerMode, SCContentSharingPickerObserver, SCStream,
-            SCStreamConfiguration, SCStreamOutputType,
+            SCContentSharingPickerMode, SCContentSharingPickerObserver, SCShareableContentStyle,
+            SCStream, SCStreamConfiguration, SCStreamOutputType,
         };
 
         use super::{Picture, Source};
@@ -786,12 +1134,17 @@ mod source {
             newest: Newest,
             seen: u64,
             size: (u32, u32),
+            screen: Option<super::super::Screen>,
             _kept: Kept,
         }
 
         impl Source for Picker {
             fn finished(&self) -> bool {
                 self.stream.stopped_by_user()
+            }
+
+            fn screen(&self) -> Option<super::super::Screen> {
+                self.screen
             }
 
             fn next(&mut self, wait: Duration) -> Result<Option<(Picture, (u32, u32))>> {
@@ -848,7 +1201,22 @@ mod source {
                 Err(_) => bail!("Nothing was picked"),
             };
             // SAFETY: plain properties of the picker's filter.
-            let (rect, scale) = unsafe { (picked.0.contentRect(), picked.0.pointPixelScale()) };
+            let (rect, scale, style) = unsafe {
+                (
+                    picked.0.contentRect(),
+                    picked.0.pointPixelScale(),
+                    picked.0.style(),
+                )
+            };
+            // A display, by its size in points (the pointer's units).
+            let screen =
+                (style == SCShareableContentStyle::Display).then(|| super::super::Screen {
+                    origin: None,
+                    size: (
+                        rect.size.width.max(0.0) as u32,
+                        rect.size.height.max(0.0) as u32,
+                    ),
+                });
             let pixels = |points: f64| (points * f64::from(scale)).max(2.0) as u32;
             let size = super::super::sent_size((pixels(rect.size.width), pixels(rect.size.height)));
             // SAFETY: a new configuration, set up before it is used; the
@@ -889,6 +1257,7 @@ mod source {
                 newest,
                 seen: 0,
                 size,
+                screen,
                 _kept: kept,
             }))
         }
@@ -915,6 +1284,7 @@ mod source {
         struct Pipeline {
             pipeline: gst::Pipeline,
             sink: gst_app::AppSink,
+            screen: Option<super::super::Screen>,
             _portal: Option<Portal>,
         }
 
@@ -933,6 +1303,10 @@ mod source {
         }
 
         impl Source for Pipeline {
+            fn screen(&self) -> Option<super::super::Screen> {
+                self.screen
+            }
+
             fn next(&mut self, wait: Duration) -> Result<Option<(Picture, (u32, u32))>> {
                 if let Some(bus) = self.pipeline.bus()
                     && let Some(msg) =
@@ -971,7 +1345,11 @@ mod source {
             }
         }
 
-        fn launch(description: &str, portal: Option<Portal>) -> Result<Box<dyn Source>> {
+        fn launch(
+            description: &str,
+            portal: Option<Portal>,
+            screen: Option<super::super::Screen>,
+        ) -> Result<Box<dyn Source>> {
             gst::init()?;
             let pipeline = gst::parse::launch(description)?
                 .downcast::<gst::Pipeline>()
@@ -985,6 +1363,7 @@ mod source {
             Ok(Box::new(Pipeline {
                 pipeline,
                 sink,
+                screen,
                 _portal: portal,
             }))
         }
@@ -1003,13 +1382,14 @@ mod source {
                          ! video/x-raw,width=1280,height=720,framerate=30/1 ! {TAIL}"
                     ),
                     None,
+                    None,
                 );
             }
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
                 .build()?;
-            let (proxy, session, node, fd) = rt
+            let (proxy, session, node, fd, screen) = rt
                 .block_on(async {
                     let proxy = Screencast::new().await?;
                     let session = proxy.create_session(Default::default()).await?;
@@ -1028,15 +1408,29 @@ mod source {
                         .start(&session, None, Default::default())
                         .await?
                         .response()?;
-                    let node = streams
+                    let first = streams
                         .streams()
                         .first()
-                        .map(|s| s.pipe_wire_node_id())
                         .ok_or_else(|| anyhow!("nothing was picked"))?;
+                    let node = first.pipe_wire_node_id();
+                    // A monitor, where the compositor puts it (a window has no
+                    // place to control).
+                    let screen = match (first.source_type(), first.size()) {
+                        (Some(t), Some((w, h))) if t == SourceType::MONITOR => {
+                            Some(super::super::Screen {
+                                origin: first.position(),
+                                size: (
+                                    u32::try_from(w).unwrap_or(0),
+                                    u32::try_from(h).unwrap_or(0),
+                                ),
+                            })
+                        }
+                        _ => None,
+                    };
                     let fd = proxy
                         .open_pipe_wire_remote(&session, Default::default())
                         .await?;
-                    anyhow::Ok((proxy, session, node, fd))
+                    anyhow::Ok((proxy, session, node, fd, screen))
                 })
                 .map_err(|e| {
                     if format!("{e:#}").contains("Cancelled") {
@@ -1057,6 +1451,7 @@ mod source {
                     _proxy: proxy,
                     _rt: rt,
                 }),
+                screen,
             )
         }
     }
@@ -1066,6 +1461,32 @@ mod source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared screen is the display at its origin, else the only one
+    /// of its size, else the only display; two alike without an origin are
+    /// not guessed between.
+    #[test]
+    fn the_shared_screen_is_found_among_the_displays() {
+        let d = |x, y, w, h| remotesync_input::Bounds {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
+        let two = [d(0, 0, 1920, 1080), d(1920, 0, 2560, 1440)];
+        let at = |origin, size| Screen { origin, size };
+        let found = |displays: &[remotesync_input::Bounds], s| {
+            resolve(displays, &s).map(|r| (r.x, r.width))
+        };
+        assert_eq!(found(&two, at(Some((1920, 0)), (1, 1))), Some((1920, 2560)));
+        assert_eq!(found(&two, at(None, (1920, 1080))), Some((0, 1920)));
+        assert_eq!(
+            found(&[d(0, 0, 1440, 900)], at(None, (2880, 1800))),
+            Some((0, 1440))
+        );
+        let alike = [d(0, 0, 1920, 1080), d(1920, 0, 1920, 1080)];
+        assert_eq!(found(&alike, at(None, (1920, 1080))), None);
+    }
 
     /// Large pictures fit within the limit, in even sizes, keeping their
     /// shape; small ones are kept.

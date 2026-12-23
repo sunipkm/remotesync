@@ -20,6 +20,8 @@ export const APP_COMMANDS = new Set([
   "call_hang_up",
   "call_share",
   "call_stop_sharing",
+  "call_answer_control",
+  "call_take_back",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -174,6 +176,9 @@ export const api = {
     /** Shares a screen or a window with the call's other device (the system's picker first). */
     share: () => call<void>("call_share"),
     stopSharing: () => call<void>("call_stop_sharing"),
+    /** Answers the other device's request to control the shared screen. */
+    answerControl: (allow: boolean) => call<void>("call_answer_control", { allow }),
+    takeBack: () => call<void>("call_take_back"),
   },
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
