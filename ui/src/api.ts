@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { CallState, CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -22,6 +22,8 @@ export const APP_COMMANDS = new Set([
   "call_stop_sharing",
   "call_answer_control",
   "call_take_back",
+  "call_state",
+  "call_show",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -179,6 +181,10 @@ export const api = {
     /** Answers the other device's request to control the shared screen. */
     answerControl: (allow: boolean) => call<void>("call_answer_control", { allow }),
     takeBack: () => call<void>("call_take_back"),
+    /** The call in progress, if any. */
+    state: () => call<CallState | null>("call_state"),
+    /** Brings the call window to the front. */
+    show: () => call<void>("call_show"),
   },
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
@@ -257,6 +263,8 @@ export const api = {
     on("chat-message", cb),
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
   onCall: (cb: (c: CallUpdate) => void) => on<CallUpdate>("call", cb),
+  /** The call in progress changed (null: none). */
+  onCallState: (cb: (c: CallState | null) => void) => on<CallState | null>("call-state", cb),
   /** A call that rang here no longer does (answered elsewhere, given up). */
   onCallGone: (cb: (id: number) => void) => on<number>("call-gone", cb),
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),

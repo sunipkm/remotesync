@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ArrangeWindow } from "./views/ArrangeWindow";
 import { ShareControl } from "./views/ShareControl";
+import { CallWindow } from "./views/CallWindow";
 import "./styles.css";
 import { applyAccent, applyTheme } from "./lib/prefs";
 
@@ -33,7 +34,10 @@ const view = new URLSearchParams(location.search).get("window");
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {/* The screen arrangement's own window (Settings → Keyboard and Mouse),
-        and the sharing control (while this device shares in a call). */}
-    {view === "arrange" ? <ArrangeWindow /> : view === "share-control" ? <ShareControl /> : <App />}
+        the sharing control (while this device shares in a call) and the
+        call window (while a call is in progress). */}
+    {view === "arrange" ? <ArrangeWindow />
+      : view === "share-control" ? <ShareControl />
+        : view === "call" ? <CallWindow /> : <App />}
   </React.StrictMode>,
 );

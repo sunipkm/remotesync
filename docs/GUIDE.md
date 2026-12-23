@@ -271,14 +271,16 @@ Voice calls connect two people who can message each other, from device to device
   The call fails only when every device has declined, is busy, or did not answer.
 - *Voice Call*, beside each of your own devices under *Devices*, calls that device alone (headless and managed devices have none).
 - *Settings → Notifications → Ring on This Device* excludes a device from the devices rung.
-- During a call, a bar shows whom you talk to, the call's length and whether they muted, with *Mute* and *Hang Up*.
+- A call opens in a window of its own, which shows whom you talk to, the call's length and whether they muted, with *Mute*, *Share Screen* and *Hang Up*.
+  Closing the call window hangs up.
+  While the call lasts, a bar in the app's main window shows it, with *Show Call*, which brings the call window to the front.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:
   - **Linux**: PipeWire's echo canceller, loaded for the call; it requires PipeWire's PulseAudio server and `pactl` (`pulseaudio-utils`).
     Without it, use headphones.
   - **macOS**: the system's voice processing; macOS asks for the microphone the first time.
   - **Windows**: the communications processing of the default communications devices, where the device provides it.
-- *Share Screen*, in the call bar, shares a monitor or a single window with the other device.
+- *Share Screen*, in the call window, shares a monitor or a single window with the other device.
   The system's picker chooses what is shared.
   On Linux, this is the desktop's screen-sharing dialog (the ScreenCast portal), on X11 and Wayland alike.
   On macOS, sharing requires macOS 14 or later, and uses the system's content-sharing picker, which chooses a window, an application or a display.
@@ -286,8 +288,8 @@ Voice calls connect two people who can message each other, from device to device
   On macOS and Windows, that window is kept out of the shared picture; on Linux, a shared monitor shows it.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
 - While a whole screen is shared, the other device may ask for control with *Request Control*, in the viewer's session menu.
-  The sharer allows or declines it; while allowed, the other device's mouse and keyboard act on the shared screen, and the pointer stays within it.
-  The sharer takes control back with *Take Back Control*, in the call bar or the sharing control, or by pressing both Shift keys together, except on Wayland, which does not let programs read the keyboard.
+  The request appears in the sharer's call window, which comes to the front, with *Allow* and *Decline*; while allowed, the other device's mouse and keyboard act on the shared screen, and the pointer stays within it.
+  The sharer takes control back with *Take Back Control*, in the call window or the sharing control, or by pressing both Shift keys together, except on Wayland, which does not let programs read the keyboard.
   The sharer's own typing does not end control, and control ends with the share or the call.
   A shared window cannot be controlled.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.

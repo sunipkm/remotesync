@@ -4,7 +4,7 @@ import { api } from "./api";
 import { conversations, convoOf } from "./lib/convos";
 import { LIST_MAX, LIST_MIN, MAIN_MIN, SNAP_BELOW, THIRD_MIN, columnsFor, useWindowWidth, type Columns } from "./lib/layout";
 import { useStored } from "./lib/prefs";
-import type { Snapshot, Target } from "./types";
+import type { CallState, Snapshot, Target } from "./types";
 import { ChatList } from "./views/ChatList";
 import { Conversation } from "./views/Conversation";
 import { People } from "./views/People";
@@ -14,7 +14,7 @@ import { SettingsList, SettingsPageView, type SettingsPage } from "./views/Setti
 import { BrowsePage } from "./views/Browse";
 import { SendDialog } from "./components/SendDialog";
 import { PromptDialog } from "./components/PromptDialog";
-import { CallBar, type CallView } from "./components/CallBar";
+import { CallBar } from "./components/CallBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { SignIn } from "./components/SignIn";
 import { TabBubble } from "./components/TabBubble";
@@ -96,7 +96,7 @@ export default function App() {
     params.get("dialog") === "send" ? { paths: ["/Users/you/Documents/Q3-report.pdf", "/Users/you/Photos/Vacation 2026"] } : null,
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [call, setCall] = useState<CallView | null>(null);
+  const [call, setCall] = useState<CallState | null>(null);
   /** Calls ringing here: their toasts, to take away when they stop. */
   const ringing = useRef(new Map<number, number>());
   const [dragging, setDragging] = useState(false);
@@ -217,35 +217,13 @@ export default function App() {
         if (toastId !== undefined) dismiss(toastId);
         ringing.current.delete(callId);
       }),
+      // The call's controls are in the call window; this window shows the
+      // call's bar and says why a call or a share ended.
       api.onCall((c) => {
-        if (c.state === "ended") {
-          setCall(null);
-          if (c.why) toast(`Call with ${c.peer}: ${c.why}`, false);
-          return;
-        }
+        if (c.state === "ended" && c.why) toast(`Call with ${c.peer}: ${c.why}`, false);
         if (c.state === "sharing" && !c.on && c.why) toast(c.why, false);
-        if (c.state === "controlRequested") {
-          const id = Math.random();
-          const close = () => dismiss(id);
-          setToasts((t) => [...t, {
-            id, ok: true,
-            text: `${c.peer} asks to control your shared screen. Take Back Control, in the call bar, ends it at any time.`,
-            actions: [
-              { label: "Allow", run: () => { close(); api.calls.answerControl(true).catch(fail); } },
-              { label: "Decline", run: () => { close(); api.calls.answerControl(false).catch(fail); } },
-            ],
-          }]);
-          return;
-        }
-        setCall((now) => {
-          const base: CallView = now ?? { peer: c.peer, state: "calling", since: null, muted: false, peerMuted: false };
-          if (c.state === "ringing") return { ...base, peer: c.peer, state: "ringing" };
-          if (c.state === "connected") return { ...base, peer: c.peer, state: "connected", since: Date.now() };
-          if (c.state === "sharing") return { ...base, sharing: c.on, controlled: c.on && base.controlled };
-          if (c.state === "controlled") return { ...base, controlled: c.on };
-          return { ...base, peerMuted: c.muted };
-        });
       }),
+      api.onCallState(setCall),
       api.onNotice((n) => {
         const id = Math.random();
         const close = () => dismiss(id);
@@ -256,7 +234,7 @@ export default function App() {
           const from = n.body;
           setToasts((t) => [...t, {
             id, text: n.title, ok: true, actions: [
-              { label: "Accept", run: () => { close(); setCall({ peer: from, state: "connected", since: null, muted: false, peerMuted: false }); api.calls.answer(callId, from).catch(fail); } },
+              { label: "Accept", run: () => { close(); api.calls.answer(callId, from).catch(fail); } },
               { label: "Decline", run: () => { close(); api.calls.decline(callId).catch(fail); } },
             ],
           }]);
@@ -348,8 +326,7 @@ export default function App() {
     snap, columns, toast, fail, send, pickAndSend, openChat, open, back, go, later, pinned, isPinned,
     browse: (peer) => open({ kind: "browse", peer }),
     startCall: (devices, name) => {
-      setCall({ peer: name, state: "calling", since: null, muted: false, peerMuted: false });
-      api.calls.place(devices, name).catch((e) => { setCall(null); fail(e); });
+      api.calls.place(devices, name).catch(fail);
     },
     inCall: call !== null,
     toggleInfo: () => setInfo((v) => !v),
@@ -451,7 +428,7 @@ export default function App() {
         </Modal>
       )}
 
-      {call && <CallBar call={call} setMuted={(m) => setCall((c) => (c ? { ...c, muted: m } : c))} fail={fail} />}
+      {call && <CallBar call={call} fail={fail} />}
 
       {sending && (
         <SendDialog

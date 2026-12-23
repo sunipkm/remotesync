@@ -458,6 +458,23 @@ export type CallUpdate =
   /** The other device controls this side's shared screen, or no longer. */
   | { peer: string; state: "controlled"; on: boolean };
 
+/** The call in progress, as the app keeps it (`call_state`, `call-state`). */
+export interface CallState {
+  peer: string;
+  /** Ringing the other side, the other side rings, answered here, or talking. */
+  stage: "calling" | "ringing" | "connecting" | "connected";
+  /** When it connected (Unix time in milliseconds). */
+  since: number | null;
+  muted: boolean;
+  peerMuted: boolean;
+  /** This side shares a screen or a window. */
+  sharing: boolean;
+  /** The other device controls the shared screen. */
+  controlled: boolean;
+  /** The other device asks to control the shared screen. */
+  controlRequested: boolean;
+}
+
 export interface Notice {
   kind: "newDevice" | "deviceWaiting" | "collaborator" | "inviteRequest" | "inviteDecided" | "call";
   title: string;
