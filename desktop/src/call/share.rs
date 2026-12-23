@@ -236,20 +236,28 @@ impl Encoding {
         let thread = std::thread::Builder::new()
             .name("call-share-send".into())
             .spawn(move || {
-                while !own.load(Ordering::Relaxed) && !all.load(Ordering::Relaxed) {
+                // Drained until this encoder is finished, even once the share
+                // stops or a send fails: an encoder whose output nobody takes
+                // may block the picture handed to it (Media Foundation's
+                // does), and the share would never see that it stopped.
+                let mut sending = true;
+                while !own.load(Ordering::Relaxed) {
                     let frame_sent = match enc.next(Duration::from_millis(100)) {
-                        Ok(Some(f)) => frame(&ToViewer::Frame {
-                            micros: f.micros,
-                            keyframe: f.keyframe,
-                            data: f.data,
-                        })
-                        .and_then(|bytes| Ok(link.send(&bytes)?)),
-                        Ok(None) => Ok(()),
+                        Ok(Some(f)) if sending && !all.load(Ordering::Relaxed) => {
+                            frame(&ToViewer::Frame {
+                                micros: f.micros,
+                                keyframe: f.keyframe,
+                                data: f.data,
+                            })
+                            .and_then(|bytes| Ok(link.send(&bytes)?))
+                        }
+                        Ok(_) => Ok(()),
                         Err(e) => Err(e),
                     };
                     if let Err(e) = frame_sent {
                         log::info!("share: {e:#}");
                         all.store(true, Ordering::Relaxed);
+                        sending = false;
                     }
                 }
             })?;
