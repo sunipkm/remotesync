@@ -147,6 +147,9 @@ pub struct State {
     /// said, after `Welcome`).
     pub busy: Option<(i64, Option<String>)>,
     pub busy_kept: bool,
+    /// The account's display name as set, and its GitHub profile name, as
+    /// the server said (none from servers older than protocol 1.7).
+    pub names: Option<(Option<String>, Option<String>)>,
     client: Option<Client>,
     remote: Option<Remote>,
     /// Enrollment key to sign in with (terminal clients), used once.
@@ -877,6 +880,15 @@ impl Node {
             }
             ServerMsg::AwayMinutes { minutes } => {
                 self.account.locked().away_minutes = Some(minutes);
+                self.notify();
+            }
+            ServerMsg::Name { name, github } => {
+                let mut st = self.account.locked();
+                if let Some(a) = st.account.as_mut() {
+                    a.name = name.clone().or_else(|| github.clone());
+                }
+                st.names = Some((name, github));
+                drop(st);
                 self.notify();
             }
             ServerMsg::Busy { until_ms, reason } => {

@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, BellIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, UserIcon, WifiHighIcon,
+  ArrowLeftIcon, BellIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
@@ -25,7 +25,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | "orgs" | "general" | "notifications" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
+export type SettingsPage = "account" | `org:${number}` | "general" | "notifications" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -34,9 +34,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const online = a.status === "online";
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
-    ["account", "Account", "Away, sign out, server owners", <UserIcon size={18} />],
     ["notifications", "Notifications", notificationsSummary(snap.settings.notifications), <BellIcon size={18} />],
-    ...(a.orgs.length > 0 ? [["orgs", "Organizations", a.orgs.map((o) => o.login).join(", "), <BuildingsIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, ssh and tunnels here", <ShareNetworkIcon size={18} />],
@@ -51,10 +49,11 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     <>
       <div className="list-top" data-tauri-drag-region><h1>Settings</h1></div>
       <div className="list-scroll">
-        <div className="profile-card" onClick={() => shell.open({ kind: "settings", page: "account" })}>
+        <div className={`profile-card ${current === "account" || current?.startsWith("org:") ? "sel" : ""}`}
+          onClick={() => shell.open({ kind: "settings", page: "account" })}>
           <Avatar id={a.id} login={a.login ?? "?"} online={online} size={52} />
           <div className="grow">
-            <div style={{ fontWeight: 600 }}>{snap.me.name}</div>
+            <div style={{ fontWeight: 600 }}>{a.name ?? (a.login ? `@${a.login}` : snap.me.name)}</div>
             <div className="faint truncate">@{a.login} · {online ? "online" : a.status === "connecting" ? "connecting" : "offline"} · {a.server?.replace(/^https?:\/\//, "")}</div>
           </div>
           <CaretRightIcon size={15} color="var(--faint)" />
@@ -128,10 +127,10 @@ const Row = ({ label, children, hint }: { label: ReactNode; children: ReactNode;
 );
 
 export function SettingsPageView({ shell, page }: { shell: Shell; page: SettingsPage }) {
+  if (page.startsWith("org:")) return <Organization shell={shell} id={Number(page.slice(4))} />;
   switch (page) {
     case "general": return <General shell={shell} />;
     case "account": return <Account shell={shell} />;
-    case "orgs": return <Organizations shell={shell} />;
     case "notifications": return <Notifications shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
@@ -254,6 +253,38 @@ function DndRow({ shell }: { shell: Shell }) {
   );
 }
 
+/** The display name: set here, shown to collaborators and organizations
+ *  with the username. Saved on its own (the account server keeps it). */
+function DisplayName({ shell }: { shell: Shell }) {
+  const a = shell.snap.account;
+  const [text, setText] = useState(a.displayName ?? "");
+  const [saving, setSaving] = useState(false);
+  const changed = text.trim() !== (a.displayName ?? "");
+  const save = async () => {
+    if (!changed || saving) return;
+    setSaving(true);
+    try {
+      await api.account.setName(text.trim() || null);
+      shell.toast(text.trim() ? `Your display name is ${text.trim()}` : "Your display name is cleared");
+    } catch (e) { shell.fail(e); }
+    setSaving(false);
+  };
+  const fallback = a.githubName ? `your GitHub name, ${a.githubName}` : `your username, @${a.login}`;
+  return (
+    <>
+      <div className="set col">
+        <div className="lbl">Display Name</div>
+        <div className="hstack">
+          <input value={text} className="grow" maxLength={64} placeholder={a.githubName ?? (a.login ? `@${a.login}` : "")} aria-label="Display Name"
+            onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} />
+          {changed && <button className="btn primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>}
+        </div>
+      </div>
+      <div className="hint" style={{ marginTop: -6 }}>Collaborators and organizations see it with your username. When empty, they see {fallback}.</div>
+    </>
+  );
+}
+
 /** The away times offered (minutes). */
 const AWAY = [2, 5, 10, 15, 30];
 
@@ -267,11 +298,13 @@ function Account({ shell }: { shell: Shell }) {
       <div className="prow">
         <Avatar id={a.id} login={a.login ?? "?"} online={a.status === "online"} size={46} />
         <div className="body">
-          <div className="t"><span className="nm">@{a.login}</span>{a.id !== null && (isOwner(a, Number(a.id)) || a.orgs.some((o) => o.admin)) && <AdminBadge />}</div>
-          <div className="s">{a.server?.replace(/^https?:\/\//, "")}{a.org ? ` · ${a.org}` : ""}
+          <div className="t"><span className="nm">{a.name ?? `@${a.login}`}</span>{a.id !== null && (isOwner(a, Number(a.id)) || a.orgs.some((o) => o.admin)) && <AdminBadge />}</div>
+          <div className="s">{a.name ? `@${a.login} · ` : ""}{a.server?.replace(/^https?:\/\//, "")}{a.org ? ` · ${a.org}` : ""}
             {a.status === "connecting" ? " · connecting…" : a.status === "offline" ? " · can't reach the server, retrying" : ""}</div>
         </div>
       </div>
+      <div className="sect">Profile</div>
+      {a.names && <DisplayName shell={shell} />}
       {a.dnd && <DndRow shell={shell} />}
       {a.awayMinutes != null && (
         <Row label="Away after">
@@ -280,6 +313,16 @@ function Account({ shell }: { shell: Shell }) {
             set={(m) => run(() => api.account.setAwayMinutes(m))} />
         </Row>
       )}
+      {a.orgs.length > 0 && <>
+        <div className="sect">Organizations</div>
+        {a.orgs.map((o) => (
+          <div key={o.id} className="set clickable" onClick={() => shell.open({ kind: "settings", page: `org:${o.id}` })}>
+            <span className="ico"><BuildingsIcon size={18} /></span>
+            <div className="lbl"><div style={{ fontWeight: 500 }}>{o.login}</div><div className="faint">{o.admin ? "Admin" : o.inviter ? "Inviter" : "Member"}</div></div>
+            <CaretRightIcon size={15} color="var(--faint)" />
+          </div>
+        ))}
+      </>}
       {a.owners.length > 0 && <>
         <div className="sect">Server Owners</div>
         {a.owners.map((x) => {
@@ -307,10 +350,10 @@ function Account({ shell }: { shell: Shell }) {
   );
 }
 
-/** The account's organizations; an Admin changes their settings and roles
- *  here. */
-function Organizations({ shell }: { shell: Shell }) {
-  const orgs = shell.snap.account.orgs;
+/** One of the account's organizations (from the account page): an Admin
+ *  changes its settings and roles here. */
+function Organization({ shell, id }: { shell: Shell; id: number }) {
+  const orgs = shell.snap.account.orgs.filter((o) => o.id === id);
   const [appoint, setAppoint] = useState<{ org: Org; role: OrgRole } | null>(null);
   const run = async (f: () => Promise<unknown>, done: string) => {
     try { await f(); shell.toast(done); } catch (e) { shell.fail(e); }
@@ -331,11 +374,11 @@ function Organizations({ shell }: { shell: Shell }) {
   const roleOf = (o: Org) => o.admin ? "Admin" : o.inviter ? "Inviter" : "Member";
   const shown = (v: boolean, yes: string, no: string) => <div className="val">{v ? yes : no}</div>;
   return (
-    <Page shell={shell} title="Organizations">
-      {orgs.length === 0 && <div className="empty">This account belongs to no organization on the server.</div>}
+    <Page shell={shell} title={orgs[0]?.login ?? "Organization"}>
+      {orgs.length === 0 && <div className="empty">This account is no longer a member of this organization.</div>}
       {orgs.map((o) => (
         <div key={o.id}>
-          <div className="sect">{o.login}</div>
+          <div className="sect">Settings</div>
           <Row label="Your Role"><div className="val">{roleOf(o)}</div></Row>
           <Row label="Direct Messages" hint={o.admin ? "Whether members message each other without being collaborators first." : undefined}>
             {o.admin
@@ -361,7 +404,7 @@ function Organizations({ shell }: { shell: Shell }) {
             </Row>
           )}
           {o.admin && <>
-            <div className="sect">Admins and Inviters · {o.login}</div>
+            <div className="sect">Admins and Inviters</div>
             {o.staff.map((m) => (
               <div key={m.accountId} className="prow">
                 <Avatar id={String(m.accountId)} login={m.login} size={32} />

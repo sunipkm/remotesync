@@ -71,7 +71,7 @@ export function SendDialog(props: {
       const devices = snap.peers.filter((d) => p.devices.includes(d.id));
       const presence = presenceOf(devices);
       return {
-        target: { person: p.id }, name: `@${p.name}`, online: presence !== "offline",
+        target: { person: p.id }, name: p.displayName ?? `@${p.name}`, online: presence !== "offline",
         sub: PRESENCE[presence],
       };
     }),

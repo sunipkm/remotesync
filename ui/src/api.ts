@@ -79,6 +79,8 @@ export const api = {
     setBusy: (minutes: number | null, reason: string | null) => call<void>("set_busy", { minutes, reason }),
     /** The account's away time, in minutes (all its devices). */
     setAwayMinutes: (minutes: number) => call<void>("set_away_minutes", { minutes }),
+    /** Sets the display name, or clears it (null). */
+    setName: (name: string | null) => call<void>("account_set_name", { name }),
     /** A page (from 0) of an organization's members matching `query`. */
     directory: (org: number, query: string, page: number) => call<DirectoryPage>("org_directory", { org, query, page }),
     /** Invites someone to an organization (GitHub username or email); `true`: waits for vetting. */

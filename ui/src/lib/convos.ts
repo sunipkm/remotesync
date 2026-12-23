@@ -14,9 +14,9 @@ export interface Convo {
   presence: Presence;
 }
 
-/** "My devices", or "@login". */
+/** "My devices", or their display name, else "@login". */
 export function personName(snap: Snapshot, p: Person): string {
-  return p.id === snap.account.id ? "My devices" : `@${p.name}`;
+  return p.id === snap.account.id ? "My devices" : p.displayName ?? `@${p.name}`;
 }
 
 export function conversations(snap: Snapshot): Convo[] {

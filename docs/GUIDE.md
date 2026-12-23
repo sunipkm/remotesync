@@ -23,6 +23,11 @@ Signing in (*Sign in with GitHub*, or `remotesync login <server>`) registers the
 Your other devices display a notification with a **Remove** action.
 The server administrator may restrict sign-in to members of a GitHub organization.
 
+*Settings → Account*, opened from your profile at the top of *Settings*, holds your display name, *Do Not Disturb*, *Away after*, your organizations, the server's Owners and *Sign Out*.
+The display name is what collaborators and organization members see, with your GitHub login beside it.
+It is kept by the server for the whole account, at most 64 characters, and is not changed by signing in again.
+Without one, your GitHub profile name is shown, or your login.
+
 Collaborators are other accounts with which you exchange messages and files.
 A collaboration request is sent by GitHub login (*People → Add a Collaborator*, or `remotesync account add <login>`) and takes effect when accepted.
 A request to someone who has not signed in to the server yet waits for their first sign-in.
@@ -72,7 +77,7 @@ An undecided request expires after 30 days.
 | Admin   | The organization's owners on GitHub, the server's Owners, and members appointed | Change its settings, appoint Admins and Inviters, invite without vetting, decide requests |
 | Inviter | Members appointed by an Admin                                                   | Invite without vetting, decide requests                                                   |
 
-An Admin changes the settings and roles under *Settings → Organizations*: direct messages or invitations only, who sees the directory, and whether invitations are vetted or open.
+An Admin changes the settings and roles on the organization's page, under *Settings → Account → Organizations*: direct messages or invitations only, who sees the directory, and whether invitations are vetted or open.
 
 | Action                             | Command line                                                                                                      |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |

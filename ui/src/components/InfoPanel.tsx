@@ -40,7 +40,8 @@ export function InfoPanel({ shell, convo, close }: { shell: Shell; convo: Convo;
   const target = convo.person ? { person: convo.person.id } : { device: convo.devices[0].id };
   const subtitle = own ? `@${a.login} · ${plural(convo.devices.length + 1, "device")}`
     : lone ? (convo.devices[0].role === "both" ? "Device" : "Device · " + (convo.devices[0].role === "sender" ? "sends only" : "receives only"))
-    : owner ? "Server owner" : admin ? `Admin · ${plural(convo.devices.length, "device")}` : `${plural(convo.devices.length, "device")}`;
+    : (convo.person?.displayName ? `@${convo.person.name} · ` : "")
+      + (owner ? "Server owner" : admin ? `Admin · ${plural(convo.devices.length, "device")}` : `${plural(convo.devices.length, "device")}`);
 
   return (
     <div className="vstack" style={{ flex: 1, minHeight: 0, gap: 0 }}>

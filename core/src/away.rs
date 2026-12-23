@@ -95,6 +95,20 @@ impl Node {
 }
 
 impl Node {
+    /// Sets the account's display name, or clears it (`None`, or only
+    /// spaces): then its GitHub profile name is shown, or its login.
+    pub fn set_display_name(&self, name: Option<String>) -> Result<()> {
+        use remotesync_coord::proto::NAME_MAX;
+        if self.account.locked().names.is_none() {
+            bail!("the server doesn't keep display names: update it");
+        }
+        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        if name.as_ref().is_some_and(|n| n.chars().count() > NAME_MAX) {
+            bail!("a display name is at most {NAME_MAX} characters");
+        }
+        self.send_server(ClientMsg::SetName { name })
+    }
+
     /// Do not disturb for `minutes` (others see the account busy), with an
     /// optional reason; or no longer (`None`).
     pub fn set_busy(&self, minutes: Option<u32>, reason: Option<String>) -> Result<()> {

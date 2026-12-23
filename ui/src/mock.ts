@@ -73,7 +73,7 @@ const people = [
   { id: "7", name: "you", devices: [BRAVO, ATLAS] },
   // `?many`: more collaborators, without devices online.
   ...(params.has("many") ? [{ id: "43", name: "noor", devices: [] }, { id: "44", name: "theo", devices: [] }] : []),
-  { id: "42", name: "maya", devices: [MAYA, MAYA_PHONE],
+  { id: "42", name: "maya", displayName: "Maya Chen", devices: [MAYA, MAYA_PHONE],
     // `?maya`: busy, with a reason.
     ...(params.get("maya") !== null ? { busyUntilMs: Date.now() + 3 * 3600e3, busyReason: "In a meeting" } : {}) },
 ];
@@ -152,7 +152,7 @@ function snapshot(): Snapshot {
       detail: signingIn ? "https://sync.example.org/v1/login?state=4f9c2a7e1b8d3c6f0a5e9b2d7c4f1a8e" : null,
       server: "https://sync.example.org",
       serverBuild: signedOut || signingIn ? null : { version: "0.1.1", commit: "e149b2b", protocol: "1.1" },
-      login: signedOut || signingIn ? null : "you", id: signedOut || signingIn ? null : "7", org: "my-lab",
+      login: signedOut || signingIn ? null : "you", name: displayName ?? "You Example", displayName, githubName: "You Example", names: true, id: signedOut || signingIn ? null : "7", org: "my-lab",
       devices: [
         { key: "aa".repeat(32), shortId: "3484-3BF9", name: "studio", platform: "macos aarch64", online: true, lastSeenMs: Date.now(), isMe: true, pending: false, role: "both" },
         { key: "bb".repeat(32), shortId: "FBDD-86D5", name: "bravo", platform: "linux x86_64", online: true, lastSeenMs: Date.now(), isMe: false, pending: false, role: "both" },
@@ -247,6 +247,7 @@ const km: {
 
 const listeners: Record<string, ((p: unknown) => void)[]> = {};
 const muted: Record<string, number> = {};
+let displayName: string | null = null;
 const push = () => listeners["state"]?.forEach((cb) => cb(snapshot()));
 /** `?fail`: every action fails, to see how errors are shown. */
 const READS = ["get_state", "chat_messages", "list_dir", "update_state", "chat_storage", "list_local", "paths_info", "ui_ready", "search"];
@@ -325,6 +326,11 @@ export const mock = {
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
       case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
+      case "account_set_name": {
+        displayName = (args.name as string | null) ?? null;
+        push();
+        return undefined as T;
+      }
       case "chat_mute": {
         if (args.until === null) delete muted[args.convo as string];
         else muted[args.convo as string] = args.until as number;

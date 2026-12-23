@@ -101,6 +101,14 @@ pub struct AccountDto {
     /// from servers older than protocol 1.1).
     pub server_build: Option<ServerBuildDto>,
     pub login: Option<String>,
+    /// The name others see: the display name set, else the GitHub profile
+    /// name (none: the login is shown).
+    pub name: Option<String>,
+    /// The display name as set, and the GitHub profile name; `names`: the
+    /// server keeps display names (protocol 1.7).
+    pub display_name: Option<String>,
+    pub github_name: Option<String>,
+    pub names: bool,
     /// The account's ID: the person in `people` that is "My devices".
     pub id: Option<String>,
     pub org: Option<String>,
@@ -163,6 +171,8 @@ pub struct RequestsDto {
 pub struct AccountContactDto {
     pub account_id: u64,
     pub login: String,
+    /// Their display name, or GitHub profile name.
+    pub name: Option<String>,
     pub devices: usize,
     pub online: usize,
     /// The organization the collaboration began through, without an
@@ -385,6 +395,22 @@ fn person_busy(node: &Node, id: &str) -> Option<(i64, Option<String>)> {
     Some((until, a.account.busy_reason.clone()))
 }
 
+/// The name to show for person `id` (an account ID): this account's, or a
+/// collaborator's, as the server gave it.
+fn person_name(node: &Node, id: &str) -> Option<String> {
+    let st = node.account.locked();
+    if let Some(a) = st.account.as_ref()
+        && a.id.to_string() == id
+    {
+        return a.name.clone();
+    }
+    st.contacts
+        .accepted
+        .iter()
+        .find(|c| c.account.id.to_string() == id)
+        .and_then(|c| c.account.name.clone())
+}
+
 pub fn account(node: &Node) -> AccountDto {
     use crate::account::Status;
     use remotesync_coord::ids;
@@ -430,6 +456,10 @@ pub fn account(node: &Node) -> AccountDto {
             .as_ref()
             .map(|a| a.login.clone())
             .or(saved.as_ref().and_then(|a| a.login.clone())),
+        name: st.account.as_ref().and_then(|a| a.name.clone()),
+        display_name: st.names.as_ref().and_then(|n| n.0.clone()),
+        github_name: st.names.as_ref().and_then(|n| n.1.clone()),
+        names: st.names.is_some(),
         id: st
             .account
             .as_ref()
@@ -460,6 +490,7 @@ pub fn account(node: &Node) -> AccountDto {
             .map(|c| AccountContactDto {
                 account_id: c.account.id,
                 login: c.account.login.clone(),
+                name: c.account.name.clone(),
                 devices: c.devices.len(),
                 online: c.devices.iter().filter(|d| d.online).count(),
                 admin: c.admin,
@@ -747,7 +778,10 @@ pub enum PromptDto {
 #[serde(rename_all = "camelCase")]
 pub struct PersonDto {
     pub id: String,
+    /// The GitHub login.
     pub name: String,
+    /// The name to show: their display name, or GitHub profile name.
+    pub display_name: Option<String>,
     pub devices: Vec<String>,
     /// Busy (Do not disturb) until then (Unix milliseconds), and why.
     pub busy_until_ms: Option<i64>,
@@ -1075,6 +1109,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 PersonDto {
                     id: p.id.clone(),
                     name: p.name.clone(),
+                    display_name: person_name(node, &p.id),
                     devices: p.devices.clone(),
                     busy_until_ms: busy.as_ref().map(|b| b.0),
                     busy_reason: busy.and_then(|b| b.1),
