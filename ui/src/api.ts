@@ -24,6 +24,9 @@ export const APP_COMMANDS = new Set([
   "call_take_back",
   "call_state",
   "call_show",
+  "call_video",
+  "call_keyframes",
+  "call_camera",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -170,7 +173,7 @@ export const api = {
   /** Voice calls: this app plays them (see the desktop crate's `call`). */
   calls: {
     /** Rings `devices` (a person's online ones); the first to answer takes the call. */
-    place: (devices: string[], name: string) => call<void>("call_place", { devices, name }),
+    place: (devices: string[], name: string, video = false) => call<void>("call_place", { devices, name, video }),
     answer: (id: number, from: string) => call<void>("call_answer", { id, from }),
     decline: (id: number) => call<void>("call_decline", { id }),
     mute: (muted: boolean) => call<void>("call_mute", { muted }),
@@ -185,6 +188,18 @@ export const api = {
     state: () => call<CallState | null>("call_state"),
     /** Brings the call window to the front. */
     show: () => call<void>("call_show"),
+    /** Turns this side's camera on (sent to the other device) or off. */
+    camera: (on: boolean) => call<void>("call_camera", { on }),
+    /** Asks both sides for a keyframe (a decoder restarting). */
+    keyframes: () => call<void>("call_keyframes"),
+    /** The call's video frames, to `onFrame` (see lib/video.ts's `parseFrame`). */
+    video: async (onFrame: (message: ArrayBuffer) => void) => {
+      if (!inTauri) return;
+      const { Channel, invoke } = await import("@tauri-apps/api/core");
+      const channel = new Channel<ArrayBuffer | number[]>();
+      channel.onmessage = (m) => onFrame(m instanceof ArrayBuffer ? m : new Uint8Array(m).buffer);
+      await invoke("call_video", { channel });
+    },
   },
   /** Which local paths are folders. */
   pathsInfo: (paths: string[]) => call<boolean[]>("paths_info", { paths }),
@@ -263,6 +278,8 @@ export const api = {
     on("chat-message", cb),
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
   onCall: (cb: (c: CallUpdate) => void) => on<CallUpdate>("call", cb),
+  /** This side's camera stopped: why. */
+  onCameraFailed: (cb: (why: string) => void) => on<string>("call-camera-failed", cb),
   /** The call in progress changed (null: none). */
   onCallState: (cb: (c: CallState | null) => void) => on<CallState | null>("call-state", cb),
   /** A call that rang here no longer does (answered elsewhere, given up). */

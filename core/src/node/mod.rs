@@ -243,6 +243,12 @@ pub enum UiEvent {
         id: u64,
         from: String,
     },
+    /// The other device of a call sends its camera's video: `id` is the
+    /// video's parked stream, for the program that holds the call to take.
+    IncomingVideo {
+        id: u64,
+        from: String,
+    },
     /// A transfer ended; shown as a notification if the window isn't in
     /// front (the Transfers tab already shows it otherwise).
     TransferFinished {

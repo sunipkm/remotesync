@@ -46,7 +46,8 @@ export interface Shell {
   /** Reports a failed action (its error, as a toast that stays). */
   fail: (e: unknown) => void;
   /** Calls `devices` (IDs, which all ring), shown as `name`. */
-  startCall: (devices: string[], name: string) => void;
+  /** Calls `devices`, shown as `name`; `video`: with the camera. */
+  startCall: (devices: string[], name: string, video?: boolean) => void;
   /** A call is in progress (or ringing). */
   inCall: boolean;
   send: (paths: string[], target?: Target) => void;
@@ -325,8 +326,8 @@ export default function App() {
   const shell: Shell = {
     snap, columns, toast, fail, send, pickAndSend, openChat, open, back, go, later, pinned, isPinned,
     browse: (peer) => open({ kind: "browse", peer }),
-    startCall: (devices, name) => {
-      api.calls.place(devices, name).catch(fail);
+    startCall: (devices, name, video) => {
+      api.calls.place(devices, name, video).catch(fail);
     },
     inCall: call !== null,
     toggleInfo: () => setInfo((v) => !v),

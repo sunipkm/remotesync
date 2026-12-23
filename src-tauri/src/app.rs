@@ -79,6 +79,9 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::call_take_back,
             commands::call_state,
             commands::call_show,
+            commands::call_video,
+            commands::call_keyframes,
+            commands::call_camera,
             commands::paths_info,
             commands::account_open_sign_in,
             commands::pick_items,
@@ -836,6 +839,10 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
             if let Err(e) = commands::view_share(id, &from) {
                 log::warn!("share from {from}: {e}");
             }
+        }
+        UiEvent::IncomingVideo { id, from } => {
+            // Taken off the event loop: taking a stream waits on the node.
+            std::thread::spawn(move || commands::take_video(id, &from));
         }
         UiEvent::InviteDecided(what) => {
             announce(

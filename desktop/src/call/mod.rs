@@ -7,12 +7,14 @@
 //! RTP packets ([`audio`]).
 
 mod audio;
+mod camera;
 mod jitter;
 #[cfg(any(target_os = "macos", windows))]
 mod native;
 mod opus;
 mod rtp;
 pub mod share;
+pub mod video;
 mod wire;
 
 use std::sync::Arc;
@@ -52,6 +54,7 @@ pub fn register(node: &Arc<Node>) {
         }
     });
     share::register(node);
+    video::register(node);
 }
 
 async fn put(s: &mut remotesync_core::transport::Stream, msg: &Msg) -> Result<()> {
@@ -164,6 +167,16 @@ pub enum Event {
     Controlled {
         on: bool,
     },
+    /// This side's camera is sent (or no longer: why, in words, empty when
+    /// this side turned it off).
+    Camera {
+        on: bool,
+        why: String,
+    },
+    /// The other device's video comes (or no longer).
+    PeerVideo {
+        on: bool,
+    },
 }
 
 /// Who learns what becomes of a call.
@@ -182,6 +195,12 @@ pub struct Control {
     peer: Mutex<Option<String>>,
     /// This side's share, while it runs.
     sharing: Mutex<Option<share::Sharing>>,
+    /// This side's camera, while it is sent.
+    camera: Mutex<Option<video::Sending>>,
+    /// The other side's video, while it comes.
+    watching: Mutex<Option<video::Receiving>>,
+    /// Where frames go (the call's window, while open).
+    sink: Mutex<Option<video::Sink>>,
 }
 
 impl Control {
@@ -194,7 +213,134 @@ impl Control {
             links: Mutex::new(Vec::new()),
             peer: Mutex::new(None),
             sharing: Mutex::new(None),
+            camera: Mutex::new(None),
+            watching: Mutex::new(None),
+            sink: Mutex::new(None),
         })
+    }
+
+    /// The other device, once connected.
+    fn connected_peer(&self) -> Result<String> {
+        self.peer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("The call is not connected"))
+    }
+
+    /// Frames to wherever [`Control::set_video_sink`] says, while the call
+    /// lasts.
+    fn frames(self: &Arc<Self>) -> video::Sink {
+        let c = Arc::downgrade(self);
+        Arc::new(move |f| {
+            let sink = c
+                .upgrade()
+                .and_then(|c| c.sink.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            if let Some(sink) = sink {
+                sink(f);
+            }
+        })
+    }
+
+    /// Where the call's frames go (None: nowhere); both sides' next frames
+    /// are keyframes, for a decoder starting.
+    pub fn set_video_sink(&self, sink: Option<video::Sink>) {
+        let on = sink.is_some();
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+        if on {
+            self.video_keyframes();
+        }
+    }
+
+    /// Asks for keyframes from this side's camera and the other side's.
+    pub fn video_keyframes(&self) {
+        if let Some(c) = self
+            .camera
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            c.keyframe();
+        }
+        if let Some(w) = self
+            .watching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            w.keyframe();
+        }
+    }
+
+    /// Turns this side's camera on (sent to the other device) or off.
+    /// Reported as [`Event::Camera`].
+    pub fn set_camera(self: &Arc<Self>, home: &std::path::Path, on: bool) -> Result<()> {
+        let mut camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            if let Some(c) = camera.as_ref() {
+                log::info!("call: turning the camera off");
+                c.stop();
+            }
+            return Ok(());
+        }
+        if camera.is_some() {
+            return Ok(());
+        }
+        let peer = self.connected_peer()?;
+        log::info!("call: sending the camera to {peer}");
+        let c = self.clone();
+        let started = video::start(
+            home,
+            &peer,
+            self.frames(),
+            Box::new(move |why| {
+                c.camera.lock().unwrap_or_else(|e| e.into_inner()).take();
+                c.say(Event::Camera { on: false, why });
+            }),
+        )?;
+        *camera = Some(started);
+        drop(camera);
+        self.say(Event::Camera {
+            on: true,
+            why: String::new(),
+        });
+        Ok(())
+    }
+
+    /// Whether this side's camera is sent.
+    pub fn camera_on(&self) -> bool {
+        self.camera
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Takes the other device's video (its parked stream `id`). Reported as
+    /// [`Event::PeerVideo`].
+    pub fn take_video(self: &Arc<Self>, home: &std::path::Path, id: u64) -> Result<()> {
+        if self.is_over() {
+            bail!("No call is in progress");
+        }
+        let c = self.clone();
+        let receiving = video::receive(
+            home,
+            id,
+            self.frames(),
+            Box::new(move || {
+                c.watching.lock().unwrap_or_else(|e| e.into_inner()).take();
+                c.say(Event::PeerVideo { on: false });
+            }),
+        )?;
+        if let Some(old) = self
+            .watching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(receiving)
+        {
+            old.stop();
+        }
+        self.say(Event::PeerVideo { on: true });
+        Ok(())
     }
 
     /// Shares a screen or a window with the other device: the system's
@@ -314,8 +460,24 @@ impl Control {
         }
     }
 
-    /// The call is over: said once.
+    /// The call is over: said once. Video ends with it.
     fn end(&self, why: String) {
+        if let Some(c) = self
+            .camera
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            c.stop();
+        }
+        if let Some(w) = self
+            .watching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            w.stop();
+        }
         if !self.over.swap(true, Ordering::Relaxed) {
             (self.events)(Event::Ended { why });
         }
@@ -670,6 +832,10 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
             "The other device controls the shared screen. Type t and Enter, or press both Shift keys, to take control back."
         ),
         Event::Controlled { on: false } => println!("Control of the shared screen ended."),
+        Event::Camera { on: true, .. } => println!("The camera is sent."),
+        Event::Camera { on: false, why } if why.is_empty() => println!("The camera is off."),
+        Event::Camera { on: false, why } => println!("{why}."),
+        Event::PeerVideo { .. } => {}
     });
     let started = Instant::now();
     let control = match (arg(2), arg(3)) {

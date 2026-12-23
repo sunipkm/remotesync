@@ -509,6 +509,10 @@ pub struct CallState {
     controlled: bool,
     /// The other device asks to control the shared screen.
     control_requested: bool,
+    /// This side's camera is sent.
+    camera: bool,
+    /// The other device's video comes.
+    peer_video: bool,
 }
 
 static CALL_STATE: std::sync::Mutex<Option<CallState>> = std::sync::Mutex::new(None);
@@ -574,13 +578,31 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
                     s.controlled = *on;
                     s.control_requested = false;
                 }
+                Event::Camera { on, .. } => s.camera = *on,
+                Event::PeerVideo { on } => s.peer_video = *on,
                 Event::Ended { .. } => {}
             }
         });
         if matches!(event, Event::Ended { .. }) {
             call_window(&app, None);
+            *VIDEO_SINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         } else if matches!(event, Event::ControlRequested) {
             call_window(&app, Some(peer.clone()));
+        }
+        // A video call: the camera once connected.
+        if matches!(event, Event::Connected { .. })
+            && WANT_CAMERA.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            std::thread::spawn(|| {
+                if let Err(e) = call_camera(true) {
+                    log::info!("call: the camera: {e}");
+                }
+            });
+        }
+        if let Event::Camera { on: false, why } = &event
+            && !why.is_empty()
+        {
+            let _ = app.emit("call-camera-failed", why.clone());
         }
         let _ = app.emit(
             "call",
@@ -674,7 +696,7 @@ fn share_control_now(app: &tauri::AppHandle, open: bool) {
 }
 
 /// The call window's size, in logical pixels, and its smallest.
-const CALL_WINDOW: (f64, f64) = (380.0, 460.0);
+const CALL_WINDOW: (f64, f64) = (640.0, 500.0);
 const CALL_WINDOW_MIN: (f64, f64) = (300.0, 360.0);
 
 /// The call window, with `peer` (opened, or brought to the front if open),
@@ -760,20 +782,99 @@ fn start_call(
             sharing: false,
             controlled: false,
             control_requested: false,
+            camera: false,
+            peer_video: false,
         });
     });
-    *call = Some(make());
+    let made = make();
+    // Frames to the call window's channel, once it asks for them.
+    made.set_video_sink(Some(Arc::new(|f| {
+        let channel = VIDEO_SINK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(channel) = channel {
+            let _ = channel.send(tauri::ipc::InvokeResponseBody::Raw(video_message(&f)));
+        }
+    })));
+    *call = Some(made);
     drop(call);
     call_window(app, Some(peer.to_string()));
     Ok(())
 }
 
+/// Where the call's video frames go: the call window's channel, once it
+/// asks (see `call_video`).
+static VIDEO_SINK: std::sync::Mutex<Option<tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>>> =
+    std::sync::Mutex::new(None);
+
+/// The call placed is a video call: the camera starts once it connects.
+static WANT_CAMERA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A frame for the call window: a byte of flags (1: this side's own, 2: a
+/// keyframe), the capture time in microseconds (8 bytes, little-endian),
+/// then the frame (an Annex B access unit).
+fn video_message(f: &remotesync_desktop::call::video::VideoFrame) -> Vec<u8> {
+    let mut m = Vec::with_capacity(9 + f.data.len());
+    m.push(u8::from(f.own) | (u8::from(f.keyframe) << 1));
+    m.extend_from_slice(&f.micros.to_le_bytes());
+    m.extend_from_slice(&f.data);
+    m
+}
+
+/// The call window takes the call's video frames on `channel` (both sides'
+/// next frames are keyframes).
+#[tauri::command]
+pub fn call_video(channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) -> Res<()> {
+    *VIDEO_SINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(channel);
+    call_keyframes()
+}
+
+/// Asks both sides for a keyframe (a decoder in the call window restarting).
+#[tauri::command]
+pub fn call_keyframes() -> Res<()> {
+    if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        c.video_keyframes();
+    }
+    Ok(())
+}
+
+/// Turns this side's camera on or off.
+#[tauri::command]
+pub fn call_camera(on: bool) -> Res<()> {
+    let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match call {
+        Some(c) => c
+            .set_camera(&remotesync_core::config::home_dir(), on)
+            .map_err(|e| format!("{e:#}")),
+        None => Err("No call is in progress".into()),
+    }
+}
+
+/// The call's other device sends its camera (parked as `id`, from `from`):
+/// taken for the call window, if this app holds the call.
+pub fn take_video(id: u64, from: &str) {
+    let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match call {
+        Some(c) => {
+            if let Err(e) = c.take_video(&remotesync_core::config::home_dir(), id) {
+                log::info!("video from {from}: {e:#}");
+            }
+        }
+        None => log::info!("video from {from}: no call in this app"),
+    }
+}
+
 /// Calls `devices` (IDs: a person's online devices, which all ring; the
 /// first to answer takes the call), shown as `name`: this app plays the call
 /// (it runs in the user's session, with the microphone and speakers).
+/// `video`: a video call (the camera starts once connected).
 #[tauri::command]
-pub fn call_place(app: tauri::AppHandle, devices: Vec<String>, name: String) -> Res<()> {
+pub fn call_place(
+    app: tauri::AppHandle,
+    devices: Vec<String>,
+    name: String,
+    video: Option<bool>,
+) -> Res<()> {
     let home = remotesync_core::config::home_dir();
+    WANT_CAMERA.store(video.unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
     let events = call_events(app.clone(), name.clone());
     start_call(&app, &name, "calling", || {
         remotesync_desktop::call::place(&home, &devices, events)
@@ -783,6 +884,7 @@ pub fn call_place(app: tauri::AppHandle, devices: Vec<String>, name: String) -> 
 /// Answers incoming call `id`, from `from`.
 #[tauri::command]
 pub fn call_answer(app: tauri::AppHandle, id: u64, from: String) -> Res<()> {
+    WANT_CAMERA.store(false, std::sync::atomic::Ordering::Relaxed);
     let home = remotesync_core::config::home_dir();
     let events = call_events(app.clone(), from.clone());
     start_call(&app, &from, "connecting", || {

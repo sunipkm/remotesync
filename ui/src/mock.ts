@@ -331,9 +331,11 @@ export const mock = {
         if (params.get("window") !== "call") return null as T;
         const look = params.get("calls");
         return { peer: "Ann's MacBook", stage: "connected", since: Date.now() - 754e3, muted: look === "share", peerMuted: look !== null,
-          sharing: look !== null, controlled: false, controlRequested: look === "request" } as T;
+          sharing: look === "share" || look === "request", controlled: false, controlRequested: look === "request",
+          camera: look === "video", peerVideo: look === "video" } as T;
       }
-      case "call_show": case "call_share": case "call_stop_sharing": case "call_answer_control": case "call_take_back": return undefined as T;
+      case "call_show": case "call_share": case "call_stop_sharing": case "call_answer_control": case "call_take_back":
+      case "call_camera": case "call_keyframes": case "call_video": return undefined as T;
       case "account_set_name": {
         displayName = (args.name as string | null) ?? null;
         push();

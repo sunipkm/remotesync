@@ -263,17 +263,23 @@ Enter sends a message, and Shift+Enter inserts a line break.
 
 ## Calls
 
-Voice calls connect two people who can message each other, from device to device, encrypted as messages are.
+Voice and video calls connect two people who can message each other, from device to device, encrypted as messages are.
 
-- *Voice Call*, in a conversation's header, rings every online device of the person called.
+- *Voice Call* and *Video Call*, in a conversation's header, ring every online device of the person called.
+  A video call turns the camera on once the call connects.
   The first device to answer takes the call, and the others stop ringing.
   A device rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
   The call fails only when every device has declined, is busy, or did not answer.
-- *Voice Call*, beside each of your own devices under *Devices*, calls that device alone (headless and managed devices have none).
+- *Voice Call* and *Video Call*, beside each of your own devices under *Devices*, call that device alone (headless and managed devices have none).
 - *Settings → Notifications → Ring on This Device* excludes a device from the devices rung.
-- A call opens in a window of its own, which shows whom you talk to, the call's length and whether they muted, with *Mute*, *Share Screen* and *Hang Up*.
+- A call opens in a window of its own, which shows whom you talk to, the call's length and whether they muted, with *Mute*, *Start Video*, *Share Screen* and *Hang Up*.
   Closing the call window hangs up.
   While the call lasts, a bar in the app's main window shows it, with *Show Call*, which brings the call window to the front.
+- *Start Video* sends the camera's picture to the other device, which shows it in its call window; a small preview of your own picture appears in the corner.
+  *Stop Video* turns the camera off.
+  The picture is H.264 at up to 1280×720 and 30 frames per second, at about 1.2 Mbit/s, or 500 kbit/s through the relay.
+  The camera is the system's default: on Linux, the first camera GStreamer lists, preferring PipeWire's; on macOS, the default camera, which macOS asks permission for the first time; on Windows, the first camera Media Foundation lists.
+  A device with an older RemoteSync shows no video, and the call goes on.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:
   - **Linux**: PipeWire's echo canceller, loaded for the call; it requires PipeWire's PulseAudio server and `pactl` (`pulseaudio-utils`).
