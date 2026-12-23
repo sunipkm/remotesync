@@ -17,7 +17,7 @@ use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration,
-    SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
+    SCStreamDelegate, SCStreamErrorCode, SCStreamOutput, SCStreamOutputType,
 };
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -116,6 +116,7 @@ type Stopped = Arc<Mutex<Option<String>>>;
 struct Ivars {
     on_sample: OnSample,
     stopped: Stopped,
+    by_user: Arc<std::sync::atomic::AtomicBool>,
 }
 
 define_class!(
@@ -146,6 +147,12 @@ define_class!(
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         unsafe fn did_stop(&self, _stream: &SCStream, error: &NSError) {
+            // The system's own control stopped it (a share's picker offers one).
+            if error.code() == SCStreamErrorCode::UserStopped.0 {
+                self.ivars()
+                    .by_user
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let mut why = self
                 .ivars()
                 .stopped
@@ -162,6 +169,7 @@ pub struct Stream {
     /// The stream doesn't keep it.
     _output: Retained<Output>,
     stopped: Stopped,
+    by_user: Arc<std::sync::atomic::AtomicBool>,
 }
 
 // SAFETY: ScreenCaptureKit's streams may be started and stopped from any
@@ -197,9 +205,11 @@ impl Stream {
         on_sample: impl Fn(&CMSampleBuffer) + Send + Sync + 'static,
     ) -> Result<Stream> {
         let stopped = Stopped::default();
+        let by_user = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let output = Output::alloc().set_ivars(Ivars {
             on_sample: Box::new(on_sample),
             stopped: stopped.clone(),
+            by_user: by_user.clone(),
         });
         // SAFETY: NSObject's initializer.
         let output: Retained<Output> = unsafe { msg_send![super(output), init] };
@@ -233,6 +243,7 @@ impl Stream {
             stream,
             _output: output,
             stopped,
+            by_user,
         };
         match answer
             .recv_timeout(ANSWER)
@@ -241,6 +252,11 @@ impl Stream {
             None => Ok(stream),
             Some(e) => bail!("capture: {e}"),
         }
+    }
+
+    /// Whether the user stopped the stream with the system's own control.
+    pub fn stopped_by_user(&self) -> bool {
+        self.by_user.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Why macOS stopped the stream, once it has.

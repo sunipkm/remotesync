@@ -275,7 +275,7 @@ fn send_pictures(
     stop: &Arc<AtomicBool>,
 ) -> Result<()> {
     let first = loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || source.finished() {
             return Ok(());
         }
         if let Some(p) = source.next(Duration::from_millis(200))? {
@@ -301,7 +301,7 @@ fn send_pictures(
     })?)?;
     let mut encoding = Encoding::start(link, size, stop)?;
     encoding.encoder.push(picture)?;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !source.finished() {
         let Some((picture, size)) = source.next(Duration::from_millis(200))? else {
             continue;
         };
@@ -375,6 +375,12 @@ mod source {
     pub trait Source: Send {
         /// The next picture, waiting at most `wait`.
         fn next(&mut self, wait: Duration) -> Result<Option<(Picture, (u32, u32))>>;
+
+        /// The user ended the share with the system's own control: an
+        /// ordinary stop.
+        fn finished(&self) -> bool {
+            false
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -511,7 +517,14 @@ mod source {
         }
 
         impl Source for Picker {
+            fn finished(&self) -> bool {
+                self.stream.stopped_by_user()
+            }
+
             fn next(&mut self, wait: Duration) -> Result<Option<(Picture, (u32, u32))>> {
+                if self.stream.stopped_by_user() {
+                    return Ok(None);
+                }
                 if let Some(why) = self.stream.stopped() {
                     bail!("macOS stopped the capture: {why}");
                 }
