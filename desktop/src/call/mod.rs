@@ -472,6 +472,13 @@ fn talk(
             Err(e) => break format!("{e:#}"),
         }
     };
+    // A hang-up closes the link at once: whatever failed after it (a send,
+    // the other side's stream) is the hang-up, not a lost connection.
+    let why = if c.hung_up.load(Ordering::Relaxed) {
+        String::new()
+    } else {
+        why
+    };
     // Its threads may still hold it: stopped here, so that a recording is
     // finished and the echo canceller unloaded before the program ends.
     audio.stop();
