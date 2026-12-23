@@ -523,6 +523,18 @@ const SHARE_CONTROL_TOP: f64 = if cfg!(target_os = "macos") { 36.0 } else { 12.0
 /// covered. Kept out of the share itself where the system allows (Windows,
 /// macOS), so a shared monitor does not show it. Closed when sharing ends.
 fn share_control(app: &tauri::AppHandle, open: bool) {
+    // On a thread of its own: building or closing a window waits for the
+    // main thread, which the caller may be (a command) or wait on.
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("share-control".into())
+        .spawn(move || share_control_now(&app, open));
+    if let Err(e) = spawned {
+        log::warn!("the sharing control: {e}");
+    }
+}
+
+fn share_control_now(app: &tauri::AppHandle, open: bool) {
     use tauri::Manager;
     let existing = app.get_webview_window("share-control");
     if !open {
@@ -601,9 +613,11 @@ pub fn call_mute(muted: bool) -> Res<()> {
 }
 
 /// Shares a screen or a window with the call's other device: the system's
-/// picker first.
+/// picker first. Async: it opens the sharing control, and on Windows a
+/// window built while a synchronous command holds the main thread never
+/// opens, and the app's window stops responding.
 #[tauri::command]
-pub fn call_share() -> Res<()> {
+pub async fn call_share() -> Res<()> {
     let call = CALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match call {
         Some(c) => c
