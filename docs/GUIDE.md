@@ -281,6 +281,8 @@ Voice calls connect two people who can message each other, from device to device
   The system's picker chooses what is shared.
   On Linux, this is the desktop's screen-sharing dialog (the ScreenCast portal), on X11 and Wayland alike.
   On macOS, sharing requires macOS 14 or later, and uses the system's content-sharing picker, which chooses a window, an application or a display.
+  While sharing, a small window stays on top of the others with the share's time and *Stop Sharing*, so that sharing can be stopped while the app's window is hidden or covered.
+  On macOS and Windows, that window is kept out of the shared picture; on Linux, a shared monitor shows it.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.
   On Windows, the system's capture picker (Windows.Graphics.Capture) chooses a window or a monitor, and Windows draws a border around what is shared.
