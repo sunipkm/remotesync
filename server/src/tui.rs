@@ -260,7 +260,7 @@ impl Ui {
                 {
                     self.note = Some((
                         false,
-                        format!("@{login} is a service account: it can't be an Owner"),
+                        format!("@{login} is a service account and cannot be an Owner"),
                         Instant::now(),
                     ));
                 } else if let Some((id, login)) = self.target_account() {
@@ -584,7 +584,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 ],
             )
             .header(head(&["account", "ID", "since"]))
-            .block(block(" banned: can't sign in ".into()))
+            .block(block(" banned: sign-in rejected ".into()))
             .row_highlight_style(hl);
             f.render_stateful_widget(t, main, &mut state);
         }
@@ -625,7 +625,8 @@ fn draw(f: &mut Frame, ui: &Ui) {
             f.render_stateful_widget(t, main, &mut state);
             if let Some(o) = s.orgs.get(ui.sel) {
                 info.push(Line::from(if o.staff.is_empty() {
-                    "admins and inviters: its owners on GitHub, once they sign in".to_string()
+                    "admins and inviters: the organization's owners on GitHub, once signed in"
+                        .to_string()
                 } else {
                     format!("admins and inviters: {}", o.staff.join(", "))
                 }));
@@ -709,7 +710,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
             f.render_widget(
                 Table::new(rows, widths)
                     .header(head(&crate::stats::COLUMNS))
-                    .block(block(" totals (no names) ".into())),
+                    .block(block(" totals (without names) ".into())),
                 table_area,
             );
             // The last 48 hours, one column per hour (gaps as zero).
@@ -791,17 +792,21 @@ fn draw(f: &mut Frame, ui: &Ui) {
             Ask::Delete(_, l) => format!("Delete @{l} with its devices and contacts?"),
             Ask::Remove(_, n) => format!("Remove device {n}?"),
             Ask::Ban(_, l) => {
-                format!("Ban @{l}: delete it with its devices, and refuse it from now on?")
-            }
-            Ask::Unban(_, l) => format!("Let @{l} sign in again?"),
-            Ask::Owner(_, l, true) => {
                 format!(
-                    "Make @{l} an Owner (Admin of every organization; shown to everyone; can't be blocked)?"
+                    "Ban @{l}: delete the account with its devices, and reject it from then on?"
                 )
             }
-            Ask::Owner(_, l, false) => format!("Make @{l} no longer an Owner?"),
+            Ask::Unban(_, l) => format!("Permit @{l} to sign in again?"),
+            Ask::Owner(_, l, true) => {
+                format!(
+                    "Make @{l} an Owner (Admin of every organization, shown to everyone, cannot be blocked)?"
+                )
+            }
+            Ask::Owner(_, l, false) => format!("Revoke the Owner status of @{l}?"),
             Ask::RemoveOrg(l) => {
-                format!("Remove {l}? Its members without another organization here are signed out")
+                format!(
+                    "Remove {l}? Its members without another organization on this server are signed out"
+                )
             }
         };
         Line::from(vec![
@@ -809,7 +814,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
                 q,
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             ),
-            txt("  y: yes, other: no"),
+            txt("  y: yes, any other key: no"),
         ])
     } else if let Some(text) = &ui.typing {
         Line::from(vec![
@@ -870,7 +875,7 @@ fn draw(f: &mut Frame, ui: &Ui) {
 pub fn need_terminal() -> Result<()> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        anyhow::bail!("needs a terminal (over SSH, use ssh -t)");
+        anyhow::bail!("requires a terminal (over SSH, use ssh -t)");
     }
     Ok(())
 }
@@ -880,8 +885,8 @@ pub async fn run(socket: &Path) -> Result<()> {
     need_terminal()?;
     let stream = UnixStream::connect(socket).await.with_context(|| {
         format!(
-            "can't open {} (is the server running, and are you its user? \
-             try sudo -u remotesync)",
+            "cannot open {} (check that the server is running and that this command runs \
+             as its user, for example with sudo -u remotesync)",
             socket.display()
         )
     })?;
@@ -1218,7 +1223,7 @@ mod tests {
             "@spammer",
             "@mallory",
             "31337",
-            "Let @mallory sign in again?",
+            "Permit @mallory to sign in again?",
         ] {
             assert!(text.contains(want), "{want} missing:\n{text}");
         }

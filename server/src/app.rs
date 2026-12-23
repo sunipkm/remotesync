@@ -99,12 +99,12 @@ pub fn issue_key(
     )?;
     let key = format!("rsk_{id}_{secret}");
     let until = match hours {
-        0 => "until it's used or revoked".to_string(),
+        0 => "until it is used or revoked".to_string(),
         h => format!("for {h} hour(s)"),
     };
     let message = format!(
         "{key}\n\nEnrollment key “{name}” ({}) for @{}: signs in one {} device, {until}.\n\
-         It is shown only now. On the device:\n  \
+         It is shown only once. On the device:\n  \
          remotesync-cli login {server} --key {key}",
         keys::fingerprint(&id),
         a.login,
@@ -351,7 +351,7 @@ impl App {
             .and_then(|id| match self.db.is_banned(id.account.id) {
                 Ok(false) => Ok(id),
                 Ok(true) => {
-                    log::info!("sign-in refused: @{} is banned", id.account.login);
+                    log::info!("sign-in rejected: @{} is banned", id.account.login);
                     Err("Account banned".to_string())
                 }
                 Err(e) => Err(format!("{e:#}")),
@@ -445,7 +445,7 @@ impl App {
         };
         if let Err(m) = PROTOCOL.agree(device) {
             bail!(
-                "device protocol {protocol} not supported ({m:?}; server speaks {}, majors from {})",
+                "device protocol {protocol} not supported ({m:?}; the server supports {}, major versions from {})",
                 PROTOCOL.current,
                 PROTOCOL.min_major
             );
@@ -532,7 +532,7 @@ impl App {
             send(
                 ws,
                 &ServerMsg::Denied {
-                    reason: "This device was removed from the account".into(),
+                    reason: "This device was removed from the account.".into(),
                 },
             )
             .await?;
@@ -637,7 +637,7 @@ impl App {
             send(
                 ws,
                 &ServerMsg::Denied {
-                    reason: "That enrollment key is not valid (unknown, used, or expired)".into(),
+                    reason: "The enrollment key is not valid (unknown, used or expired).".into(),
                 },
             )
             .await?;
@@ -682,7 +682,7 @@ impl App {
                     ws,
                     &ServerMsg::Denied {
                         reason:
-                            "This device is registered to another account. Remove it there first."
+                            "This device is registered to another account. Remove it from that account first."
                                 .into(),
                     },
                 )
@@ -693,7 +693,7 @@ impl App {
                 send(
                     ws,
                     &ServerMsg::Denied {
-                        reason: "Devices limit exceeded. Remove a device first".into(),
+                        reason: "Device limit exceeded. Remove a device first.".into(),
                     },
                 )
                 .await?;
@@ -703,7 +703,7 @@ impl App {
                 send(
                     ws,
                     &ServerMsg::Denied {
-                        reason: "Device name in use on this account".into(),
+                        reason: "The device name is in use on this account.".into(),
                     },
                 )
                 .await?;
@@ -738,7 +738,7 @@ impl App {
             let mut logins = self.logins.locked();
             logins.retain(|_, l| l.created.elapsed() < LOGIN_TIMEOUT);
             if logins.len() >= self.cfg.limits.pending_logins {
-                bail!("Sign-in attempt quota exceeded: retry shortly");
+                bail!("Sign-in attempt quota exceeded: try again shortly");
             }
             logins.insert(
                 state.clone(),
@@ -832,7 +832,7 @@ impl App {
                 }
             }
             if Instant::now() > deadline {
-                let reason = "the code expired: sign in again".to_string();
+                let reason = "The code expired. Sign in again.".to_string();
                 send(ws, &ServerMsg::Denied { reason }).await?;
                 return Ok(None);
             }
@@ -1074,7 +1074,7 @@ impl App {
                 // A device's name is its own: other devices ask it, and
                 // it says so here.
                 if target != key {
-                    bail!("Update RemoteSync: Device name is assigned on-device only");
+                    bail!("A device name is set only on the device itself: update RemoteSync");
                 }
                 self.own_device(account, &target)?;
                 self.db.rename(&target, &clean_name(&name))?;
@@ -1116,7 +1116,7 @@ impl App {
                 if let Some(t) = until_ms
                     && (t <= now || t > now + remotesync_coord::proto::BUSY_MAX_MS)
                 {
-                    bail!("Do not disturb lasts up to 24 hours");
+                    bail!("Do not disturb is limited to 24 hours");
                 }
                 let reason = reason
                     .map(|r| {
@@ -1147,7 +1147,7 @@ impl App {
                 self.sponsor_device(account, key)?;
                 if !(1..=remotesync_coord::proto::AWAY_MINUTES_MAX).contains(&minutes) {
                     bail!(
-                        "the away time is 1 to {} minutes",
+                        "the away time must be between 1 and {} minutes",
                         remotesync_coord::proto::AWAY_MINUTES_MAX
                     );
                 }
@@ -1200,7 +1200,7 @@ impl App {
                         bail!("Not a device of this device's fleet");
                     }
                 } else {
-                    bail!("Only the device's sponsor or an admin can change its capabilities");
+                    bail!("Changing a device's capabilities requires its sponsor or an Owner");
                 }
                 match self.db.set_caps(&target, caps)? {
                     Some(owner) => {
@@ -1214,7 +1214,7 @@ impl App {
             ClientMsg::TakeOver { key: target } => {
                 self.sponsor_device(account, key)?;
                 if !self.db.account(account)?.is_some_and(|a| a.owner) {
-                    bail!("Only an admin can take a device over");
+                    bail!("Taking over a device requires the Owner role");
                 }
                 let collaborators: Vec<u64> = self
                     .db
@@ -1246,7 +1246,11 @@ impl App {
                 {
                     self.sponsor_device(account, key)?;
                 }
-                self.remove_device(account, &target, "This device was removed from the account")?;
+                self.remove_device(
+                    account,
+                    &target,
+                    "This device was removed from the account.",
+                )?;
             }
             // Answered with the socket (it may ask GitHub), before here.
             ClientMsg::Invite { .. } => bail!("invitations are handled on the connection"),
@@ -1296,7 +1300,7 @@ impl App {
             || login.len() > 39
             || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
-            bail!("@{login} isn't a GitHub username");
+            bail!("@{login} is not a GitHub username");
         }
         // With organizations, people talk within them: only someone who
         // shares one, or an Owner (whom anyone may reach, and who may reach
@@ -1321,7 +1325,7 @@ impl App {
                             .is_ok_and(|m| m.iter().any(|(o, _)| mine.contains(o)))
                 })
                 .ok_or_else(|| {
-                    anyhow!("@{login} isn't a member of your organizations on this server")
+                    anyhow!("@{login} is not a member of your organizations on this server")
                 })?;
             self.db.invite(account, other.id)?;
             self.push_contacts(account);
@@ -1336,7 +1340,7 @@ impl App {
                     .provider
                     .find_user(login, token.as_deref())
                     .await
-                    .with_context(|| format!("couldn't look @{login} up on GitHub"))?
+                    .with_context(|| format!("could not look up @{login} on GitHub"))?
                     .ok_or_else(|| anyhow!("GitHub has no user @{login}"))?;
                 // A login renamed since it signed in here: its account.
                 match self.db.account(user.id)? {
@@ -1373,12 +1377,12 @@ impl App {
         // fleet (service accounts' too).
         let managing = match self.sponsor_device(account, me) {
             Ok(()) if Account::is_service(account) => {
-                bail!("Server administrator assigns service account keys")
+                bail!("Service account keys are assigned by the server administrator")
             }
             Ok(()) => false,
             Err(_) if self.managing_device(account, me).is_ok() => true,
             Err(_) if Account::is_service(account) => {
-                bail!("Server administrator assigns service account keys")
+                bail!("Service account keys are assigned by the server administrator")
             }
             Err(e) => return Err(e),
         };
@@ -1405,7 +1409,7 @@ impl App {
         }
         let label = keys::name(label).map_err(|e| anyhow!(e))?;
         if self.db.keys(account)?.len() >= 20 {
-            bail!("Enrollment key quota exceeded: Revoke unused keys");
+            bail!("Enrollment key quota exceeded: revoke unused keys");
         }
         // 0 hours: no expiry (until it's used or revoked).
         let expires = match hours {
@@ -1431,7 +1435,7 @@ impl App {
     fn sponsor_device(&self, account: u64, key: &str) -> Result<()> {
         let d = self.own_device(account, key)?;
         if !(d.user && d.caps.is_none() && d.status == DeviceStatus::Approved) {
-            bail!("Only a user device can do that");
+            bail!("This action requires a user device");
         }
         Ok(())
     }
@@ -1446,7 +1450,7 @@ impl App {
             .and_then(|c| c.peek())
             .is_some_and(|b| b.caps.manage);
         if d.user || !manage || d.status != DeviceStatus::Approved {
-            bail!("Only a user device or a manager can do that");
+            bail!("This action requires a user device or a manager");
         }
         Ok(d)
     }
@@ -1482,10 +1486,10 @@ impl App {
         caps.check()?;
         known_only(caps)?;
         if caps.manage {
-            bail!("Only the sponsor or an admin can give Manage");
+            bail!("Granting Manage requires the sponsor or an Owner");
         }
         if !caps.ssh_in.is_empty() {
-            bail!("Only the sponsor can let collaborators connect over SSH");
+            bail!("Permitting collaborators to connect over SSH requires the sponsor");
         }
         let ids = self.fleet_ids(manager)?;
         let entries = match &caps.accept {
@@ -1499,7 +1503,7 @@ impl App {
             match &e.who {
                 Who::Device(id) if Some(id.as_str()) != target && ids.contains(id) => {}
                 Who::Device(_) => bail!("Not a device of this fleet"),
-                Who::Person(_) => bail!("Only the sponsor can give people access"),
+                Who::Person(_) => bail!("Granting access to people requires the sponsor"),
             }
         }
         match &caps.ssh_out {
@@ -1544,7 +1548,7 @@ impl App {
             },
         };
         if rest(caps) != rest(&now) {
-            bail!("Only the sponsor or an admin can change this device's capabilities");
+            bail!("Changing this device's capabilities requires its sponsor or an Owner");
         }
         Ok(())
     }
@@ -1617,7 +1621,7 @@ impl App {
             .ok_or_else(|| anyhow!("no such device"))?;
         let own = t_account == account;
         if own && (t.status != DeviceStatus::Approved || !self.is_approved(me)?) {
-            bail!("Not allowed to connect to that device");
+            bail!("Not permitted to connect to that device");
         }
         if !own {
             // Contacts: both devices approved, both accounts agreed.
@@ -1625,7 +1629,7 @@ impl App {
                 || t.status != DeviceStatus::Approved
                 || !self.is_approved(me)?
             {
-                bail!("Not allowed to connect to that device");
+                bail!("Not permitted to connect to that device");
             }
         }
         Ok((t, own))
@@ -1702,14 +1706,14 @@ impl App {
     /// Carries out an admin action; returns what was done.
     pub fn admin(&self, req: crate::admin::Request) -> Result<String> {
         use crate::admin::Request;
-        const WHY: &str = "Signed out by the server's administrator.";
+        const WHY: &str = "Signed out by the server administrator.";
         match req {
             Request::Subscribe => Ok(String::new()),
             // Looked up on GitHub: see `admin_request`.
-            Request::AddOrg { .. } => bail!("adding an organization needs the server's runtime"),
+            Request::AddOrg { .. } => bail!("adding an organization requires the server's runtime"),
             Request::RemoveOrg { login } => self.remove_org(&login),
             Request::OrgToken { .. } | Request::CheckOrg { .. } => {
-                bail!("asking GitHub needs the server's runtime")
+                bail!("a GitHub request requires the server's runtime")
             }
             Request::OrgRole {
                 login,
@@ -1729,7 +1733,7 @@ impl App {
                     .map_or_else(|| account.to_string(), |a| format!("@{}", a.login));
                 Ok(match role {
                     Some(r) => format!("{who} is now {r:?} of {}", org.login),
-                    None => format!("{who} has no role in {} any more", org.login),
+                    None => format!("{who} no longer has a role in {}", org.login),
                 })
             }
             Request::RevokeAccount { account } => {
@@ -1751,7 +1755,7 @@ impl App {
                 self.db.ban(account, &login)?;
                 log::info!("admin: banned @{login} ({account})");
                 Ok(format!(
-                    "Banned @{login}: its devices are removed, and it can't sign in again"
+                    "Banned @{login}. The account's devices are removed, and the account cannot sign in again"
                 ))
             }
             Request::SetOwner { account, owner } => {
@@ -1777,7 +1781,7 @@ impl App {
             }
             Request::Unban { account } => {
                 if !self.db.unban(account)? {
-                    bail!("account {account} isn't banned");
+                    bail!("account {account} is not banned");
                 }
                 log::info!("admin: unbanned {account}");
                 Ok(format!("Lifted the ban on account {account}"))
@@ -1793,7 +1797,7 @@ impl App {
                 let key = self.db.rotate_caps_key()?;
                 log::info!("admin: new key for capabilities {}", &key[..16]);
                 Ok(format!(
-                    "New key for capabilities: {}…, vouched for by the old one. \
+                    "New Capability Signing Key: {}…, vouched for by the previous key. \
                      Restart the server to use it",
                     &key[..16]
                 ))
@@ -1846,7 +1850,7 @@ impl App {
                     .db
                     .device(&key)?
                     .ok_or_else(|| anyhow!("no such device"))?;
-                self.remove_device(account, &key, "Removed by the server's administrator.")?;
+                self.remove_device(account, &key, "Removed by the server administrator.")?;
                 log::info!("admin: removed device {}", d.name);
                 Ok(format!("Removed {}", d.name))
             }
@@ -2051,8 +2055,8 @@ impl App {
             org.login
         );
         Ok(format!(
-            "Checked {}: {found} account(s) here are its members ({before} before). \
-             An account whose membership GitHub didn't show is left as it was: see the log.",
+            "Checked {}: {found} account(s) on this server are its members ({before} before). \
+             An account whose membership GitHub did not report is left unchanged: see the log.",
             org.login
         ))
     }
@@ -2102,7 +2106,10 @@ impl App {
                 "account {id}: GitHub rejects its stored token (revoked, or expired and not \
                  renewable); ending its sessions until it signs in again"
             );
-            let _ = self.revoke_account(id, "Sign in again: Authentication token expired");
+            let _ = self.revoke_account(
+                id,
+                "The GitHub authentication token expired. Sign in again.",
+            );
             let _ = self.db.clear_gh_token(id);
             return;
         }
@@ -2131,7 +2138,10 @@ impl App {
                 "account {id} is no longer allowed ({}); ending its sessions",
                 why.join("; ")
             );
-            let _ = self.revoke_account(id, "Invalid account: Organization membership revoked");
+            let _ = self.revoke_account(
+                id,
+                "This account is no longer a member of an organization on this server.",
+            );
             let _ = self.db.mark_checked(id);
         }
     }
@@ -2195,7 +2205,7 @@ impl App {
         let had = self.db.orgs()?;
         let org = self.provider.find_org(login.trim()).await?;
         if had.iter().any(|o| o.id == org.id) {
-            bail!("{} is on this server already", org.login);
+            bail!("{} is already on this server", org.login);
         }
         self.db.add_org(&org)?;
         self.load_orgs()?;
@@ -2204,7 +2214,7 @@ impl App {
         // hear.
         let found = self.check_all(org.id).await;
         let mut msg = format!(
-            "Added {} (GitHub ID {}): its members may sign in, at once; {found} account(s) here are among them.",
+            "Added {} (GitHub ID {}). Its members may sign in immediately; {found} account(s) on this server are members.",
             org.login, org.id
         );
         if had.is_empty()
@@ -2216,9 +2226,9 @@ impl App {
                 .is_none()
         {
             msg.push_str(
-                " Sign-in is now limited to organizations' members. Accounts that signed in \
-                 before have no token to check their membership with: revoke those that \
-                 shouldn't stay (remotesync-server revoke LOGIN), so that they sign in again.",
+                " Sign-in is now limited to members of the organizations. Accounts that signed in \
+                 earlier have no token for checking their membership: revoke those that \
+                 should not remain (remotesync-server revoke LOGIN), so that they must sign in again.",
             );
         }
         Ok(msg)
@@ -2250,7 +2260,7 @@ impl App {
             if self.db.memberships(account)?.is_empty() {
                 self.revoke_account(
                     account,
-                    "Invalid account: Organization removed from this server",
+                    "The account's organization was removed from this server.",
                 )?;
                 ended += 1;
             }
@@ -2327,20 +2337,20 @@ impl App {
     fn converse(&self, key: &str, account: u64, other: u64, org: u64) -> Result<()> {
         self.sponsor_device(account, key)?;
         if Account::is_service(other) {
-            bail!("A service account isn't messaged directly");
+            bail!("A service account does not accept direct messages");
         }
         let o = self
             .db
             .orgs_of(account)?
             .into_iter()
             .find(|o| o.id == org)
-            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+            .ok_or_else(|| anyhow!("You are not a member of this organization"))?;
         if !self.db.orgs_of(other)?.iter().any(|x| x.id == org) {
-            bail!("That account isn't a member of {}", o.login);
+            bail!("That account is not a member of {}", o.login);
         }
         if !o.settings.direct_messages {
             bail!(
-                "In {}, members message each other by invitation only: add them as a collaborator",
+                "In {}, members message each other by invitation only: add the member as a collaborator",
                 o.login
             );
         }
@@ -2386,7 +2396,7 @@ impl App {
         role: Option<remotesync_coord::proto::OrgRole>,
     ) -> Result<()> {
         if by != 0 && !self.db.org_roles(org, by)?.admin {
-            bail!("Only the organization's Admins change its roles");
+            bail!("Changing an organization's roles requires the Admin role");
         }
         if Account::is_service(account) {
             bail!("A service account has no role in an organization");
@@ -2423,7 +2433,7 @@ impl App {
                     .all(|c| c.is_ascii_alphanumeric() || c == '-')
         };
         if !valid {
-            bail!("“{invitee}” isn't a GitHub username or an email address");
+            bail!("“{invitee}” is not a GitHub username or an email address");
         }
         let roles = self.db.org_roles(org, account)?;
         let o = self
@@ -2432,10 +2442,10 @@ impl App {
             .into_iter()
             .find(|o| o.id == org)
             .filter(|_| roles.member)
-            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+            .ok_or_else(|| anyhow!("You are not a member of this organization"))?;
         let Some((login, token)) = self.db.org_token(org)? else {
             bail!(
-                "{} doesn't take invitations from RemoteSync: the server has no token for it",
+                "{} does not accept invitations from RemoteSync: the server has no token for the organization",
                 o.login
             );
         };
@@ -2462,7 +2472,9 @@ impl App {
             .request_org(id)?
             .ok_or_else(|| anyhow!("no such request"))?;
         if !self.db.approvers(org)?.contains(&account) {
-            bail!("Only the organization's Admins and Inviters decide its requests");
+            bail!(
+                "Deciding an organization's invitation requests requires the Admin or Inviter role"
+            );
         }
         let d = self.db.decide(id, account, approve);
         let d = match d {
@@ -2525,12 +2537,12 @@ impl App {
             Some(t) => {
                 let owner = self.provider.check_org_token(t, &org.login).await?;
                 format!(
-                    "Kept a token of @{owner} for {}: its members can invite others from the app.",
+                    "Stored a token of @{owner} for {}. Its members may invite others from the app.",
                     org.login
                 )
             }
             None => format!(
-                "Forgot {}'s token: invitations from the app are off.",
+                "Deleted the token for {}. Invitations from the app are disabled.",
                 org.login
             ),
         };
@@ -2570,9 +2582,12 @@ impl App {
                 .orgs_of(account)?
                 .into_iter()
                 .find(|o| o.id == org)
-                .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+                .ok_or_else(|| anyhow!("You are not a member of this organization"))?;
             if o.settings.directory_for_admins && !o.admin {
-                bail!("Only the Admins of {} see its directory", o.login);
+                bail!(
+                    "Viewing the directory of {} requires the Admin role",
+                    o.login
+                );
             }
             self.db.directory(org, query, page)
         })();
@@ -2601,16 +2616,19 @@ impl App {
         settings: &remotesync_coord::proto::OrgSettings,
     ) -> Result<()> {
         if !user_device {
-            bail!("A managed device doesn't change an organization's settings");
+            bail!("A managed device is not permitted to change an organization's settings");
         }
         let o = self
             .db
             .orgs_of(account)?
             .into_iter()
             .find(|o| o.id == org)
-            .ok_or_else(|| anyhow!("You aren't a member of this organization"))?;
+            .ok_or_else(|| anyhow!("You are not a member of this organization"))?;
         if !o.admin {
-            bail!("Only the Admins of {} change its settings", o.login);
+            bail!(
+                "Changing the settings of {} requires the Admin role",
+                o.login
+            );
         }
         self.db.set_org_settings(org, settings)?;
         log::info!(
@@ -2902,7 +2920,7 @@ pub fn backup_message(b: &crate::db::Backup) -> String {
 /// newer app): it would sign permissions it cannot check.
 fn known_only(caps: &remotesync_coord::caps::Caps) -> Result<()> {
     match caps.unknown().first() {
-        Some(f) => bail!("This server does not know the capability “{f}”: update the server"),
+        Some(f) => bail!("This server does not support the capability “{f}”: update the server"),
         None => Ok(()),
     }
 }

@@ -274,7 +274,10 @@ mod server {
         }
         if path.exists() {
             if UnixStream::connect(path).await.is_ok() {
-                bail!("{} is in use: is another server running?", path.display());
+                bail!(
+                    "{} is in use; another server may be running",
+                    path.display()
+                );
             }
             // Left by a server that died.
             std::fs::remove_file(path)?;
@@ -321,7 +324,7 @@ mod server {
             Err(e) => {
                 return Err(e).with_context(|| {
                     format!(
-                        "opening {} (run it as the service's user: sudo -u remotesync …)",
+                        "opening {} (run the command as the service's user: sudo -u remotesync …)",
                         path.display()
                     )
                 });
@@ -332,7 +335,7 @@ mod server {
         let mut next = async || -> Result<Response> {
             let line = tokio::time::timeout(WRITE_TIMEOUT, lines.next_line())
                 .await
-                .context("the server didn't answer")??
+                .context("the server did not answer")??
                 .context("the server closed the connection")?;
             Ok(serde_json::from_str(&line)?)
         };

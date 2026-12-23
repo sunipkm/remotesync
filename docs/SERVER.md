@@ -235,7 +235,7 @@ alias rsadmin='sudo -u remotesync remotesync-server'
 | `rsadmin tui`                                                                  | Open the administration TUI: account and device management, connections, log, statistics               |
 | `rsadmin accounts`                                                             | List accounts                                                                                          |
 | `rsadmin devices <login>`                                                      | List an account's devices, with how each signed in: user or managed, "(assumed)" when not recorded     |
-| `rsadmin device managed <id>`, `user <id>`                                     | Record how a device signed in, for one registered before that was recorded                             |
+| `rsadmin device managed <id>`, `user <id>`                                     | Record how a device signed in, for a device registered before this was recorded                        |
 | `rsadmin revoke <login>`                                                       | End all sessions of an account                                                                         |
 | `rsadmin delete-account <login>`                                               | Delete an account with its devices, keys and collaborations                                            |
 | `rsadmin ban <login>`                                                          | Delete an account and reject future sign-ins                                                           |

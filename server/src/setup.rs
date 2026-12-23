@@ -47,30 +47,31 @@ pub struct Have {
 const FIELDS: [(&str, &str); 5] = [
     (
         "Hostname",
-        "DNS name of this machine, e.g. sync.example.org",
+        "DNS name of this machine, for example sync.example.org",
     ),
     ("Email", "for Let's Encrypt expiry notices"),
-    ("GitHub client ID", "of the OAuth app"),
+    ("GitHub client ID", "the OAuth app's client ID"),
     ("GitHub secret", "the OAuth app's client secret"),
     (
         "GitHub org",
-        "only its members may sign in; empty: any GitHub user",
+        "only its members may sign in; empty permits any GitHub user",
     ),
 ];
 
 /// Done by hand before `setup` (the package prints it on install).
 pub const BEFORE: &str = "\
 Before `sudo remotesync-server setup`:
-  1. DNS: an A record for this machine's hostname (e.g. sync.example.org)
-     pointing at its public IPv4 address, and an AAAA record for its IPv6
-     address if it has one. On Cloudflare: DNS only (grey cloud).
-  2. Cloud firewall (Oracle: the subnet's security list): allow inbound
-     TCP 80, 443 and UDP 7842, 3478, 3479, over IPv4 and IPv6.
-  3. GitHub > Settings > Developer settings > OAuth Apps > New (under the
-     organisation, to limit sign-in to it):
+  1. DNS: create an A record for this machine's hostname (for example
+     sync.example.org) pointing at its public IPv4 address, and an AAAA
+     record for its IPv6 address if it has one. If Cloudflare is the DNS
+     provider, set the records to DNS only (grey cloud).
+  2. Cloud firewall (on Oracle Cloud, the subnet's security list): permit
+     inbound TCP 80, 443 and UDP 7842, 3478, 3479, over IPv4 and IPv6.
+  3. GitHub > Settings > Developer settings > OAuth Apps > New. Create the
+     app under the organization to limit sign-in to its members:
        Homepage URL  https://<hostname>
        Callback URL  https://<hostname>/v1/oauth/github
-     then generate a client secret.";
+     Then generate a client secret.";
 
 impl Answers {
     fn get(&mut self, i: usize) -> &mut String {
@@ -126,19 +127,19 @@ impl Answers {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         };
         if !host_ok {
-            return Some("Hostname: a DNS name like sync.example.org".into());
+            return Some("Hostname: a DNS name, for example sync.example.org".into());
         }
         if !have.cert && !self.email.contains('@') {
-            return Some("Email: needed for the first certificate".into());
+            return Some("Email: required for the first certificate".into());
         }
         if self.gh_id.is_empty() || !word(&self.gh_id.replace('.', "")) {
             return Some("GitHub client ID: letters and digits".into());
         }
         if self.gh_secret.is_empty() && !have.gh_secret {
-            return Some("GitHub secret: needed".into());
+            return Some("GitHub secret: required".into());
         }
         if !word(&self.org) {
-            return Some("GitHub org: a login like my-lab".into());
+            return Some("GitHub org: a login, for example my-lab".into());
         }
         None
     }
@@ -153,7 +154,7 @@ pub fn render_config(a: &Answers) -> String {
     let tls = format!("{ETC}/tls");
     let l = a.limits.clone().unwrap_or_default();
     let mut s = format!(
-        "# Written by `remotesync-server setup`; run it again to change these.\n\
+        "# Written by `remotesync-server setup`; run it again to change these settings.\n\
          # The API and the relay (at /relay) on https://{host}, over IPv6\n\
          # and IPv4 ([::] takes both; IPv4 only on a host without IPv6).\n\
          public_url = {public}\n\
@@ -308,7 +309,8 @@ impl Form {
             ),
             (None, Some((_, h))) => Span::styled(h.to_string(), Style::default().fg(DIM)),
             (None, None) => Span::styled(
-                "writes the config, gets the certificate, starts the server".to_string(),
+                "writes the configuration, obtains the certificate and starts the server"
+                    .to_string(),
                 Style::default().fg(DIM),
             ),
         };
@@ -389,13 +391,13 @@ fn id(flag: &str, name: &str) -> Result<u32> {
 /// input. Any token works; it needs no scope.
 pub fn github_token(cfg: &crate::config::GitHub, remove: bool) -> Result<()> {
     if run_cmd(Command::new("id").arg("-u"))?.trim() != "0" {
-        bail!("run it as root: sudo remotesync-server github-token");
+        bail!("run the command as root: sudo remotesync-server github-token");
     }
     let path = crate::auth::lookup_token_path(cfg);
     if remove {
         match std::fs::remove_file(&path) {
             Ok(()) => println!("Removed {}.", path.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("No token was kept."),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("No token was stored."),
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
         return Ok(());
@@ -403,7 +405,7 @@ pub fn github_token(cfg: &crate::config::GitHub, remove: bool) -> Result<()> {
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
         println!(
-            "Paste a GitHub token (a fine-grained token with no permissions is enough), then Enter:"
+            "Paste a GitHub token (a fine-grained token without permissions suffices), then press Enter:"
         );
     }
     let mut token = String::new();
@@ -416,7 +418,7 @@ pub fn github_token(cfg: &crate::config::GitHub, remove: bool) -> Result<()> {
     let gid = id("-g", "remotesync")?;
     write_file(&path, &format!("{token}\n"), 0o640, Some(gid))?;
     println!(
-        "Kept a token of @{login} in {}: invitations are looked up with it when the inviter's own token can't be used.",
+        "Stored a token of @{login} in {}. The server uses it to look up invited people when the inviter's token cannot be used.",
         path.display()
     );
     Ok(())
@@ -510,7 +512,7 @@ fn firewall_with(tool: &str, saved_rules: &str) -> Result<bool> {
 /// Asks, then sets everything up and opens the admin screen.
 pub async fn run(config_path: &Path) -> Result<()> {
     if run_cmd(Command::new("id").arg("-u"))?.trim() != "0" {
-        bail!("run it as root: sudo remotesync-server setup");
+        bail!("run the command as root: sudo remotesync-server setup");
     }
     crate::tui::need_terminal()?;
     let gid = id("-g", "remotesync")
@@ -528,7 +530,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
         cert: Path::new(&format!("/etc/letsencrypt/live/{host}/fullchain.pem")).exists(),
     };
     if existing.is_none() {
-        println!("{BEFORE}\n\nEnter to continue, Ctrl-C to stop.");
+        println!("{BEFORE}\n\nPress Enter to continue, or Ctrl-C to stop.");
         std::io::stdin().read_line(&mut String::new())?;
     }
     let Some(a) = form(a.clone(), have(&a.host)).await? else {
@@ -548,7 +550,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
         .unwrap_or_default();
     if addrs.is_empty() {
         bail!(
-            "{} doesn't resolve yet: create its DNS records (A, this machine's public IPv4 address, and AAAA for its IPv6 address if it has one) first",
+            "{} does not resolve yet: first create its DNS records (A, this machine's public IPv4 address, and AAAA for its IPv6 address if it has one)",
             a.host
         );
     }
@@ -565,7 +567,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
 
     let live = format!("/etc/letsencrypt/live/{}", a.host);
     if !have.cert {
-        println!("  … getting the certificate (about a minute)");
+        println!("  … obtaining the certificate (about one minute)");
         run_cmd(Command::new("certbot").args([
             "certonly",
             "--non-interactive",
@@ -578,7 +580,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
             "-d",
             &a.host,
         ]))
-        .context("certbot failed: is TCP 80 open in the cloud firewall, and does the DNS record point here?")?;
+        .context("certbot failed: check that TCP 80 is open in the cloud firewall, and that the DNS record points to this machine")?;
     } else {
         // Copy it where the service can read it (also renewal's job).
         run_cmd(Command::new(HOOK).env("RENEWED_LINEAGE", &live))?;
@@ -614,15 +616,15 @@ pub async fn run(config_path: &Path) -> Result<()> {
             "--no-pager",
         ]))
         .unwrap_or_default();
-        bail!("the server didn't start:\n{log}");
+        bail!("the server did not start:\n{log}");
     }
     ok("server running");
 
     let api = format!("https://{}", a.host);
     println!(
-        "\nDone. Devices sign in with the server {api}\n\
+        "\nSetup complete. Devices sign in with the server {api}\n\
          (GitHub app callback: {api}/v1/oauth/github)\n\
-         \nEnter: admin screen · q: quit"
+         \nEnter: administration TUI · q: quit"
     );
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;

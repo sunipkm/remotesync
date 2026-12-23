@@ -139,7 +139,7 @@ pub trait Provider: Send + Sync + 'static {
     fn set_orgs(&self, orgs: Vec<Org>);
     /// The organization with this login, as GitHub knows it.
     fn find_org<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Org>> {
-        Box::pin(async move { bail!("can't look up {login} on this server") })
+        Box::pin(async move { bail!("looking up {login} is not supported on this server") })
     }
     /// Looks a GitHub user up by login: its ID and login as GitHub spells
     /// it; `None` if GitHub has no such user.
@@ -150,7 +150,7 @@ pub trait Provider: Send + Sync + 'static {
         login: &'a str,
         _token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<Org>>> {
-        Box::pin(async move { bail!("can't look up @{login} on this server") })
+        Box::pin(async move { bail!("looking up @{login} is not supported on this server") })
     }
     /// Checks a token that is to invite members to organization `org`:
     /// it must belong to an active owner of it. Returns that owner's login.
@@ -159,7 +159,7 @@ pub trait Provider: Send + Sync + 'static {
         _token: &'a str,
         org: &'a str,
     ) -> BoxFuture<'a, Result<String>> {
-        Box::pin(async move { bail!("can't check a token for {org} on this server") })
+        Box::pin(async move { bail!("checking a token for {org} is not supported on this server") })
     }
     /// Invites `invitee` (a GitHub login, or an email address) to
     /// organization `org`, with `token` (see `check_org_token`).
@@ -169,19 +169,19 @@ pub trait Provider: Send + Sync + 'static {
         org: &'a str,
         _invitee: &'a str,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { bail!("can't invite to {org} on this server") })
+        Box::pin(async move { bail!("inviting to {org} is not supported on this server") })
     }
     /// Starts a device sign-in (a code to enter on GitHub).
     fn device_start(&self) -> BoxFuture<'_, Result<DeviceCode>> {
-        Box::pin(async { bail!("signing in with a code isn't available on this server") })
+        Box::pin(async { bail!("signing in with a code is not supported on this server") })
     }
     /// Asks whether the device sign-in `device_code` is done.
     fn device_poll<'a>(&'a self, _device_code: &'a str) -> BoxFuture<'a, Result<DevicePoll>> {
-        Box::pin(async { bail!("signing in with a code isn't available on this server") })
+        Box::pin(async { bail!("signing in with a code is not supported on this server") })
     }
     /// Signs in whoever `token` (a GitHub token) belongs to.
     fn with_token<'a>(&'a self, _token: &'a str) -> BoxFuture<'a, Result<Identity>> {
-        Box::pin(async { bail!("signing in with a token isn't available on this server") })
+        Box::pin(async { bail!("signing in with a token is not supported on this server") })
     }
 }
 
@@ -246,7 +246,7 @@ impl TokenReply {
     fn into_token(self, what: &str) -> Result<GhToken> {
         let access = self.access_token.ok_or_else(|| {
             anyhow!(
-                "GitHub refused the {what}: {}",
+                "GitHub rejected the {what}: {}",
                 self.error_description.or(self.error).unwrap_or_default()
             )
         })?;
@@ -419,12 +419,12 @@ impl GitHub {
         const READING: &[&str] = &["read:user", "user:email", "read:org"];
         let r = self.api(token, &format!("{}/user", self.api)).await?;
         if r.status() == reqwest::StatusCode::UNAUTHORIZED {
-            bail!("GitHub doesn't take that token");
+            bail!("GitHub does not accept that token");
         }
         let Some(scopes) = r.headers().get("x-oauth-scopes") else {
             bail!(
                 "use a classic token with only the read:user and read:org scopes: this server \
-                 keeps it to recheck your organisation membership"
+                 stores it to recheck your organization membership"
             );
         };
         let more: Vec<&str> = scopes
@@ -436,8 +436,8 @@ impl GitHub {
             .collect();
         if !more.is_empty() {
             bail!(
-                "that token can do more than RemoteSync needs ({}): this server keeps it, so make \
-                 one with only read:user and read:org",
+                "that token has more scopes than RemoteSync requires ({}): this server stores it, \
+                 so create a token with only read:user and read:org",
                 more.join(", ")
             );
         }
@@ -484,12 +484,12 @@ impl GitHub {
         log::info!("membership of {org}: GitHub said {status}: {}", body.trim());
         let why = if status.is_success() && m.state == "pending" {
             format!(
-                "your invitation to {org} isn't accepted yet: accept it on GitHub, then sign in again"
+                "your invitation to {org} is not yet accepted: accept it on GitHub, then sign in again"
             )
         } else if m.message.contains("OAuth App access restrictions") {
             format!(
-                "{org} restricts third-party apps and hasn't approved this one: an owner approves it \
-                 (Organization settings → Third-party access), then sign in again"
+                "{org} restricts third-party apps and has not approved this server's GitHub app: an \
+                 owner must approve it (Organization settings → Third-party access), then sign in again"
             )
         } else if status.as_u16() == 401 {
             // Bad credentials: the token expired or was revoked. Says
@@ -591,11 +591,11 @@ impl Provider for GitHub {
                     expires_in: r.expires_in.unwrap_or(900),
                 }),
                 _ if r.error.as_deref() == Some("device_flow_disabled") => bail!(
-                    "this server's GitHub app doesn't allow signing in with a code (its \
-                     administrator turns on Device Flow in the app's settings)"
+                    "this server's GitHub app does not permit signing in with a code (the server \
+                     administrator must enable Device Flow in the app's settings)"
                 ),
                 _ => bail!(
-                    "GitHub refused a sign-in code: {}",
+                    "GitHub rejected the request for a sign-in code: {}",
                     r.error_description.or(r.error).unwrap_or_default()
                 ),
             }
@@ -640,7 +640,7 @@ impl Provider for GitHub {
             let token = GhToken::lasting(token.trim());
             self.identify(token).await.map_err(|e| {
                 if orgs {
-                    e.context("a token needs the read:user and read:org scopes")
+                    e.context("a token requires the read:user and read:org scopes")
                 } else {
                     e
                 }
@@ -740,7 +740,7 @@ impl Provider for GitHub {
                 break;
             }
             let Some(r) = answer else {
-                bail!("GitHub refused the lookup");
+                bail!("GitHub rejected the lookup");
             };
             if r.status() == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -785,13 +785,13 @@ impl Provider for GitHub {
             let r = get(format!("/user/memberships/orgs/{org}")).await?;
             if !r.status().is_success() {
                 bail!(
-                    "@{login}, whose token this is, isn't a member of {org} (or the token can't read it)"
+                    "@{login}, whose token this is, is not a member of {org}, or the token cannot read the membership"
                 );
             }
             let m: M = r.json().await?;
             if m.state != "active" || m.role != "admin" {
                 bail!(
-                    "@{login}, whose token this is, isn't an owner of {org}: only an owner's token invites members"
+                    "@{login}, whose token this is, is not an owner of {org}: inviting members requires an owner's token"
                 );
             }
             Ok(login)
@@ -842,7 +842,7 @@ impl Provider for GitHub {
                 .collect::<Vec<_>>()
                 .join("; ");
             bail!(
-                "GitHub refused the invitation ({status}): {}",
+                "GitHub rejected the invitation ({status}): {}",
                 if detail.is_empty() { e.message } else { detail }
             )
         })
@@ -874,7 +874,7 @@ fn may_sign_in(checks: &[OrgCheck]) -> std::result::Result<Vec<OrgCheck>, String
         })
         .collect();
     if why.len() < checks.len() {
-        return Err("couldn't check organization membership; try again".into());
+        return Err("could not check organization membership; try again".into());
     }
     Err(why.join("; "))
 }
@@ -933,7 +933,7 @@ impl Provider for Fake {
         Box::pin(async move {
             let (id, login) = code.split_once(':').ok_or_else(|| anyhow!("bad code"))?;
             if self.refuse.iter().any(|r| r == login) {
-                bail!("@{login} isn't a member");
+                bail!("@{login} is not a member");
             }
             Ok(Identity {
                 account: Account {
@@ -1048,7 +1048,7 @@ impl Provider for Fake {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             if invitee.starts_with("refused") {
-                bail!("GitHub refused the invitation (422): already a member");
+                bail!("GitHub rejected the invitation (422): already a member");
             }
             if let Ok(mut sent) = self.invited.lock() {
                 sent.push((org.to_string(), invitee.to_string()));

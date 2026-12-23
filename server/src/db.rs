@@ -562,7 +562,7 @@ impl Db {
         let db = match Database::create(path) {
             Ok(db) => db,
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => bail!(
-                "{} is in use by the running server (stop it, or use its admin screen)",
+                "{} is in use by the running server (stop the server, or use the administration TUI)",
                 path.display()
             ),
             Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
@@ -901,13 +901,13 @@ impl Db {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         {
-            bail!("a service account's name is 3 to 39 letters, digits, '-', '_' or '.'");
+            bail!("a service account's name must be 3 to 39 letters, digits, '-', '_' or '.'");
         }
         self.write(|w| {
             let mut t = w.open_table(ACCOUNTS)?;
             let all = all::<AccountRec>(&t)?;
             if all.iter().any(|(_, a)| a.login.eq_ignore_ascii_case(name)) {
-                bail!("there's already an account named @{name}");
+                bail!("an account named @{name} already exists");
             }
             let id = all
                 .iter()
@@ -1544,7 +1544,7 @@ impl Db {
     pub fn set_owner(&self, id: u64, owner: bool) -> Result<Account> {
         // Owners are people to reach out to; a service account is machines.
         if owner && Account::is_service(id) {
-            bail!("a service account can't be an Owner");
+            bail!("a service account cannot be an Owner");
         }
         self.write(|w| {
             let mut t = w.open_table(ACCOUNTS)?;
@@ -1791,15 +1791,15 @@ impl Db {
                 bail!("No such device");
             };
             let Some(c) = d.caps.as_mut() else {
-                bail!("Only managed devices are taken over");
+                bail!("Only managed devices may be taken over");
             };
             let from = d.account;
             if from == to {
-                bail!("It's on this account already");
+                bail!("The device is already on this account");
             }
             let devices = all::<DeviceRec>(&t)?;
             if Db::name_taken(&devices, to, key, &d.name, true) {
-                bail!("Device name in use on this account");
+                bail!("The device name is in use on this account");
             }
             if let Accept::Selection(es) = &mut c.accept {
                 es.retain(|e| match &e.who {
@@ -1884,7 +1884,7 @@ impl Db {
                 return Ok(false);
             };
             if !d.is_user() {
-                bail!("a managed device's capabilities say whom it lets in");
+                bail!("the capabilities of a managed device determine whom it admits");
             }
             if d.guests == guests {
                 return Ok(false);
@@ -1978,7 +1978,7 @@ impl Db {
             };
             let all = all::<DeviceRec>(&t)?;
             if Db::name_taken(&all, d.account, key, name, !d.is_user()) {
-                bail!("Device name in use on this account");
+                bail!("The device name is in use on this account");
             }
             d.name = name.into();
             put(&mut t, key, &d)
@@ -2267,7 +2267,7 @@ impl Db {
 
     pub fn invite(&self, from: u64, to: u64) -> Result<()> {
         if from == to {
-            bail!("that's your own account");
+            bail!("that is your account");
         }
         let key = pair(from, to);
         self.write(|w| {
@@ -2309,7 +2309,7 @@ impl Db {
     /// isn't told). Writing to someone `from` blocked unblocks them.
     pub fn converse(&self, from: u64, to: u64, org: u64) -> Result<bool> {
         if from == to {
-            bail!("that's your own account");
+            bail!("that is your account");
         }
         let key = pair(from, to);
         self.write(|w| {
@@ -2406,13 +2406,13 @@ impl Db {
     /// way) ends, and `blocked`'s invitations are dropped from now on.
     pub fn block(&self, blocker: u64, blocked: u64) -> Result<()> {
         if blocker == blocked {
-            bail!("that's your own account");
+            bail!("that is your account");
         }
         self.write(|w| {
             if get::<AccountRec>(&w.open_table(ACCOUNTS)?, &blocked.to_string())?
                 .is_some_and(|a| a.owner)
             {
-                bail!("the server's owners can't be blocked");
+                bail!("the server's Owners cannot be blocked");
             }
             w.open_table(CONTACTS)?
                 .remove(pair(blocker, blocked).as_str())?;
@@ -2984,7 +2984,7 @@ mod tests {
         assert!(db.set_owner(1, true).unwrap().owner);
         assert!(db.blocked(2).unwrap().is_empty());
         let e = db.block(2, 1).unwrap_err().to_string();
-        assert!(e.contains("can't be blocked"), "{e}");
+        assert!(e.contains("cannot be blocked"), "{e}");
         assert_eq!(db.owners().unwrap()[0].login, "ann");
         assert!(db.account(1).unwrap().unwrap().owner);
         // Signing in again keeps the tag.

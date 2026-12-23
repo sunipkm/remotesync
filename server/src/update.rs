@@ -152,7 +152,7 @@ pub fn verify(public_key: &str, data: &[u8], signature: &str, version: &str) -> 
     let sig = minisign_verify::Signature::decode(&text(signature)?)
         .map_err(|e| anyhow!("signature: {e}"))?;
     pk.verify(data, &sig, false)
-        .map_err(|_| anyhow!("the package isn't signed with the updater key"))?;
+        .map_err(|_| anyhow!("the package is not signed with the updater key"))?;
     let signed = sig
         .trusted_comment()
         .split_whitespace()
@@ -215,7 +215,7 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
         return Ok(());
     };
     println!(
-        "remotesync-server {} is available (this is {CURRENT}).",
+        "remotesync-server {} is available (installed: {CURRENT}).",
         offer.version
     );
     if let Some(n) = &offer.notes {
@@ -225,7 +225,7 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
         return Ok(());
     }
     if !is_root() {
-        bail!("installing needs root: sudo remotesync-server update");
+        bail!("installing requires root: sudo remotesync-server update");
     }
     println!("Downloading {} ...", offer.url);
     let resp = http()?.get(&offer.url).send().await?.error_for_status()?;
@@ -241,7 +241,7 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
     }
     verify(PUBLIC_KEY, &data, &offer.signature, &offer.version)?;
     if !data.starts_with(b"!<arch>\ndebian-binary") {
-        bail!("the download isn't a Debian package");
+        bail!("the download is not a Debian package");
     }
     println!(
         "Signature checked: signed with the updater key, as {}.",
@@ -250,9 +250,9 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
     if !yes {
         use std::io::{BufRead, IsTerminal, Write};
         if !std::io::stdin().is_terminal() {
-            bail!("not asking without a terminal: add --yes");
+            bail!("confirmation requires a terminal: add --yes");
         }
-        print!("Install it now? The server restarts (devices reconnect). [y/N] ");
+        print!("Install it now? The server restarts, and devices reconnect. [y/N] ");
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
@@ -275,7 +275,7 @@ pub async fn run(repo: &str, check_only: bool, yes: bool) -> Result<()> {
         bail!("dpkg failed ({status})");
     }
     println!(
-        "Updated to {}; the service restarted with it.",
+        "Updated to {}; the service restarted with the new version.",
         offer.version
     );
     Ok(())

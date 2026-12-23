@@ -156,7 +156,7 @@ async fn ws(
 ) -> Response {
     let ip = App::client_ip(peer);
     if !app.allow_connect(ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
     }
     upgrade
         .max_message_size(remotesync_coord::proto::MAX_FRAME)
@@ -169,7 +169,7 @@ async fn login(
     Path(state): Path<String>,
 ) -> Response {
     if !app.allow_connect(App::client_ip(peer)) {
-        return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
     }
     match app.login_redirect(&state) {
         Some(url) => secure(Redirect::to(&url).into_response()),
@@ -231,7 +231,7 @@ async fn download(
 ) -> Response {
     // A lookup may ask GitHub: limited like sign-in links.
     if !app.allow_connect(App::client_ip(peer)) {
-        return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
     }
     let Some(kind) = site::Kind::parse(&kind) else {
         return (StatusCode::NOT_FOUND, "no such download\n").into_response();
@@ -274,26 +274,26 @@ fn page(status: StatusCode, p: Page) -> Response {
         Page::SignedIn { login } => (
             "ok",
             "check",
-            "You're signed in",
+            "Signed in",
             format!(
-                "Signed in as <b>@{}</b>. This device is now on your account.",
+                "Signed in as <b>@{}</b>. The device is now registered to this account.",
                 escape(&login)
             ),
-            "You can close this tab and go back to RemoteSync.",
+            "Close this tab and return to RemoteSync.",
         ),
         Page::Expired => (
             "bad",
             "clock",
             "This link has expired",
-            "Sign-in links work once, for 15 minutes.".to_string(),
-            "Start again from RemoteSync.",
+            "A sign-in link is valid once, for 15 minutes.".to_string(),
+            "Sign in again from RemoteSync.",
         ),
         Page::Failed { why } => (
             "bad",
             "cross",
-            "Sign-in didn't work",
+            "Sign-in failed",
             escape(&why),
-            "Go back to RemoteSync to try again.",
+            "Return to RemoteSync and try again.",
         ),
     };
     let body = site::signin(tone, icon, title, hint, &body);
