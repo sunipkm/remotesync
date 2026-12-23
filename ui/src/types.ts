@@ -473,6 +473,10 @@ export interface CallState {
   controlled: boolean;
   /** The other device asks to control the shared screen. */
   controlRequested: boolean;
+  /** This side's camera is sent. */
+  camera: boolean;
+  /** The other device's video comes. */
+  peerVideo: boolean;
 }
 
 export interface Notice {

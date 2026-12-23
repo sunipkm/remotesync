@@ -3,7 +3,7 @@
 import { type ClipboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon, CheckIcon, ChecksIcon, ClockIcon, DotsThreeIcon, FileTextIcon, FilmStripIcon, FolderSimpleIcon, ImageIcon,
-  InfoIcon, MusicNotesIcon, PaperPlaneRightIcon, PaperPlaneTiltIcon, PaperclipIcon, PhoneIcon, XIcon,
+  InfoIcon, MusicNotesIcon, PaperPlaneRightIcon, PaperPlaneTiltIcon, PaperclipIcon, PhoneIcon, VideoCameraIcon, XIcon,
 } from "@phosphor-icons/react";
 import { api } from "../api";
 import { errorText, type Shell } from "../App";
@@ -164,12 +164,16 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
           <div className="name"><span>{convo.name}</span>{admin && <AdminBadge />}{!convo.person && <RoleBadge role={convo.devices[0].role} />}</div>
           <div className="faint truncate">{status}</div>
         </div>
-        {!own && (
+        {!own && <>
           <button className="btn round" title="Voice Call" aria-label="Voice call" disabled={callees.length === 0 || shell.inCall}
             onClick={() => shell.startCall(callees, convo.name)}>
             <PhoneIcon size={17} />
           </button>
-        )}
+          <button className="btn round" title="Video Call" aria-label="Video call" disabled={callees.length === 0 || shell.inCall}
+            onClick={() => shell.startCall(callees, convo.name, true)}>
+            <VideoCameraIcon size={17} />
+          </button>
+        </>}
         {!one && <>
           <button className="btn round" title="Send Files…" aria-label="Send files" disabled={!sendable} onClick={() => shell.pickAndSend(target)}>
             <PaperPlaneTiltIcon size={17} />
