@@ -1555,7 +1555,7 @@ mod tests {
         };
         let changed = tokio::select! {
             p = tokio::time::timeout(Duration::from_secs(10), path.changed()) => p,
-            () = writer => unreachable!(),
+            () = writer => panic!("the writer never ends"),
         };
         let p = changed
             .expect("a change within 10 s")
