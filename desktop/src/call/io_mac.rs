@@ -132,10 +132,26 @@ impl Io {
 
 impl Drop for Io {
     fn drop(&mut self) {
-        // SAFETY: the engine and its input node, as above.
+        // Voice processing off as well: while it is on, macOS keeps the
+        // devices in their call mode (Bluetooth headphones in their headset
+        // profile, at a lower quality), even with the engine stopped.
+        // SAFETY: the engine and its nodes, as above.
         unsafe {
-            self.engine.inputNode().removeTapOnBus(0);
+            let input = self.engine.inputNode();
+            input.removeTapOnBus(0);
             self.engine.stop();
+            if let Err(e) = input.setVoiceProcessingEnabled_error(false) {
+                log::info!("call: voice processing off: {}", e.localizedDescription());
+            }
+            if let Err(e) = self
+                .engine
+                .outputNode()
+                .setVoiceProcessingEnabled_error(false)
+            {
+                log::info!("call: voice processing off: {}", e.localizedDescription());
+            }
+            self.engine.detachNode(&self._source);
+            self.engine.reset();
         }
     }
 }
