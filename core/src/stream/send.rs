@@ -367,118 +367,138 @@ impl Node {
         }
         let mut pace = Pace::new(rate_of(self, &w.name));
         let clock = Clock::here(w.gps_clock);
-        for f in files.into_iter().take(BATCH) {
-            let _sending = f.mem.is_none().then(|| Sending::new(&f.abs));
-            // Changed since the scan: next time.
-            if f.mem.is_none() {
-                let Ok(m) = std::fs::metadata(&f.abs) else {
-                    continue;
+        let mut files = files;
+        loop {
+            for f in std::mem::take(&mut files).into_iter().take(BATCH) {
+                let _sending = f.mem.is_none().then(|| Sending::new(&f.abs));
+                // Changed since the scan: next time.
+                if f.mem.is_none() {
+                    let Ok(m) = std::fs::metadata(&f.abs) else {
+                        continue;
+                    };
+                    if m.len() != f.size || mtime_ms(&m) != f.mtime_ms {
+                        continue;
+                    }
+                }
+                let hash = match (&f.mem, hashes.get(&f.abs)) {
+                    (Some(item), _) => {
+                        let (data, len) = (item.data.clone(), item.len);
+                        tokio::task::spawn_blocking(move || data.hash(len)).await??
+                    }
+                    (None, Some((size, mtime, h))) if (*size, *mtime) == (f.size, f.mtime_ms) => {
+                        h.clone()
+                    }
+                    _ => {
+                        let abs = f.abs.clone();
+                        let h =
+                            tokio::task::spawn_blocking(move || super::receive::hash_file(&abs))
+                                .await??;
+                        hashes.insert(f.abs.clone(), (f.size, f.mtime_ms, h.clone()));
+                        h
+                    }
                 };
-                if m.len() != f.size || mtime_ms(&m) != f.mtime_ms {
-                    continue;
-                }
-            }
-            let hash = match (&f.mem, hashes.get(&f.abs)) {
-                (Some(item), _) => {
-                    let (data, len) = (item.data.clone(), item.len);
-                    tokio::task::spawn_blocking(move || data.hash(len)).await??
-                }
-                (None, Some((size, mtime, h))) if (*size, *mtime) == (f.size, f.mtime_ms) => {
-                    h.clone()
-                }
-                _ => {
-                    let abs = f.abs.clone();
-                    let h = tokio::task::spawn_blocking(move || super::receive::hash_file(&abs))
-                        .await??;
-                    hashes.insert(f.abs.clone(), (f.size, f.mtime_ms, h.clone()));
-                    h
-                }
-            };
-            let offer = Offer {
-                path: f.rel.clone(),
-                size: f.size,
-                mtime_ms: f.mtime_ms,
-                time_ms: f.mtime_ms,
-                clock: f.mem.as_ref().map_or(clock, |m| m.clock),
-                hash,
-            };
-            wire::write(&mut s, &Up::Offer(offer)).await?;
-            let reply = match wire::read::<_, Down>(&mut s).await? {
-                Down::From { offset } if offset <= f.size && f.mem.is_some() => {
-                    let Some(item) = &f.mem else { bail!("no data") };
-                    let mut at = offset;
-                    while at < f.size {
-                        let (data, n) = (item.data.clone(), (f.size - at).min(256 << 10) as usize);
-                        let chunk =
-                            tokio::task::spawn_blocking(move || data.read_at(at, n)).await??;
-                        if chunk.is_empty() {
+                let offer = Offer {
+                    path: f.rel.clone(),
+                    size: f.size,
+                    mtime_ms: f.mtime_ms,
+                    time_ms: f.mtime_ms,
+                    clock: f.mem.as_ref().map_or(clock, |m| m.clock),
+                    hash,
+                };
+                wire::write(&mut s, &Up::Offer(offer)).await?;
+                let reply = match wire::read::<_, Down>(&mut s).await? {
+                    Down::From { offset } if offset <= f.size && f.mem.is_some() => {
+                        let Some(item) = &f.mem else { bail!("no data") };
+                        let mut at = offset;
+                        while at < f.size {
+                            let (data, n) =
+                                (item.data.clone(), (f.size - at).min(256 << 10) as usize);
+                            let chunk =
+                                tokio::task::spawn_blocking(move || data.read_at(at, n)).await??;
+                            if chunk.is_empty() {
+                                bail!("{} shrank while being sent", f.rel);
+                            }
+                            let n = chunk.len() as u64;
+                            s.write_bytes(chunk).await?;
+                            at += n;
+                            pace.after(n).await;
+                        }
+                        s.flush().await?;
+                        wire::read::<_, Down>(&mut s).await?
+                    }
+                    Down::From { offset } if offset <= f.size => {
+                        let mut file = tokio::fs::File::open(&f.abs).await?;
+                        file.seek(std::io::SeekFrom::Start(offset)).await?;
+                        let mut file = file.take(f.size - offset);
+                        let mut buf = vec![0; 256 << 10];
+                        let mut sent = 0;
+                        loop {
+                            let n = file.read(&mut buf).await?;
+                            if n == 0 {
+                                break;
+                            }
+                            s.write_all(&buf[..n]).await?;
+                            sent += n as u64;
+                            pace.after(n as u64).await;
+                        }
+                        if sent != f.size - offset {
                             bail!("{} shrank while being sent", f.rel);
                         }
-                        let n = chunk.len() as u64;
-                        s.write_bytes(chunk).await?;
-                        at += n;
-                        pace.after(n).await;
+                        s.flush().await?;
+                        wire::read::<_, Down>(&mut s).await?
                     }
-                    s.flush().await?;
-                    wire::read::<_, Down>(&mut s).await?
-                }
-                Down::From { offset } if offset <= f.size => {
-                    let mut file = tokio::fs::File::open(&f.abs).await?;
-                    file.seek(std::io::SeekFrom::Start(offset)).await?;
-                    let mut file = file.take(f.size - offset);
-                    let mut buf = vec![0; 256 << 10];
-                    let mut sent = 0;
-                    loop {
-                        let n = file.read(&mut buf).await?;
-                        if n == 0 {
-                            break;
+                    other => other,
+                };
+                match reply {
+                    Down::Have | Down::Ack => {
+                        hashes.remove(&f.abs);
+                        match (&f.mem, from) {
+                            (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
+                            (_, From::Upload(u)) => {
+                                let mut u = u.locked();
+                                u.files.insert(f.rel.clone());
+                                u.bytes += f.size;
+                                continue;
+                            }
+                            _ => self.sent(w, &f)?,
                         }
-                        s.write_all(&buf[..n]).await?;
-                        sent += n as u64;
-                        pace.after(n as u64).await;
+                        update(&self.home, &w.name, |s| {
+                            s.delivered += 1;
+                            s.last_delivery_ms = chrono::Utc::now().timestamp_millis();
+                            s.backlog_files = s.backlog_files.saturating_sub(1);
+                            s.backlog_bytes = s.backlog_bytes.saturating_sub(f.size);
+                        });
                     }
-                    if sent != f.size - offset {
-                        bail!("{} shrank while being sent", f.rel);
+                    Down::Fail { why, retry: false } if uploading => {
+                        return Err(Refused(format!("{}: {why}", f.rel)).into());
                     }
-                    s.flush().await?;
-                    wire::read::<_, Down>(&mut s).await?
-                }
-                other => other,
-            };
-            match reply {
-                Down::Have | Down::Ack => {
-                    hashes.remove(&f.abs);
-                    match (&f.mem, from) {
-                        (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
-                        (_, From::Upload(u)) => {
-                            let mut u = u.locked();
-                            u.files.insert(f.rel.clone());
-                            u.bytes += f.size;
-                            continue;
-                        }
-                        _ => self.sent(w, &f)?,
-                    }
-                    update(&self.home, &w.name, |s| {
-                        s.delivered += 1;
-                        s.last_delivery_ms = chrono::Utc::now().timestamp_millis();
-                        s.backlog_files = s.backlog_files.saturating_sub(1);
-                        s.backlog_bytes = s.backlog_bytes.saturating_sub(f.size);
-                    });
-                }
-                Down::Fail { why, retry: false } if uploading => {
-                    return Err(Refused(format!("{}: {why}", f.rel)).into());
-                }
-                Down::Fail { why, retry: false } => {
-                    log::warn!("stream {}: {} refused: {why}", w.name, f.rel);
-                    match (&f.mem, from) {
-                        (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
-                        _ => {
-                            skipped.insert((f.abs.clone(), f.size, f.mtime_ms));
+                    Down::Fail { why, retry: false } => {
+                        log::warn!("stream {}: {} refused: {why}", w.name, f.rel);
+                        match (&f.mem, from) {
+                            (Some(item), From::Outbox(ob)) => ob.remove_file(item.id),
+                            _ => {
+                                skipped.insert((f.abs.clone(), f.size, f.mtime_ms));
+                            }
                         }
                     }
+                    Down::Fail { why, retry: true } => bail!("{}: {why}", f.rel),
+                    other => bail!("unexpected {other:?}"),
                 }
-                Down::Fail { why, retry: true } => bail!("{}: {why}", f.rel),
-                other => bail!("unexpected {other:?}"),
+            }
+            // A program's stream stays open for its next files while the
+            // program is connected (see `deliver_records`).
+            let From::Outbox(ob) = from else { break };
+            while ob.fed() && files.is_empty() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), ob.arrived.notified()).await;
+                let w2 = w.clone();
+                files = tokio::task::spawn_blocking(move || scan(&w2))
+                    .await
+                    .unwrap_or_default();
+                files.retain(|f| !skipped.contains(&(f.abs.clone(), f.size, f.mtime_ms)));
+                files.extend(ob.files().into_iter().map(Waiting::in_memory));
+            }
+            if files.is_empty() {
+                break;
             }
         }
         wire::write(&mut s, &Up::Done).await?;
