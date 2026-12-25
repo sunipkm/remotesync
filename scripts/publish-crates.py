@@ -1,7 +1,9 @@
 """Publish the library crates to crates.io, safely re-runnable.
 
 Crates go in dependency order: first remotesync-iroh (iroh/, iroh 1.7.0 with
-RemoteSync's changes, outside the workspace and with iroh's version), then the
+RemoteSync's changes) and remotesync-user-notify (user-notify/, user-notify
+0.4.2 with RemoteSync's changes), outside the workspace and with their own
+versions, then the
 workspace's crates, from ``cargo metadata``: remotesync-net, remotesync-coord, remotesync-stream, remotesync-core, remotesync-input and
 remotesync-desktop. The binaries (server, CLI, app) have
 ``publish = false`` and are skipped. A crate whose version is already on
@@ -46,7 +48,7 @@ MAX_WAIT_S = 3600
 TRIES = 5
 # Crates outside the workspace, published before it: (name, folder). Their
 # versions are their own, not the tag's.
-FORKS = [("remotesync-iroh", "iroh")]
+FORKS = [("remotesync-iroh", "iroh"), ("remotesync-user-notify", "user-notify")]
 
 
 def workspace_order() -> list[tuple[str, str]]:
