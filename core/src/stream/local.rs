@@ -143,6 +143,8 @@ fn serve(node: &Weak<Node>, conn: UnixStream) -> Result<()> {
             memory: ob.def.memory,
         },
     )?;
+    // Its stream stays open while this program is connected.
+    let _feeding = ob.feed();
     let records = ob.is_records();
     // The clock, looked at now and then (not for every record).
     let mut clock = (Clock::here(open.gps_clock), std::time::Instant::now());

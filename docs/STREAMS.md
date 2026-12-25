@@ -218,6 +218,8 @@ When free space on the file system holding the stream's backlog falls below the 
 
 ### Retries
 
+- A program's stream stays open while the program is connected to the daemon, however long between records.
+  Once the program has disconnected, the stream closes 30 seconds after the receiver has acknowledged everything, and opens again when the outbox holds data.
 - After a failure, the sender tries again after a delay that doubles each time, up to one minute, and resumes: records from the first unacknowledged record, and a file in progress from the last byte received.
 - A temporary failure (for example, a full repository) and a rejected stream are both retried, without skipping data.
   The reason is shown in the stream's status.

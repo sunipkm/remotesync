@@ -220,6 +220,11 @@ fn rate_of(node: &Node, name: &str) -> Option<u64> {
 const BATCH_RECORDS: usize = 1000;
 const BATCH_BYTES: usize = 1 << 20;
 const BATCH_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a stream stays open with nothing to send, once everything sent
+/// is acknowledged and no program is connected to feed it. While a program
+/// is connected, it stays open however long between records.
+const IDLE_CLOSE: Duration = Duration::from_secs(30);
 /// Records sent and not acknowledged at most, by number and by bytes,
 /// before waiting.
 const WINDOW: u64 = 100_000;
@@ -788,8 +793,9 @@ impl Node {
             }
             let mut batch = ob.records_after(sent, BATCH_RECORDS, BATCH_BYTES)?;
             if batch.is_empty() {
-                // Everything sent: done once acknowledged and quiet.
-                if acked_now >= sent && idle_since.elapsed() > Duration::from_secs(30) {
+                // Everything sent: done once acknowledged, quiet, and no
+                // program is connected to feed more.
+                if acked_now >= sent && !ob.fed() && idle_since.elapsed() > IDLE_CLOSE {
                     break Ok(());
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(1), ob.arrived.notified()).await;
