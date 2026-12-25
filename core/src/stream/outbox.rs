@@ -164,9 +164,23 @@ pub struct Outbox {
     pub device: String,
     dir: PathBuf,
     inner: Mutex<Inner>,
-    /// Woken when items arrive.
+    /// Woken when items arrive, and when a program feeding it leaves.
     pub arrived: tokio::sync::Notify,
     disk_max: u64,
+    /// The programs connected to feed it.
+    feeders: std::sync::atomic::AtomicUsize,
+}
+
+/// A program connected to feed an outbox, until dropped.
+pub struct Feeding(Arc<Outbox>);
+
+impl Drop for Feeding {
+    fn drop(&mut self) {
+        self.0
+            .feeders
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.arrived.notify_one();
+    }
 }
 
 impl Outbox {
@@ -210,8 +224,22 @@ impl Outbox {
             }),
             arrived: tokio::sync::Notify::new(),
             disk_max: DISK_RECORDS_MAX,
+            feeders: std::sync::atomic::AtomicUsize::new(0),
         };
         Ok(Arc::new(ob))
+    }
+
+    /// A program feeds this outbox while the returned value is kept: its
+    /// stream stays open meanwhile, however long between records.
+    pub fn feed(self: &Arc<Self>) -> Feeding {
+        self.feeders
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Feeding(self.clone())
+    }
+
+    /// Whether a program is connected to feed this outbox.
+    pub fn fed(&self) -> bool {
+        self.feeders.load(std::sync::atomic::Ordering::Relaxed) > 0
     }
 
     /// The stream's backlog folder of files.
