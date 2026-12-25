@@ -810,7 +810,7 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
     let events: Events = Arc::new(move |e| match e {
         Event::Ringing => println!("Ringing…"),
         Event::Connected { datagrams } => println!(
-            "Connected{}. Type m and Enter to mute or unmute, s and Enter to share a screen or stop sharing. Enter alone hangs up.",
+            "Connected{}. Type m and Enter to mute or unmute, s and Enter to share a screen or stop sharing, v and Enter to turn the camera on or off. Enter alone hangs up.",
             if datagrams {
                 " (media as datagrams)"
             } else {
@@ -886,6 +886,11 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
                             }
                         }
                         Ok(_) if line.trim() == "t" => c.take_back_control(),
+                        Ok(_) if line.trim() == "v" => {
+                            if let Err(e) = c.set_camera(&home, !c.camera_on()) {
+                                eprintln!("{e:#}.");
+                            }
+                        }
                         Ok(_) if line.trim() == "s" => {
                             if c.is_sharing() {
                                 c.stop_sharing();
