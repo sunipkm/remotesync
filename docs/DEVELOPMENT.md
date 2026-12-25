@@ -82,6 +82,8 @@ They require `cargo-deb`.
 
 CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the Actions tab.
 It runs fmt, clippy and the build scripts on each platform.
+It builds with the Rust release in its `RUST_VERSION`, so that lints added by a new Rust release do not fail a release tag.
+To move to a newer release, run `cargo +<release> clippy --workspace --all-targets -- -D warnings` on Linux, macOS and Windows, then raise `RUST_VERSION`.
 
 ## macOS Code Signing
 
