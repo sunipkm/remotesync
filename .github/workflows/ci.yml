@@ -408,6 +408,15 @@ jobs:
       # The crates carry the tag's version (the checked-in files say 0.0.0).
       - name: Stamp the version
         run: python3 scripts/version.py v --release
+      # cargo publish builds each crate to check it: remotesync-desktop needs
+      # the same system libraries as the Linux build (GStreamer, glib).
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Publish to crates.io
         timeout-minutes: 120
         env:
