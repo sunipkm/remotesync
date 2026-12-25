@@ -294,6 +294,10 @@ impl Control {
             &peer,
             self.frames(),
             Box::new(move |why| {
+                log::info!(
+                    "call: the camera stopped ({})",
+                    if why.is_empty() { "turned off" } else { &why }
+                );
                 c.camera.lock().unwrap_or_else(|e| e.into_inner()).take();
                 c.say(Event::Camera { on: false, why });
             }),
