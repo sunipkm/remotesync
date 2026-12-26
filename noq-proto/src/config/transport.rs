@@ -37,6 +37,8 @@ pub struct TransportConfig {
     pub(crate) receive_window: VarInt,
     pub(crate) send_window: u64,
     pub(crate) send_fairness: bool,
+    /// RemoteSync: see [`Self::send_buffer_by_priority`].
+    pub(crate) send_buffer_by_priority: alloc::vec::Vec<(i32, u64)>,
 
     pub(crate) packet_threshold: u32,
     pub(crate) time_threshold: f32,
@@ -154,6 +156,18 @@ impl TransportConfig {
     /// every connection uses the entire window.
     pub fn send_window(&mut self, value: u64) -> &mut Self {
         self.send_window = value;
+        self
+    }
+
+    /// RemoteSync: the most data a send stream may hold unacknowledged (written and not yet
+    /// acknowledged by the peer), by the stream's priority: for each `(priority, bytes)`, a stream
+    /// of that priority or higher, by the first that applies. A stream at its limit is blocked
+    /// from writing until acknowledgements take it back under, which gives its writer back
+    /// pressure: a real-time stream's writer then drops what it cannot send in time, instead of
+    /// queueing it. Streams that no entry covers are bounded by [`Self::send_window`] only, as is
+    /// every stream by default.
+    pub fn send_buffer_by_priority(&mut self, limits: alloc::vec::Vec<(i32, u64)>) -> &mut Self {
+        self.send_buffer_by_priority = limits;
         self
     }
 
@@ -591,6 +605,7 @@ impl Default for TransportConfig {
             receive_window: VarInt::MAX,
             send_window: (8 * STREAM_RWND).into(),
             send_fairness: true,
+            send_buffer_by_priority: alloc::vec::Vec::new(),
 
             packet_threshold: 3,
             time_threshold: 9.0 / 8.0,
@@ -645,6 +660,7 @@ impl fmt::Debug for TransportConfig {
             receive_window,
             send_window,
             send_fairness,
+            send_buffer_by_priority,
             packet_threshold,
             time_threshold,
             initial_rtt,
@@ -684,6 +700,7 @@ impl fmt::Debug for TransportConfig {
             .field("receive_window", receive_window)
             .field("send_window", send_window)
             .field("send_fairness", send_fairness)
+            .field("send_buffer_by_priority", send_buffer_by_priority)
             .field("packet_threshold", packet_threshold)
             .field("time_threshold", time_threshold)
             .field("initial_rtt", initial_rtt)

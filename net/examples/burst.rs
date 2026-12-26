@@ -78,8 +78,20 @@ async fn bursts(
     Ok(took)
 }
 
+/// What happened to a stream's frames: each delivered frame's delay, and
+/// how many were dropped.
+struct Frames {
+    delays: Vec<Duration>,
+    dropped: usize,
+    /// Sent, and not acknowledged by the end.
+    lost: usize,
+}
+
 /// Frames of `size(n)` bytes every `every`, for `seconds`, on one stream of
-/// `class`: how long each frame's acknowledgement took.
+/// `class`. With `keyframe` (a remote desktop), they wait in a queue of 4
+/// for the connection, as in RemoteSync's host: when it is full, frames are
+/// dropped until the next keyframe, and a keyframe of that size follows.
+/// Without, every frame waits its turn.
 async fn frames(
     r: &Remote,
     key: &[u8; 32],
@@ -87,12 +99,13 @@ async fn frames(
     seconds: u64,
     every: Duration,
     size: impl Fn(u64) -> usize,
-) -> Result<Vec<Duration>> {
+    keyframe: Option<usize>,
+) -> Result<Frames> {
     let mut s = r.connect(key).await?;
     s.set_class(class);
     let (mut rd, mut wr) = tokio::io::split(s);
     wr.write_all(b"V").await?;
-    let sent: Arc<Mutex<Vec<Instant>>> = Arc::default();
+    let sent: Arc<Mutex<Vec<Option<Instant>>>> = Arc::default();
     let late: Arc<Mutex<Vec<Duration>>> = Arc::default();
     {
         let (sent, late) = (sent.clone(), late.clone());
@@ -100,19 +113,53 @@ async fn frames(
             let mut num = [0u8; 8];
             while rd.read_exact(&mut num).await.is_ok() {
                 let n = u64::from_be_bytes(num) as usize;
-                let at = sent.lock().ok().and_then(|v| v.get(n).copied());
+                let at = sent.lock().ok().and_then(|v| v.get(n).copied().flatten());
                 if let (Some(at), Ok(mut l)) = (at, late.lock()) {
                     l.push(at.elapsed());
                 }
             }
         });
     }
+    // The writer: frames in turn, as the connection takes them.
+    let (tx, mut rx) =
+        tokio::sync::mpsc::channel::<Vec<u8>>(if keyframe.is_some() { 4 } else { 1 << 16 });
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = rx.recv().await {
+            if wr.write_all(&frame).await.is_err() {
+                break;
+            }
+        }
+        wr.shutdown().await.ok();
+    });
     let start = Instant::now();
     let mut tick = tokio::time::interval(every);
-    let mut n: u64 = 0;
+    let (mut n, mut dropped, mut dropping) = (0u64, 0usize, false);
+    // As the host: a keyframe at most every 250 ms after drops.
+    let mut last_key: Option<Instant> = None;
+    let mut delivered = 0u64;
     while start.elapsed() < Duration::from_secs(seconds) {
         tick.tick().await;
-        let len = size(n).max(12);
+        let planned = size(n);
+        // After a drop, a keyframe: the host asks its encoder for one.
+        let key_now =
+            dropping && last_key.is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
+        let len = match keyframe {
+            Some(k) if key_now => {
+                last_key = Some(Instant::now());
+                k
+            }
+            // Still waiting for room after a drop: dropped like the others.
+            Some(_) if dropping => {
+                dropped += 1;
+                if let Ok(mut v) = sent.lock() {
+                    v.push(None);
+                }
+                n += 1;
+                continue;
+            }
+            _ => planned,
+        }
+        .max(12);
         let mut frame = vec![7u8; len];
         frame.splice(
             ..12,
@@ -121,27 +168,48 @@ async fn frames(
                 .into_iter()
                 .chain(n.to_be_bytes()),
         );
-        if let Ok(mut v) = sent.lock() {
-            v.push(Instant::now());
+        match tx.try_send(frame) {
+            Ok(()) => {
+                dropping = false;
+                delivered += 1;
+                if let Ok(mut v) = sent.lock() {
+                    v.push(Some(Instant::now()));
+                }
+            }
+            Err(_) => {
+                dropped += 1;
+                dropping = keyframe.is_some();
+                if let Ok(mut v) = sent.lock() {
+                    v.push(None);
+                }
+            }
         }
-        wr.write_all(&frame).await?;
         n += 1;
     }
+    drop(tx);
     let wait = Instant::now();
-    while late.lock().map(|l| l.len() as u64).unwrap_or(n) < n
+    while late.lock().map(|l| l.len() as u64).unwrap_or(delivered) < delivered
         && wait.elapsed() < Duration::from_secs(15)
     {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    wr.shutdown().await.ok();
-    let mut delays = late.lock().map(|l| l.clone()).unwrap_or_default();
-    // Frames never acknowledged count as late as the wait.
-    delays.resize(n as usize, wait.elapsed() + Duration::from_secs(15));
-    Ok(delays)
+    writer.abort();
+    let delays = late.lock().map(|l| l.clone()).unwrap_or_default();
+    let lost = (delivered as usize).saturating_sub(delays.len());
+    Ok(Frames {
+        delays,
+        dropped,
+        lost,
+    })
 }
 
 /// One line about frame delays.
-fn frame_line(what: &str, mut delays: Vec<Duration>) -> String {
+fn frame_line(what: &str, f: Frames) -> String {
+    let Frames {
+        mut delays,
+        dropped,
+        lost,
+    } = f;
     delays.sort();
     let n = delays.len();
     let at = |q: f64| {
@@ -151,7 +219,7 @@ fn frame_line(what: &str, mut delays: Vec<Duration>) -> String {
     };
     let over = |ms: u128| delays.iter().filter(|d| d.as_millis() > ms).count();
     format!(
-        "{what}: {n} frames, median {} ms, 99 % {} ms, longest {} ms; {} over 250 ms, {} over 1 s",
+        "{what}: {n} frames acknowledged, {dropped} dropped, {lost} unacknowledged; median {} ms, 99 % {} ms, longest {} ms; {} over 250 ms, {} over 1 s",
         at(0.5),
         at(0.99),
         delays.last().map_or(0, |d| d.as_millis()),
@@ -262,11 +330,8 @@ async fn main() -> Result<()> {
             println!("{}", burst_line(mib, &took));
         }
         "video" => {
-            let sizes = desktop_sizes(
-                num(5, "kbps")? as usize,
-                num(6, "keyframe KB")? as usize,
-                num(7, "keyframe every")?,
-            );
+            let key_kb = num(6, "keyframe KB")? as usize;
+            let sizes = desktop_sizes(num(5, "kbps")? as usize, key_kb, num(7, "keyframe every")?);
             let delays = frames(
                 &r,
                 &key,
@@ -274,17 +339,15 @@ async fn main() -> Result<()> {
                 num(4, "seconds")?,
                 Duration::from_micros(33_333),
                 sizes,
+                Some(key_kb * 1000),
             )
             .await?;
             println!("{}", frame_line("remote desktop", delays));
         }
         "mixed" => {
             let seconds = num(4, "seconds")?;
-            let sizes = desktop_sizes(
-                num(5, "kbps")? as usize,
-                num(6, "keyframe KB")? as usize,
-                num(7, "keyframe every")?,
-            );
+            let key_kb = num(6, "keyframe KB")? as usize;
+            let sizes = desktop_sizes(num(5, "kbps")? as usize, key_kb, num(7, "keyframe every")?);
             let mib = num(8, "MiB")? as usize;
             let gap = Duration::from_secs(num(9, "gap")?);
             // Bursts through the whole run.
@@ -298,7 +361,8 @@ async fn main() -> Result<()> {
                     Class::RealTime,
                     seconds,
                     Duration::from_micros(33_333),
-                    sizes
+                    sizes,
+                    Some(key_kb * 1000)
                 ),
                 frames(
                     &r,
@@ -306,7 +370,8 @@ async fn main() -> Result<()> {
                     Class::Instrument,
                     seconds,
                     Duration::from_secs(2),
-                    |_| 1_000_000
+                    |_| 1_000_000,
+                    None
                 ),
                 bursts(&r, &key, n, mib, gap),
             );

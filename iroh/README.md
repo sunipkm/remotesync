@@ -8,7 +8,7 @@ Use iroh itself unless you need these changes.
 
 ## Changes
 
-All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs`, `src/endpoint.rs`, `src/socket/transports.rs`, `src/socket/transports/relay.rs` and `src/socket/transports/relay/actor.rs`, and are marked with comments that begin with `RemoteSync:`.
+All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs`, `src/endpoint.rs`, `src/socket/transports.rs`, `src/socket/transports/relay.rs`, `src/socket/transports/relay/actor.rs` and `src/endpoint/quic.rs`, and are marked with comments that begin with `RemoteSync:`.
 
 1. When a connection is added, the client opens a path to every known address of the remote other than a relay.
    iroh 1.7.0 opens a path to a custom transport's address only when that address carries the handshake.
@@ -26,6 +26,8 @@ All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs`, `sr
 8. A change of the relay map closes each relay connection whose relay was removed or whose authorization token changed, and the home relay is connected again with its new token.
    iroh 1.7.0 read a relay's token only when its connection started, so a token replaced with `Endpoint::insert_relay` was not used until that connection stopped for another reason, and the relay refused the old token on every attempt until then.
    A home relay that is no longer in the relay map is not connected again.
+9. `QuicTransportConfig::send_buffer_by_priority` sets the most data a send stream may hold unacknowledged, by its priority, through RemoteSync's noq-proto (`remotesync/noq-proto/README.md`).
+   iroh 1.7.0 has no such setting, and noq-proto 1.7.0 bounds the data of all streams together only.
 
 Everything else is iroh 1.7.0 as published: its source, its build script and its features.
 Its examples and integration tests are left out.

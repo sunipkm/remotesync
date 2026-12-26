@@ -249,6 +249,15 @@ impl QuicTransportConfigBuilder {
         self
     }
 
+    /// RemoteSync: the most data a send stream may hold unacknowledged, by its priority: for
+    /// each `(priority, bytes)`, a stream of that priority or higher, by the first that applies
+    /// (see RemoteSync's noq-proto, `TransportConfig::send_buffer_by_priority`). A stream at its
+    /// limit waits to write until acknowledgements take it back under.
+    pub fn send_buffer_by_priority(mut self, limits: Vec<(i32, u64)>) -> Self {
+        self.0.send_buffer_by_priority(limits);
+        self
+    }
+
     /// Whether to implement fair queuing for send streams having the same priority.
     ///
     /// When enabled, connections schedule data from outgoing streams having the same priority in a

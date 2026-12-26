@@ -282,7 +282,7 @@ impl<'a> SendStream<'a> {
             return Err(WriteError::Blocked);
         }
 
-        let limit = self.state.write_limit();
+        let mut limit = self.state.write_limit();
 
         let max_send_data = self.state.max_send_data(self.id);
         let default_incremental = self.state.default_incremental;
@@ -293,6 +293,18 @@ impl<'a> SendStream<'a> {
             .get_mut(&self.id)
             .map(get_or_insert_send(max_send_data, default_incremental))
             .ok_or(WriteError::ClosedStream)?;
+
+        // RemoteSync: the stream's own limit by priority (see
+        // `TransportConfig::send_buffer_by_priority`).
+        if let Some(own) = state::send_buffer_for(&self.state.send_buffers, stream.priority) {
+            let held = stream.pending.unacked();
+            if held >= own {
+                trace!(stream = %self.id, held, own, "write blocked by the stream's send buffer");
+                stream.buffer_blocked = true;
+                return Err(WriteError::Blocked);
+            }
+            limit = limit.min(own - held);
+        }
 
         if limit == 0 {
             trace!(

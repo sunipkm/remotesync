@@ -120,6 +120,8 @@ pub struct StreamsState {
     data_recvd: u64,
     /// Total quantity of unacknowledged outgoing data
     pub(super) unacked_data: u64,
+    /// RemoteSync: the send streams' limits by priority, `(priority, bytes)`.
+    pub(super) send_buffers: alloc::vec::Vec<(i32, u64)>,
     /// Configured upper bound for `unacked_data`.
     ///
     /// Note this may be less than `unacked_data` if the user has set a new value.
@@ -145,6 +147,15 @@ pub struct StreamsState {
     /// [`TransportConfig::send_fairness`]: crate::TransportConfig::send_fairness
     /// [`SendStream::set_incremental`]: crate::SendStream::set_incremental
     pub(super) default_incremental: bool,
+}
+
+/// RemoteSync: the most a send stream of `priority` may hold unacknowledged, by the first of
+/// `limits` that applies (see `TransportConfig::send_buffer_by_priority`), if any.
+pub(super) fn send_buffer_for(limits: &[(i32, u64)], priority: i32) -> Option<u64> {
+    limits
+        .iter()
+        .find(|(p, _)| priority >= *p)
+        .map(|(_, bytes)| *bytes)
 }
 
 impl StreamsState {
@@ -192,8 +203,18 @@ impl StreamsState {
             receive_window_shrink_debt: 0,
             streams_blocked: [false, false],
             default_incremental,
+            send_buffers: alloc::vec::Vec::new(),
         }
     }
+
+    /// RemoteSync: the send streams' limits by priority (see
+    /// `TransportConfig::send_buffer_by_priority`).
+    pub(crate) fn with_send_buffers(mut self, limits: alloc::vec::Vec<(i32, u64)>) -> Self {
+        self.send_buffers = limits;
+        self
+    }
+
+
 
     pub(crate) fn set_params(&mut self, params: &TransportParameters) {
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
@@ -648,7 +669,19 @@ impl StreamsState {
         let id = frame.id;
         self.unacked_data -= frame.offsets.end - frame.offsets.start;
         let was_pending = stream.is_pending();
-        if !stream.ack(frame) {
+        let finished = stream.ack(frame);
+        // RemoteSync: a stream blocked at its limit, taken back under it by this
+        // acknowledgement, may be written again.
+        if stream.buffer_blocked {
+            let limit = send_buffer_for(&self.send_buffers, stream.priority);
+            if limit.is_none_or(|l| stream.pending.unacked() < l) {
+                stream.buffer_blocked = false;
+                if !finished && stream.is_writable() {
+                    self.events.push_back(StreamEvent::Writable { id });
+                }
+            }
+        }
+        if !finished {
             // The stream is unfinished or may still need retransmits
             return;
         }
@@ -2519,6 +2552,59 @@ mod tests {
         assert_eq!(server.receive_window_shrink_debt, 0);
         assert_eq!(server.local_max_data, expected_local_max_data);
         assert!(should_transmit.should_transmit());
+    }
+
+    /// RemoteSync: a stream of a limited priority holds at most its limit unacknowledged, and is
+    /// told when acknowledgements take it back under; a stream of a lower priority is not limited.
+    #[test]
+    fn send_buffer_by_priority_gives_back_pressure() {
+        let mut server = make(Side::Server).with_send_buffers(vec![(10, 1000)]);
+        server.set_params(&TransportParameters {
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_uni: VarInt::MAX,
+            initial_max_streams_uni: VarInt::from_u32(100),
+            ..TransportParameters::default()
+        });
+        let mut retransmits = Retransmits::default();
+        let conn_state = ConnState::established();
+        let mut open = || {
+            Streams {
+                state: &mut server,
+                conn_state: &conn_state,
+            }
+            .open(Dir::Uni)
+            .expect("should be able to open a stream")
+        };
+        let (limited, free) = (open(), open());
+        let data = vec![0xFFu8; 3000];
+
+        let mut stream = SendStream {
+            id: limited,
+            state: &mut server,
+            pending: &mut retransmits,
+            conn_state: &conn_state,
+        };
+        stream.set_priority(10).unwrap();
+        assert_eq!(stream.write(&data), Ok(1000));
+        assert_eq!(stream.write(&data), Err(WriteError::Blocked));
+        stream.state.received_ack_of(frame::StreamMeta {
+            id: limited,
+            offsets: 0..400,
+            fin: false,
+        });
+        assert_eq!(
+            stream.state.poll(),
+            Some(StreamEvent::Writable { id: limited })
+        );
+        assert_eq!(stream.write(&data), Ok(400));
+
+        let mut other = SendStream {
+            id: free,
+            state: &mut server,
+            pending: &mut retransmits,
+            conn_state: &conn_state,
+        };
+        assert_eq!(other.write(&data), Ok(3000));
     }
 
     #[test]

@@ -1243,6 +1243,17 @@ fn transport_config() -> QuicTransportConfig {
         .stream_receive_window(VarInt::from_u32(32 << 20))
         .receive_window(VarInt::from_u32(64 << 20))
         .send_window(64 << 20)
+        // Back pressure: a stream at its limit waits to write until the peer
+        // acknowledges some of it. A real-time stream holds about 200 ms of a
+        // remote desktop at 20 Mbit/s, so that its writer drops what can't be
+        // sent in time instead of queueing it (the host's queue drops frames
+        // until a keyframe); an interactive one 1 MB (SSH through a tunnel:
+        // 25 MB/s at 40 ms). Instruments' streams and bulk data are bounded by
+        // the connection's window only.
+        .send_buffer_by_priority(vec![
+            (crate::transport::Class::RealTime.priority(), 512 << 10),
+            (crate::transport::Class::Interactive.priority(), 1 << 20),
+        ])
         // Room for paths: iroh's hole punching tries each of the other
         // device's addresses, and on a connection between two networks those
         // that never answer hold their place until they time out, round after

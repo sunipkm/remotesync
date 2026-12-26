@@ -23,6 +23,9 @@ pub(super) struct Send {
     pub(super) fin_pending: bool,
     /// Whether this stream is in the `connection_blocked` list of `Streams`
     pub(super) connection_blocked: bool,
+    /// RemoteSync: whether a write was blocked by the stream's own limit (see
+    /// `TransportConfig::send_buffer_by_priority`), to be told when it may write again.
+    pub(super) buffer_blocked: bool,
     /// The reason the peer wants us to stop, if `STOP_SENDING` was received
     pub(super) stop_reason: Option<VarInt>,
 }
@@ -38,6 +41,7 @@ impl Send {
             affinity: StreamAffinity::Any,
             fin_pending: false,
             connection_blocked: false,
+            buffer_blocked: false,
             stop_reason: None,
         })
     }

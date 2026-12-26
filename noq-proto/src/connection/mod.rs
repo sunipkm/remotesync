@@ -428,7 +428,8 @@ impl Connection {
                 config.receive_window,
                 config.stream_receive_window,
                 config.send_fairness,
-            ),
+            )
+            .with_send_buffers(config.send_buffer_by_priority.clone()),
             datagrams: DatagramState::default(),
             config,
             remote_cids: FxHashMap::from_iter([(PathId::ZERO, CidQueue::new(remote_cid))]),
