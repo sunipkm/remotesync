@@ -1,0 +1,31 @@
+#!/bin/sh
+# After remotesync-host is installed or upgraded: the system user its node
+# runs as, the login-screen helper set to show that node the console
+# (host = true), the virtual keyboard and pointer, and both units running.
+set -e
+#DEBHELPER#
+if [ "$1" = configure ]; then
+  if [ ! -e /usr/bin/rss ] || [ -L /usr/bin/rss ]; then
+    ln -sf remotesync /usr/bin/rss
+  fi
+  if ! getent passwd remotesync >/dev/null; then
+    adduser --system --group --home /var/lib/remotesync-host --no-create-home \
+      --gecos "RemoteSync host device" remotesync >/dev/null
+  fi
+  uid=$(id -u remotesync)
+  mkdir -p /etc/remotesync
+  cat > /etc/remotesync/login-screen.toml <<CONF
+# Set by the remotesync-host package: this host device's RemoteSync
+# (the system user remotesync) is shown the console, whoever's session is on it.
+owner = $uid
+user = "remotesync"
+host = true
+CONF
+  modprobe uinput >/dev/null 2>&1 || true
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable remotesync-host.service remotesync-login-screen.service >/dev/null 2>&1 || true
+    systemctl restart remotesync-host.service remotesync-login-screen.service >/dev/null 2>&1 || true
+  fi
+fi
+exit 0

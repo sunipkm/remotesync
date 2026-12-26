@@ -10,6 +10,10 @@
 //!   their account gone, or their RemoteSync no longer running from boot.
 //! - **The login screen is active** when logind's active session on
 //!   `seat0` has the class `greeter`, read from logind's runtime files.
+//! - **A host device** (`remotesync-host`) owns the setting through its
+//!   system user, set when the package is installed (`host = true`): the
+//!   helper serves the host's unit ([`HOST_UNIT`]), and shows it whatever
+//!   session is on the display, whoever's it is.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -22,12 +26,28 @@ pub const CONFIG: &str = "/etc/remotesync/login-screen.toml";
 pub const SOCKET: &str = "/run/remotesync/login-screen.sock";
 /// The helper's system unit.
 pub const UNIT: &str = "remotesync-login-screen.service";
+/// A host device's node, as its system user (`remotesync-host`).
+pub const HOST_UNIT: &str = "remotesync-host.service";
 
 /// Who turned the setting on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owner {
     pub uid: u32,
     pub user: String,
+    /// A host device's system user: shown every session, not only the
+    /// login screen and its own.
+    pub host: bool,
+}
+
+impl Owner {
+    /// The unit its node runs in.
+    pub fn unit(&self) -> String {
+        if self.host {
+            HOST_UNIT.into()
+        } else {
+            format!("remotesync@{}.service", self.user)
+        }
+    }
 }
 
 /// `key = value` lines, values with or without quotes.
@@ -43,6 +63,7 @@ fn owner_from(text: &str) -> Option<Owner> {
     Some(Owner {
         uid: kv.get("owner")?.parse().ok()?,
         user: kv.get("user")?.clone(),
+        host: kv.get("host").is_some_and(|h| h == "true"),
     })
 }
 
@@ -73,6 +94,39 @@ fn greeter_active_in(run: &Path) -> bool {
     };
     std::fs::read_to_string(run.join("sessions").join(&active))
         .is_ok_and(|s| parse(&s).get("CLASS").is_some_and(|c| c == "greeter"))
+}
+
+/// What the helper may show `owner`: the login screen; for a host device,
+/// any session on the display; else the owner's own Wayland session.
+pub fn shows(owner: &Owner) -> bool {
+    greeter_active()
+        || if owner.host {
+            user_session_active()
+        } else {
+            wayland_session_of(owner.uid)
+        }
+}
+
+/// Whether someone's session is on the display (logind's active session
+/// on `seat0` has the class `user`).
+pub fn user_session_active() -> bool {
+    active_user_in(Path::new("/run/systemd")).is_some()
+}
+
+/// The user whose session is on the display, if one is (not the login
+/// screen's): their user ID.
+pub fn active_user() -> Option<u32> {
+    active_user_in(Path::new("/run/systemd"))
+}
+
+fn active_user_in(run: &Path) -> Option<u32> {
+    let seat = parse(&std::fs::read_to_string(run.join("seats/seat0")).ok()?);
+    let active = seat.get("ACTIVE")?;
+    let s = parse(&std::fs::read_to_string(run.join("sessions").join(active)).ok()?);
+    if s.get("CLASS").map(String::as_str) != Some("user") {
+        return None;
+    }
+    s.get("UID")?.parse().ok()
 }
 
 /// Whether user `uid`'s Wayland session is on the display (logind's active
@@ -185,15 +239,17 @@ fn xauth_display(file: &[u8]) -> Option<u32> {
     std::str::from_utf8(number).ok()?.parse().ok()
 }
 
-/// Whether the process `pid` runs in `user`'s RemoteSync unit
-/// (`remotesync@<user>.service`): only root and systemd move processes
-/// between the system's units, so no other program of `user`'s does.
-pub fn in_unit_of(pid: i32, user: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| cgroup_in_unit(&c, user))
+/// Whether the process `pid` runs in `owner`'s RemoteSync unit
+/// (`remotesync@<user>.service`, or a host's [`HOST_UNIT`]): only root and
+/// systemd move processes between the system's units, so no other program
+/// of the owner's does.
+pub fn in_unit_of(pid: i32, owner: &Owner) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .is_ok_and(|c| cgroup_in_unit(&c, &owner.unit()))
 }
 
-fn cgroup_in_unit(cgroup: &str, user: &str) -> bool {
-    let unit = format!("/remotesync@{user}.service");
+fn cgroup_in_unit(cgroup: &str, unit: &str) -> bool {
+    let unit = format!("/{unit}");
     cgroup.lines().any(|l| {
         // `0::/system.slice/system-remotesync.slice/remotesync@sunip.service`
         let path = l.rsplit(':').next().unwrap_or_default();
@@ -203,12 +259,12 @@ fn cgroup_in_unit(cgroup: &str, user: &str) -> bool {
 
 /// Whether `user`'s RemoteSync runs from boot (their unit is enabled).
 pub fn runs_from_boot(user: &str) -> bool {
+    enabled(&format!("remotesync@{user}.service"))
+}
+
+fn enabled(unit: &str) -> bool {
     std::process::Command::new("systemctl")
-        .args([
-            "is-enabled",
-            "--quiet",
-            &format!("remotesync@{user}.service"),
-        ])
+        .args(["is-enabled", "--quiet", unit])
         .status()
         .is_ok_and(|s| s.success())
 }
@@ -228,7 +284,7 @@ fn user_name(uid: u32) -> Option<String> {
 
 /// Whether the owner still exists and still runs RemoteSync from boot.
 pub fn owner_valid(o: &Owner) -> bool {
-    user_name(o.uid).as_deref() == Some(o.user.as_str()) && runs_from_boot(&o.user)
+    user_name(o.uid).as_deref() == Some(o.user.as_str()) && enabled(&o.unit())
 }
 
 /// Whether `user` administers this computer (a member of `sudo`, `wheel`
@@ -483,24 +539,32 @@ ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
             o,
             Owner {
                 uid: 1000,
-                user: "sunip".into()
+                user: "sunip".into(),
+                host: false,
             }
         );
         assert!(owner_from("user = \"x\"\n").is_none());
+        let host = owner_from("owner = 990\nuser = \"remotesync\"\nhost = true\n").unwrap();
+        assert!(host.host);
+        assert_eq!(host.unit(), HOST_UNIT);
     }
 
     #[test]
     fn only_the_owners_unit_counts() {
         let node = "0::/system.slice/system-remotesync.slice/remotesync@sunip.service\n";
-        assert!(cgroup_in_unit(node, "sunip"));
-        assert!(!cgroup_in_unit(node, "other"));
+        assert!(cgroup_in_unit(node, "remotesync@sunip.service"));
+        assert!(!cgroup_in_unit(node, "remotesync@other.service"));
         // A program the user started in their own session: not the unit.
         let app = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n";
-        assert!(!cgroup_in_unit(app, "sunip"));
+        assert!(!cgroup_in_unit(app, "remotesync@sunip.service"));
         // Named alike, under the user's own manager: not the system's.
         let fake =
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/remotesync@sunip.service\n";
-        assert!(!cgroup_in_unit(fake, "sunip"));
+        assert!(!cgroup_in_unit(fake, "remotesync@sunip.service"));
+        // A host device's node.
+        let host = "0::/system.slice/remotesync-host.service\n";
+        assert!(cgroup_in_unit(host, HOST_UNIT));
+        assert!(!cgroup_in_unit(host, "remotesync@remotesync.service"));
     }
 
     #[test]
@@ -515,7 +579,11 @@ ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
         std::fs::write(run.join("seats/seat0"), "ACTIVE=2\n").unwrap();
         std::fs::write(run.join("sessions/2"), "UID=1000\nCLASS=user\n").unwrap();
         assert!(!greeter_active_in(run));
+        assert_eq!(active_user_in(run), Some(1000), "someone's session");
+        std::fs::write(run.join("seats/seat0"), "ACTIVE=c1\n").unwrap();
+        assert_eq!(active_user_in(run), None, "the login screen's");
         std::fs::write(run.join("seats/seat0"), "\n").unwrap();
         assert!(!greeter_active_in(run));
+        assert_eq!(active_user_in(run), None);
     }
 }

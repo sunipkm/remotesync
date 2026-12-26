@@ -34,19 +34,24 @@ pub(crate) mod stream_mac;
 pub mod vdisplay;
 
 // The viewer: its windows, and each system's decoding, drawing and sound
-// behind the same names.
+// behind the same names. Not in a host device's build.
+#[cfg(feature = "viewer")]
 mod menu;
+#[cfg(feature = "viewer")]
 #[cfg_attr(target_os = "linux", path = "playback_linux.rs")]
 #[cfg_attr(target_os = "macos", path = "playback_mac.rs")]
 #[cfg_attr(windows, path = "playback_win.rs")]
 mod playback;
+#[cfg(feature = "viewer")]
 #[cfg_attr(target_os = "linux", path = "screen_linux.rs")]
 #[cfg_attr(target_os = "macos", path = "screen_mac.rs")]
 #[cfg_attr(windows, path = "screen_win.rs")]
 mod screen;
 mod timing;
+#[cfg(feature = "viewer")]
 mod viewer;
 
+#[cfg(feature = "viewer")]
 pub(crate) use viewer::{Connect as ViewerConnect, Connection as ViewerConnection, NoReconnect};
 
 use std::sync::Arc;
@@ -163,6 +168,17 @@ pub fn main_if_view() -> Option<i32> {
             }
         });
     }
+    // A host device's announcement, as the user on the display (see
+    // `console::announce`).
+    #[cfg(target_os = "linux")]
+    if args
+        .get(1..3)
+        .is_some_and(|a| a == crate::console::NOTIFY_COMMAND)
+    {
+        return Some(crate::console::show_notification(
+            args.get(3..).unwrap_or_default(),
+        ));
+    }
     if args.get(1).map(String::as_str) == Some("virtual-display") {
         return Some(virtual_display_command(args.get(2..).unwrap_or_default()));
     }
@@ -176,6 +192,18 @@ pub fn main_if_view() -> Option<i32> {
     if args.get(1).map(String::as_str) != Some("view") {
         return None;
     }
+    #[cfg(feature = "viewer")]
+    return Some(view_command(&args));
+    #[cfg(not(feature = "viewer"))]
+    {
+        eprintln!("error: this build has no viewer");
+        Some(2)
+    }
+}
+
+/// `remotesync view …`: the viewer's window, or a diagnosis.
+#[cfg(feature = "viewer")]
+fn view_command(args: &[String]) -> i32 {
     let mut rest = args.get(2..).unwrap_or_default().iter();
     let (mut device, mut title, mut view_only, mut record) = (None, None, false, None);
     let (mut poke, mut share) = (false, None);
@@ -204,7 +232,7 @@ pub fn main_if_view() -> Option<i32> {
                 connect,
             )
         });
-        return Some(match viewed {
+        return match viewed {
             Ok(()) => 0,
             // Stopped by the sharer, or its stream gone with the call: the
             // window closes without a word.
@@ -214,37 +242,36 @@ pub fn main_if_view() -> Option<i32> {
                 alert(&format!("RemoteSync: {title}"), &format!("{e:#}"));
                 1
             }
-        });
+        };
     }
     let Some(device) = device else {
         eprintln!("usage: remotesync view <device> [--view-only] [--title <device@user>]");
-        return Some(2);
+        return 2;
     };
     let title = title.unwrap_or_else(|| device.clone());
     let home = remotesync_core::config::home_dir();
     if let Some(file) = record {
-        return Some(
-            match record_session(&home, &device, std::path::Path::new(&file), poke) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("error: {e:#}");
-                    1
-                }
-            },
-        );
+        return match record_session(&home, &device, std::path::Path::new(&file), poke) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                1
+            }
+        };
     }
     remotesync_core::cli::log_to(&home, "remotesync-viewer.log");
     match run_viewer(&home, &device, &title, !view_only) {
-        Ok(()) => Some(0),
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e:#}");
             // Started by the app, the viewer has no terminal.
             alert(&format!("RemoteSync: {title}"), &format!("{e:#}"));
-            Some(1)
+            1
         }
     }
 }
 
+#[cfg(feature = "viewer")]
 /// `remotesync view <device> --record <file> [--poke]`: a diagnosis, on any
 /// system (no window): five seconds of the primary monitor's H.264 into `file`,
 /// and what arrived (frames, keyframes, the units of the first ones).
@@ -325,6 +352,7 @@ fn record_session(
     Ok(())
 }
 
+#[cfg(feature = "viewer")]
 /// A message for the diagnosis's output, without its bulk.
 fn short(msg: &wire::ToViewer) -> String {
     match msg {
@@ -375,6 +403,7 @@ fn virtual_display_command(args: &[String]) -> i32 {
     }
 }
 
+#[cfg(feature = "viewer")]
 /// Shows `device`'s screens. Its windows are called "RemoteSync: `title`",
 /// the device and its account (`studio@ann`).
 fn run_viewer(
@@ -413,6 +442,7 @@ fn run_viewer(
     viewer::run(&format!("RemoteSync: {title}"), hello, first, connect)
 }
 
+#[cfg(feature = "viewer")]
 /// Says `message` in a dialog.
 fn alert(title: &str, message: &str) {
     #[cfg(target_os = "macos")]
@@ -533,6 +563,7 @@ pub fn bgrx_to_nv12(bgrx: &[u8], input: (u32, u32), output: (u32, u32)) -> Vec<u
 /// Draws an NV12 picture (`coded` pixels, of which `shown` from the top left
 /// are the picture; BT.709, limited range) into a window's memory (0RGB): as
 /// large as fits, black around it, by nearest pixel.
+#[cfg(feature = "viewer")]
 #[cfg_attr(not(windows), allow(dead_code))]
 fn nv12_into(
     nv12: &[u8],
@@ -650,6 +681,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "viewer")]
     fn nv12_is_drawn_in_the_middle_in_its_colours() {
         // Red over blue, 4×4, decoded with a spare row of blocks below.
         let mut bgrx = [0u8, 0, 255, 0].repeat(4 * 2);

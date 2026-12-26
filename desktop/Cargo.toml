@@ -21,11 +21,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
 
 # Remote desktop's viewer (remote/viewer.rs): a window of its own.
-winit = "0.30"
+winit = { version = "0.30", optional = true }
 # The viewer's session menu (remote/menu.rs).
-muda = { version = "0.22", default-features = false }
+muda = { version = "0.22", default-features = false, optional = true }
 # Calls' Opus where GStreamer isn't (call/opus.rs): libopus in Rust.
-unsafe-libopus = "0.2"
+unsafe-libopus = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The login-screen helper's peer credentials (console/login.rs).
@@ -38,9 +38,13 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 gstreamer-allocators = "0.25"
+# A host device's announcements of remote desktop sessions, in the session
+# on the display (console/login.rs). In the build already, through
+# remotesync-user-notify.
+notify-rust = "4.11.6"
 # A call's share: the ScreenCast portal's picker and PipeWire stream
 # (call/share.rs).
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"], optional = true }
 # The screen through KMS where X11 can't capture it (remote/capture_kms.rs):
 # DRM, and EGL/GLES loaded at run time.
 drm = "0.14"
@@ -48,12 +52,12 @@ khronos-egl = { version = "6", features = ["dynamic"] }
 glow = "0.17"
 # Its viewer's pictures, decoded by GStreamer, into the window
 # (remote/screen_linux.rs).
-softbuffer = "0.4"
+softbuffer = { version = "0.4", optional = true }
 # The viewer's error dialog (the backend the app's dialogs use).
-rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"], optional = true }
 # The session menu's GTK (remote/menu.rs), as muda's.
-gtk = "0.19"
-muda = { version = "0.22", default-features = false, features = ["gtk3"] }
+gtk = { version = "0.19", optional = true }
+muda = { version = "0.22", default-features = false, features = ["gtk3"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Remote desktop's host on Windows: the screen through DXGI Desktop
@@ -96,15 +100,15 @@ windows = { version = "0.62", features = [
 ] }
 # Its viewer's window (remote/screen_win.rs), drawn from memory where the GPU
 # doesn't decode, and its error dialog.
-raw-window-handle = "0.6"
-softbuffer = "0.4"
-rfd = { version = "0.18", default-features = false }
+raw-window-handle = { version = "0.6", optional = true }
+softbuffer = { version = "0.4", optional = true }
+rfd = { version = "0.18", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Remote desktop's viewer: the host's H.264 through
 # AVSampleBufferDisplayLayer (remote/screen_mac.rs, macOS 15+); a video
 # call's camera through AVCaptureSession (call/camera.rs).
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSArray", "NSBundle", "NSError", "NSDictionary", "NSValue"] }
 objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSScreen", "NSButton", "NSControl"] }
@@ -126,6 +130,21 @@ objc2-core-graphics = "0.3"
 objc2-core-video = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
+
+[features]
+# The remote desktop viewer and calls: windows, menus and dialogs (GTK on
+# Linux). A host device's build has none (docs: host devices).
+default = ["viewer"]
+viewer = [
+  "dep:winit",
+  "dep:muda",
+  "dep:unsafe-libopus",
+  "dep:ashpd",
+  "dep:softbuffer",
+  "dep:rfd",
+  "dep:gtk",
+  "dep:raw-window-handle",
+]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["full", "test-util"] }

@@ -7,7 +7,7 @@ resolver = "3"
 # (user-notify/README.md), a path dependency of remotesync-core, kept out for
 # the same reason.
 exclude = ["iroh", "user-notify"]
-members = ["core", "net", "coord", "input", "desktop", "server", "cli", "stream", "src-tauri"]
+members = ["core", "net", "coord", "input", "desktop", "server", "cli", "host", "stream", "src-tauri"]
 
 [workspace.package]
 # 0.0.0: the version comes from the v* tags (scripts/version.py stamps it

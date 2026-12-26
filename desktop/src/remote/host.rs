@@ -85,6 +85,22 @@ struct Policy {
     /// The viewer may control this computer, if it asks: not where a host
     /// device's Remote Desktop gives it View only.
     control: bool,
+    /// Tells the person at the computer that a session started (with
+    /// whether the viewer controls it) and ended: a host device's.
+    announce: Option<Announce>,
+}
+
+/// Told the viewer's name and `Some(controls)` as a session starts, `None`
+/// as it ends.
+type Announce = Arc<dyn Fn(&str, Option<bool>) + Send + Sync>;
+
+/// Announces a session's end when it goes, however it ends.
+struct Announced(Announce, String);
+
+impl Drop for Announced {
+    fn drop(&mut self) {
+        (self.0)(&self.1, None);
+    }
 }
 
 const OFF: &str = "Remote Desktop is off on this computer";
@@ -138,7 +154,12 @@ pub fn serve(node: &Arc<Node>) {
             lock_screen,
         )),
         control: true,
+        announce: None,
     };
+    // A host device's node has no desktop of its own: the login-screen
+    // helper shows the console, whoever's session is on it.
+    #[cfg(target_os = "linux")]
+    let host = node.host.load(Ordering::Relaxed);
     let levels = Arc::downgrade(node);
     node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
         let (home, mut policy) = (home.clone(), policy.clone());
@@ -162,7 +183,16 @@ pub fn serve(node: &Arc<Node>) {
                 direct(conn, home, policy).await
             };
             #[cfg(target_os = "linux")]
-            let done = if crate::console::at_login_screen()
+            let done = if host {
+                through_agent(
+                    conn,
+                    Policy {
+                        lock: None,
+                        ..policy
+                    },
+                )
+                .await
+            } else if crate::console::at_login_screen()
                 && !remotesync_core::loginscreen::greeter_active()
             {
                 // Someone logged in, and this daemon hasn't their session
@@ -424,6 +454,10 @@ async fn session(
         "desktop: {peer} is viewing this screen ({}, {width}×{height})",
         pipeline.encoder.name
     );
+    let _announced = policy.announce.clone().map(|a| {
+        a(&peer, Some(input.is_some()));
+        Announced(a, peer.clone())
+    });
 
     // This computer locks some time after the last one that controlled it.
     let controlling = match (&input, &policy.lock) {
@@ -845,11 +879,18 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
     let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (
         Arc::new(|| {
             use remotesync_core::loginscreen;
-            loginscreen::greeter_active()
-                || loginscreen::owner().is_some_and(|o| loginscreen::wayland_session_of(o.uid))
+            loginscreen::owner().is_some_and(|o| loginscreen::shows(&o))
         }),
         LOGGED_IN,
     );
+    // A host device's sessions are announced to whoever's session is on
+    // the display.
+    #[cfg(target_os = "linux")]
+    let announce: Option<Announce> = remotesync_core::loginscreen::owner()
+        .filter(|o| o.host)
+        .map(|_| Arc::new(crate::console::announce) as Announce);
+    #[cfg(windows)]
+    let announce: Option<Announce> = None;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -870,6 +911,7 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
             lock: None,
             // The node cut the viewer's hello to what it may do.
             control: true,
+            announce,
         },
         || None,
     ))

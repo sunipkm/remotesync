@@ -9,7 +9,7 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 | Layer                               | Runs as                                                           | Function                                                                            | Keys Accessed                                 | Network Access                            |
 | ----------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
 | **Supervisor** (the service)        | root or LocalSystem, one per machine                              | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
-| **Login-screen helper** (Linux)     | root, one per machine; disabled until an administrator enables it | Input at the login screen for that administrator's node                             | None                                          | No; communicates only with that node      |
+| **Login-screen helper** (Linux)     | root, one per machine; disabled until an administrator enables it | Input at the login screen for that administrator's node, or a host device's console | None                                          | No; communicates only with that node      |
 | **Console agent** (Windows)         | LocalSystem, in the active console session                        | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
 | **Node** (the engine)               | The user, without elevation                                       | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
 | **Clients**: app, command line, TUI | The user, without elevation                                       | The user interface, over the node's local socket                                    | None                                          | No                                        |
@@ -91,6 +91,32 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   The owner's node takes the user's session over when the app hands it over, as after any boot.
 - The node uses the helper while the login screen is active, or before its user's session exists (`console::at_login_screen`), and only as a daemon: the helper serves no other process.
 - Removing the package disables the setting.
+
+### Host Devices (Linux)
+
+`host/`, `packaging/host/`, `core/src/loginscreen.rs` and `desktop/src/console/login.rs`.
+
+A host device is a managed device that other devices view and control through remote desktop, with no app on it.
+It shows the physical console: the login screen, or whichever session is on the display.
+
+- **The package** (`remotesync-host`, `scripts/build-host.sh`) installs the program as `remotesync`, built from the `host` crate: the command line, and the desktop crate without its `viewer` feature, which has the viewer, calls, and the GTK they use.
+  It installs no keyboard and mouse sharing.
+  It conflicts with the app's package and with `remotesync-cli`.
+- **The node** runs as the system user `remotesync`, which the package creates, from the unit `remotesync-host.service`, with the RemoteSync home `/var/lib/remotesync-host` (mode `0700`).
+  It states `host` to the account server each time it connects.
+- **Enrolling**: `sudo remotesync host login <server> --key rsk_…`.
+  `remotesync host <command>`, run as root, runs any command as the system user and with that home.
+- **The helper** serves the host node: the package writes `/etc/remotesync/login-screen.toml` with that user as the owner and `host = true`, and enables both units.
+  The helper accepts the node by its user ID and by its unit's cgroup (`remotesync-host.service`), and serves it while logind reports any session on `seat0` as active, the greeter's or a user's.
+  The rule that another user's session is never shown does not apply to a host device: an administrator installed the package for that purpose.
+- **Capture**: the host node always hosts a session through the helper, which captures through KMS, the login screen included, so that a session continues when the session on the display changes.
+- **Access**: devices of the sponsor's account control the screen; other callers receive what the device's Remote Desktop capability gives them ([CAPABILITIES.md](CAPABILITIES.md)).
+  A viewer with *View* has its request for control removed before the session starts.
+- **Notifications**: the helper's session process notifies the session on the display when a session starts, with the viewer's name and whether it controls or views the screen, and when it ends.
+  It sends the notification from a process of that session's user, with that user's session bus, because a session bus admits only its own user.
+  The login screen shows no notification.
+- Removing the package disables both units and removes the helper's setting.
+  Purging it removes `/var/lib/remotesync-host`.
 
 ### Windows
 

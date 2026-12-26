@@ -1,0 +1,14 @@
+#!/bin/sh
+# Before remotesync-host is removed (not upgraded): both units stopped and
+# disabled, the helper's setting and `rss` taken away. The device's identity
+# stays in /var/lib/remotesync-host until the package is purged.
+set -e
+#DEBHELPER#
+if [ "$1" = remove ]; then
+  [ -L /usr/bin/rss ] && rm -f /usr/bin/rss
+  rm -f /etc/remotesync/login-screen.toml
+  if [ -d /run/systemd/system ]; then
+    systemctl disable --now remotesync-host.service remotesync-login-screen.service >/dev/null 2>&1 || true
+  fi
+fi
+exit 0

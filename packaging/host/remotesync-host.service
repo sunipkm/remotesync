@@ -1,0 +1,29 @@
+# A host device (the remotesync-host package): this computer's RemoteSync,
+# as the system user remotesync, from boot. Other devices view and control
+# the console through it, which the login-screen helper shows it
+# (remotesync-login-screen.service). Enroll it with
+# `sudo remotesync host login <server> --key rsk_…`.
+[Unit]
+Description=RemoteSync host device
+Documentation=https://github.com/sunipkm/remotesync
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=remotesync
+Environment=REMOTESYNC_HOME=/var/lib/remotesync-host
+Environment=HOME=/var/lib/remotesync-host
+StateDirectory=remotesync-host
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/remotesync-host
+ExecStart=/usr/bin/remotesync daemon
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

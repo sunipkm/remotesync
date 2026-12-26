@@ -7,7 +7,7 @@ mod agent;
 #[cfg(target_os = "linux")]
 mod login;
 #[cfg(target_os = "linux")]
-pub use login::{SCREEN_COMMAND, run_login_helper};
+pub use login::{NOTIFY_COMMAND, SCREEN_COMMAND, announce, run_login_helper, show_notification};
 
 pub use agent::*;
 

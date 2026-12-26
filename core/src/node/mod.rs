@@ -394,7 +394,11 @@ impl Node {
             account: Default::default(),
         });
         if let Some(part) = crate::desktop::part() {
-            let _ = node.sharing.set(part.sharing(&node));
+            node.host
+                .store(part.host(), std::sync::atomic::Ordering::Relaxed);
+            if let Some(sharing) = part.sharing(&node) {
+                let _ = node.sharing.set(sharing);
+            }
         }
         Ok(node)
     }

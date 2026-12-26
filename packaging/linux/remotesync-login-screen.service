@@ -3,7 +3,8 @@
 # desktop: X11 directly, Wayland through KMS), before anyone logs in, and
 # see the owner's own Wayland desktop (KMS),
 # through the owner's RemoteSync (an administrator's, running from boot as
-# remotesync@<owner>). Disabled until an administrator turns it on.
+# remotesync@<owner>). Disabled until an administrator turns it on. On a
+# host device (remotesync-host), its node is the owner, shown every session.
 [Unit]
 Description=RemoteSync input at the login screen
 Documentation=https://github.com/sunipkm/remotesync

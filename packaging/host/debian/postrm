@@ -1,0 +1,8 @@
+#!/bin/sh
+# After remotesync-host is purged: the device's identity and state go.
+set -e
+#DEBHELPER#
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/remotesync-host
+fi
+exit 0

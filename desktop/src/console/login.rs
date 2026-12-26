@@ -23,6 +23,10 @@ use remotesync_core::loginscreen::{self, Owner};
 /// on its standard input and output (see `remote::host_at_login_screen`).
 pub const SCREEN_COMMAND: [&str; 2] = ["login-screen", "screen"];
 
+/// The helper's command that shows a notification in the session on the
+/// display, run as that session's user (see [`announce`]).
+pub const NOTIFY_COMMAND: [&str; 2] = ["login-screen", "notify"];
+
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// How often the helper checks that its owner still exists.
@@ -66,24 +70,24 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
     if uid != owner.uid {
         return Some(format!("user {uid} is not the setting's owner"));
     }
-    if !loginscreen::in_unit_of(pid, &owner.user) {
+    if !loginscreen::in_unit_of(pid, owner) {
         return Some(format!(
-            "process {pid} is not {}'s RemoteSync running from boot",
-            owner.user
+            "process {pid} is not {}'s RemoteSync running from boot ({})",
+            owner.user,
+            owner.unit()
         ));
     }
     if !on_display(owner) {
-        return Some(
-            "neither the login screen nor the owner's Wayland session is on the display".into(),
-        );
+        return Some("nothing this helper may show is on the display".into());
     }
     None
 }
 
-/// What the helper serves is on the display: the login screen, or the
-/// owner's own Wayland session (which X11 can't capture: through KMS).
+/// What the helper serves is on the display: the login screen, the
+/// owner's own Wayland session (which X11 can't capture: through KMS), or,
+/// for a host device, anyone's session.
 fn on_display(owner: &Owner) -> bool {
-    loginscreen::greeter_active() || loginscreen::wayland_session_of(owner.uid)
+    loginscreen::shows(owner)
 }
 
 /// Serves the owner's node on a login-screen desktop until it goes away or
@@ -111,7 +115,7 @@ fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
     let _ = watcher.join();
     drop(desktop);
     match r? {
-        Some(peer) => screen(session, &peer),
+        Some(peer) => screen(session, &peer, owner),
         None => Ok(()),
     }
 }
@@ -120,9 +124,14 @@ fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
 /// session, for the viewer `peer`, on `s`: in a process of its own (its own
 /// environment, and nothing of this helper's left behind if it fails). An
 /// X11 login screen is captured through its X display; anything else (a
-/// Wayland login screen or desktop) through KMS.
-fn screen(s: UnixStream, peer: &str) -> Result<()> {
-    let x11 = loginscreen::greeter_x11().ok();
+/// Wayland login screen or desktop) through KMS, as is everything for a
+/// host device, so that its session goes on as the display changes hands.
+fn screen(s: UnixStream, peer: &str, owner: &Owner) -> Result<()> {
+    let x11 = if owner.host {
+        None
+    } else {
+        loginscreen::greeter_x11().ok()
+    };
     match &x11 {
         Some((display, _)) => log::info!("login screen: showing {display} to {peer}"),
         None => log::info!("login screen: showing the display (KMS) to {peer}"),
@@ -230,4 +239,89 @@ pub fn run_login_helper() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Tells whoever's session is on the display that the viewer `peer`
+/// started a remote desktop session (`Some(controls)`) or ended it
+/// (`None`): a host device's, which nobody at the computer approves. A
+/// notification in their session, sent as them; none at the login screen,
+/// which has nowhere to show one.
+pub fn announce(peer: &str, controls: Option<bool>) {
+    let body = match controls {
+        Some(true) => format!("{peer} is controlling this computer."),
+        Some(false) => format!("{peer} is viewing this screen."),
+        None => format!("{peer} ended the remote desktop session."),
+    };
+    match notify_active_user("Remote Desktop", &body) {
+        Ok(()) => log::info!("login screen: told the session on the display: {body}"),
+        Err(e) => log::info!("login screen: no notification ({e:#}): {body}"),
+    }
+}
+
+/// Shows `title` and `body` in the session on the display, through its
+/// notification service, from a process of that session's user: the
+/// session bus admits its own user only.
+fn notify_active_user(title: &str, body: &str) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let uid = loginscreen::active_user().context("no one's session is on the display")?;
+    let gid = primary_group(uid).context("the session's user has no account")?;
+    let runtime = format!("/run/user/{uid}");
+    // Root's supplementary groups go with the user ID (the standard
+    // library drops them).
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(NOTIFY_COMMAND)
+        .arg(title)
+        .arg(body)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", &runtime)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={runtime}/bus"),
+        )
+        .uid(uid)
+        .gid(gid)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .context("starting the notification")?;
+    std::thread::Builder::new()
+        .name("login-screen-notify".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
+}
+
+/// User `uid`'s primary group.
+fn primary_group(uid: u32) -> Option<u32> {
+    // libc: NSS lookup (getpwuid); rustix provides no user database access.
+    // SAFETY: getpwuid returns null or a valid entry, read before any
+    // other call into the password database.
+    let pw = unsafe { libc::getpwuid(uid) };
+    if pw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*pw).pw_gid })
+}
+
+/// [`NOTIFY_COMMAND`]: shows the notification its arguments give, in this
+/// process's session (its user's). The exit code.
+pub fn show_notification(args: &[String]) -> i32 {
+    let (Some(title), Some(body)) = (args.first(), args.get(1)) else {
+        return 2;
+    };
+    match notify_rust::Notification::new()
+        .appname("RemoteSync")
+        .summary(title)
+        .body(body)
+        .show()
+    {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("remotesync: the notification was not shown: {e}");
+            1
+        }
+    }
 }

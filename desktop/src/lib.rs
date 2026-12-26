@@ -5,6 +5,7 @@
 //! `remotesync-input`, the platform layer; plugged into the engine with
 //! [`install`] (see `remotesync_core::desktop::Part`).
 
+#[cfg(feature = "viewer")]
 pub mod call;
 pub mod console;
 pub mod kvm;
@@ -19,18 +20,35 @@ use remotesync_core::node::Node;
 
 /// Adds the desktop features to the engine: call before it starts.
 pub fn install() {
-    remotesync_core::desktop::install(Desktop);
+    remotesync_core::desktop::install(Desktop { host: false });
 }
 
-struct Desktop;
+/// Adds what a host device has (`remotesync-host`): remote desktop of the
+/// console, without keyboard and mouse sharing or calls. Call before the
+/// engine starts.
+pub fn install_host() {
+    remotesync_core::desktop::install(Desktop { host: true });
+}
+
+struct Desktop {
+    host: bool,
+}
 
 impl Part for Desktop {
-    fn sharing(&self, node: &Arc<Node>) -> Arc<dyn Sharing> {
+    fn sharing(&self, node: &Arc<Node>) -> Option<Arc<dyn Sharing>> {
         // Every new node comes here once: the screen is shared from here
         // too.
         remote::share(node);
+        if self.host {
+            return None;
+        }
+        #[cfg(feature = "viewer")]
         call::register(node);
-        kvm::Kvm::new(node)
+        Some(kvm::Kvm::new(node))
+    }
+
+    fn host(&self) -> bool {
+        self.host
     }
 
     fn idle_for(&self, threshold: Duration) -> Option<bool> {

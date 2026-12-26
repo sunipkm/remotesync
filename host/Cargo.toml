@@ -1,0 +1,54 @@
+[package]
+name = "remotesync-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Shipped as packages, not on crates.io.
+publish = false
+description = "RemoteSync host device: remote desktop of this computer's console, without an app"
+
+[[bin]]
+name = "remotesync-host"
+path = "src/main.rs"
+
+[dependencies]
+remotesync-core = { workspace = true, features = ["tui"] }
+# The host's part only: no viewer, calls, or keyboard and mouse sharing.
+remotesync-desktop = { workspace = true, default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.105"
+libc = "0.2"
+rustix = { version = "1.1.6", features = ["process"] }
+
+[lints]
+workspace = true
+
+# The Debian/Ubuntu package (scripts/build-host.sh): the program as
+# `remotesync` with `rss`, the host device's unit, the login-screen helper,
+# and the virtual keyboard and pointer. It replaces the app's and the
+# command line's packages: one RemoteSync per computer.
+[package.metadata.deb]
+name = "remotesync-host"
+maintainer = "Sunip K. Mukherjee"
+section = "net"
+priority = "optional"
+# Built natively (GStreamer's libraries): the libraries it links found by
+# dpkg-shlibdeps; EGL is loaded at run time.
+depends = "$auto, adduser, gstreamer1.0-plugins-base, libegl1, libdrm2"
+recommends = "gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-plugins-good"
+conflicts = "remote-sync, remotesync-cli"
+replaces = "remote-sync, remotesync-cli"
+extended-description = """\
+RemoteSync for a computer that other devices view and control through \
+remote desktop, with no app on it: its console, the login screen \
+included. Enroll it with `sudo remotesync host login <server> --key rsk_...`."""
+maintainer-scripts = "../packaging/host/debian/"
+assets = [
+    ["target/release/remotesync-host", "usr/bin/remotesync", "755"],
+    ["../packaging/host/remotesync-host.service", "usr/lib/systemd/system/", "644"],
+    ["../packaging/linux/remotesync-login-screen.service", "usr/lib/systemd/system/", "644"],
+    ["../packaging/linux/remotesync-uinput.conf", "usr/lib/modules-load.d/", "644"],
+]

@@ -203,7 +203,8 @@ impl Drop for Capture {
     }
 }
 
-/// The primary monitor's size (the first's, if none is).
+/// The primary monitor's size (the first's, if none is): the viewer's.
+#[cfg(feature = "viewer")]
 pub fn primary_size() -> Option<(u32, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let all = monitors(&conn, conn.setup().roots.get(screen)?.root).ok()?;

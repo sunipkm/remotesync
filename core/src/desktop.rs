@@ -17,8 +17,14 @@ use crate::node::Node;
 /// sharing, idle time, Windows' console agent. The app installs it before
 /// it starts ([`install`]); the headless client has none.
 pub trait Part: Send + Sync + 'static {
-    /// Keyboard and mouse sharing for a new node.
-    fn sharing(&self, node: &Arc<Node>) -> Arc<dyn crate::kvm::Sharing>;
+    /// Keyboard and mouse sharing for a new node (none on a host device),
+    /// and the part's services for it.
+    fn sharing(&self, node: &Arc<Node>) -> Option<Arc<dyn crate::kvm::Sharing>>;
+    /// A host device's build (`remotesync-host`): the node says so to the
+    /// account server.
+    fn host(&self) -> bool {
+        false
+    }
     /// Whether no one has used this computer for `threshold` (None:
     /// unknown).
     fn idle_for(&self, threshold: Duration) -> Option<bool>;
