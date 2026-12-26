@@ -30,7 +30,10 @@ impl LoginScreen {
     /// the top left, with several: an absolute pointer maps to one, see
     /// `uinput.rs`), with the pointer at its center.
     pub fn open() -> Result<LoginScreen> {
-        let display = drm_display()?;
+        let display = match drm_display() {
+            Ok(d) => d,
+            Err(e) => wake_display().with_context(|| format!("{e:#}"))?,
+        };
         let mut uinput = Uinput::new(display)?;
         let pointer = (
             display.x + display.width / 2,
@@ -232,6 +235,36 @@ fn crtcs(card: &File) -> Result<Vec<Bounds>> {
         }
     }
     Ok(out)
+}
+
+/// Evdev's left Shift.
+const KEY_LEFTSHIFT: u32 = 42;
+
+/// A display that power management turned off, lit again by a key: a
+/// virtual keyboard taps Shift until DRM shows a lit display, for a few
+/// seconds.
+fn wake_display() -> Result<Bounds> {
+    use std::time::{Duration, Instant};
+    // The pointer's range is of no use here: only the keyboard is.
+    let mut keyboard = Uinput::new(Bounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    })?;
+    let until = Instant::now() + Duration::from_secs(4);
+    // The compositor takes a moment to find a new device.
+    std::thread::sleep(Duration::from_millis(500));
+    while Instant::now() < until {
+        keyboard.key(KEY_LEFTSHIFT, true)?;
+        keyboard.key(KEY_LEFTSHIFT, false)?;
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(d) = drm_display() {
+            log::info!("login screen: a key press lit the display");
+            return Ok(d);
+        }
+    }
+    bail!("no display lit after a key press: the display is off, or no monitor is connected")
 }
 
 /// The display the login screen is on: of the lit ones on every card, the
