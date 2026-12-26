@@ -94,7 +94,16 @@ fn on_display(owner: &Owner) -> bool {
 /// the login screen does; the virtual devices go with it. A request for the
 /// screen hands the connection to a session of its own.
 fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
-    let desktop = remotesync_input::login::LoginScreen::open()?;
+    // A host device asks only for the screen, whose session finds its own
+    // input: its virtual devices may go without a lit display (an X11
+    // session on NVIDIA's driver shows none to DRM).
+    let desktop = match remotesync_input::login::LoginScreen::open() {
+        Err(e) if owner.host => {
+            log::info!("login screen: {e:#}; the virtual devices are not placed");
+            remotesync_input::login::LoginScreen::open_unplaced()?
+        }
+        d => d?,
+    };
     let done = Arc::new(AtomicBool::new(false));
     let watched = s.try_clone()?;
     let watching = done.clone();
@@ -127,8 +136,11 @@ fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
 /// Wayland login screen or desktop) through KMS, as is everything for a
 /// host device, so that its session goes on as the display changes hands.
 fn screen(s: UnixStream, peer: &str, owner: &Owner) -> Result<()> {
+    // A host device's: whichever session is on the display, through its X
+    // display when it has one (NVIDIA's X driver leaves DRM showing no
+    // lit display), else through KMS.
     let x11 = if owner.host {
-        None
+        loginscreen::session_x11().ok()
     } else {
         loginscreen::greeter_x11().ok()
     };

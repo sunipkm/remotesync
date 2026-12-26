@@ -49,6 +49,24 @@ impl LoginScreen {
         })))
     }
 
+    /// As [`LoginScreen::open`], over a display of a usual size where DRM
+    /// shows none lit: for a caller that takes no input through it.
+    pub fn open_unplaced() -> Result<LoginScreen> {
+        let display = Bounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        Ok(LoginScreen(Mutex::new(State {
+            uinput: Uinput::new(display)?,
+            display,
+            pointer: (960, 540),
+            keys: BTreeSet::new(),
+            buttons: BTreeSet::new(),
+        })))
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }

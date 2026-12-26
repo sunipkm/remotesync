@@ -161,17 +161,33 @@ pub fn greeter_x11() -> Result<(String, std::path::PathBuf)> {
 }
 
 fn greeter_x11_in(run: &Path, users: &Path) -> Result<(String, std::path::PathBuf)> {
+    active_x11_in(run, users, true)
+}
+
+/// The X display of whichever session is on the display, the login
+/// screen's or a user's, when it runs on X11: a host device's console.
+/// Its name and access file, as [`greeter_x11`].
+pub fn session_x11() -> Result<(String, std::path::PathBuf)> {
+    active_x11_in(Path::new("/run/systemd"), Path::new("/run/user"), false)
+}
+
+fn active_x11_in(
+    run: &Path,
+    users: &Path,
+    greeter_only: bool,
+) -> Result<(String, std::path::PathBuf)> {
     let seat = parse(&std::fs::read_to_string(run.join("seats/seat0"))?);
     let active = seat.get("ACTIVE").context("no session on the display")?;
     let session = parse(&std::fs::read_to_string(run.join("sessions").join(active))?);
     let field = |k: &str| session.get(k).map(String::as_str).unwrap_or_default();
-    if field("CLASS") != "greeter" {
+    if greeter_only && field("CLASS") != "greeter" {
         bail!("the login screen is not on the display");
     }
     if field("TYPE") != "x11" {
-        bail!("this computer's login screen is not supported (it runs on Wayland)");
+        bail!("the session on the display is not supported here (it runs on Wayland)");
     }
-    // GDM keeps the login screen's cookie in its runtime directory.
+    // GDM keeps the session's cookie in its user's runtime directory, the
+    // login screen's as a user's.
     let auth = users.join(field("UID")).join("gdm/Xauthority");
     let file = std::fs::read(&auth)
         .with_context(|| format!("the login screen's access: {}", auth.display()))?;
@@ -526,6 +542,8 @@ ffff8a16ba335a01: 00000002 00000000 00010000 0001 01 30000 /run/other.sock
         assert!(why(greeter_x11_in(&run, &users)).contains("Wayland"));
         session("x11", "user");
         assert!(why(greeter_x11_in(&run, &users)).contains("is not on the display"));
+        // A host device's console: a user's X11 session too.
+        assert_eq!(active_x11_in(&run, &users, false).unwrap().0, ":0");
         session("x11", "greeter");
         std::fs::remove_file(users.join("120/gdm/Xauthority")).unwrap();
         assert!(why(greeter_x11_in(&run, &users)).contains("access"));
