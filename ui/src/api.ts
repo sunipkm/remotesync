@@ -13,6 +13,7 @@ export const isWindows = /Win/.test(navigator.platform);
 export const APP_COMMANDS = new Set([
   "ui_ready",
   "view_screen",
+  "viewing",
   "call_place",
   "call_answer",
   "call_decline",
@@ -170,6 +171,8 @@ export const api = {
 
   /** Remote desktop: the viewer's window for `device` (its ID), titled `name`. */
   viewScreen: (device: string, name: string) => call<void>("view_screen", { device, name }),
+  /** The devices whose viewer's window is open or opening (by ID). */
+  viewing: () => call<string[]>("viewing"),
   /** Voice calls: this app plays them (see the desktop crate's `call`). */
   calls: {
     /** Rings `devices` (a person's online ones); the first to answer takes the call. */
@@ -282,6 +285,8 @@ export const api = {
   onCameraFailed: (cb: (why: string) => void) => on<string>("call-camera-failed", cb),
   /** The call in progress changed (null: none). */
   onCallState: (cb: (c: CallState | null) => void) => on<CallState | null>("call-state", cb),
+  /** The devices whose viewer runs changed. */
+  onViewing: (cb: (ids: string[]) => void) => on<string[]>("viewing", cb),
   /** A call that rang here no longer does (answered elsewhere, given up). */
   onCallGone: (cb: (id: number) => void) => on<number>("call-gone", cb),
   onUpdate: (cb: (u: UpdateInfo) => void) => on<UpdateInfo>("update", cb),

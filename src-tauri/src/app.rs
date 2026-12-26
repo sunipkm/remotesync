@@ -104,6 +104,7 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::cli_tool_state,
             commands::set_cli_tool,
             commands::view_screen,
+            commands::viewing,
         ])
         .register_asynchronous_uri_scheme_protocol("fsmedia", move |_ctx, req, responder| {
             let engine = media_engine.clone();

@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use remotesync_core::Locked;
 use remotesync_core::api::{self, Res, client::Remote, dto::DirEntryDto};
 use remotesync_core::integration;
 use remotesync_core::node::Node;
@@ -444,8 +445,36 @@ pub async fn open_arrange_window(app: tauri::AppHandle, desk: Option<String>) ->
 /// windows are called "RemoteSync: `name`" (`studio@ann`). It says its errors
 /// itself.
 #[tauri::command]
-pub fn view_screen(device: String, name: String) -> Res<()> {
-    spawn_viewer(&["view", &device, "--title", &name])
+pub fn view_screen(app: tauri::AppHandle, device: String, name: String) -> Res<()> {
+    // One viewer per device: from the press until its window closes, the
+    // app's Control button for it is off (it connects for a while first).
+    if !VIEWING.locked().insert(device.clone()) {
+        return Ok(());
+    }
+    tell_viewing(&app);
+    let done = {
+        let (app, device) = (app.clone(), device.clone());
+        move || {
+            VIEWING.locked().remove(&device);
+            tell_viewing(&app);
+        }
+    };
+    spawn_viewer_then(&["view", &device, "--title", &name], done)
+}
+
+/// The devices whose viewer runs (by ID).
+static VIEWING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The devices whose viewer runs, for a window that opens.
+#[tauri::command]
+pub fn viewing() -> Vec<String> {
+    VIEWING.locked().iter().cloned().collect()
+}
+
+fn tell_viewing(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit("viewing", viewing());
 }
 
 /// A share from the call's other device (parked as `id`), from `from`: the
@@ -462,16 +491,35 @@ pub fn view_share(id: u64, from: &str) -> Res<()> {
 
 /// The viewer process with `args`; it says its errors itself.
 fn spawn_viewer(args: &[&str]) -> Res<()> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut viewer = std::process::Command::new(exe)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not start the viewer: {e}"))?;
+    spawn_viewer_then(args, || {})
+}
+
+/// As [`spawn_viewer`], with `done` run when the viewer ends (or doesn't
+/// start).
+fn spawn_viewer_then(args: &[&str], done: impl FnOnce() + Send + 'static) -> Res<()> {
+    let started = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Could not start the viewer: {e}"))
+        });
+    let mut viewer = match started {
+        Ok(v) => v,
+        Err(e) => {
+            done();
+            return Err(e);
+        }
+    };
     // Waited for, so that it isn't left as a zombie when it ends.
     std::thread::Builder::new()
         .name("viewer-wait".into())
-        .spawn(move || viewer.wait())
+        .spawn(move || {
+            let _ = viewer.wait();
+            done();
+        })
         .map_err(|e| e.to_string())?;
     Ok(())
 }

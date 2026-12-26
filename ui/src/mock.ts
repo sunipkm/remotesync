@@ -390,6 +390,7 @@ export const mock = {
       case "chat_send_files": return 0 as T;
       case "chat_send_pasted": return undefined as T;
       case "view_screen": return undefined as T;
+      case "viewing": return [] as T;
       case "sync_now": return [2, 3] as T;
       case "list_local": {
         const path = (args.path as string | null) ?? "/Users/you";

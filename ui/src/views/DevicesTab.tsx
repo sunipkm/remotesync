@@ -191,8 +191,22 @@ async function viewScreen(shell: Shell, p: Peer) {
   api.viewScreen(p.id, login ? `${p.name}@${login}` : p.name).catch(shell.fail);
 }
 
+/** Whether `id`'s viewer's window is open or opening (it connects for a
+ *  while before it shows). */
+function useViewing(id: string): boolean {
+  const [ids, setIds] = useState<string[]>([]);
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    api.onViewing(setIds).then((f) => { off = f; });
+    api.viewing().then(setIds).catch(() => {});
+    return () => { off?.(); };
+  }, []);
+  return ids.includes(id);
+}
+
 function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
   const test = useConnTest(shell, p);
+  const viewing = useViewing(p.id);
   const [renaming, setRenaming] = useState(false);
   const key = p.key;
   const remove = async () => {
@@ -216,7 +230,8 @@ function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
             <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
             {canViewScreen(shell, p) && (
-              <button className="pill-act" disabled={!p.online} onClick={() => { viewScreen(shell, p); }}><MonitorIcon size={18} />Control</button>
+              <button className="pill-act" disabled={!p.online || viewing} title={viewing ? "The window for this device is open, or opening" : undefined}
+                onClick={() => { viewScreen(shell, p); }}><MonitorIcon size={18} />Control</button>
             )}
             <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>
               {test.running ? <span className="spinner" /> : <PulseIcon size={18} />}{test.left > 0 && !test.running ? `${test.left} s` : "Test"}
