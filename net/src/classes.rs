@@ -10,13 +10,15 @@
 //!   which this follows), and a remote desktop's keyframe never starts Bbr3
 //!   afresh. For [`OVERLAP`] after such a start, the earlier Bbr3 runs
 //!   beside the fresh one, and the larger window and rate of the two apply.
-//! - **Real-time and Interactive** may go beyond what the window lets out,
-//!   by 80 % of the path's bandwidth-delay product (Bbr3's bandwidth
-//!   estimate and the shortest round trip) and [`INTERACTIVE_PACKETS`]
-//!   more, real-time first: a transfer filling the window does not hold
-//!   back a frame, a keystroke or a path's probes. Their packets count in
-//!   flight, so the window lets out that much less of the others while
-//!   they run.
+//! - **Real-time and Interactive** go first within the window: while either
+//!   sent data within [`FOREGROUND_RECENT`], Instrument and Bulk leave a
+//!   quarter of the window free for them ([`Classes::reserve`]), so a
+//!   transfer filling the window does not hold back a frame, a keystroke or
+//!   a path's probes. Nothing goes beyond the window: the path's bottleneck
+//!   queues every packet alike, and data beyond the window only lengthens
+//!   that queue (measured: real-time admitted beyond the window, by 80 % of
+//!   the bandwidth-delay product, waited up to 17 s behind bulk data
+//!   through an emulated path of 60 Mbit/s).
 //! - Losses and acknowledgements of every class reach the Bbr3 model, and
 //!   pacing is Bbr3's, for every class.
 
@@ -38,9 +40,12 @@ const QUIET: Duration = Duration::from_secs(1);
 /// How long the earlier Bbr3 runs beside a fresh one.
 const OVERLAP: Duration = Duration::from_secs(2);
 
-/// Packets Real-time and Interactive may have in flight beyond their share
-/// of the bandwidth-delay product.
-const INTERACTIVE_PACKETS: u64 = 16;
+/// Real-time or Interactive data sent this recently: Instrument and Bulk
+/// leave room in the window for them.
+const FOREGROUND_RECENT: Duration = Duration::from_secs(1);
+
+/// The least room left for Real-time and Interactive, in packets.
+const RESERVE_PACKETS: u64 = 16;
 
 /// Makes [`Classes`] for each path.
 #[derive(Debug, Default)]
@@ -55,7 +60,7 @@ impl ControllerFactory for ClassesConfig {
             before: None,
             remainder_sent: None,
             after_quiet: false,
-            min_rtt: None,
+            foreground_sent: None,
         })
     }
 }
@@ -73,8 +78,8 @@ struct Classes {
     /// Instrument or Bulk data was sent after [`QUIET`] without, and Bbr3
     /// has not started afresh since.
     after_quiet: bool,
-    /// The shortest round trip seen.
-    min_rtt: Option<Duration>,
+    /// When Real-time or Interactive data was last sent.
+    foreground_sent: Option<Instant>,
 }
 
 /// Whether a packet of `priority` counts as Instrument or Bulk.
@@ -92,16 +97,20 @@ impl Classes {
         }
     }
 
-    /// The room of Real-time and Interactive beyond the window: 80 % of the
-    /// bandwidth-delay product (half the window while there is no estimate
-    /// yet), and [`INTERACTIVE_PACKETS`].
-    fn foreground_room(&self) -> u64 {
-        let bdp = match (self.metrics().bandwidth_estimate, self.min_rtt) {
-            (Some(bits), Some(rtt)) => (u128::from(bits / 8) * rtt.as_micros() / 1_000_000)
-                .min(u128::from(u64::MAX)) as u64,
-            _ => self.window() / 2,
-        };
-        bdp / 5 * 4 + INTERACTIVE_PACKETS * u64::from(self.mtu)
+    /// The room Instrument and Bulk leave in the window, for Real-time and
+    /// Interactive: a quarter of the window (at least [`RESERVE_PACKETS`],
+    /// at most half), while either sent data within [`FOREGROUND_RECENT`].
+    fn reserve(&self, now: Instant) -> u64 {
+        let recent = self
+            .foreground_sent
+            .is_some_and(|t| now.saturating_duration_since(t) < FOREGROUND_RECENT);
+        if !recent {
+            return 0;
+        }
+        let window = self.window();
+        (window / 4)
+            .max(RESERVE_PACKETS * u64::from(self.mtu))
+            .min(window / 2)
     }
 }
 
@@ -121,6 +130,9 @@ impl Controller for Classes {
         pn: u64,
         priority: Option<i32>,
     ) {
+        if priority.is_some_and(|p| p >= Class::Interactive.priority()) {
+            self.foreground_sent = Some(now);
+        }
         if remainder(priority) {
             if self
                 .remainder_sent
@@ -159,10 +171,6 @@ impl Controller for Classes {
         rtt: &RttEstimator,
         _priority: Option<i32>,
     ) {
-        let min = rtt.min();
-        if !min.is_zero() {
-            self.min_rtt = Some(self.min_rtt.map_or(min, |m| m.min(min)));
-        }
         self.each(|c| c.on_ack(now, sent, bytes, pn, app_limited, rtt));
     }
 
@@ -236,14 +244,15 @@ impl Controller for Classes {
     }
 
     fn admit(&self, in_flight: &InFlightByPriority, bytes: u64) -> Admit {
-        if in_flight.total() + bytes <= self.window() {
+        let after = in_flight.total() + bytes;
+        let window = self.window();
+        if after > window {
+            return Admit::Blocked;
+        }
+        if after + self.reserve(Instant::now()) <= window {
             return Admit::Any;
         }
-        let interactive = Class::Interactive.priority();
-        if in_flight.at_least(interactive) + bytes <= self.foreground_room() {
-            return Admit::AtLeast(interactive);
-        }
-        Admit::Blocked
+        Admit::AtLeast(Class::Interactive.priority())
     }
 
     fn window(&self) -> u64 {
@@ -281,7 +290,7 @@ impl Controller for Classes {
                 .map(|(b, until)| (b.clone_box(), *until)),
             remainder_sent: self.remainder_sent,
             after_quiet: self.after_quiet,
-            min_rtt: self.min_rtt,
+            foreground_sent: self.foreground_sent,
         })
     }
 
@@ -302,38 +311,42 @@ mod tests {
         Some(c.priority())
     }
 
+    fn classes(now: Instant) -> Classes {
+        Classes {
+            inner: Arc::new(Bbr3Config::default()).build(now, 1200),
+            config: Arc::default(),
+            mtu: 1200,
+            before: None,
+            remainder_sent: None,
+            after_quiet: false,
+            foreground_sent: None,
+        }
+    }
+
     #[test]
-    fn real_time_and_interactive_go_beyond_the_window() {
+    fn real_time_goes_first_within_the_window() {
         let now = Instant::now();
-        let c = Arc::new(ClassesConfig::default()).build(now, 1200);
+        let mut c = classes(now);
         let window = c.window();
-        let mut f = InFlightByPriority::default();
-        // The window full of bulk data: bulk waits, the foreground goes.
-        f.insert(priority(Class::Bulk), window);
-        assert_eq!(
-            c.admit(&f, 1200),
-            Admit::AtLeast(Class::Interactive.priority())
-        );
-        // Until the foreground's room (with its 16 packets, more than a
-        // starting window) is used too.
-        f.insert(priority(Class::RealTime), 1_000_000);
-        assert_eq!(c.admit(&f, 1200), Admit::Blocked);
-        // An empty path: anything.
+        let interactive = Admit::AtLeast(Class::Interactive.priority());
+        // Nothing goes beyond the window.
+        let mut full = InFlightByPriority::default();
+        full.insert(priority(Class::Bulk), window);
+        assert_eq!(c.admit(&full, 1200), Admit::Blocked);
+        // Without real-time traffic lately, bulk may fill the window.
+        let mut most = InFlightByPriority::default();
+        most.insert(priority(Class::Bulk), window - 2400);
+        assert_eq!(c.admit(&most, 1200), Admit::Any);
+        // With it, bulk leaves room, which real-time may use.
+        c.on_packet_sent_with_priority(now, 1200, 1, priority(Class::RealTime));
+        assert_eq!(c.admit(&most, 1200), interactive);
         assert_eq!(c.admit(&InFlightByPriority::default(), 1200), Admit::Any);
     }
 
     #[test]
     fn a_keyframe_does_not_start_afresh_but_a_transfer_after_quiet_does() {
         let t0 = Instant::now();
-        let mut c = Classes {
-            inner: Arc::new(Bbr3Config::default()).build(t0, 1200),
-            config: Arc::default(),
-            mtu: 1200,
-            before: None,
-            remainder_sent: None,
-            after_quiet: false,
-            min_rtt: None,
-        };
+        let mut c = classes(t0);
         // Real-time only, held back by the window: no fresh start.
         for i in 0..100 {
             let at = t0 + Duration::from_millis(33 * i);
