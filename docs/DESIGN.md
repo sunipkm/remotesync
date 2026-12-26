@@ -134,6 +134,20 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
 ### Tuning on iroh Paths
 
 - Window and MTU settings apply through iroh's `QuicTransportConfig`: windows of 32 MB per stream and 64 MB per connection.
+- **Traffic classes.**
+  Each stream on a connection belongs to a traffic class, set as its QUIC stream priority, and the streams of a higher priority are sent first when the connection has more to send than its window admits.
+  Streams of one priority take turns.
+
+  | Priority   | Class       | Streams                                                                                                         |
+  | ---------- | ----------- | --------------------------------------------------------------------------------------------------------------- |
+  | `i32::MAX` | Real-time   | Remote desktop, calls and their video and screen sharing, keyboard and mouse                                      |
+  | 10 000     | Interactive | SSH tunnels, the instrument bus, chat messages and receipts, browsing and search, the reachability exchange, latency measurement, and the control services |
+  | 1 000      | Instrument  | Instrument streams (`remotesync.stream/1`), of records and of files                                              |
+  | 99         | Bulk        | File transfers, chat attachments, speed measurement, and the services of other programs                         |
+
+  A stream starts as Bulk, above QUIC's default priority of 0.
+  The device that opens a stream sets the class from its request when it sends the request (`protocol::write_request`), and the device that accepts it sets the same class when it reads the request.
+  A service's class follows from its name, whatever its version (`service::class_of`).
 - Congestion control is noq's experimental Bbr3.
   Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
   After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.

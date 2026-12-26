@@ -638,7 +638,7 @@ async fn find_member(
 }
 
 pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> {
-    use crate::protocol::{Msg, Request, read_msg, write_msg};
+    use crate::protocol::{Msg, Request, read_msg};
     use tokio::io::AsyncWriteExt;
 
     require_online(node)?;
@@ -679,7 +679,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
     );
 
     let total = mb << 20;
-    write_msg(&mut s, &Msg::Request(Request::Probe { bytes: total })).await?;
+    crate::protocol::write_request(&mut s, Request::Probe { bytes: total }).await?;
     let chunk = vec![0x5au8; 256 << 10];
     let start = std::time::Instant::now();
     let (mut sent, mut tick_bytes, mut tick) = (0u64, 0u64, std::time::Instant::now());

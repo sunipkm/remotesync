@@ -302,11 +302,7 @@ impl Node {
         size: u64,
     ) -> Result<PathBuf> {
         let mut s = self.connect(&Target::Device(peer.to_string())).await?;
-        write_msg(
-            &mut s,
-            &Msg::Request(Request::ChatFetch { id: id.to_string() }),
-        )
-        .await?;
+        crate::protocol::write_request(&mut s, Request::ChatFetch { id: id.to_string() }).await?;
         match expect_msg(&mut s).await? {
             Msg::Accepted => {}
             Msg::Error(e) => bail!("{e}"),
@@ -357,11 +353,8 @@ impl Node {
         self.set_chat_status(peer, id, chat::Status::Declined);
         let tell = async {
             let mut s = self.connect(&Target::Device(peer.to_string())).await?;
-            write_msg(
-                &mut s,
-                &Msg::Request(Request::ChatDecline { id: id.to_string() }),
-            )
-            .await?;
+            crate::protocol::write_request(&mut s, Request::ChatDecline { id: id.to_string() })
+                .await?;
             let _ = expect_msg(&mut s).await;
             s.finish().await;
             anyhow::Ok(())
@@ -597,11 +590,7 @@ impl Node {
 
     async fn send_receipts(&self, peer: &str, ids: &[String]) -> Result<()> {
         let mut s = self.connect(&Target::Device(peer.to_string())).await?;
-        write_msg(
-            &mut s,
-            &Msg::Request(Request::ChatRead { ids: ids.to_vec() }),
-        )
-        .await?;
+        crate::protocol::write_request(&mut s, Request::ChatRead { ids: ids.to_vec() }).await?;
         let reply = expect_msg(&mut s).await;
         s.finish().await;
         match reply? {
@@ -666,7 +655,7 @@ impl Node {
                         ts: msg.ts,
                         text: text.clone(),
                     };
-                    write_msg(&mut s, &Msg::Request(req)).await?;
+                    crate::protocol::write_request(&mut s, req).await?;
                     match expect_msg(&mut s).await? {
                         Msg::Accepted => Ok(chat::Status::Delivered),
                         other => bail!("unexpected reply {other:?}"),
@@ -701,7 +690,7 @@ impl Node {
             name: name.to_string(),
             size,
         };
-        write_msg(s, &Msg::Request(req)).await?;
+        crate::protocol::write_request(s, req).await?;
         match expect_msg(s).await? {
             Msg::Done => return Ok(chat::Status::Delivered), // they already have it
             // A contact: their user accepts it first, then fetches it.

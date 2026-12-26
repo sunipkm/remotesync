@@ -259,6 +259,37 @@ pub(crate) fn iroh_path(c: &iroh::endpoint::Connection) -> Path {
     Path { kind, reach, addr }
 }
 
+/// A stream's traffic class: the order in which the streams of one
+/// connection are sent when it has more to send than its window admits.
+/// Each class is a QUIC stream priority, sent highest first; streams of one
+/// class take turns. The values leave room for a class between two of
+/// them, or below [`Class::Bulk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Remote desktop, calls, keyboard and mouse: late data is worth less
+    /// than dropped data.
+    RealTime,
+    /// Small exchanges that someone waits for: SSH, chat, presence,
+    /// control.
+    Interactive,
+    /// Instruments' streams of records and files, ahead of other data.
+    Instrument,
+    /// Transfers and synchronization: throughput. A stream starts in it.
+    Bulk,
+}
+
+impl Class {
+    /// Its QUIC stream priority.
+    pub const fn priority(self) -> i32 {
+        match self {
+            Class::RealTime => i32::MAX,
+            Class::Interactive => 10_000,
+            Class::Instrument => 1_000,
+            Class::Bulk => 99,
+        }
+    }
+}
+
 /// One authenticated, bidirectional byte stream to a peer.
 pub struct Stream {
     pub(crate) inner: Inner,
@@ -284,6 +315,15 @@ impl std::fmt::Debug for Stream {
 }
 
 impl Stream {
+    /// Puts the stream in `class` (see [`Class`]). On TCP, which carries one
+    /// stream a connection, it changes nothing.
+    pub fn set_class(&mut self, class: Class) {
+        if let Inner::Iroh { send, .. } = &self.inner {
+            // (A stream already closed has nothing left to send.)
+            let _ = send.set_priority(class.priority());
+        }
+    }
+
     /// The path in use now. An iroh connection moves between paths while it
     /// runs.
     pub fn kind(&self) -> Kind {

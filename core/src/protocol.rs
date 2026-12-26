@@ -135,6 +135,45 @@ pub enum Request {
     Fill { bytes: u64 },
 }
 
+impl Request {
+    /// The traffic class of the stream it opens (see
+    /// [`crate::transport::Class`]): small exchanges someone waits for are
+    /// interactive, files and measurements bulk, a service's as its name
+    /// says ([`crate::service::class_of`]).
+    pub fn class(&self) -> crate::transport::Class {
+        use crate::transport::Class;
+        match self {
+            Request::Service { name } => crate::service::class_of(name),
+            Request::Hello { .. }
+            | Request::List { .. }
+            | Request::ChatText { .. }
+            | Request::ChatRead { .. }
+            | Request::Search { .. }
+            | Request::Sync(_)
+            | Request::ChatDecline { .. }
+            | Request::ChatCopy { media: false, .. }
+            | Request::ChatCatchUp { .. }
+            | Request::ChatDeleted { .. }
+            | Request::Echo => Class::Interactive,
+            Request::Push(_)
+            | Request::Pull { .. }
+            | Request::ChatFile { .. }
+            | Request::ChatFetch { .. }
+            | Request::Probe { .. }
+            | Request::ChatCopy { media: true, .. }
+            | Request::ChatMedia { .. }
+            | Request::Fill { .. } => Class::Bulk,
+        }
+    }
+}
+
+/// Opens an operation on `s`: puts the stream in the request's traffic
+/// class, then sends the request.
+pub async fn write_request(s: &mut crate::transport::Stream, req: Request) -> Result<()> {
+    s.set_class(req.class());
+    write_msg(s, &Msg::Request(req)).await
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushOffer {
     pub sender_name: String,
@@ -380,6 +419,42 @@ pub fn unpack<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_and_services_have_their_traffic_classes() {
+        use crate::transport::Class;
+        let service = |name: &str| Request::Service { name: name.into() }.class();
+        assert_eq!(service("remotesync.desktop/1"), Class::RealTime);
+        assert_eq!(service("remotesync.input/2"), Class::RealTime);
+        assert_eq!(service("remotesync.tunnel/1"), Class::Interactive);
+        assert_eq!(service("remotesync.stream/1"), Class::Instrument);
+        assert_eq!(service("nasd.ingest/1"), Class::Bulk);
+        assert_eq!(service("remotesync.unknown/1"), Class::Bulk);
+        assert_eq!(Request::Echo.class(), Class::Interactive);
+        assert_eq!(Request::Fill { bytes: 1 }.class(), Class::Bulk);
+        assert_eq!(
+            Request::ChatText {
+                id: String::new(),
+                ts: 0,
+                text: String::new()
+            }
+            .class(),
+            Class::Interactive
+        );
+        // Sent first to last.
+        let order = [
+            Class::RealTime,
+            Class::Interactive,
+            Class::Instrument,
+            Class::Bulk,
+        ]
+        .map(Class::priority);
+        assert!(order.windows(2).all(|w| w[0] > w[1]), "{order:?}");
+        assert!(
+            Class::Bulk.priority() > 0,
+            "above a stream left unclassified"
+        );
+    }
 
     /// One sample of every message kind, by name.
     fn samples() -> Vec<(&'static str, Msg)> {

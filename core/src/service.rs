@@ -49,6 +49,28 @@ pub enum Flow {
 /// not by Accept's services.
 pub const DESKTOP: &str = "remotesync.desktop/1";
 
+/// The traffic class of the service `name`'s streams (see
+/// [`crate::transport::Class`]), on both devices: remote desktop, calls
+/// and keyboard and mouse are real-time; SSH, control and the instrument
+/// bus interactive; instruments' streams their own class; any other
+/// (another program's, such as `nasd.ingest/1`) bulk. The version after
+/// `/` doesn't matter.
+pub fn class_of(name: &str) -> crate::transport::Class {
+    use crate::transport::Class;
+    match name.split_once('/').map_or(name, |(n, _)| n) {
+        "remotesync.desktop" | "remotesync.call" | "remotesync.video" | "remotesync.share"
+        | "remotesync.input" => Class::RealTime,
+        "remotesync.tunnel"
+        | "remotesync.bus"
+        | "remotesync.layout"
+        | "remotesync.desk-in-use"
+        | "remotesync.guests"
+        | "remotesync.rename" => Class::Interactive,
+        "remotesync.stream" => Class::Instrument,
+        _ => Class::Bulk,
+    }
+}
+
 /// What a viewer may do with a host device's screen ([`DESKTOP`]).
 pub use remotesync_coord::caps::Desktop;
 
@@ -150,11 +172,11 @@ impl Node {
             flow_allowed(&cfg, peer_id, flow)?;
         }
         let mut s = self.connect(&Target::Device(peer_id.to_string())).await?;
-        write_msg(
+        crate::protocol::write_request(
             &mut s,
-            &Msg::Request(Request::Service {
+            Request::Service {
                 name: name.to_string(),
-            }),
+            },
         )
         .await?;
         match expect_msg(&mut s).await? {

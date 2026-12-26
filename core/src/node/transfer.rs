@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 
 use crate::chat;
 use crate::fsutil;
-use crate::protocol::{Msg, PushOffer, Request, Summary, write_msg};
+use crate::protocol::{Msg, PushOffer, Request, Summary};
 use crate::sync::{self, Progress, ReceiveOptions};
 use crate::transport::{self, Stream};
 
@@ -357,7 +357,7 @@ impl Node {
             set.spawn(async move {
                 let target = Target::Device(d.clone());
                 let mut s = node.connect(&target).await.map_err(|_| Outcome::Offline)?;
-                write_msg(&mut s, &Msg::Request(Request::Push(offer)))
+                crate::protocol::write_request(&mut s, Request::Push(offer))
                     .await
                     .map_err(|_| Outcome::Offline)?;
                 loop {
@@ -438,7 +438,7 @@ impl Node {
             delete: opts.delete,
             include_ignored: opts.include_ignored,
         };
-        write_msg(tls, &Msg::Request(Request::Push(offer))).await?;
+        crate::protocol::write_request(tls, Request::Push(offer)).await?;
         loop {
             match sync::recv(tls, &t.progress).await? {
                 Msg::Accepted => break,
@@ -504,7 +504,7 @@ impl Node {
                         delete,
                         include_ignored: opts.include_ignored,
                     };
-                    write_msg(&mut tls, &Msg::Request(req)).await?;
+                    crate::protocol::write_request(&mut tls, req).await?;
                     match sync::recv(&mut tls, &t2.progress).await? {
                         Msg::Accepted => {}
                         other => bail!("unexpected reply {other:?}"),

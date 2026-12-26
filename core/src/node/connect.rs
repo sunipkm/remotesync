@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 
 use crate::identity::{self};
-use crate::protocol::{DirEntry, Msg, PROTOCOL, Request, SyncState, expect_msg, write_msg};
+use crate::protocol::{DirEntry, Msg, PROTOCOL, Request, SyncState, expect_msg};
 use crate::transport::Stream;
 
 use super::*;
@@ -166,11 +166,7 @@ impl Node {
     pub async fn hello(&self, target: &Target) -> Result<(String, String)> {
         let mut tls = self.connect(target).await?;
         let id = tls.peer_id.clone();
-        write_msg(
-            &mut tls,
-            &Msg::Request(Request::Hello { name: self.name() }),
-        )
-        .await?;
+        crate::protocol::write_request(&mut tls, Request::Hello { name: self.name() }).await?;
         let reply = expect_msg(&mut tls).await;
         tls.finish().await;
         match reply? {
@@ -181,11 +177,11 @@ impl Node {
 
     pub async fn list(&self, peer_id: &str, path: &str) -> Result<Vec<DirEntry>> {
         let mut tls = self.connect(&Target::Device(peer_id.to_string())).await?;
-        write_msg(
+        crate::protocol::write_request(
             &mut tls,
-            &Msg::Request(Request::List {
+            Request::List {
                 path: path.to_string(),
-            }),
+            },
         )
         .await?;
         let reply = expect_msg(&mut tls).await;
@@ -209,7 +205,7 @@ impl Node {
             query: query.to_string(),
             include_hidden,
         };
-        write_msg(&mut tls, &Msg::Request(req)).await?;
+        crate::protocol::write_request(&mut tls, req).await?;
         let reply = expect_msg(&mut tls).await;
         tls.finish().await;
         match reply? {
@@ -246,7 +242,7 @@ impl Node {
     /// One sync exchange with a known device (see `Request::Sync`).
     pub async fn sync_with(self: &Arc<Self>, peer: &str) -> Result<()> {
         let mut s = self.connect(&Target::Device(peer.to_string())).await?;
-        write_msg(&mut s, &Msg::Request(Request::Sync(SyncState::default()))).await?;
+        crate::protocol::write_request(&mut s, Request::Sync(SyncState::default())).await?;
         match expect_msg(&mut s).await? {
             Msg::Sync(_) => {}
             other => bail!("unexpected reply {other:?}"),

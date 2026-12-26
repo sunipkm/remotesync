@@ -123,7 +123,11 @@ impl Node {
         )
         .await??;
         let mut req = match first {
-            Some(Msg::Request(r)) => r,
+            Some(Msg::Request(r)) => {
+                // What this device sends back goes in the request's class.
+                stream.set_class(r.class());
+                r
+            }
             Some(other) => bail!("expected a request, got {other:?}"),
             // A newer device's request: say what this one speaks.
             None => {

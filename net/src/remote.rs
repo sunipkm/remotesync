@@ -1089,6 +1089,9 @@ fn iroh_stream(
     lease: Option<Arc<()>>,
 ) -> Stream {
     let peer_addr = selected_addr(&conn).unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0)));
+    // Every stream starts as bulk data, until its operation says otherwise
+    // (QUIC's default priority, 0, would rank it below bulk).
+    let _ = send.set_priority(crate::transport::Class::Bulk.priority());
     Stream {
         alpn: conn.alpn().to_vec(),
         peer_key: Some(*conn.remote_id().as_bytes()),
@@ -1326,6 +1329,45 @@ mod tests {
         assert!(rc.connect(&b.public_key()).await.is_err());
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         acceptor.abort();
+    }
+
+    /// A stream starts as bulk data, and its class sets its priority, on
+    /// either device.
+    #[tokio::test]
+    async fn a_streams_class_is_its_priority() {
+        use crate::transport::Class;
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        let priority = |s: &Stream| match &s.inner {
+            Inner::Iroh { send, .. } => send.priority().unwrap(),
+            Inner::Tcp(_) => panic!("not on iroh"),
+        };
+        let b_addr = rb.addr();
+        let server = tokio::spawn(async move {
+            let mut s = rb.accept().await.unwrap().unwrap();
+            let mut buf = [0u8; 1];
+            s.read_exact(&mut buf).await.unwrap();
+            let before = priority(&s);
+            s.set_class(Class::Interactive);
+            let after = priority(&s);
+            s.write_all(&buf).await.unwrap();
+            s.finish().await;
+            (before, after)
+        });
+        ra.add_peer(&b_addr).unwrap();
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        assert_eq!(priority(&s), Class::Bulk.priority());
+        s.set_class(Class::RealTime);
+        assert_eq!(priority(&s), i32::MAX);
+        s.write_all(b"x").await.unwrap();
+        let mut buf = [0u8; 1];
+        s.read_exact(&mut buf).await.unwrap();
+        s.finish().await;
+        assert_eq!(
+            server.await.unwrap(),
+            (Class::Bulk.priority(), Class::Interactive.priority())
+        );
     }
 
     /// Sends `byte` on a new operation to `key` and returns the answer and

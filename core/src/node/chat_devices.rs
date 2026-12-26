@@ -92,7 +92,7 @@ impl Node {
             msg: chat::Message { path: None, ..msg },
             media: media.is_some(),
         };
-        write_msg(&mut s, &Msg::Request(req)).await?;
+        crate::protocol::write_request(&mut s, req).await?;
         match (expect_msg(&mut s).await?, media) {
             (Msg::Accepted, Some((path, size))) => {
                 let prog = sync::Progress::default();
@@ -200,7 +200,7 @@ impl Node {
                 since,
                 after: after.clone(),
             };
-            write_msg(&mut s, &Msg::Request(req)).await?;
+            crate::protocol::write_request(&mut s, req).await?;
             let reply = expect_msg(&mut s).await;
             s.finish().await;
             let page: crate::protocol::ChatPage = match reply? {
@@ -271,7 +271,8 @@ impl Node {
             self.rt.spawn(async move {
                 let send = async {
                     let mut s = node.connect(&Target::Device(device.clone())).await?;
-                    write_msg(&mut s, &Msg::Request(Request::ChatDeleted { deletions })).await?;
+                    crate::protocol::write_request(&mut s, Request::ChatDeleted { deletions })
+                        .await?;
                     let reply = expect_msg(&mut s).await;
                     s.finish().await;
                     match reply? {
@@ -416,12 +417,12 @@ impl Node {
         for device in self.own_devices() {
             let got = async {
                 let mut s = self.connect(&Target::Device(device.clone())).await?;
-                write_msg(
+                crate::protocol::write_request(
                     &mut s,
-                    &Msg::Request(Request::ChatMedia {
+                    Request::ChatMedia {
                         peer: peer.to_string(),
                         id: id.to_string(),
-                    }),
+                    },
                 )
                 .await?;
                 match expect_msg(&mut s).await? {

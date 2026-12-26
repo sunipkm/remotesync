@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use crate::Locked;
 use crate::node::{Node, Target};
-use crate::protocol::{Msg, Request, read_msg, write_msg};
+use crate::protocol::{Msg, Request, read_msg};
 
 /// The whole test ends within this, whatever happens; a way that hasn't
 /// answered by then counts as failed.
@@ -334,7 +334,7 @@ impl Node {
 
     /// The lightest request: proves the other side answers.
     async fn answer_hello(&self, s: &mut Stream) -> Result<()> {
-        write_msg(s, &Msg::Request(Request::Hello { name: self.name() })).await?;
+        crate::protocol::write_request(s, Request::Hello { name: self.name() }).await?;
         match tokio::time::timeout(Duration::from_secs(10), read_msg(s)).await?? {
             Msg::Hello { .. } => Ok(()),
             other => bail!("unexpected reply {other:?}"),

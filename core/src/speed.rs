@@ -21,7 +21,7 @@ use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::node::{Node, Target};
-use crate::protocol::{Msg, Request, expect_msg, write_msg};
+use crate::protocol::{Msg, Request, expect_msg};
 
 /// The default amount each way.
 pub const DEFAULT_MB: u64 = 10;
@@ -211,7 +211,7 @@ impl Node {
         req: Request,
     ) -> Result<remotesync_net::transport::Stream> {
         let mut s = self.connect(&Target::Device(id.to_string())).await?;
-        write_msg(&mut s, &Msg::Request(req)).await?;
+        crate::protocol::write_request(&mut s, req).await?;
         Ok(s)
     }
 
