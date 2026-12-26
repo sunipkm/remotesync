@@ -175,6 +175,9 @@ fn granted(conn: Connection, hello: &Hello) -> Result<Granted> {
 /// opens a connection for each other monitor, and again for a window whose
 /// connection was lost (see [`RECONNECT_FOR`]).
 pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Result<()> {
+    // Kept on time while another window covers the viewer's (macOS's App
+    // Nap would otherwise slow it, and the picture lag behind).
+    let _awake = remotesync_core::power::Activity::latency_critical("Showing a remote screen");
     let first = granted(first, &hello)?;
     let monitors = first.monitors.clone();
     let mut sessions = vec![first];

@@ -1,4 +1,5 @@
-//! Keeps the OS from throttling RemoteSync while a transfer runs.
+//! Keeps the OS from throttling RemoteSync while a transfer runs, or while
+//! a remote screen is shown.
 //!
 //! macOS "App Nap" slows down apps whose windows are hidden or covered
 //! (timer coalescing, lowered CPU and I/O priority), which is exactly the
@@ -19,21 +20,47 @@ unsafe impl Send for Activity {}
 unsafe impl Sync for Activity {}
 
 impl Activity {
+    /// For a transfer: no App Nap, and no idle sleep until it ends.
     pub fn begin(reason: &str) -> Activity {
         #[cfg(target_os = "macos")]
         {
-            use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-            let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                NSActivityOptions::UserInitiated,
-                &NSString::from_str(reason),
-            );
-            Activity { token }
+            Self::with(objc2_foundation::NSActivityOptions::UserInitiated, reason)
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = reason;
             Activity {}
         }
+    }
+
+    /// For a live picture (a remote screen): no App Nap, and the timers
+    /// and threads kept on time, also while its window is covered or
+    /// another app is in front. Without it, a covered viewer stops reading
+    /// promptly, frames queue up behind it, and the picture lags until it
+    /// has decoded them all. Idle sleep is still allowed.
+    pub fn latency_critical(reason: &str) -> Activity {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_foundation::NSActivityOptions;
+            Self::with(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                    | NSActivityOptions::LatencyCritical,
+                reason,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = reason;
+            Activity {}
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with(options: objc2_foundation::NSActivityOptions, reason: &str) -> Activity {
+        use objc2_foundation::{NSProcessInfo, NSString};
+        let token = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(options, &NSString::from_str(reason));
+        Activity { token }
     }
 }
 
