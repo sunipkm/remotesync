@@ -115,6 +115,7 @@ It shows the physical console: the login screen, or whichever session is on the 
 - **Notifications**: the helper's session process notifies the session on the display when a session starts, with the viewer's name and whether it controls or views the screen, and when it ends.
   It sends the notification from a process of that session's user, with that user's session bus, because a session bus admits only its own user.
   The login screen shows no notification.
+- **Locking**: when the last session that controlled the screen ends, the host node asks the helper to lock the session on the display, which it does through logind, as the app does with *Lock on Disconnect*: at once when the viewer closes its window, and 30 seconds after a lost connection unless a viewer controls the screen again.
 - Removing the package disables both units and removes the helper's setting.
   Purging it removes `/var/lib/remotesync-host`.
 

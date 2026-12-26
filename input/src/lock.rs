@@ -27,6 +27,14 @@ pub fn lock() -> anyhow::Result<()> {
     imp::lock()
 }
 
+/// Locks user `uid`'s session on the screen, as [`lock`] does the calling
+/// user's: for the login-screen helper (root), which locks a host device's
+/// console after remote control.
+#[cfg(target_os = "linux")]
+pub fn lock_session_of(uid: u32) -> anyhow::Result<()> {
+    imp::lock_uid(uid)
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,13 +98,16 @@ mod imp {
     }
 
     pub fn lock() -> anyhow::Result<()> {
+        lock_uid(rustix::process::getuid().as_raw())
+    }
+
+    pub fn lock_uid(uid: u32) -> anyhow::Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         rt.block_on(async {
             let conn = zbus::Connection::system().await?;
             let manager = logind(&conn).await?;
-            let uid = rustix::process::getuid().as_raw();
             let Some((path, locked)) = session_state(&conn, &manager, uid).await? else {
                 anyhow::bail!("this user has no session on the screen");
             };

@@ -127,6 +127,12 @@ fn lock_now() -> Result<()> {
     if remotesync_core::winservice::in_session_zero() {
         return ask_agent(crate::console::Call::Lock).map(|_| ());
     }
+    // A host device's node has no session: the login-screen helper locks
+    // the one on the display.
+    #[cfg(target_os = "linux")]
+    if remotesync_core::desktop::part().is_some_and(|p| p.host()) {
+        return ask_agent(crate::console::Call::Lock).map(|_| ());
+    }
     remotesync_input::lock::lock()
 }
 
@@ -184,14 +190,7 @@ pub fn serve(node: &Arc<Node>) {
             };
             #[cfg(target_os = "linux")]
             let done = if host {
-                through_agent(
-                    conn,
-                    Policy {
-                        lock: None,
-                        ..policy
-                    },
-                )
-                .await
+                through_agent(conn, policy).await
             } else if crate::console::at_login_screen()
                 && !remotesync_core::loginscreen::greeter_active()
             {

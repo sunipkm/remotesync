@@ -99,7 +99,7 @@ pub fn serve(
                 remotesync_input::set_clipboard_text(&text);
                 Msg::Done
             }
-            Call::Lock => answer(remotesync_input::lock::lock(), |()| Msg::Done),
+            Call::Lock => answer(lock_console(), |()| Msg::Done),
             Call::Screen { peer } => {
                 let _ = write_frame(&mut *w.locked(), &Msg::Done);
                 break Ok(Some(peer));
@@ -670,4 +670,17 @@ mod tests {
         let answer: Msg = read_frame(&mut node).unwrap();
         assert!(matches!(answer, Msg::Failed(e) if e.contains("version")));
     }
+}
+
+/// Locks the console for its node: the console agent's own session
+/// (Windows); for the login-screen helper (root, Linux), the session on the
+/// display, a host device's after remote control.
+fn lock_console() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if rustix::process::geteuid().is_root() {
+        let uid = remotesync_core::loginscreen::active_user()
+            .ok_or_else(|| anyhow::anyhow!("no one's session is on the display"))?;
+        return remotesync_input::lock::lock_session_of(uid);
+    }
+    remotesync_input::lock::lock()
 }
