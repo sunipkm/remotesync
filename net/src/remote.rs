@@ -1225,9 +1225,14 @@ async fn exchange_certs(
     Ok(identity::fingerprint(&cert.into()))
 }
 
-/// Windows as on the LAN stack; Bbr3 congestion control, started afresh
-/// after a quiet spell (see `restart.rs`; noq marks Bbr3 experimental:
-/// `REMOTESYNC_CC=cubic` or `newreno` switches back). iroh manages
+/// Windows as on the LAN stack; Cubic congestion control (noq's default).
+/// `REMOTESYNC_CC=bbr3` selects noq's experimental Bbr3, started afresh
+/// after a quiet spell (see `restart.rs`), and `newreno` NewReno. Bbr3 was
+/// the default until it was found to stall a remote desktop session: at
+/// 20 Mbit/s on a path that carries 60, every large keyframe counted as a
+/// burst after a quiet spell, and the fresh Bbr3's losses held frames back
+/// for 2 to 12 s; Cubic carries the same session without a stall, and
+/// transfers as fast (`net/examples/burst.rs`). iroh manages
 /// keep-alives and idle timeouts per path itself.
 fn transport_config() -> QuicTransportConfig {
     use noq::congestion;
@@ -1242,12 +1247,15 @@ fn transport_config() -> QuicTransportConfig {
         // connection found no place to open.
         .max_concurrent_multipath_paths(MAX_PATHS);
     b = match std::env::var("REMOTESYNC_CC").as_deref() {
-        Ok("cubic") => b,
+        // Bbr3, started afresh after a quiet spell (see `restart.rs`).
+        Ok("bbr3") => {
+            b.congestion_controller_factory(Arc::new(crate::restart::RestartingConfig::default()))
+        }
         Ok("newreno") => {
             b.congestion_controller_factory(Arc::new(congestion::NewRenoConfig::default()))
         }
-        // Bbr3, started afresh after a quiet spell (see `restart.rs`).
-        _ => b.congestion_controller_factory(Arc::new(crate::restart::RestartingConfig::default())),
+        // Cubic, noq's default.
+        _ => b,
     };
     if let Some(mtu) = std::env::var("REMOTESYNC_MTU")
         .ok()
