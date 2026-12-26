@@ -85,7 +85,7 @@ No n0 DNS, pkarr or public relays are used.
 ### Local Path
 
 The local path (`net/src/local.rs`) is a custom transport of iroh, on a UDP socket of RemoteSync's own with buffers of 8 MB: iroh's own sockets cannot be sized, and fast local links overflow the operating systems' defaults (768 KB/9 KB on macOS, 64 KB on Windows).
-iroh is used through `remotesync-iroh`, which opens such paths after the handshake as well (`iroh/README.md`).
+The iroh library is used through `remotesync-iroh`, which opens such paths after the handshake as well (`iroh/README.md`).
 
 - **Addresses.**
   A device's local paths are its private IPv4 addresses with its listening port, from three sources:
@@ -148,15 +148,18 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
   A stream starts as Bulk, above QUIC's default priority of 0.
   The device that opens a stream sets the class from its request when it sends the request (`protocol::write_request`), and the device that accepts it sets the same class when it reads the request.
   A service's class follows from its name, whatever its version (`service::class_of`).
-- Congestion control is noq's experimental Bbr3.
-  Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
-  After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.
-  Cubic moves bursts after quiet spells as fast as Bbr3 with these fresh starts (`net/examples/burst.rs`).
-  A remote desktop session of 20 Mbit/s on a path of 60 Mbit/s has less to send than it could, so each large keyframe starts Bbr3 afresh.
-  From linux-host to a Mac, the losses that followed held frames back for 2 to 12 s; with `REMOTESYNC_CC=cubic` on the host, the session ran without a stall.
-  Cubic is not the default because a connection that is busy from its start under Cubic does not move to a local path that opens meanwhile.
+- **Congestion control by traffic class** (`net/src/classes.rs`), through RemoteSync's fork of noq-proto ([noq-proto/README.md](../noq-proto/README.md)), which gives the controller each packet's priority and lets it admit packets by priority.
+  One Bbr3 model of the path serves every class: its bandwidth estimate, its shortest round trip, and its pacing.
+  - Instrument and Bulk share Bbr3's congestion window, Instrument first.
+    Bbr3 starts afresh when they have more to send than the window lets out after at least 1 s in which they sent nothing, whatever Real-time or Interactive traffic continued meanwhile, and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
+    After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s, which the fresh starts avoid.
+  - Real-time and Interactive may go beyond what the window lets out, by 80 % of the bandwidth-delay product and 16 packets more, Real-time first.
+    A transfer that fills the window therefore does not hold back a frame, a keystroke or a path's probes, and their packets count in flight, so that the window lets out that much less of the other classes while they run.
+  - A remote desktop's keyframe never starts Bbr3 afresh.
+    When it did (Bbr3 started afresh after any spell of less to send than it could, `REMOTESYNC_CC=bbr3`), a session of 20 Mbit/s on a path of 60 Mbit/s from linux-host to a Mac stalled for 2 to 12 s at keyframes.
+  - Cubic (`REMOTESYNC_CC=cubic`) is not used, because a connection that is busy from its start under Cubic does not move to a local path that opens meanwhile.
 - *Settings → Network → Local Connection* chooses Automatic (iroh, then TCP), UDP only (iroh) or TCP only.
-- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
+- **Overrides**, read at startup: `REMOTESYNC_CC=bbr3`, `cubic` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
   `REMOTESYNC_RELAY_ONLY=1` disables direct paths, for relay measurements.
 - **Peer loss** is noticed once none of a connection's paths answers, and over TCP within about 30 s (keepalive probes).
   Cancellation is signalled to the peer.

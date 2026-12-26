@@ -17,6 +17,7 @@
 //! Every connection yields a [`transport::Stream`] that says which
 //! [`transport::PathKind`] it went over.
 
+mod classes;
 pub mod identity;
 pub mod local;
 pub mod punch;

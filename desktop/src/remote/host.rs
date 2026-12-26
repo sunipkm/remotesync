@@ -220,6 +220,59 @@ impl CatchUp {
     }
 }
 
+/// The encoder's bitrate as the viewer keeps up: lowered by 30 % each time
+/// it falls behind (to [`Adapt::FLOOR`] at least), raised by 10 % after
+/// each [`Adapt::RAISE_AFTER`] in which it kept up, and never above the
+/// bitrate the viewer asked for.
+struct Adapt {
+    requested: u32,
+    current: u32,
+    changed: Option<Instant>,
+}
+
+impl Adapt {
+    /// kbit/s: below, a remote desktop is barely readable.
+    const FLOOR: u32 = 1_000;
+    const RAISE_AFTER: Duration = Duration::from_secs(10);
+
+    fn new(kbps: u32) -> Adapt {
+        Adapt {
+            requested: kbps,
+            current: kbps,
+            changed: None,
+        }
+    }
+
+    /// The viewer asked for `kbps` (the session menu).
+    fn asked(&mut self, kbps: u32) {
+        *self = Adapt::new(kbps);
+    }
+
+    /// The viewer fell behind: the lower bitrate, if it changes.
+    fn fell_behind(&mut self, now: Instant) -> Option<u32> {
+        let next = (self.current / 10 * 7).max(Self::FLOOR.min(self.requested));
+        (next < self.current).then(|| {
+            self.current = next;
+            self.changed = Some(now);
+            next
+        })
+    }
+
+    /// The viewer keeps up: the higher bitrate, when it is time for one.
+    fn keeping_up(&mut self, now: Instant) -> Option<u32> {
+        let due = self
+            .changed
+            .is_some_and(|t| now.saturating_duration_since(t) >= Self::RAISE_AFTER);
+        (due && self.current < self.requested).then(|| {
+            self.current = (self.current / 10 * 11)
+                .max(self.current + 100)
+                .min(self.requested);
+            self.changed = Some(now);
+            self.current
+        })
+    }
+}
+
 /// What a session needs to know of this device's settings.
 #[derive(Clone)]
 struct Policy {
@@ -698,6 +751,9 @@ async fn session(
         // Frames held back while the viewer is behind (where it
         // acknowledges them).
         let mut catch_up = CatchUp::default();
+        // The encoder's bitrate, following whether the viewer keeps up
+        // (where it acknowledges frames).
+        let mut adapt = Adapt::new(limits.3);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             // The sound's codec the route calls for, when it changed.
@@ -717,6 +773,7 @@ async fn session(
                     Menu::Bitrate(kbps) => {
                         let kbps = kbps.clamp(500, 50_000);
                         limits.3 = kbps;
+                        adapt.asked(kbps);
                         match pipeline.encoder.set_kbps(kbps) {
                             Ok(()) => log::info!("desktop: {peer}: {kbps} kbit/s"),
                             Err(e) => log::warn!("desktop: {peer}: the bitrate: {e:#}"),
@@ -747,9 +804,18 @@ async fn session(
                                 let behind = acks.locked().behind(started, limits.3);
                                 let pass = catch_up.pass(keyframe, behind, started);
                                 match (was_behind, catch_up.behind_since) {
-                                    (None, Some(_)) => log::info!(
-                                        "desktop: {peer} fell behind: frames are dropped until it catches up"
-                                    ),
+                                    (None, Some(_)) => {
+                                        log::info!(
+                                            "desktop: {peer} fell behind: frames are dropped until it catches up"
+                                        );
+                                        if let Some(kbps) = adapt.fell_behind(started) {
+                                            limits.3 = kbps;
+                                            match pipeline.encoder.set_kbps(kbps) {
+                                                Ok(()) => log::info!("desktop: {peer}: {kbps} kbit/s, to keep up"),
+                                                Err(e) => log::warn!("desktop: {peer}: the bitrate: {e:#}"),
+                                            }
+                                        }
+                                    }
                                     (Some(t), None) => log::info!(
                                         "desktop: {peer} caught up after {} ms",
                                         started.saturating_duration_since(t).as_millis()
@@ -788,6 +854,16 @@ async fn session(
                 }
                 _ = tick.tick() => {
                     let now = Instant::now();
+                    if hello.acks
+                        && catch_up.behind_since.is_none()
+                        && let Some(kbps) = adapt.keeping_up(now)
+                    {
+                        limits.3 = kbps;
+                        match pipeline.encoder.set_kbps(kbps) {
+                            Ok(()) => log::info!("desktop: {peer}: {kbps} kbit/s, keeping up"),
+                            Err(e) => log::warn!("desktop: {peer}: the bitrate: {e:#}"),
+                        }
+                    }
                     if timing.due(now) && let Some(line) = timing.line(now) {
                         let dropped = pipeline.dropped.take();
                         let path = report().map(|r| format!("; {r}")).unwrap_or_default();
@@ -1632,6 +1708,31 @@ mod tests {
         assert!(acks.waiting.is_empty());
         assert!(!acks.behind(ms(5_000), 20_000));
         assert!(acks.report().starts_with("acknowledged within 634 ms"));
+    }
+
+    #[test]
+    fn the_bitrate_follows_whether_the_viewer_keeps_up() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let mut a = Adapt::new(20_000);
+        // Nothing to raise before it fell behind.
+        assert_eq!(a.keeping_up(s(60)), None);
+        assert_eq!(a.fell_behind(s(0)), Some(14_000));
+        assert_eq!(a.fell_behind(s(1)), Some(9_800));
+        // Raised only after 10 s of keeping up, and not past the request.
+        assert_eq!(a.keeping_up(s(5)), None);
+        assert_eq!(a.keeping_up(s(11)), Some(10_780));
+        for i in 2..40 {
+            a.keeping_up(s(11 + 10 * i));
+        }
+        assert_eq!(a.current, 20_000);
+        // Never below the floor; the menu's choice starts over.
+        for i in 0..20 {
+            a.fell_behind(s(1_000 + i));
+        }
+        assert_eq!(a.current, Adapt::FLOOR);
+        a.asked(5_000);
+        assert_eq!((a.current, a.requested), (5_000, 5_000));
     }
 
     #[test]

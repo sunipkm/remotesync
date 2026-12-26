@@ -1228,13 +1228,14 @@ async fn exchange_certs(
     Ok(identity::fingerprint(&cert.into()))
 }
 
-/// Windows as on the LAN stack; Bbr3 congestion control, started afresh
-/// after a quiet spell (see `restart.rs`; noq marks Bbr3 experimental:
-/// `REMOTESYNC_CC=cubic` or `newreno` switches back). Cubic carries bursts
-/// as fast (`net/examples/burst.rs`) and avoids a remote desktop's stalls
-/// at keyframes on some paths, but a connection busy from its start under
-/// Cubic never moves to a local path that opens meanwhile (the local path
-/// tests fail with it). iroh manages
+/// Windows as on the LAN stack; congestion control by traffic class
+/// (`classes.rs`: Bbr3, with room for real-time and interactive streams
+/// beyond its window, and fresh starts after transfers' quiet spells only).
+/// `REMOTESYNC_CC=bbr3` selects Bbr3 started afresh after any quiet spell
+/// (`restart.rs`), which stalled a remote desktop at keyframes on some
+/// paths; `cubic` or `newreno` noq's others (a connection busy from its
+/// start under Cubic never moves to a local path that opens meanwhile: the
+/// local path tests fail with it). iroh manages
 /// keep-alives and idle timeouts per path itself.
 fn transport_config() -> QuicTransportConfig {
     use noq::congestion;
@@ -1253,8 +1254,12 @@ fn transport_config() -> QuicTransportConfig {
         Ok("newreno") => {
             b.congestion_controller_factory(Arc::new(congestion::NewRenoConfig::default()))
         }
-        // Bbr3, started afresh after a quiet spell (see `restart.rs`).
-        _ => b.congestion_controller_factory(Arc::new(crate::restart::RestartingConfig::default())),
+        // Bbr3, started afresh after any quiet spell (see `restart.rs`).
+        Ok("bbr3") => {
+            b.congestion_controller_factory(Arc::new(crate::restart::RestartingConfig::default()))
+        }
+        // By traffic class (see `classes.rs`).
+        _ => b.congestion_controller_factory(Arc::new(crate::classes::ClassesConfig::default())),
     };
     if let Some(mtu) = std::env::var("REMOTESYNC_MTU")
         .ok()

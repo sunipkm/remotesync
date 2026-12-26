@@ -231,7 +231,8 @@ impl InFlightByPriority {
             .sum()
     }
 
-    pub(crate) fn insert(&mut self, priority: Option<i32>, bytes: u64) {
+    /// Counts `bytes` sent with `priority` (noq-proto does, for each packet sent).
+    pub fn insert(&mut self, priority: Option<i32>, bytes: u64) {
         self.total += bytes;
         match self.by.iter_mut().find(|(p, _)| *p == priority) {
             Some((_, b)) => *b += bytes,
@@ -239,7 +240,8 @@ impl InFlightByPriority {
         }
     }
 
-    pub(crate) fn remove(&mut self, priority: Option<i32>, bytes: u64) {
+    /// No longer counts `bytes` sent with `priority` (acknowledged, lost or abandoned).
+    pub fn remove(&mut self, priority: Option<i32>, bytes: u64) {
         self.total = self.total.saturating_sub(bytes);
         if let Some((_, b)) = self.by.iter_mut().find(|(p, _)| *p == priority) {
             *b = b.saturating_sub(bytes);
