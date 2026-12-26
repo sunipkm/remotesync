@@ -113,6 +113,13 @@ impl Kvm {
         self.hold_display(heard && !let_sleep);
     }
 
+    /// The desk was disconnected: what was heard of it no longer holds the
+    /// display on.
+    pub(crate) fn release_desk_awake(&self) {
+        *self.kvm.awake.heard.locked() = None;
+        self.hold_display(false);
+    }
+
     fn hold_display(&self, on: bool) {
         if self.kvm.awake.held.swap(on, Ordering::Relaxed) == on {
             return;

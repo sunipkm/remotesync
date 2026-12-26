@@ -98,8 +98,11 @@ The app, running in the user's session, hands the session's environment to the d
   Of either, the one chosen last (`Desk::chosen`) is used, then the one with the most devices reached, then the one used last.
   Choosing a desk is a change of the desk, so the choice reaches all its devices.
   With no desk reachable, the desk last arranged remains in use for a while, and arranging a device that belongs to no desk starts a new one.
-- A computer disconnects from all desks with `disconnect_desks` (`KeyboardMouse::disconnected`, stored on that computer only).
+- A computer disconnects from all desks with `disconnect_desks` (`KeyboardMouse::disconnected`, stored on each computer).
   The setting lists the devices of the desk that was in use and every desk device reachable at that time.
+  The computer then tells each listed device over the `remotesync.desk-disconnect/1` service, and each device of a desk it shares with that computer disconnects in the same way, without telling others.
+  A device that does not offer the service declines it, and remains connected.
+  A disconnection releases at once a display held on for the desk.
   A desk is then used only when a device outside that list is reachable, which indicates that the computer was moved to another desk.
   Links remain open, because they show which devices are reachable, and input from a listed device is returned to it as `TakenBack`.
   While another desk is in use, listed devices that are out of reach are removed from the list, so that returning to them connects their desk again.

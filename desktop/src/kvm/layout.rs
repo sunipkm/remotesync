@@ -45,6 +45,10 @@ use remotesync_core::service::{Flow, ServiceConn};
 pub const SERVICE: &str = "remotesync.layout/3";
 /// The service of devices from before names (see the module).
 pub const SERVICE_V2: &str = "remotesync.layout/2";
+/// A desk's device disconnected from all desks: the devices it tells
+/// disconnect as well ([`Kvm::disconnect_desks`]). A device without it
+/// declines, and stays connected.
+pub const DISCONNECT_SERVICE: &str = "remotesync.desk-disconnect/1";
 /// The longest name of a desk, in characters.
 const NAME_MAX: usize = 40;
 /// How often desks are swapped with their devices, besides on change.
@@ -461,10 +465,49 @@ impl Kvm {
         self.node.notify();
     }
 
-    /// Disconnects this computer from all desks: none is in use here until
-    /// a device of another desk connects, or a desk is chosen. The desks
-    /// stay as they are on their other devices.
+    /// Disconnects this computer from all desks, and the devices of the
+    /// desk in use (and every desk device reachable) from theirs: none is
+    /// in use on them until a device of another desk connects, or a desk is
+    /// chosen.
     pub fn disconnect_desks(&self) -> Result<()> {
+        let devices = self.disconnect_here()?;
+        let me = self.node.id().to_string();
+        for device in devices.into_iter().filter(|d| *d != me) {
+            let node = self.node.clone();
+            self.node.rt.spawn(async move {
+                match node
+                    .open_service(&device, DISCONNECT_SERVICE, Flow::Any)
+                    .await
+                {
+                    Ok(s) => s.finish().await,
+                    Err(e) => log::debug!("keyboard and mouse: disconnecting {device}: {e:#}"),
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// `peer`, a device of a desk here, disconnected from all desks: so
+    /// does this computer (without telling the others: `peer` told them).
+    pub(crate) fn disconnected_by(&self, peer: &str) {
+        if !self.desk_members().iter().any(|d| d == peer) || self.disconnected_from(peer) {
+            return;
+        }
+        let name = self
+            .node
+            .device_name(peer)
+            .unwrap_or_else(|| peer.to_string());
+        match self.disconnect_here() {
+            Ok(_) => log::info!("keyboard and mouse: {name} disconnected the desk"),
+            Err(e) => log::warn!("keyboard and mouse: {name} disconnected the desk: {e:#}"),
+        }
+    }
+
+    /// Disconnects this computer from all desks; the devices it lists as
+    /// disconnected (those of the desk in use, and every desk device
+    /// reachable). A screen held on for the desk follows its own timer
+    /// again at once.
+    fn disconnect_here(&self) -> Result<Vec<String>> {
         let mut devices = self.devices_here();
         {
             let mut cfg = self.node.config.locked();
@@ -477,15 +520,16 @@ impl Kvm {
             devices.dedup();
             km.disconnected = Some(Disconnected {
                 at: now_ms(),
-                devices,
+                devices: devices.clone(),
                 network: None, // noted within seconds (`watch_network`)
             });
             *active = None;
         }
+        self.release_desk_awake();
         log::info!("keyboard and mouse: disconnected from all desks");
         self.node.save_config()?;
         self.node.notify();
-        Ok(())
+        Ok(devices)
     }
 
     /// Whether `device` is one this computer disconnected from, and not at

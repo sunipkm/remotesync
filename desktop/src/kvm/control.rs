@@ -65,6 +65,22 @@ impl Kvm {
                     }
                 });
         }
+        // A desk's device disconnected: this one disconnects too.
+        let me = Arc::downgrade(self);
+        self.node.register_service(
+            layout::DISCONNECT_SERVICE,
+            Flow::Any,
+            Who::Own,
+            move |conn| {
+                let me = me.clone();
+                async move {
+                    if let Some(node) = me.upgrade() {
+                        node.disconnected_by(&conn.peer_id);
+                    }
+                    conn.stream.finish().await;
+                }
+            },
+        );
         let node = self.clone();
         self.node.rt.spawn(async move { node.keep_layout().await });
         self.start_desk_awake();

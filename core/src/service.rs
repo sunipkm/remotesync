@@ -64,6 +64,7 @@ pub fn class_of(name: &str) -> crate::transport::Class {
         | "remotesync.bus"
         | "remotesync.layout"
         | "remotesync.desk-in-use"
+        | "remotesync.desk-disconnect"
         | "remotesync.guests"
         | "remotesync.rename" => Class::Interactive,
         "remotesync.stream" => Class::Instrument,
