@@ -602,14 +602,6 @@ impl View {
         self.report(Instant::now());
         self.button = None;
         self.screen = None;
-        // macOS: a window dropped in its own close event leaves AppKit to
-        // free its frame view afterwards, when winit's observer of it is
-        // gone (a crash on macOS 27): hidden now, dropped with the viewer.
-        #[cfg(target_os = "macos")]
-        if let Some(w) = &self.window {
-            w.set_visible(false);
-            return;
-        }
         self.window = None;
     }
 

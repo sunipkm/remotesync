@@ -366,7 +366,14 @@ mod mac {
 
     impl Drop for Button {
         fn drop(&mut self) {
-            self.button.removeFromSuperview();
+            // Left in its view, which frees it with the window: once
+            // pressed, AppKit holds the button (the window's first
+            // responder, its mouse tracking) without owning it, and freed
+            // before the window it crashed the viewer as the window closed.
+            // Its target goes now (a button doesn't retain its target).
+            // SAFETY: on the main thread, where the button is used.
+            unsafe { self.button.setTarget(None) };
+            self.button.setHidden(true);
         }
     }
 }
