@@ -162,14 +162,16 @@ impl Acks {
 
     /// Whether the viewer is behind: the oldest frame not acknowledged has
     /// waited longer than the path's delay, its own time to send at `kbps`,
-    /// and [`BEHIND`].
-    fn behind(&self, now: Instant, kbps: u32) -> bool {
+    /// and `margin` ([`BEHIND`] to fall behind; a third of it, while
+    /// behind, to catch up: otherwise the viewer would fall behind again at
+    /// the next frame, the one after catching up being a keyframe).
+    fn behind(&self, now: Instant, kbps: u32, margin: Duration) -> bool {
         let Some(&(_, at, bytes)) = self.waiting.front() else {
             return false;
         };
         let sending =
             Duration::from_micros((bytes as u64).saturating_mul(8000) / u64::from(kbps.max(1)));
-        now.saturating_duration_since(at) > self.path_delay() + sending + BEHIND
+        now.saturating_duration_since(at) > self.path_delay() + sending + margin
     }
 }
 
@@ -234,6 +236,9 @@ impl Adapt {
     /// kbit/s: below, a remote desktop is barely readable.
     const FLOOR: u32 = 1_000;
     const RAISE_AFTER: Duration = Duration::from_secs(10);
+    /// The least time between two cuts: falling behind again at once is
+    /// the same congestion, not more of it.
+    const CUT_EVERY: Duration = Duration::from_secs(2);
 
     fn new(kbps: u32) -> Adapt {
         Adapt {
@@ -248,8 +253,16 @@ impl Adapt {
         *self = Adapt::new(kbps);
     }
 
-    /// The viewer fell behind: the lower bitrate, if it changes.
+    /// The viewer fell behind: the lower bitrate, if it changes (at most
+    /// once every [`Adapt::CUT_EVERY`]).
     fn fell_behind(&mut self, now: Instant) -> Option<u32> {
+        if self
+            .changed
+            .is_some_and(|t| now.saturating_duration_since(t) < Self::CUT_EVERY)
+            && self.current < self.requested
+        {
+            return None;
+        }
         let next = (self.current / 10 * 7).max(Self::FLOOR.min(self.requested));
         (next < self.current).then(|| {
             self.current = next;
@@ -801,7 +814,12 @@ async fn session(
                             let started = Instant::now();
                             let pass = if hello.acks {
                                 let was_behind = catch_up.behind_since;
-                                let behind = acks.locked().behind(started, limits.3);
+                                let margin = if catch_up.behind_since.is_some() {
+                                    BEHIND / 3
+                                } else {
+                                    BEHIND
+                                };
+                                let behind = acks.locked().behind(started, limits.3, margin);
                                 let pass = catch_up.pass(keyframe, behind, started);
                                 match (was_behind, catch_up.behind_since) {
                                     (None, Some(_)) => {
@@ -1691,22 +1709,22 @@ mod tests {
         acks.sent(0, 10_000, t0);
         acks.received(0, ms(20));
         assert_eq!(acks.path_delay(), Duration::from_millis(20));
-        assert!(!acks.behind(ms(20), 20_000));
+        assert!(!acks.behind(ms(20), 20_000, BEHIND));
         // A frame waiting 200 ms is not behind; 400 ms is.
         acks.sent(33_333, 10_000, ms(33));
-        assert!(!acks.behind(ms(233), 20_000));
-        assert!(acks.behind(ms(400), 20_000));
+        assert!(!acks.behind(ms(233), 20_000, BEHIND));
+        assert!(acks.behind(ms(400), 20_000, BEHIND));
         // A keyframe of 750 KB takes 300 ms to send at 20 Mbit/s: allowed.
         let mut acks = Acks::default();
         acks.sent(0, 750_000, t0);
-        assert!(!acks.behind(ms(550), 20_000));
-        assert!(acks.behind(ms(650), 20_000));
+        assert!(!acks.behind(ms(550), 20_000, BEHIND));
+        assert!(acks.behind(ms(650), 20_000, BEHIND));
         // Acknowledging a later frame clears those before it.
         acks.sent(33_333, 1_000, ms(33));
         acks.sent(66_666, 1_000, ms(66));
         acks.received(66_666, ms(700));
         assert!(acks.waiting.is_empty());
-        assert!(!acks.behind(ms(5_000), 20_000));
+        assert!(!acks.behind(ms(5_000), 20_000, BEHIND));
         assert!(acks.report().starts_with("acknowledged within 634 ms"));
     }
 
@@ -1718,17 +1736,19 @@ mod tests {
         // Nothing to raise before it fell behind.
         assert_eq!(a.keeping_up(s(60)), None);
         assert_eq!(a.fell_behind(s(0)), Some(14_000));
-        assert_eq!(a.fell_behind(s(1)), Some(9_800));
+        // Falling behind again at once: no further cut.
+        assert_eq!(a.fell_behind(s(1)), None);
+        assert_eq!(a.fell_behind(s(2)), Some(9_800));
         // Raised only after 10 s of keeping up, and not past the request.
         assert_eq!(a.keeping_up(s(5)), None);
-        assert_eq!(a.keeping_up(s(11)), Some(10_780));
+        assert_eq!(a.keeping_up(s(12)), Some(10_780));
         for i in 2..40 {
-            a.keeping_up(s(11 + 10 * i));
+            a.keeping_up(s(12 + 10 * i));
         }
         assert_eq!(a.current, 20_000);
         // Never below the floor; the menu's choice starts over.
         for i in 0..20 {
-            a.fell_behind(s(1_000 + i));
+            a.fell_behind(s(1_000 + 2 * i));
         }
         assert_eq!(a.current, Adapt::FLOOR);
         a.asked(5_000);
