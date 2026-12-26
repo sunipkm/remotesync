@@ -34,6 +34,20 @@ impl LoginScreen {
             Ok(d) => d,
             Err(e) => wake_display().with_context(|| format!("{e:#}"))?,
         };
+        Self::over(display)
+    }
+
+    /// Over the display DRM shows lit, or [`LoginScreen::open_unplaced`]
+    /// where none is: without waking one (an X11 session on NVIDIA's
+    /// driver, which DRM shows unlit, takes its input through X).
+    pub fn open_or_unplaced() -> Result<LoginScreen> {
+        match drm_display() {
+            Ok(d) => Self::over(d),
+            Err(_) => Self::open_unplaced(),
+        }
+    }
+
+    fn over(display: Bounds) -> Result<LoginScreen> {
         let mut uinput = Uinput::new(display)?;
         let pointer = (
             display.x + display.width / 2,

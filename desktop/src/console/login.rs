@@ -97,12 +97,17 @@ fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
     // A host device asks only for the screen, whose session finds its own
     // input: its virtual devices may go without a lit display (an X11
     // session on NVIDIA's driver shows none to DRM).
-    let desktop = match remotesync_input::login::LoginScreen::open() {
-        Err(e) if owner.host => {
-            log::info!("login screen: {e:#}; the virtual devices are not placed");
-            remotesync_input::login::LoginScreen::open_unplaced()?
+    let desktop = if owner.host && loginscreen::session_x11().is_ok() {
+        // Shown through X: nothing to wake or place over.
+        remotesync_input::login::LoginScreen::open_or_unplaced()?
+    } else {
+        match remotesync_input::login::LoginScreen::open() {
+            Err(e) if owner.host => {
+                log::info!("login screen: {e:#}; the virtual devices are not placed");
+                remotesync_input::login::LoginScreen::open_unplaced()?
+            }
+            d => d?,
         }
-        d => d?,
     };
     let done = Arc::new(AtomicBool::new(false));
     let watched = s.try_clone()?;
@@ -197,6 +202,11 @@ pub fn run_login_helper() -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // GStreamer's cache of its plugins, as the sessions found them: kept
+    // between sessions, but read again as the helper starts, so that a
+    // plugin that found no device before (NVENC without its driver, or
+    // without access to it) is asked again.
+    let _ = std::fs::remove_file(format!("{RUNTIME}/gstreamer-registry.bin"));
     let _ = std::fs::remove_file(path);
     let listener =
         UnixListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;

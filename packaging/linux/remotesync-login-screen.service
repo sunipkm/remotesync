@@ -29,8 +29,13 @@ PrivateTmp=yes
 # Its own /tmp, but the X servers' sockets: the login screen's display.
 BindPaths=-/tmp/.X11-unix
 DeviceAllow=/dev/uinput rw
-# Displays (read, and KMS capture), and the GPU (EGL, and its encoder).
+# Displays (read, and KMS capture), and the GPU (EGL, and its encoder):
+# NVIDIA's own devices too, for its encoder (NVENC, through CUDA).
 DeviceAllow=char-drm rw
+DeviceAllow=char-nvidia rw
+DeviceAllow=char-nvidiactl rw
+DeviceAllow=char-nvidia-uvm rw
+DeviceAllow=char-nvidia-caps rw
 
 [Install]
 WantedBy=multi-user.target

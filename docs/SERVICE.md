@@ -83,7 +83,7 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   A sleeping display is woken by a Shift key tap through the virtual keyboard.
 - **The unit's sandbox.**
   Unix sockets only, no network.
-  A read-only file system except `/etc/remotesync` and the runtime directory, homes hidden, the users' runtime directories readable, a private `/tmp` with the X servers' sockets (`/tmp/.X11-unix`), and access to `/dev/uinput` and to DRM, read and write for KMS capture, EGL and the GPU's encoder.
+  A read-only file system except `/etc/remotesync` and the runtime directory, homes hidden, the users' runtime directories readable, a private `/tmp` with the X servers' sockets (`/tmp/.X11-unix`), and access to `/dev/uinput`, to DRM, read and write for KMS capture, EGL and the GPU's encoder, and to NVIDIA's devices for its encoder (NVENC, through CUDA).
   `PrivateNetwork` is not set, because the X server's abstract Unix socket belongs to the network namespace.
 - **The helper serves a connection only** when the peer's user ID is the owner's, the peer process belongs to the owner's `remotesync@<owner>.service` (its cgroup, which only root and systemd assign), and logind's active session on `seat0` is the greeter's or the owner's own Wayland session.
   Another user's session is never shown.
