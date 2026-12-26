@@ -114,7 +114,8 @@ impl Encoder {
                      ! vah264lpenc rate-control=cbr bitrate={kbps} key-int-max={gop} ! {tail}"
                 ),
             ),
-            // NVIDIA's encoder (NVENC), where VA-API isn't (its X driver).
+            // NVIDIA's encoder (NVENC), where VA-API isn't (its X driver);
+            // where it is present, nothing after it is tried.
             (
                 "nvh264enc",
                 format!(
@@ -149,6 +150,8 @@ impl Encoder {
             }
             match Self::try_start(name, &launch) {
                 Ok(e) => return Ok(e),
+                // Not yet replaced by x264: NVENC's failures are seen.
+                Err(e) if name == "nvh264enc" => bail!("NVENC (nvh264enc) did not start: {e:#}"),
                 Err(e) => {
                     log::info!("desktop: {name} did not start: {e:#}");
                     failures.push(format!("{name}: {e:#}"));
