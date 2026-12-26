@@ -120,6 +120,7 @@ fn start_device_as(server: &str, name: &str, enroll_key: Option<String>, cli: bo
             name: name.into(),
             platform: "test".into(),
             cli,
+            host: false,
             asleep: Default::default(),
             away: Default::default(),
             session: None,
@@ -1271,6 +1272,15 @@ async fn a_managing_device_runs_its_fleet_and_nothing_else() {
         },
     ));
     assert!(nas.wait(refused).await.contains("Manage"));
+    // Remote Desktop is the sponsor's to give, as SSH In.
+    nas.client.send(create(
+        "0e0e0e0e",
+        Caps {
+            desktop: remotesync_coord::caps::Desktop::View,
+            ..fleet_caps(Gets::default())
+        },
+    ));
+    assert!(nas.wait(refused).await.contains("Remote Desktop"));
     nas.client.send(create(
         "0e0e0e0e",
         Caps {

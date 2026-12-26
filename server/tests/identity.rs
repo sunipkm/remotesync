@@ -81,6 +81,7 @@ async fn first_answer(
             name: "laptop".into(),
             platform: "test".into(),
             cli: false,
+            host: false,
             asleep: Default::default(),
             away: Default::default(),
             session: None,

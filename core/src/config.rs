@@ -532,6 +532,17 @@ impl Config {
         }
     }
 
+    /// What `peer` may do with this device's screen, if this device has
+    /// capabilities (a host device): its sponsor's user devices control
+    /// it, others get what Accept gives them.
+    pub fn desktop(&self, peer: &str) -> Option<caps::Desktop> {
+        let (caps, sponsor) = self.mine()?;
+        Some(
+            self.caller(peer)
+                .map_or(caps::Desktop::None, |c| caps.desktop_for(sponsor, c)),
+        )
+    }
+
     /// Whether `peer` may SSH in, if this device has capabilities: its
     /// sponsor's devices always, the collaborators SSH In names.
     pub fn ssh_allowed(&self, peer: &str) -> Option<bool> {

@@ -3,12 +3,21 @@
 // same capabilities, so what's chosen under Basic shows under Advanced.
 
 import { useEffect, useState } from "react";
-import type { Caps, Devices, Entry, Gets, Names, Who } from "../types";
+import type { Caps, Desktop, Devices, Entry, Gets, Names, Who } from "../types";
 import { Seg } from "./Bits";
 import { ANY_PORT, namesText, parseNames, parsePorts, portsText } from "../lib/caps";
 
 type Flag = "receive" | "send" | "browse";
 const FLAGS: [Flag, string][] = [["receive", "Receive"], ["send", "Send"], ["browse", "Browse"]];
+
+const DESKTOP: [Desktop, string][] = [["none", "None"], ["view", "View"], ["control", "Control"]];
+
+/** Remote Desktop's levels up to `max` (an entry gets no more than the
+ *  device has). */
+function desktopUpTo(max: Desktop | undefined): [Desktop, string][] {
+  const n = DESKTOP.findIndex(([d]) => d === (max ?? "none"));
+  return DESKTOP.slice(0, n + 1);
+}
 
 function Chip({ on, set, children }: { on: boolean; set: (v: boolean) => void; children: string }) {
   return <button type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => set(!on)}>{children}</button>;
@@ -130,6 +139,12 @@ function EntryRow({ entry, name, caps, set, remove, collaborator }: {
         {caps.stream_in && <Chip on={!!g.stream_in} set={(v) => set({ ...g, stream_in: v })}>Stream In</Chip>}
         {NAMES.map(([k, label]) => names(k, label))}
       </div>
+      {(caps.desktop ?? "none") !== "none" && (
+        <div className="field">Remote Desktop
+          <Seg value={desktopUpTo(caps.desktop).some(([d]) => d === g.desktop) ? (g.desktop ?? "none") : "none"}
+            options={desktopUpTo(caps.desktop)} label="Remote Desktop" set={(desktop) => set({ ...g, desktop })} />
+        </div>
+      )}
     </div>
   );
 }
@@ -172,8 +187,14 @@ export function CapsEditor({ caps, set, devices, people, cliDevices }: {
           <Chip on={given(caps.commands)} set={(v) => set({ ...caps, commands: v ? "any" : "none" })}>Commands</Chip>
         </>}
         <Chip on={!!caps.manage} set={(v) => set({ ...caps, manage: v })}>Manage</Chip>
+        {mode === "basic" && (
+          <Chip on={(caps.desktop ?? "none") !== "none"} set={(v) => set({ ...caps, desktop: v ? "control" : "none" })}>Remote Desktop</Chip>
+        )}
       </div>
       {mode === "advanced" && <>
+        <div className="field">Remote Desktop
+          <Seg value={caps.desktop ?? "none"} options={DESKTOP} label="Remote Desktop" set={(desktop) => set({ ...caps, desktop })} />
+        </div>
         <PortsField label="Listening Ports" value={caps.tunnel} set={(tunnel) => set({ ...caps, tunnel })} />
         <PortsField label="Incoming Ports" value={caps.listen} set={(listen) => set({ ...caps, listen })} />
         {NAMES.map(([k, label, placeholder]) => (

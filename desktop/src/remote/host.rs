@@ -82,6 +82,9 @@ struct Policy {
     sound: bool,
     /// None in the console agent: its node locks.
     lock: Option<Arc<LockOnEnd>>,
+    /// The viewer may control this computer, if it asks: not where a host
+    /// device's Remote Desktop gives it View only.
+    control: bool,
 }
 
 const OFF: &str = "Remote Desktop is off on this computer";
@@ -134,9 +137,19 @@ pub fn serve(node: &Arc<Node>) {
             },
             lock_screen,
         )),
+        control: true,
     };
+    let levels = Arc::downgrade(node);
     node.register_service(super::SERVICE, Flow::Any, Who::Own, move |conn| {
-        let (home, policy) = (home.clone(), policy.clone());
+        let (home, mut policy) = (home.clone(), policy.clone());
+        // A host device's: what its Remote Desktop gives this viewer (the
+        // node admitted it only with View or Control).
+        let level = levels
+            .upgrade()
+            .and_then(|n| n.config.locked().desktop(&conn.peer_id));
+        if let Some(level) = level {
+            policy.control = level == remotesync_core::service::Desktop::Control;
+        }
         async move {
             let peer = conn.peer_name.clone();
             // A node in Windows' session 0 (the service's) has no desktop:
@@ -314,9 +327,10 @@ async fn session(
     // The connection's state, for the log, where it's known.
     report: impl Fn() -> Option<String>,
 ) -> Result<()> {
-    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
+    let mut hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
         .context("no hello from the viewer")??;
+    hello.control &= policy.control;
     let refuse = |why: String| ToViewer::Refused(why);
     if !(policy.allowed)() {
         put(&mut wr, &refuse(policy.off.into())).await?;
@@ -645,9 +659,10 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     let (mut rd, mut wr) = tokio::io::split(conn.stream);
     let who = peer.clone();
     // The viewer's hello first, as the agent's session expects.
-    let hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
+    let mut hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
         .context("no hello from the viewer")??;
+    hello.control &= policy.control;
     if !(policy.allowed)() {
         put(&mut wr, &ToViewer::Refused(policy.off.into())).await?;
         return Ok(());
@@ -853,6 +868,8 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
             quietly: cfg!(target_os = "linux"),
             sound,
             lock: None,
+            // The node cut the viewer's hello to what it may do.
+            control: true,
         },
         || None,
     ))

@@ -218,10 +218,12 @@ export type Who = { person: number } | { device: string };
 /** Names, or prefixes of names: none, all, or these (topics and commands
  *  match by prefix, services by whole name). */
 export type Names = "none" | "any" | { only: string[] };
+/** Remote Desktop: nothing, the picture only, or the picture and input. */
+export type Desktop = "none" | "view" | "control";
 /** What an entry gets; nothing set: a hello and the tests only. */
 export interface Gets {
   receive?: boolean; send?: boolean; browse?: boolean; tunnel?: Ports[]; listen?: Ports[];
-  stream_in?: boolean; services?: Names; topics?: Names; commands?: Names;
+  stream_in?: boolean; services?: Names; topics?: Names; commands?: Names; desktop?: Desktop;
 }
 export interface Entry { who: Who; gets: Gets }
 /** The sponsor's user devices with everything, or these entries only. */
@@ -248,6 +250,9 @@ export interface Caps {
   commands?: Names;
   /** It enrolls and configures a fleet of devices: a manager. */
   manage?: boolean;
+  /** Its screen may be viewed, or controlled (a host device); the
+   *  sponsor's own devices control it whatever this says. */
+  desktop?: Desktop;
 }
 export interface NewKey { key: string; fingerprint: string; name: string }
 
@@ -302,6 +307,8 @@ export interface Peer {
   away?: boolean;
   /** Headless: no one at it to be away. */
   cli?: boolean;
+  /** A host device: its screen is viewed and controlled, with no app on it. */
+  host?: boolean;
   /** How it's reached (the relay is slower); none until it has been. */
   path?: "local" | "internet" | "relay" | null;
   /** On this network: connections go straight over the LAN. */

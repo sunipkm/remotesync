@@ -686,6 +686,9 @@ pub struct PeerDto {
     pub away: bool,
     /// Headless (`remotesync-cli`): no one at it to be away.
     pub cli: bool,
+    /// A host device: its screen is viewed and controlled through remote
+    /// desktop, with no app on it.
+    pub host: bool,
     /// How it's reached: "local" | "internet" | "relay" (the relay is
     /// slower); none until it has been.
     pub path: Option<&'static str>,
@@ -954,6 +957,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 asleep,
                 away: node.device_away(&p.id),
                 cli: node.device_cli(&p.id),
+                host: node.device_host(&p.id),
                 path: if lan {
                     Some("local")
                 } else {

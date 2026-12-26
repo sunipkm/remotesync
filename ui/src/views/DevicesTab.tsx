@@ -11,7 +11,7 @@ import type { Caps, Peer, Role } from "../types";
 import { DevIcon, RoleBadge, SearchBox, Seg, matches } from "../components/Bits";
 import { ConnTestSheet, DeviceStatus, useConnTest } from "../components/ConnTest";
 import { SpeedButton } from "../components/SpeedTest";
-import { canBrowse, canSendTo } from "../components/DeviceActions";
+import { canBrowse, canSendTo, canViewScreen } from "../components/DeviceActions";
 import { Modal, TextDialog } from "../components/Modal";
 import { plural } from "../lib/format";
 import { count, isEmpty, normalize } from "../lib/caps";
@@ -179,10 +179,6 @@ export function DevicePage({ shell, id }: { shell: Shell; id: string }) {
   return <DevicePageFor shell={shell} p={p} />;
 }
 
-/** Remote desktop: one of your own devices with a screen (not managed, not
- *  headless). */
-const canViewScreen = (p: Peer) => !p.contact && !p.caps && !p.cli;
-
 /** Opens the viewer's window. Through the relay, the session is short:
  *  the user is told first. */
 async function viewScreen(shell: Shell, p: Peer) {
@@ -219,7 +215,7 @@ function DevicePageFor({ shell, p }: { shell: Shell; p: Peer }) {
           <div className="pill-acts">
             <button className="pill-act" disabled={!canSendTo(shell, p)} onClick={() => shell.pickAndSend({ device: p.id })}><PaperPlaneTiltIcon size={18} />Send</button>
             <button className="pill-act" disabled={!canBrowse(shell, p)} onClick={() => shell.browse(p.id)}><FolderSimpleIcon size={18} />Browse</button>
-            {canViewScreen(p) && (
+            {canViewScreen(shell, p) && (
               <button className="pill-act" disabled={!p.online} onClick={() => { viewScreen(shell, p); }}><MonitorIcon size={18} />Control</button>
             )}
             <button className="pill-act" disabled={!p.online || test.running || test.left > 0} onClick={test.run}>

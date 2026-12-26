@@ -247,6 +247,7 @@ impl Node {
                 name: self.name(),
                 platform: platform(),
                 cli: self.cli.load(std::sync::atomic::Ordering::Relaxed),
+                host: self.host.load(std::sync::atomic::Ordering::Relaxed),
                 asleep: self.asleep.clone(),
                 away: self.away.clone(),
                 session: read_session(&self.home),
@@ -1298,6 +1299,11 @@ impl Node {
     /// Whether device `id` is headless (`remotesync-cli`).
     pub fn device_cli(&self, id: &str) -> bool {
         self.listed_device(id).is_some_and(|d| d.cli)
+    }
+
+    /// Whether device `id` is a host device (`remotesync-host`).
+    pub fn device_host(&self, id: &str) -> bool {
+        self.listed_device(id).is_some_and(|d| d.host)
     }
 
     /// Whether device `id` said it's asleep (see `sleep/`).

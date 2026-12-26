@@ -1,7 +1,7 @@
 // Capabilities of managed devices (docs/CAPABILITIES.md): reading and
 // writing port lists, and a short summary.
 
-import type { Caps, Gets, Names, Ports } from "../types";
+import type { Caps, Desktop, Gets, Names, Ports } from "../types";
 
 export const ANY_PORT: Ports = [1, 65535];
 
@@ -30,17 +30,27 @@ export function parsePorts(text: string): Ports[] | string {
 
 const some = (n: Names | undefined) => (n ?? "none") !== "none";
 
+const LEVELS: Desktop[] = ["none", "view", "control"];
+
+/** The lesser of two Remote Desktop levels (mirrors the Rust `min`). */
+export function lesserDesktop(a: Desktop | undefined, b: Desktop | undefined): Desktop {
+  return LEVELS[Math.min(LEVELS.indexOf(a ?? "none"), LEVELS.indexOf(b ?? "none"))] ?? "none";
+}
+
+const hasDesktop = (d: Desktop | undefined) => (d ?? "none") !== "none";
+
 export function isEmpty(c: Caps): boolean {
   return !c.receive && !c.send && !c.browse
     && (c.ssh_out ?? "none") === "none"
     && !c.tunnel?.length && !c.listen?.length && !c.ssh_in?.length
-    && !c.stream_in && !some(c.services) && !some(c.topics) && !some(c.commands) && !c.manage;
+    && !c.stream_in && !some(c.services) && !some(c.topics) && !some(c.commands) && !c.manage
+    && !hasDesktop(c.desktop);
 }
 
 /** How many are given: "4", or "None". */
 export function count(c: Caps): string {
   const n = [c.receive, c.send, c.browse, (c.ssh_out ?? "none") !== "none", !!c.tunnel?.length, !!c.listen?.length,
-    c.stream_in, some(c.services), some(c.topics), some(c.commands), c.manage]
+    c.stream_in, some(c.services), some(c.topics), some(c.commands), c.manage, hasDesktop(c.desktop)]
     .filter(Boolean).length;
   return n ? `${n}` : "None";
 }
@@ -90,7 +100,7 @@ export function granted(caps: Caps, sponsor: string | null, account: string | nu
   const accept = caps.accept ?? "any";
   let g: Gets | null;
   if (accept === "any") g = sponsor !== null && sponsor === account
-    ? { receive: true, send: true, browse: true, tunnel: [ANY_PORT], listen: [ANY_PORT], stream_in: true, services: "any", topics: "any", commands: "any" }
+    ? { receive: true, send: true, browse: true, tunnel: [ANY_PORT], listen: [ANY_PORT], stream_in: true, services: "any", topics: "any", commands: "any", desktop: "control" }
     : null;
   else g = accept.selection.find((e) => "person" in e.who && String(e.who.person) === account)?.gets ?? null;
   if (!g) return null;
@@ -104,6 +114,7 @@ export function granted(caps: Caps, sponsor: string | null, account: string | nu
     services: intersectNames(g.services, caps.services, false),
     topics: intersectNames(g.topics, caps.topics, true),
     commands: intersectNames(g.commands, caps.commands, true),
+    desktop: lesserDesktop(g.desktop, caps.desktop),
   };
 }
 
@@ -111,7 +122,7 @@ export function granted(caps: Caps, sponsor: string | null, account: string | nu
  *  (they'd come back unasked if it got them later). */
 /** The fields of an entry's part that this version knows; any other is a
  * later version's, kept as it is. */
-const KNOWN_GETS = ["receive", "send", "browse", "tunnel", "listen", "stream_in", "services", "topics", "commands"];
+const KNOWN_GETS = ["receive", "send", "browse", "tunnel", "listen", "stream_in", "services", "topics", "commands", "desktop"];
 
 function later(gets: Gets): Partial<Gets> {
   return Object.fromEntries(Object.entries(gets).filter(([k]) => !KNOWN_GETS.includes(k)));
@@ -136,6 +147,7 @@ export function normalize(caps: Caps): Caps {
           ...(some(e.gets.services) && some(caps.services) ? { services: e.gets.services } : {}),
           ...(some(e.gets.topics) && some(caps.topics) ? { topics: e.gets.topics } : {}),
           ...(some(e.gets.commands) && some(caps.commands) ? { commands: e.gets.commands } : {}),
+          ...(hasDesktop(lesserDesktop(e.gets.desktop, caps.desktop)) ? { desktop: lesserDesktop(e.gets.desktop, caps.desktop) } : {}),
         },
       })),
     },

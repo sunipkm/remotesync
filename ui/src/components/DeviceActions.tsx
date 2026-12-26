@@ -14,3 +14,9 @@ export const canBrowse = (shell: Shell, p: Peer) => p.caps
 export const canSendTo = (shell: Shell, p: Peer) => p.caps
   ? !!grant(shell, p)?.receive && shell.snap.me.role !== "receiver"
   : shell.snap.me.role !== "receiver" && p.role !== "sender";
+/** Whether this device may view `p`'s screen: one of your own devices with
+ *  a screen, or a host device, which its sponsor's devices always control
+ *  and others as its Remote Desktop gives. */
+export const canViewScreen = (shell: Shell, p: Peer) => p.host
+  ? p.person === shell.snap.account.id || (!!p.caps && (grant(shell, p)?.desktop ?? "none") !== "none")
+  : !p.contact && !p.caps && !p.cli;

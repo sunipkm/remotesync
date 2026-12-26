@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Caps } from "../types";
-import { count, granted, intersectNames, isEmpty, namesText, normalize, parseNames } from "./caps";
+import { count, granted, intersectNames, isEmpty, lesserDesktop, namesText, normalize, parseNames } from "./caps";
 
 describe("names", () => {
   it("read and show", () => {
@@ -36,5 +36,19 @@ describe("fields of a later version", () => {
       accept: { selection: [{ who: { person: 2 }, gets: { receive: true, radio: true }, note: "x" }] },
     } as unknown as Caps;
     expect(normalize(later)).toEqual(later);
+  });
+});
+
+describe("remote desktop", () => {
+  it("gives the lesser of the entry's and the device's", () => {
+    expect(lesserDesktop("control", "view")).toBe("view");
+    expect(lesserDesktop(undefined, "control")).toBe("none");
+    const caps: Caps = { desktop: "view", accept: { selection: [{ who: { person: 2 }, gets: { desktop: "control" } }] } };
+    expect(granted(caps, "1", "2")?.desktop).toBe("view");
+    expect(granted({ desktop: "control" }, "1", "1")?.desktop).toBe("control");
+    expect(isEmpty({ desktop: "view" })).toBe(false);
+    expect(count({ desktop: "control" })).toBe("1");
+    const saved = normalize(caps);
+    expect(saved.accept !== "any" && saved.accept?.selection[0]?.gets.desktop).toBe("view");
   });
 });

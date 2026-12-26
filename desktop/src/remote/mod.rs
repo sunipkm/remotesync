@@ -54,7 +54,7 @@ use std::sync::Arc;
 use remotesync_core::node::Node;
 
 /// The remote desktop service, and its protocol's version.
-pub const SERVICE: &str = "remotesync.desktop/1";
+pub const SERVICE: &str = remotesync_core::service::DESKTOP;
 
 /// Lets the account's other devices view and control this screen, where
 /// this system can share it.

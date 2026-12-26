@@ -35,6 +35,7 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
 | Topics          | `topics`    | Following the listed [live topics](BUS.md) of the device                                             |
 | Commands        | `commands`  | Calling the listed [commands](BUS.md) of the device                                                  |
 | Manage          | `manage`    | Enrolling and configuring a fleet of devices ([Managers and Fleets](#managers-and-fleets))           |
+| Remote Desktop  | `desktop`   | Viewing the device's screen (*View*), or viewing and controlling it (*Control*)                      |
 
 - **Hello** is the minimum an accepted caller receives: the greeting, the reachability check and the connection and speed tests.
   It is not a capability and cannot be disabled.
@@ -44,6 +45,9 @@ Devices signed in with an enrollment key created by the server operator (`rsadmi
   Services match by their whole name.
   RemoteSync provides no application services or message bus that check these capabilities.
 - Manage is the device's capability alone: an Accept entry never gives it to a caller.
+- Remote Desktop is *None*, *View* or *Control*, and a caller gets the lesser of its entry's and the device's.
+  The sponsor's user devices control the screen whatever it says, as they may always SSH in.
+  Only a host device has a screen to show.
 - Managed devices do not support chat.
 - Only the sponsor, or the device's manager, may rename a managed device.
 - **Roles** are presets of capabilities: `both` is Receive, Send and Browse; `sender` is Send; `receiver` is Receive.

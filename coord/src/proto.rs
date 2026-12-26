@@ -16,7 +16,7 @@ pub use crate::version::{Mismatch, Version, Window};
 /// app's and the server's release versions (see [`crate::version`] and
 /// docs/PROTOCOL.md): the newest version, and the oldest major still spoken.
 pub const PROTOCOL: Window = Window {
-    current: Version::new(1, 7),
+    current: Version::new(1, 8),
     min_major: 1,
 };
 /// The away time an account starts with, in minutes, and the longest.
@@ -166,6 +166,10 @@ pub struct DeviceInfo {
     /// `tunnel.rs`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub cli: bool,
+    /// A host device (protocol 1.8): a managed device whose screen others
+    /// view and control through remote desktop, with no app on it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub host: bool,
     /// Asleep (protocol 1.2): connected to the server now and then (macOS's
     /// dark wakes), but not reachable. `online` is false then.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -339,6 +343,9 @@ pub enum ClientMsg {
         /// A headless device (protocol 1.2; see [`DeviceInfo::cli`]).
         #[serde(default, skip_serializing_if = "is_false")]
         cli: bool,
+        /// A host device (protocol 1.8; see [`DeviceInfo::host`]).
+        #[serde(default, skip_serializing_if = "is_false")]
+        host: bool,
         /// Asleep as it connects (a dark wake; protocol 1.2).
         #[serde(default, skip_serializing_if = "is_false")]
         asleep: bool,
@@ -885,6 +892,7 @@ mod tests {
             name: "a".into(),
             platform: String::new(),
             cli: false,
+            host: false,
             asleep: false,
             away: false,
             status: DeviceStatus::Approved,

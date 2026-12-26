@@ -9,7 +9,7 @@ Each carries a `MAJOR.MINOR` version, independent of the release versions of the
 | Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
 | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
 | Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.7     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto.rs` (`PROTOCOL`)   | 1.8     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 
@@ -299,3 +299,12 @@ JSON message names below are the values of the `t` field.
 - `Account::name` carries the display name when one is set, and the GitHub profile name otherwise, wherever an account appears.
 - `name { name, github }` from the server carries the display name as set, and the GitHub profile name, to the account's devices after `busy` in the welcome and whenever the display name changes.
   The server then sends `contacts` to the account's devices and to its collaborators.
+
+**1.8**
+
+- A managed device's capabilities carry `desktop`, Remote Desktop: `none` (absent), `view` or `control`, in `Caps` and in each Accept entry's `Gets`.
+  A caller gets the lesser of its entry's and the device's.
+  The sponsor's user devices control the device's screen whatever `desktop` says.
+- A server before 1.8 refuses capabilities that carry `desktop`, as it refuses every field it does not know.
+- `hello` and `DeviceInfo` carry `host`: a host device, a managed device whose screen others view and control through remote desktop, with no app on it.
+  The device states it each time it connects, as it states `cli`.

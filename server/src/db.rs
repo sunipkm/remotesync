@@ -245,6 +245,9 @@ struct DeviceRec {
     /// A headless device, as it says each time it connects.
     #[serde(default)]
     cli: bool,
+    /// A host device (protocol 1.8), as it says each time it connects.
+    #[serde(default)]
+    host: bool,
     /// Its capabilities (see `remotesync_coord::caps`): from its
     /// enrollment key, then as its sponsor or an admin sets them. Unset
     /// for devices signed in before capabilities, and user devices: their
@@ -420,6 +423,7 @@ fn device_info(signer: &ed25519_dalek::SigningKey, key: &str, d: &DeviceRec) -> 
         name: d.name.clone(),
         platform: d.platform.clone(),
         cli: d.cli,
+        host: d.host,
         asleep: false,
         away: false,
         status: if d.pending {
@@ -448,6 +452,7 @@ fn unnamed(d: DeviceInfo) -> DeviceInfo {
         name: String::new(),
         platform: String::new(),
         cli: false,
+        host: false,
         asleep: false,
         away: d.away,
         status: d.status,
@@ -1703,6 +1708,7 @@ impl Db {
                 role: gives.as_ref().map_or(Role::Both, |g| g.role),
                 pending,
                 cli: false,
+                host: false,
                 caps_ms: now_ms(),
                 user: Some(gives.is_none()),
                 manager: gives.as_ref().and_then(|g| g.manager.clone()),
@@ -1746,14 +1752,15 @@ impl Db {
         })
     }
 
-    /// Records whether device `key` is a headless one (as it says);
-    /// whether that changed.
-    pub fn set_cli(&self, key: &str, cli: bool) -> Result<bool> {
+    /// Records whether device `key` is a headless one, and a host device
+    /// (as it says); whether that changed.
+    pub fn set_cli(&self, key: &str, cli: bool, host: bool) -> Result<bool> {
         self.write(|w| {
             let mut t = w.open_table(DEVICES)?;
             match get::<DeviceRec>(&t, key)? {
-                Some(mut d) if d.cli != cli => {
+                Some(mut d) if d.cli != cli || d.host != host => {
                     d.cli = cli;
+                    d.host = host;
                     put(&mut t, key, &d)?;
                     Ok(true)
                 }

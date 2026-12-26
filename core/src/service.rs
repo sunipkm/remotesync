@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use remotesync_coord::caps;
 use remotesync_coord::proto::Role;
 use remotesync_net::Locked;
 use remotesync_net::transport::Stream;
@@ -42,6 +43,14 @@ pub enum Flow {
     /// e.g. tunnels, which each device switches on itself).
     Any,
 }
+
+/// The remote desktop service (`remotesync-desktop` speaks it). Named
+/// here because a device with capabilities admits it by Remote Desktop,
+/// not by Accept's services.
+pub const DESKTOP: &str = "remotesync.desktop/1";
+
+/// What a viewer may do with a host device's screen ([`DESKTOP`]).
+pub use remotesync_coord::caps::Desktop;
 
 /// Who may open a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +182,9 @@ impl Node {
             // and renaming (its sponsor's devices, whatever Accept says).
             let grant = cfg.grant(&peer_id);
             let tunnel = name == crate::tunnel::SERVICE;
+            // A host device's screen: Remote Desktop decides, the sponsor's
+            // user devices always (`Config::desktop`).
+            let desktop = cfg.desktop(&peer_id).filter(|_| name == DESKTOP);
             let rename = name == crate::naming::SERVICE;
             // Streams decide for themselves (Stream In, or the account's
             // devices), managed callers included.
@@ -183,6 +195,10 @@ impl Node {
                 (None, _) => Some(format!("No service “{name}” present")),
                 (_, None) => Some("Not associated with this account or a collaborator".into()),
                 (Some(_), Some(_)) if tunnel && grant != Grant::Usual => None,
+                (Some(_), Some(_)) if desktop == Some(caps::Desktop::None) => {
+                    Some("Not allowed".into())
+                }
+                (Some(_), Some(_)) if desktop.is_some() => None,
                 // A user device: the collaborators let in (`guests.rs`).
                 (Some(_), Some(Relation::Contact)) if tunnel => None,
                 (Some(s), Some(Relation::Contact)) if s.who == Who::Own => {

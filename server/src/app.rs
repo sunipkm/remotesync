@@ -427,6 +427,7 @@ impl App {
             name,
             platform,
             cli,
+            host,
             asleep,
             away,
             proof,
@@ -527,7 +528,7 @@ impl App {
         let Some(acct) = self.db.account(account)? else {
             bail!("account gone");
         };
-        self.db.set_cli(&key, cli)?;
+        self.db.set_cli(&key, cli, host)?;
         let Some((_, me)) = self.db.device(&key)? else {
             send(
                 ws,
@@ -1508,7 +1509,7 @@ impl App {
         target: Option<&str>,
         caps: &remotesync_coord::caps::Caps,
     ) -> Result<()> {
-        use remotesync_coord::caps::{Accept, Devices, Who};
+        use remotesync_coord::caps::{Accept, Desktop, Devices, Who};
         caps.check()?;
         known_only(caps)?;
         if caps.manage {
@@ -1516,6 +1517,13 @@ impl App {
         }
         if !caps.ssh_in.is_empty() {
             bail!("Permitting collaborators to connect over SSH requires the sponsor");
+        }
+        let gives_desktop = match &caps.accept {
+            Accept::Any => false,
+            Accept::Selection(es) => es.iter().any(|e| e.gets.desktop != Desktop::None),
+        };
+        if caps.desktop != Desktop::None || gives_desktop {
+            bail!("Granting Remote Desktop requires the sponsor or an Owner");
         }
         let ids = self.fleet_ids(manager)?;
         let entries = match &caps.accept {

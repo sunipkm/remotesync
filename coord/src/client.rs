@@ -30,6 +30,8 @@ pub struct Config {
     pub platform: String,
     /// A headless device (see `DeviceInfo::cli`).
     pub cli: bool,
+    /// A host device (see `DeviceInfo::host`).
+    pub host: bool,
     /// Asleep now (said again as it reconnects during a dark wake).
     pub asleep: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Away now (said again as it reconnects).
@@ -349,6 +351,7 @@ async fn session(
                 name: cfg.name.clone(),
                 platform: cfg.platform.clone(),
                 cli: cfg.cli,
+                host: cfg.host,
                 asleep: cfg.asleep.load(std::sync::atomic::Ordering::Relaxed),
                 away: cfg.away.load(std::sync::atomic::Ordering::Relaxed),
                 proof: hex(&identity.sign(&signed)?),

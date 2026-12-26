@@ -58,6 +58,27 @@ pub enum Names {
     Only(Vec<String>),
 }
 
+/// Remote Desktop: what callers may do with the device's screen
+/// (docs/proposals/remotesync/host-device.md). Ordered: more is greater.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Desktop {
+    #[default]
+    None,
+    /// The picture only.
+    View,
+    /// The picture and input.
+    Control,
+}
+
+impl Desktop {
+    fn is_none(&self) -> bool {
+        *self == Desktop::None
+    }
+}
+
 /// Longest name or prefix, and most of them in one list.
 pub const NAME_MAX: usize = 64;
 pub const NAMES_MAX: usize = 64;
@@ -172,6 +193,11 @@ pub struct Caps {
     /// 1.4). The device's own, never given to callers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub manage: bool,
+    /// Remote Desktop: its screen may be viewed, or controlled (protocol
+    /// 1.8). Its sponsor's user devices control it whatever this says
+    /// ([`Caps::desktop_for`]).
+    #[serde(default, skip_serializing_if = "Desktop::is_none")]
+    pub desktop: Desktop,
     /// Fields of a later version, kept as they are, so that saving these
     /// capabilities on a device that does not know them keeps them.
     #[serde(flatten, default, skip_serializing_if = "Extra::is_empty")]
@@ -244,6 +270,8 @@ pub struct Gets {
     pub topics: Names,
     #[serde(default, skip_serializing_if = "Names::is_none")]
     pub commands: Names,
+    #[serde(default, skip_serializing_if = "Desktop::is_none")]
+    pub desktop: Desktop,
     /// Fields of a later version, kept as they are, so that saving these
     /// capabilities on a device that does not know them keeps them.
     #[serde(flatten, default, skip_serializing_if = "Extra::is_empty")]
@@ -329,6 +357,7 @@ impl Caps {
                 services: Names::Any,
                 topics: Names::Any,
                 commands: Names::Any,
+                desktop: Desktop::Control,
                 extra: Extra::new(),
             })?,
             Accept::Selection(entries) => entries
@@ -360,7 +389,23 @@ impl Caps {
             services: gets.services.intersect(&self.services, false),
             topics: gets.topics.intersect(&self.topics, true),
             commands: gets.commands.intersect(&self.commands, true),
+            desktop: gets.desktop.min(self.desktop),
             extra: Extra::new(),
+        }
+    }
+
+    /// What `caller` may do with the device's screen: its sponsor's user
+    /// devices control it always, as SSH; others what Accept gives them,
+    /// within the device's own. Nothing for a device that doesn't know its
+    /// sponsor (0).
+    pub fn desktop_for(&self, sponsor: u64, caller: Caller) -> Desktop {
+        if sponsor == 0 {
+            Desktop::None
+        } else if caller.account == sponsor && caller.user {
+            Desktop::Control
+        } else {
+            self.granted(sponsor, caller)
+                .map_or(Desktop::None, |g| g.desktop)
         }
     }
 
@@ -405,6 +450,7 @@ impl Caps {
             services: g.services.clone(),
             topics: g.topics.clone(),
             commands: g.commands.clone(),
+            desktop: g.desktop,
             manage: false,
             extra: Extra::new(),
             ssh_out: match &self.ssh_out {
@@ -910,5 +956,52 @@ mod tests {
         assert!(!caps.ssh_allowed(SPONSOR, app(3)));
         // A device that can't tell its sponsor: no one.
         assert!(!caps.ssh_allowed(0, app(0)));
+    }
+
+    #[test]
+    fn the_sponsor_controls_the_screen_and_others_get_what_accept_gives() {
+        let sponsor = Caller {
+            id: "s",
+            account: 1,
+            user: true,
+        };
+        let friend = Caller {
+            id: "f",
+            account: 2,
+            user: true,
+        };
+        let managed = Caller {
+            id: "m",
+            account: 1,
+            user: false,
+        };
+        // No capability at all: the sponsor's user devices still control.
+        let none = Caps::default();
+        assert_eq!(none.desktop_for(1, sponsor), Desktop::Control);
+        assert_eq!(none.desktop_for(1, friend), Desktop::None);
+        assert_eq!(none.desktop_for(1, managed), Desktop::None);
+        // A device that doesn't know its sponsor: no one.
+        assert_eq!(none.desktop_for(0, sponsor), Desktop::None);
+        // A collaborator given Control, on a device that allows View only.
+        let view = Caps {
+            desktop: Desktop::View,
+            accept: Accept::Selection(vec![Entry::new(
+                Who::Person(2),
+                Gets {
+                    desktop: Desktop::Control,
+                    ..Gets::default()
+                },
+            )]),
+            ..Caps::default()
+        };
+        assert_eq!(view.desktop_for(1, friend), Desktop::View);
+        assert_eq!(view.desktop_for(1, sponsor), Desktop::Control);
+        // What the collaborator may know of it.
+        assert_eq!(view.for_person(2, &[]).desktop, Desktop::View);
+        // Written only when set, and read back.
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"desktop\":\"view\""));
+        assert_eq!(serde_json::from_str::<Caps>(&json).unwrap(), view);
+        assert!(!serde_json::to_string(&none).unwrap().contains("desktop"));
     }
 }

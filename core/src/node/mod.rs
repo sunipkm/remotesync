@@ -311,6 +311,10 @@ pub struct Node {
     /// A headless device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
     pub cli: std::sync::atomic::AtomicBool,
+    /// A host device (`remotesync-host`): a managed device that hosts
+    /// remote desktop with no app; it says so to the account server. Set
+    /// before it signs in.
+    pub host: std::sync::atomic::AtomicBool,
     /// Asleep (see `sleep/`); shared with the account client, which says
     /// so again if it reconnects during a dark wake.
     pub(crate) asleep: Arc<std::sync::atomic::AtomicBool>,
@@ -364,6 +368,7 @@ impl Node {
             asleep: Default::default(),
             away: Default::default(),
             cli: std::sync::atomic::AtomicBool::new(crate::cli::is_terminal_build()),
+            host: Default::default(),
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
