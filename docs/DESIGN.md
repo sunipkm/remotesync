@@ -134,14 +134,15 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
 ### Tuning on iroh Paths
 
 - Window and MTU settings apply through iroh's `QuicTransportConfig`: windows of 32 MB per stream and 64 MB per connection.
-- Congestion control is Cubic, noq's default.
-  `REMOTESYNC_CC=bbr3` selects noq's experimental Bbr3, which is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`); the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
-  Bbr3 was the default until it was found to stall remote desktop sessions.
-  A session of 20 Mbit/s on a path that carries 60 Mbit/s has less to send than it could, so every large keyframe started Bbr3 afresh, and the losses that followed held frames back for 2 to 12 s.
-  With Cubic, the same session ran without a stall.
-  Bursts after quiet spells moved as fast with Cubic as with Bbr3: 200 MiB in 1.81 s on the local network between dragonfly and server, and 25 MiB in 2.33 s through an emulated path of 20 ms and 100 Mbit/s, with or without 0.1 % loss (`net/examples/burst.rs`).
+- Congestion control is noq's experimental Bbr3.
+  Bbr3 is started afresh when a path has more to send after at least 1 s with less (`net/src/restart.rs`), and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
+  After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s.
+  Cubic moves bursts after quiet spells as fast as Bbr3 with these fresh starts (`net/examples/burst.rs`).
+  A remote desktop session of 20 Mbit/s on a path of 60 Mbit/s has less to send than it could, so each large keyframe starts Bbr3 afresh.
+  From linux-host to a Mac, the losses that followed held frames back for 2 to 12 s; with `REMOTESYNC_CC=cubic` on the host, the session ran without a stall.
+  Cubic is not the default because a connection that is busy from its start under Cubic does not move to a local path that opens meanwhile.
 - *Settings → Network → Local Connection* chooses Automatic (iroh, then TCP), UDP only (iroh) or TCP only.
-- **Overrides**, read at startup: `REMOTESYNC_CC=bbr3` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
+- **Overrides**, read at startup: `REMOTESYNC_CC=cubic` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
   `REMOTESYNC_RELAY_ONLY=1` disables direct paths, for relay measurements.
 - **Peer loss** is noticed once none of a connection's paths answers, and over TCP within about 30 s (keepalive probes).
   Cancellation is signalled to the peer.
