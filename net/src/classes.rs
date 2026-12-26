@@ -10,11 +10,12 @@
 //!   which this follows), and a remote desktop's keyframe never starts Bbr3
 //!   afresh. For [`OVERLAP`] after such a start, the earlier Bbr3 runs
 //!   beside the fresh one, and the larger window and rate of the two apply.
-//! - **Real-time and Interactive** go first within the window: while either
-//!   sent data within [`FOREGROUND_RECENT`], Instrument and Bulk leave a
-//!   quarter of the window free for them ([`Classes::reserve`]), so a
-//!   transfer filling the window does not hold back a frame, a keystroke or
-//!   a path's probes. Nothing goes beyond the window: the path's bottleneck
+//! - **Real-time and Interactive** go first within the window: Instrument
+//!   and Bulk leave room in it for what they send ([`Classes::reserve`]:
+//!   their peak rate over [`BUCKET`]s of the last [`PEAK_SPAN`], for a round
+//!   trip, with a quarter more), so a transfer filling the window does not
+//!   hold back a frame, a keystroke or a path's probes, and a few small
+//!   messages (a latency measurement's) take little of a transfer's room. Nothing goes beyond the window: the path's bottleneck
 //!   queues every packet alike, and data beyond the window only lengthens
 //!   that queue (measured: real-time admitted beyond the window, by 80 % of
 //!   the bandwidth-delay product, waited up to 17 s behind bulk data
@@ -40,12 +41,16 @@ const QUIET: Duration = Duration::from_secs(1);
 /// How long the earlier Bbr3 runs beside a fresh one.
 const OVERLAP: Duration = Duration::from_secs(2);
 
-/// Real-time or Interactive data sent this recently: Instrument and Bulk
-/// leave room in the window for them.
-const FOREGROUND_RECENT: Duration = Duration::from_secs(1);
+/// Real-time and Interactive data is counted in spans of this, for its rate.
+const BUCKET: Duration = Duration::from_millis(100);
 
-/// The least room left for Real-time and Interactive, in packets.
-const RESERVE_PACKETS: u64 = 16;
+/// The span over which the peak rate of Real-time and Interactive data is
+/// kept (a keyframe every few seconds keeps its room).
+const PEAK_SPAN: Duration = Duration::from_secs(2);
+
+/// Packets left for Real-time and Interactive besides their rate's room,
+/// while they send.
+const RESERVE_PACKETS: u64 = 4;
 
 /// Makes [`Classes`] for each path.
 #[derive(Debug, Default)]
@@ -60,8 +65,62 @@ impl ControllerFactory for ClassesConfig {
             before: None,
             remainder_sent: None,
             after_quiet: false,
-            foreground_sent: None,
+            foreground: Foreground::default(),
+            srtt: None,
         })
+    }
+}
+
+/// The rate at which Real-time and Interactive data is sent: the bytes of
+/// the current [`BUCKET`], and the most of any bucket within [`PEAK_SPAN`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Foreground {
+    bucket_start: Option<Instant>,
+    bucket_bytes: u64,
+    peak: u64,
+    peak_at: Option<Instant>,
+}
+
+impl Foreground {
+    fn sent(&mut self, now: Instant, bytes: u64) {
+        if self
+            .bucket_start
+            .is_none_or(|t| now.saturating_duration_since(t) >= BUCKET)
+        {
+            self.close(now);
+            self.bucket_start = Some(now);
+            self.bucket_bytes = 0;
+        }
+        self.bucket_bytes += bytes;
+    }
+
+    /// The bucket ends: its bytes become the peak if more, or if the peak
+    /// is older than [`PEAK_SPAN`].
+    fn close(&mut self, now: Instant) {
+        let stale = self
+            .peak_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= PEAK_SPAN);
+        if self.bucket_bytes > 0 && (stale || self.bucket_bytes >= self.peak) {
+            self.peak = self.bucket_bytes;
+            self.peak_at = Some(now);
+        } else if stale {
+            self.peak = 0;
+            self.peak_at = None;
+        }
+    }
+
+    /// The most bytes in a bucket lately, the current one included; 0 when
+    /// nothing was sent within [`PEAK_SPAN`].
+    fn per_bucket(&self, now: Instant) -> u64 {
+        let current = match self.bucket_start {
+            Some(t) if now.saturating_duration_since(t) < PEAK_SPAN => self.bucket_bytes,
+            _ => 0,
+        };
+        let peak = match self.peak_at {
+            Some(t) if now.saturating_duration_since(t) < PEAK_SPAN => self.peak,
+            _ => 0,
+        };
+        current.max(peak)
     }
 }
 
@@ -78,8 +137,10 @@ struct Classes {
     /// Instrument or Bulk data was sent after [`QUIET`] without, and Bbr3
     /// has not started afresh since.
     after_quiet: bool,
-    /// When Real-time or Interactive data was last sent.
-    foreground_sent: Option<Instant>,
+    /// The rate of Real-time and Interactive data.
+    foreground: Foreground,
+    /// The smoothed round trip.
+    srtt: Option<Duration>,
 }
 
 /// Whether a packet of `priority` counts as Instrument or Bulk.
@@ -98,19 +159,18 @@ impl Classes {
     }
 
     /// The room Instrument and Bulk leave in the window, for Real-time and
-    /// Interactive: a quarter of the window (at least [`RESERVE_PACKETS`],
-    /// at most half), while either sent data within [`FOREGROUND_RECENT`].
+    /// Interactive: their peak rate for a round trip, a quarter more, and
+    /// [`RESERVE_PACKETS`], at most half the window; none when they sent
+    /// nothing within [`PEAK_SPAN`].
     fn reserve(&self, now: Instant) -> u64 {
-        let recent = self
-            .foreground_sent
-            .is_some_and(|t| now.saturating_duration_since(t) < FOREGROUND_RECENT);
-        if !recent {
+        let per_bucket = self.foreground.per_bucket(now);
+        if per_bucket == 0 {
             return 0;
         }
-        let window = self.window();
-        (window / 4)
-            .max(RESERVE_PACKETS * u64::from(self.mtu))
-            .min(window / 2)
+        let rtt = self.srtt.unwrap_or(BUCKET);
+        let for_rtt = (u128::from(per_bucket) * rtt.as_micros() / BUCKET.as_micros())
+            .min(u128::from(u64::MAX)) as u64;
+        (for_rtt / 4 * 5 + RESERVE_PACKETS * u64::from(self.mtu)).min(self.window() / 2)
     }
 }
 
@@ -131,7 +191,7 @@ impl Controller for Classes {
         priority: Option<i32>,
     ) {
         if priority.is_some_and(|p| p >= Class::Interactive.priority()) {
-            self.foreground_sent = Some(now);
+            self.foreground.sent(now, u64::from(bytes));
         }
         if remainder(priority) {
             if self
@@ -171,6 +231,7 @@ impl Controller for Classes {
         rtt: &RttEstimator,
         _priority: Option<i32>,
     ) {
+        self.srtt = Some(rtt.get());
         self.each(|c| c.on_ack(now, sent, bytes, pn, app_limited, rtt));
     }
 
@@ -290,7 +351,8 @@ impl Controller for Classes {
                 .map(|(b, until)| (b.clone_box(), *until)),
             remainder_sent: self.remainder_sent,
             after_quiet: self.after_quiet,
-            foreground_sent: self.foreground_sent,
+            foreground: self.foreground,
+            srtt: self.srtt,
         })
     }
 
@@ -319,7 +381,8 @@ mod tests {
             before: None,
             remainder_sent: None,
             after_quiet: false,
-            foreground_sent: None,
+            foreground: Foreground::default(),
+            srtt: None,
         }
     }
 
@@ -341,6 +404,27 @@ mod tests {
         c.on_packet_sent_with_priority(now, 1200, 1, priority(Class::RealTime));
         assert_eq!(c.admit(&most, 1200), interactive);
         assert_eq!(c.admit(&InFlightByPriority::default(), 1200), Admit::Any);
+    }
+
+    #[test]
+    fn the_room_left_follows_what_real_time_and_interactive_send() {
+        let t0 = Instant::now();
+        let mut c = classes(t0);
+        let packets = |n: u64| n * 1200;
+        assert_eq!(c.reserve(t0), 0);
+        // A latency measurement's small message: little room.
+        c.on_packet_sent_with_priority(t0, 60, 1, priority(Class::Interactive));
+        assert_eq!(c.reserve(t0), 60 / 4 * 5 + packets(4));
+        // A keyframe's burst: up to half the window.
+        for pn in 2..700 {
+            c.on_packet_sent_with_priority(t0, 1200, pn, priority(Class::RealTime));
+        }
+        assert_eq!(c.reserve(t0), c.window() / 2);
+        // Kept for the peak's span, then none.
+        let later = t0 + Duration::from_millis(500);
+        c.on_packet_sent_with_priority(later, 60, 800, priority(Class::Interactive));
+        assert_eq!(c.reserve(later), c.window() / 2);
+        assert_eq!(c.reserve(t0 + Duration::from_secs(3)), 0);
     }
 
     #[test]

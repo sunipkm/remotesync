@@ -153,7 +153,8 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
   - Instrument and Bulk share Bbr3's congestion window, Instrument first.
     Bbr3 starts afresh when they have more to send than the window lets out after at least 1 s in which they sent nothing, whatever Real-time or Interactive traffic continued meanwhile, and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
     After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s, which the fresh starts avoid.
-  - Real-time and Interactive go first within the window: while either has sent data within the last second, Instrument and Bulk leave a quarter of the window free for them (at least 16 packets, at most half the window), and the streams' priorities send them first.
+  - Real-time and Interactive go first within the window: Instrument and Bulk leave room in it for what they send, and the streams' priorities send them first.
+    The room is their peak rate over 100 ms spans of the last 2 s, for one smoothed round trip, with a quarter more and 4 packets, at most half the window, so that a latency measurement's small messages take little of a transfer's room.
     Nothing goes beyond the window, because the path's bottleneck queues every packet alike: real-time data admitted beyond the window, by 80 % of the bandwidth-delay product, waited up to 17 s behind bulk data through an emulated path of 60 Mbit/s and 20 ms.
   - A remote desktop's keyframe never starts Bbr3 afresh.
     When it did (Bbr3 started afresh after any spell of less to send than it could, `REMOTESYNC_CC=bbr3`), a session of 20 Mbit/s on a path of 60 Mbit/s from linux-host to a Mac stalled for 2 to 12 s at keyframes.
