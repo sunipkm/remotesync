@@ -7,7 +7,16 @@
 //! keyframe (asked for once there is room again: [`Refresh`]), so the viewer never decodes a frame
 //! whose reference it didn't get, and a slow link shows a lower frame rate
 //! instead of a growing delay.
+//!
+//! That queue only notices a connection that pushes back, and many don't:
+//! a session through the login-screen helper or the console agent writes
+//! to a local line, and a QUIC connection takes megabytes before a write
+//! waits. A viewer that says so acknowledges each frame it took
+//! ([`ToHost::Received`]), and [`Acks`] measures from those how far behind
+//! it is: frames are dropped while it is ([`CatchUp`]), whatever the cause
+//! (a slow path, a viewer napped by macOS).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -63,6 +72,151 @@ impl Refresh {
             self.asked = Some(now);
         }
         ask
+    }
+}
+
+/// How much later than the path's own delay (and the frame's own time to
+/// send) the oldest frame not yet acknowledged may be, before the viewer
+/// counts as behind.
+const BEHIND: Duration = Duration::from_millis(300);
+
+/// How long each of the two spans lasts over which the shortest
+/// acknowledgement is kept (the path's own delay, which a new path
+/// changes).
+const DELAY_SPAN: Duration = Duration::from_secs(10);
+
+/// Frames waiting for acknowledgement, at most (beyond, the oldest are
+/// forgotten: a viewer that stopped acknowledging).
+const WAITING_MAX: usize = 10_000;
+
+/// The frames sent and not yet acknowledged by the viewer, and the path's
+/// own delay, learnt from the acknowledgements.
+#[derive(Default)]
+struct Acks {
+    /// Each frame's capture time (its `micros`), when it was sent, and its
+    /// size in bytes.
+    waiting: VecDeque<(u64, Instant, usize)>,
+    /// The shortest time from sending to acknowledgement, in this span and
+    /// the one before.
+    shortest: Option<Duration>,
+    shortest_before: Option<Duration>,
+    span_since: Option<Instant>,
+    /// The longest time from sending to acknowledgement since the last
+    /// report.
+    longest: Duration,
+}
+
+impl Acks {
+    fn sent(&mut self, micros: u64, bytes: usize, now: Instant) {
+        if self.waiting.len() >= WAITING_MAX {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((micros, now, bytes));
+    }
+
+    /// The viewer took the frame captured at `micros`, and those before.
+    fn received(&mut self, micros: u64, now: Instant) {
+        while let Some(&(m, at, _)) = self.waiting.front() {
+            if m > micros {
+                break;
+            }
+            self.waiting.pop_front();
+            if m == micros {
+                self.delay(now.saturating_duration_since(at), now);
+            }
+        }
+    }
+
+    fn delay(&mut self, took: Duration, now: Instant) {
+        if self
+            .span_since
+            .is_none_or(|t| now.saturating_duration_since(t) >= DELAY_SPAN)
+        {
+            self.shortest_before = self.shortest.take();
+            self.span_since = Some(now);
+        }
+        self.shortest = Some(self.shortest.map_or(took, |s| s.min(took)));
+        self.longest = self.longest.max(took);
+    }
+
+    /// For the log: the longest acknowledgement since the last report, and
+    /// the path's own delay.
+    fn report(&mut self) -> String {
+        let longest = std::mem::take(&mut self.longest);
+        format!(
+            "acknowledged within {} ms (the path {} ms)",
+            longest.as_millis(),
+            self.path_delay().as_millis()
+        )
+    }
+
+    /// The path's own delay: the shortest acknowledgement of the last
+    /// spans.
+    fn path_delay(&self) -> Duration {
+        match (self.shortest, self.shortest_before) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => Duration::ZERO,
+        }
+    }
+
+    /// Whether the viewer is behind: the oldest frame not acknowledged has
+    /// waited longer than the path's delay, its own time to send at `kbps`,
+    /// and [`BEHIND`].
+    fn behind(&self, now: Instant, kbps: u32) -> bool {
+        let Some(&(_, at, bytes)) = self.waiting.front() else {
+            return false;
+        };
+        let sending =
+            Duration::from_micros((bytes as u64).saturating_mul(8000) / u64::from(kbps.max(1)));
+        now.saturating_duration_since(at) > self.path_delay() + sending + BEHIND
+    }
+}
+
+/// What to do with a frame, as the viewer keeps up or not.
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    Send,
+    Drop,
+    /// Drop it, and ask the encoder for a keyframe.
+    DropAndAsk,
+}
+
+/// Frames held back while the viewer is behind, then a keyframe to start
+/// again from.
+#[derive(Default)]
+struct CatchUp {
+    /// Frames were dropped: none is sent until a keyframe.
+    need_keyframe: bool,
+    asked: Option<Instant>,
+    /// Since when the viewer has been behind, while it is.
+    behind_since: Option<Instant>,
+}
+
+impl CatchUp {
+    fn pass(&mut self, keyframe: bool, behind: bool, now: Instant) -> Pass {
+        if behind {
+            self.behind_since.get_or_insert(now);
+            self.need_keyframe = true;
+            return Pass::Drop;
+        }
+        self.behind_since = None;
+        if !self.need_keyframe {
+            return Pass::Send;
+        }
+        if keyframe {
+            self.need_keyframe = false;
+            self.asked = None;
+            return Pass::Send;
+        }
+        if self
+            .asked
+            .is_none_or(|t| now.saturating_duration_since(t) >= Refresh::AGAIN)
+        {
+            self.asked = Some(now);
+            return Pass::DropAndAsk;
+        }
+        Pass::Drop
     }
 }
 
@@ -446,6 +600,7 @@ async fn session(
             monitor: u32::try_from(pipeline.monitor).unwrap_or(0),
             monitors: pipeline.monitors.clone(),
             live: true,
+            acks: true,
         },
     )
     .await?;
@@ -478,6 +633,8 @@ async fn session(
     // moves it).
     let rect = std::sync::Mutex::new(pipeline.rect);
     let rect_now = || *rect.lock().unwrap_or_else(|e| e.into_inner());
+    // The frames the viewer has yet to acknowledge, where it does.
+    let acks = std::sync::Mutex::new(Acks::default());
     // The session menu's requests, for the side that sends.
     let (menu, mut asked_menu) = mpsc::unbounded_channel::<Menu>();
     let from_viewer = async {
@@ -506,6 +663,7 @@ async fn session(
                 Ok(ToHost::Ping(id)) => {
                     let _ = menu.send(Menu::Ping(id));
                 }
+                Ok(ToHost::Received(micros)) => acks.locked().received(micros, Instant::now()),
                 Ok(ToHost::SecureAttention) => {
                     if input.is_none() {
                         log::info!("desktop: {peer} asked for Ctrl+Alt+Del without control");
@@ -537,6 +695,9 @@ async fn session(
         let mut failed_restarts = 0;
         // Time spent on the relay, in all; checked every second.
         let mut relay = RelayClock::default();
+        // Frames held back while the viewer is behind (where it
+        // acknowledges them).
+        let mut catch_up = CatchUp::default();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             // The sound's codec the route calls for, when it changed.
@@ -579,16 +740,46 @@ async fn session(
                     match f {
                         Some(f) => {
                             failed_restarts = 0;
-                            let (keyframe, bytes) = (f.keyframe, f.data.len());
-                            let msg = ToViewer::Frame {
-                                micros: f.micros,
-                                keyframe,
-                                data: f.data,
-                            };
+                            let (keyframe, bytes, micros) = (f.keyframe, f.data.len(), f.micros);
                             let started = Instant::now();
-                            put(&mut wr, &msg).await?;
-                            let now = Instant::now();
-                            timing.frame(now, keyframe, bytes, now - started);
+                            let pass = if hello.acks {
+                                let was_behind = catch_up.behind_since;
+                                let behind = acks.locked().behind(started, limits.3);
+                                let pass = catch_up.pass(keyframe, behind, started);
+                                match (was_behind, catch_up.behind_since) {
+                                    (None, Some(_)) => log::info!(
+                                        "desktop: {peer} fell behind: frames are dropped until it catches up"
+                                    ),
+                                    (Some(t), None) => log::info!(
+                                        "desktop: {peer} caught up after {} ms",
+                                        started.saturating_duration_since(t).as_millis()
+                                    ),
+                                    _ => {}
+                                }
+                                pass
+                            } else {
+                                Pass::Send
+                            };
+                            match pass {
+                                Pass::Send => {
+                                    let msg = ToViewer::Frame {
+                                        micros,
+                                        keyframe,
+                                        data: f.data,
+                                    };
+                                    put(&mut wr, &msg).await?;
+                                    let now = Instant::now();
+                                    if hello.acks {
+                                        acks.locked().sent(micros, bytes, now);
+                                    }
+                                    timing.frame(now, keyframe, bytes, now - started);
+                                }
+                                Pass::Drop => pipeline.dropped.one(),
+                                Pass::DropAndAsk => {
+                                    pipeline.dropped.one();
+                                    want_keyframe.store(true, Ordering::Relaxed);
+                                }
+                            }
                         }
                         // Capture stopped: most likely the screen changed
                         // (a new resolution). Start again at its size.
@@ -600,7 +791,12 @@ async fn session(
                     if timing.due(now) && let Some(line) = timing.line(now) {
                         let dropped = pipeline.dropped.take();
                         let path = report().map(|r| format!("; {r}")).unwrap_or_default();
-                        log::info!("desktop: sent {peer} {line}; {dropped} dropped{path}");
+                        let acked = if hello.acks {
+                            format!("; {}", acks.locked().report())
+                        } else {
+                            String::new()
+                        };
+                        log::info!("desktop: sent {peer} {line}; {dropped} dropped{acked}{path}");
                     }
                     if !(policy.allowed)() {
                         if !policy.quietly {
@@ -734,7 +930,8 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     std::thread::Builder::new()
         .name("desktop-from-agent".into())
         .spawn(move || {
-            let Ok(first) = wire::read::<ToViewer>(&mut from_agent) else {
+            // (One from an agent of an earlier version may lack fields.)
+            let Ok(first) = wire::read_viewer(&mut from_agent) else {
                 return;
             };
             // (Gone if the session ended meanwhile.)
@@ -1055,7 +1252,8 @@ pub(crate) fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: To
         | ToHost::Ping(_)
         | ToHost::SecureAttention
         | ToHost::RequestControl
-        | ToHost::ReleaseControl => Ok(()),
+        | ToHost::ReleaseControl
+        | ToHost::Received(_) => Ok(()),
     };
     if let Err(e) = done {
         // Once for each reason in a row: every event may fail.
@@ -1407,6 +1605,51 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewer_is_behind_when_its_acknowledgements_lag() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut acks = Acks::default();
+        // 20 ms to acknowledge: the path's delay.
+        acks.sent(0, 10_000, t0);
+        acks.received(0, ms(20));
+        assert_eq!(acks.path_delay(), Duration::from_millis(20));
+        assert!(!acks.behind(ms(20), 20_000));
+        // A frame waiting 200 ms is not behind; 400 ms is.
+        acks.sent(33_333, 10_000, ms(33));
+        assert!(!acks.behind(ms(233), 20_000));
+        assert!(acks.behind(ms(400), 20_000));
+        // A keyframe of 750 KB takes 300 ms to send at 20 Mbit/s: allowed.
+        let mut acks = Acks::default();
+        acks.sent(0, 750_000, t0);
+        assert!(!acks.behind(ms(550), 20_000));
+        assert!(acks.behind(ms(650), 20_000));
+        // Acknowledging a later frame clears those before it.
+        acks.sent(33_333, 1_000, ms(33));
+        acks.sent(66_666, 1_000, ms(66));
+        acks.received(66_666, ms(700));
+        assert!(acks.waiting.is_empty());
+        assert!(!acks.behind(ms(5_000), 20_000));
+        assert!(acks.report().starts_with("acknowledged within 634 ms"));
+    }
+
+    #[test]
+    fn frames_are_dropped_until_a_keyframe_after_falling_behind() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = CatchUp::default();
+        assert_eq!(c.pass(false, false, t0), Pass::Send);
+        assert_eq!(c.pass(true, true, ms(10)), Pass::Drop);
+        assert_eq!(c.pass(false, true, ms(20)), Pass::Drop);
+        // Caught up: a keyframe is asked for, again only after a while.
+        assert_eq!(c.pass(false, false, ms(30)), Pass::DropAndAsk);
+        assert_eq!(c.pass(false, false, ms(60)), Pass::Drop);
+        assert_eq!(c.pass(false, false, ms(300)), Pass::DropAndAsk);
+        assert_eq!(c.pass(true, false, ms(310)), Pass::Send);
+        assert_eq!(c.pass(false, false, ms(320)), Pass::Send);
+        assert!(c.behind_since.is_none());
+    }
 
     /// KMS capture into the encoder, as root (`sudo` the test binary, with
     /// `REMOTESYNC_CAPTURE=kms`): a second of the screen, scaled to 1280

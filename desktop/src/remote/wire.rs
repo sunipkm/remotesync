@@ -74,18 +74,38 @@ pub struct Hello {
     /// The bitrate of compressed sound, in kbit/s; 0: the host's choice.
     /// (Added later: see [`hello`].)
     pub audio_kbps: u32,
+    /// It acknowledges each frame it has taken ([`ToHost::Received`]), to
+    /// a host that says it takes them (`acks` in [`ToViewer::Granted`]).
+    /// (Added later: see [`hello`].)
+    pub acks: bool,
+}
+
+/// Fields added at the end of a message since the first version, at most
+/// (`audio_kbps` and `acks` in [`Hello`]; `live` and `acks` in
+/// [`ToViewer::Granted`]).
+const ADDED: usize = 2;
+
+/// `body` as a `T`, with as many fields added at its end as it lacks, each
+/// zero: false, 0. (A side from before them ignores what follows the
+/// fields it knows.)
+fn decode<T: for<'a> Deserialize<'a>>(mut body: Vec<u8>) -> anyhow::Result<T> {
+    let mut first = None;
+    for _ in 0..=ADDED {
+        match postcard::from_bytes(&body) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+        body.push(0);
+    }
+    Err(first.map_or_else(|| anyhow::anyhow!("no message"), anyhow::Error::from))
 }
 
 /// The viewer's [`Hello`], read from an async stream. One from before
-/// `audio_kbps` ends without it: it reads as 0. (A host from before it
-/// ignores what follows the fields it knows.)
+/// `audio_kbps` or `acks` ends without them: they read as 0 and false.
 pub async fn hello(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> anyhow::Result<Hello> {
-    let mut body = body(r).await?;
-    if let Ok(hello) = postcard::from_bytes(&body) {
-        return Ok(hello);
-    }
-    body.push(0);
-    Ok(postcard::from_bytes(&body)?)
+    decode(body(r).await?)
 }
 
 /// From the host.
@@ -109,6 +129,9 @@ pub enum ToViewer {
         /// Added later: see [`read_viewer`]; a host from before sends none,
         /// and must not be sent them.
         live: bool,
+        /// The host takes [`ToHost::Received`], and holds frames back
+        /// while the viewer is behind. Added later, as `live`.
+        acks: bool,
     },
     /// No session: why, for the user.
     Refused(String),
@@ -186,20 +209,23 @@ pub enum ToHost {
     RequestControl,
     /// The viewer gives control back.
     ReleaseControl,
+    /// To a host that says it takes `acks`, from a viewer that said so in
+    /// its [`Hello`]: the frame captured at these `micros` (and each one
+    /// before it) went to the decoder. The host drops frames while the
+    /// oldest one not acknowledged waits too long, so that a viewer that
+    /// fell behind (or a path that slowed) shows the live picture again
+    /// at once instead of every frame in between.
+    Received(u64),
 }
 
 /// A message from the host, read blocking. A `Granted` from a host from
-/// before `live` ends without it: it reads as false.
+/// before `live` or `acks` ends without them: they read as false.
 pub fn read_viewer(r: &mut impl std::io::Read) -> anyhow::Result<ToViewer> {
     let mut prefix = [0u8; 4];
     r.read_exact(&mut prefix)?;
     let mut body = vec![0u8; length(prefix)?];
     r.read_exact(&mut body)?;
-    if let Ok(msg) = postcard::from_bytes(&body) {
-        return Ok(msg);
-    }
-    body.push(0);
-    Ok(postcard::from_bytes(&body)?)
+    decode(body)
 }
 
 /// The message as sent: its length, then its bytes.
@@ -265,6 +291,7 @@ mod tests {
             display: (1512, 982),
             monitor: Some(1),
             audio_kbps: 256,
+            acks: true,
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);
@@ -368,9 +395,44 @@ mod tests {
             monitor: 0,
             monitors: vec![],
             live: true,
+            acks: true,
         };
         let sent = frame(&now).unwrap();
         assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
+    }
+
+    /// A viewer from before `acks` (with `audio_kbps`) and one after.
+    #[tokio::test]
+    async fn a_hello_without_acks_is_understood() {
+        let now = Hello {
+            codecs: vec![Codec::H264],
+            max_width: 0,
+            max_height: 0,
+            fps: 30,
+            kbps: 20_000,
+            control: true,
+            audio: vec![AudioCodec::Opus],
+            display: (1512, 982),
+            monitor: Some(1),
+            audio_kbps: 256,
+            acks: true,
+        };
+        let mut sent = frame(&now).unwrap();
+        // Without its last byte (`acks`), as a viewer from before sends it.
+        sent.pop();
+        let len = u32::try_from(sent.len() - 4).unwrap();
+        sent.splice(..4, len.to_be_bytes());
+        let before = hello(&mut sent.as_slice()).await.unwrap();
+        assert_eq!(
+            before,
+            Hello {
+                acks: false,
+                ..now.clone()
+            }
+        );
+        let r = ToHost::Received(1_234_567);
+        let back: ToHost = read(&mut frame(&r).unwrap().as_slice()).unwrap();
+        assert_eq!(back, r);
     }
 
     #[test]

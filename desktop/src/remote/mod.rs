@@ -296,6 +296,8 @@ fn record_session(
         display: (1920, 1080),
         monitor: None,
         audio_kbps: 0,
+        // It doesn't take the frames as they come.
+        acks: false,
     };
     link.send(&wire::frame(&hello)?)?;
     let mut reader = link.reader();
@@ -438,6 +440,7 @@ fn run_viewer(
         display: screen::screen_size(),
         monitor: None,
         audio_kbps: settings.audio_kbps,
+        acks: true,
     };
     viewer::run(&format!("RemoteSync: {title}"), hello, first, connect)
 }

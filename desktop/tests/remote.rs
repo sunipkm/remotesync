@@ -192,6 +192,7 @@ async fn run() {
         display: (0, 0),
         monitor: None,
         audio_kbps: 64,
+        acks: false,
     };
     wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
     let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();

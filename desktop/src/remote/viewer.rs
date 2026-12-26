@@ -79,6 +79,7 @@ pub struct Connection {
 /// From a session's reader thread to its window.
 enum Incoming {
     Frame {
+        micros: u64,
         keyframe: bool,
         data: Vec<u8>,
     },
@@ -123,6 +124,8 @@ struct Granted {
     monitors: Vec<wire::Monitor>,
     /// The host takes the session menu's requests.
     live: bool,
+    /// The host takes acknowledgements of frames.
+    acks: bool,
     /// The host's system.
     platform: String,
 }
@@ -140,6 +143,7 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
             monitor,
             monitors,
             live,
+            acks,
             platform,
             ..
         } => Ok(Granted {
@@ -150,6 +154,8 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
             monitor,
             monitors,
             live,
+            // Only where this viewer said it sends them.
+            acks: acks && hello.acks,
             platform,
         }),
         ToViewer::Refused(why) | ToViewer::Ended(why) => Err(why),
@@ -232,6 +238,7 @@ pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Re
             },
             monitor: g.monitor as usize,
             live: g.live,
+            acks: g.acks,
             platform: g.platform,
             button: None,
             stats: Stats::default(),
@@ -297,7 +304,15 @@ fn read_frames(
             }
         };
         let event = match msg {
-            ToViewer::Frame { keyframe, data, .. } => Incoming::Frame { keyframe, data },
+            ToViewer::Frame {
+                micros,
+                keyframe,
+                data,
+            } => Incoming::Frame {
+                micros,
+                keyframe,
+                data,
+            },
             ToViewer::Route { seconds_left } => Incoming::Route(seconds_left),
             ToViewer::Resized { width, height } => Incoming::Resized(width, height),
             ToViewer::AudioFormat {
@@ -405,6 +420,8 @@ struct View {
     monitor: usize,
     /// The host takes the session menu's requests.
     live: bool,
+    /// The host takes acknowledgements of frames ([`ToHost::Received`]).
+    acks: bool,
     platform: String,
     /// The session button (dropped before the window).
     button: Option<super::menu::Button>,
@@ -585,6 +602,7 @@ impl View {
         self.send = g.send;
         self.input = g.input;
         self.live = g.live;
+        self.acks = g.acks;
         self.wait_for_keyframe = false;
         if g.size != self.size {
             self.size = g.size;
@@ -883,7 +901,17 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             return;
         };
         match event {
-            Incoming::Frame { keyframe, data } => view.show(keyframe, &data),
+            Incoming::Frame {
+                micros,
+                keyframe,
+                data,
+            } => {
+                view.show(keyframe, &data);
+                // Taken: the host holds frames back while these lag.
+                if view.acks {
+                    view.tell(&ToHost::Received(micros));
+                }
+            }
             Incoming::AudioFormat {
                 codec,
                 rate,
@@ -1222,6 +1250,7 @@ mod tests {
             display: (0, 0),
             monitor: None,
             audio_kbps: 0,
+            acks: false,
         };
         let host = std::thread::spawn(move || {
             use std::io::Write;
@@ -1234,6 +1263,7 @@ mod tests {
                 monitor: 0,
                 monitors: vec![],
                 live: true,
+                acks: false,
             };
             let mut first = Some(first_writer);
             let write = |w: &mut std::io::PipeWriter, m: &ToViewer| {

@@ -549,6 +549,7 @@ fn send_pictures(
             primary: true,
         }],
         live: false,
+        acks: false,
     })?)?;
     let screen = controls
         .screen
@@ -639,6 +640,7 @@ pub fn viewer_hello() -> Hello {
         display: (0, 0),
         monitor: None,
         audio_kbps: 0,
+        acks: true,
     }
 }
 
