@@ -111,6 +111,8 @@ The app, running in the user's session, hands the session's environment to the d
   Connecting a cable at the same desk may change the network, but leaves the listed devices reachable.
   The disconnection remains while the router's hardware address is unknown, as on some VPNs.
   Choosing a desk, on this computer or later on another of its devices, ends the disconnection.
+  Because the choice reaches all the desk's devices, a desk chosen on any of them connects all of them again, as the disconnection disconnected them.
+  Arranging a screen on a desk, which puts the desk in use, counts as choosing it.
 - A deleted desk (`Desk::deleted`) keeps its devices in `Desk::left` and no screens, so that the deletion reaches each of them.
   A named desk without devices is listed, as a new desk is before its devices are placed.
 - A desk not in use is edited with `place_screen` and the desk's ID.

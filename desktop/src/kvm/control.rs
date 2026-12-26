@@ -249,8 +249,13 @@ impl Kvm {
             let used = desk.used;
             self.layout_edited(desk);
             if in_use {
-                // Arranged to be used: no longer disconnected.
+                // Arranged to be used: no longer disconnected, here or on
+                // the desk's other devices (a choice newer than their
+                // disconnection connects them again).
                 if active.is_none() {
+                    if km.disconnected.is_some() {
+                        desk.chosen = desk.used;
+                    }
                     km.disconnected = None;
                 }
                 *self.kvm.active.locked() = Some(id);
