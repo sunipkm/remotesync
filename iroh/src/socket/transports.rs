@@ -513,6 +513,14 @@ impl NetworkChangeSender {
         }
     }
 
+    /// RemoteSync: the relay map changed: relay connections whose configuration changed
+    /// are made again.
+    pub(crate) fn relay_map_change(&self) {
+        for relay in &self.relay {
+            relay.relay_map_change();
+        }
+    }
+
     /// Rebinds underlying connections, if necessary.
     pub(crate) fn rebind(&self) -> std::io::Result<()> {
         let mut res = Ok(());

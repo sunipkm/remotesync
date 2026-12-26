@@ -1769,6 +1769,9 @@ impl Actor {
     }
 
     fn handle_relay_map_change(&mut self) {
+        // RemoteSync: relay connections that no longer match the map are made again (a
+        // new authorization token, or a relay removed).
+        self.transports_network_change.relay_map_change();
         self.re_stun(UpdateReason::RelayMapChange);
     }
 

@@ -957,6 +957,10 @@ pub(super) enum RelayActorMessage {
     /// Sent after a major network change to detect broken connections faster
     /// using RTT-based timeouts instead of the default 5s ping timeout.
     CheckConnectionAfterNetworkChange,
+    /// RemoteSync: the relay map changed. A relay connection whose relay was removed, or
+    /// whose authorization token changed, is closed, and the home relay is connected
+    /// again with its new configuration.
+    RelayMapChange,
 }
 
 #[derive(Debug, Clone)]
@@ -1258,7 +1262,36 @@ impl RelayActor {
             RelayActorMessage::CheckConnectionAfterNetworkChange => {
                 self.check_connection_after_network_change().await;
             }
+            RelayActorMessage::RelayMapChange => {
+                self.on_relay_map_change();
+            }
         }
+    }
+
+    /// RemoteSync: closes the relay connections that no longer match the relay map, and
+    /// connects to the home relay again if its connection was among them.
+    ///
+    /// An [`ActiveRelayActor`] reads its relay's authorization token once, when it starts.
+    /// Without this, a token replaced in the relay map (a device signed in again, with a
+    /// new token) would not be used until the actor stopped for another reason, and the
+    /// relay server would refuse the old token on every attempt until then.
+    fn on_relay_map_change(&mut self) {
+        let map = &self.config.relay_map;
+        self.active_relays.retain(|url, handle| {
+            let current = map.get(url).map(|cfg| cfg.auth_token.clone());
+            let keep = current.as_ref() == Some(&handle.auth_token);
+            if !keep {
+                debug!(%url, "relay configuration changed, closing its connection");
+                handle.stop_token.cancel();
+            }
+            keep
+        });
+        if let Some(status) = self.config.my_relay.get()
+            && self.config.relay_map.get(status.url()).is_some()
+        {
+            self.active_relay_handle(status.url().clone());
+        }
+        self.log_active_relay();
     }
 
     /// Sends datagrams to the correct [`ActiveRelayActor`], or drops them if its queue is full.
@@ -1437,6 +1470,8 @@ impl RelayActor {
             metrics: self.config.metrics.clone(),
             my_relay: self.config.my_relay.clone(),
         };
+        let stop_token = opts.stop_token.clone();
+        let auth_token = opts.connection_opts.auth_token.clone();
         let actor = ActiveRelayActor::new(opts);
         self.active_relay_tasks.spawn(
             async move {
@@ -1448,6 +1483,8 @@ impl RelayActor {
             prio_inbox_addr: prio_inbox_tx,
             inbox_addr: inbox_tx,
             datagrams_send_queue: send_datagram_tx,
+            stop_token,
+            auth_token,
         };
         self.log_active_relay();
         handle
@@ -1503,7 +1540,11 @@ impl RelayActor {
             .retain(|_url, handle| !handle.inbox_addr.is_closed());
 
         // Make sure home relay exists
-        if let Some(status) = self.config.my_relay.get() {
+        // RemoteSync: only while it is in the relay map, so that a relay removed from the
+        // map (signed out) is not dialled again without its token.
+        if let Some(status) = self.config.my_relay.get()
+            && self.config.relay_map.get(status.url()).is_some()
+        {
             self.active_relay_handle(status.url().clone());
         }
         self.log_active_relay();
@@ -1558,6 +1599,10 @@ struct ActiveRelayHandle {
     prio_inbox_addr: mpsc::Sender<ActiveRelayPrioMessage>,
     inbox_addr: mpsc::Sender<ActiveRelayMessage>,
     datagrams_send_queue: mpsc::Sender<RelaySendItem>,
+    /// RemoteSync: stops the [`ActiveRelayActor`] (see [`RelayActor::on_relay_map_change`]).
+    stop_token: CancellationToken,
+    /// RemoteSync: the authorization token the [`ActiveRelayActor`] started with.
+    auth_token: Option<String>,
 }
 
 /// A single datagram received from a relay server.
@@ -1629,6 +1674,65 @@ mod tests {
         assert!(logs_contain("ActiveRelayActor cancelled"));
     }
 
+    /// RemoteSync: a relay whose token changes in the relay map is connected again with
+    /// the new token, and a relay removed from the map is not connected again.
+    #[tokio::test]
+    async fn relay_map_change_restarts_relay_with_new_token() {
+        use iroh_relay::RelayConfig;
+
+        use super::RelayConnectionState;
+
+        let (relay_datagram_recv_queue, _recv_rx) = mpsc::channel(1);
+        let relay_map = RelayMap::empty();
+        let config = Config {
+            my_relay: Default::default(),
+            secret_key: SecretKey::from_bytes(&[0u8; 32]),
+            dns_resolver: DnsResolver::new(),
+            proxy_url: None,
+            ipv6_reported: Arc::new(AtomicBool::new(false)),
+            tls_config: CaTlsConfig::insecure_skip_verify()
+                .client_config(default_provider())
+                .expect("infallible"),
+            metrics: Default::default(),
+            relay_map: relay_map.clone(),
+            min_protocol_version: crate::RelayProtocolVersion::OLDEST,
+        };
+        let cancel = CancellationToken::new();
+        let mut actor = RelayActor::new(config, relay_datagram_recv_queue, cancel.clone());
+        let url: RelayUrl = "https://relay.invalid".parse().unwrap();
+        let with_token = |t: &str| Arc::new(RelayConfig::new(url.clone(), None).with_auth_token(t));
+
+        relay_map.insert(url.clone(), with_token("old"));
+        actor
+            .config
+            .my_relay
+            .set(url.clone(), RelayConnectionState::Connecting);
+        let first = actor.active_relay_handle(url.clone());
+        assert_eq!(first.auth_token.as_deref(), Some("old"));
+
+        // The same token: the connection stays.
+        actor.on_relay_map_change();
+        assert!(!first.stop_token.is_cancelled());
+
+        // A new token: the connection is made again with it.
+        relay_map.insert(url.clone(), with_token("new"));
+        actor.on_relay_map_change();
+        assert!(first.stop_token.is_cancelled());
+        let second = actor.active_relays.get(&url).cloned().unwrap();
+        assert_eq!(second.auth_token.as_deref(), Some("new"));
+
+        // Removed: the connection is closed and not made again.
+        relay_map.remove(&url);
+        actor.on_relay_map_change();
+        assert!(second.stop_token.is_cancelled());
+        assert!(actor.active_relays.is_empty());
+        actor.reap_active_relays();
+        assert!(actor.active_relays.is_empty());
+
+        cancel.cancel();
+        actor.close_all_active_relays().await;
+    }
+
     #[tokio::test]
     async fn no_preferred_relay_demotes_home_relay() {
         let (relay_datagram_recv_queue, _recv_rx) = mpsc::channel(1);
@@ -1655,6 +1759,8 @@ mod tests {
             prio_inbox_addr,
             inbox_addr,
             datagrams_send_queue,
+            stop_token: CancellationToken::new(),
+            auth_token: None,
         };
         actor.active_relays.insert(url.clone(), handle);
 

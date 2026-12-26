@@ -269,6 +269,11 @@ impl RelayNetworkChangeSender {
         self.send_relay_actor(RelayActorMessage::CheckConnectionAfterNetworkChange);
     }
 
+    /// RemoteSync: the relay map changed (see [`RelayActorMessage::RelayMapChange`]).
+    pub(super) fn relay_map_change(&self) {
+        self.send_relay_actor(RelayActorMessage::RelayMapChange);
+    }
+
     pub(super) fn rebind(&self) -> io::Result<()> {
         self.send_relay_actor(RelayActorMessage::MaybeCloseRelaysOnRebind);
 

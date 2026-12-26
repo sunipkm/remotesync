@@ -8,7 +8,7 @@ Use iroh itself unless you need these changes.
 
 ## Changes
 
-All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs` and `src/endpoint.rs`, and are marked with comments that begin with `RemoteSync:`.
+All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs`, `src/endpoint.rs`, `src/socket/transports.rs`, `src/socket/transports/relay.rs` and `src/socket/transports/relay/actor.rs`, and are marked with comments that begin with `RemoteSync:`.
 
 1. When a connection is added, the client opens a path to every known address of the remote other than a relay.
    iroh 1.7.0 opens a path to a custom transport's address only when that address carries the handshake.
@@ -23,6 +23,9 @@ All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs` and 
 6. `transports::set_custom_path_timers` sets the ping interval and idle timeout of one custom transport's paths, in place of the 0.5 s and 2 s of change 4.
 7. A change of the machine's network interfaces leaves custom transports' paths open, as it does relay paths.
    iroh 1.7.0 counted them unrecoverable, and closed every one of them on any change, even an interface coming or going that they do not use.
+8. A change of the relay map closes each relay connection whose relay was removed or whose authorization token changed, and the home relay is connected again with its new token.
+   iroh 1.7.0 read a relay's token only when its connection started, so a token replaced with `Endpoint::insert_relay` was not used until that connection stopped for another reason, and the relay refused the old token on every attempt until then.
+   A home relay that is no longer in the relay map is not connected again.
 
 Everything else is iroh 1.7.0 as published: its source, its build script and its features.
 Its examples and integration tests are left out.
