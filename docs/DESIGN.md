@@ -149,16 +149,15 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
   The device that opens a stream sets the class from its request when it sends the request (`protocol::write_request`), and the device that accepts it sets the same class when it reads the request.
   A service's class follows from its name, whatever its version (`service::class_of`).
 - **Congestion control by traffic class** (`net/src/classes.rs`), through RemoteSync's fork of noq-proto ([noq-proto/README.md](../noq-proto/README.md)), which gives the controller each packet's priority and lets it admit packets by priority.
-  One Bbr3 model of the path serves every class: its bandwidth estimate, its shortest round trip, and its pacing.
-  - Instrument and Bulk share Bbr3's congestion window, Instrument first.
-    Bbr3 starts afresh when they have more to send than the window lets out after at least 1 s in which they sent nothing, whatever Real-time or Interactive traffic continued meanwhile, and the earlier Bbr3 runs beside the fresh one for 2 s, the larger window and rate of the two applying.
-    After a loss, Bbr3 bounds its rate at 0.7 times the rate of that moment until it next probes, every 2 to 3 s of sending: on a connection that had carried little for minutes, a transfer between dragonfly and server started at 13 MB/s for up to 3.6 s before reaching 117 MB/s, which the fresh starts avoid.
+  The controller is noq's Cubic, with room in its window for each class.
   - Real-time and Interactive go first within the window: Instrument and Bulk leave room in it for what they send, and the streams' priorities send them first.
     The room is their peak rate over 100 ms spans of the last 2 s, for one smoothed round trip, with a quarter more and 4 packets, at most half the window, so that a latency measurement's small messages take little of a transfer's room.
-    Nothing goes beyond the window, because the path's bottleneck queues every packet alike: real-time data admitted beyond the window, by 80 % of the bandwidth-delay product, waited up to 17 s behind bulk data through an emulated path of 60 Mbit/s and 20 ms.
-  - A remote desktop's keyframe never starts Bbr3 afresh.
-    When it did (Bbr3 started afresh after any spell of less to send than it could, `REMOTESYNC_CC=bbr3`), a session of 20 Mbit/s on a path of 60 Mbit/s from linux-host to a Mac stalled for 2 to 12 s at keyframes.
-  - Cubic (`REMOTESYNC_CC=cubic`) is not used, because a connection that is busy from its start under Cubic does not move to a local path that opens meanwhile.
+  - Instrument and Bulk share the rest of the window, Instrument first.
+  - Nothing goes beyond the window, because the path's bottleneck queues every packet alike: real-time data admitted beyond the window, by 80 % of the bandwidth-delay product, waited up to 17 s behind bulk data through an emulated path of 60 Mbit/s and 20 ms.
+  - The same controller on noq's Bbr3 kept a standing queue of about 350 ms on the path from linux-host to a Mac, and a remote desktop's frames stalled there for 1 to 5 s; on Cubic, the same session ran without a stall.
+    Bbr3 started afresh after any spell of less to send than it could (`REMOTESYNC_CC=bbr3`, the earlier default) stalled the same session for 2 to 12 s at keyframes.
+  - The fork's noq-proto sends the paths of a connection in turn.
+    Unpaced, a busy first path otherwise left a new path's validation no turn, and a connection that was busy from its start never moved to a local path that opened meanwhile.
 - *Settings → Network → Local Connection* chooses Automatic (iroh, then TCP), UDP only (iroh) or TCP only.
 - **Overrides**, read at startup: `REMOTESYNC_CC=bbr3`, `cubic` or `newreno` (the sender's setting applies), `REMOTESYNC_UDPBUF=<bytes>` (the local path's buffers) and `REMOTESYNC_MTU=<bytes>`.
   `REMOTESYNC_RELAY_ONLY=1` disables direct paths, for relay measurements.

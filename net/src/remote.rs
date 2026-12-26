@@ -1229,13 +1229,10 @@ async fn exchange_certs(
 }
 
 /// Windows as on the LAN stack; congestion control by traffic class
-/// (`classes.rs`: Bbr3, with room for real-time and interactive streams
-/// beyond its window, and fresh starts after transfers' quiet spells only).
-/// `REMOTESYNC_CC=bbr3` selects Bbr3 started afresh after any quiet spell
-/// (`restart.rs`), which stalled a remote desktop at keyframes on some
-/// paths; `cubic` or `newreno` noq's others (a connection busy from its
-/// start under Cubic never moves to a local path that opens meanwhile: the
-/// local path tests fail with it). iroh manages
+/// (`classes.rs`: Cubic, with room in its window for real-time and
+/// interactive streams). `REMOTESYNC_CC=bbr3` selects Bbr3 started afresh
+/// after any quiet spell (`restart.rs`), which stalled a remote desktop at
+/// keyframes on some paths; `cubic` or `newreno` noq's own. iroh manages
 /// keep-alives and idle timeouts per path itself.
 fn transport_config() -> QuicTransportConfig {
     use noq::congestion;

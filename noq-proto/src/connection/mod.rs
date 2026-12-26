@@ -166,6 +166,9 @@ pub struct Connection {
     /// RemoteSync: the lowest stream priority the packet being built may carry (see
     /// [`crate::congestion::Admit`]), set by the congestion check before each datagram.
     stream_floor: i32,
+    /// RemoteSync: the path [`Connection::poll_transmit`] tries first (the one after the path
+    /// that sent last), so that every path has its turn.
+    poll_from: PathId,
     endpoint_config: Arc<EndpointConfig>,
     config: Arc<TransportConfig>,
     rng: StdRng,
@@ -377,6 +380,7 @@ impl Connection {
 
         let mut this = Self {
             stream_floor: i32::MIN,
+            poll_from: PathId::ZERO,
             endpoint_config,
             crypto_state,
             handshake_cid: local_cid,
@@ -1110,8 +1114,24 @@ impl Connection {
                 && self.peer_supports_ack_frequency();
         }
 
-        let mut next_path_id = self.paths.first_entry().map(|e| *e.key());
-        while let Some(path_id) = next_path_id {
+        // RemoteSync: the paths in turn, from the one after the path that sent last. Started
+        // from the first path every time, a path that always has something to send (a busy
+        // connection under a congestion controller that does not pace it, such as Cubic) left
+        // the others none: a new path's validation never went out, and the connection never
+        // moved to it.
+        let order: Vec<PathId> = {
+            let keys: Vec<PathId> = self.paths.keys().copied().collect();
+            let from = keys
+                .iter()
+                .position(|id| *id >= self.poll_from)
+                .unwrap_or(0);
+            keys.iter()
+                .skip(from)
+                .chain(keys.iter().take(from))
+                .copied()
+                .collect()
+        };
+        for path_id in order {
             if !connection_close_pending
                 && let Some(transmit) = self.poll_transmit_off_path(now, buf, path_id)
             {
@@ -1119,6 +1139,7 @@ impl Connection {
                 {
                     self.partial_stats.transmits_tx += 1;
                 }
+                self.poll_from = PathId(path_id.0.saturating_add(1));
                 return Some(transmit);
             }
 
@@ -1135,6 +1156,7 @@ impl Connection {
                 {
                     self.partial_stats.transmits_tx += 1;
                 }
+                self.poll_from = PathId(path_id.0.saturating_add(1));
                 return Some(transmit);
             }
 
@@ -1144,8 +1166,6 @@ impl Connection {
                 buf.is_empty(),
                 "nothing to send on path but buffer not empty"
             );
-
-            next_path_id = self.paths.keys().find(|i| **i > path_id).copied();
         }
 
         // We didn't produce any application data packet

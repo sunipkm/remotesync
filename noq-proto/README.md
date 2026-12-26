@@ -6,8 +6,8 @@ RemoteSync's workspace replaces noq-proto with it through `[patch.crates-io]`, s
 
 ## Changes
 
-All changes are in `src/congestion.rs`, `src/connection/mod.rs`, `src/connection/paths.rs`, `src/connection/spaces.rs`, `src/connection/packet_builder.rs`, `src/connection/streams/mod.rs` and `src/connection/streams/state.rs`, and are marked with comments that begin with `RemoteSync:`.
-Each change leaves the behavior of noq-proto's own congestion controllers unchanged.
+All changes are in `src/congestion.rs`, `src/config/transport.rs`, `src/connection/mod.rs`, `src/connection/paths.rs`, `src/connection/spaces.rs`, `src/connection/packet_builder.rs`, `src/connection/streams/mod.rs`, `src/connection/streams/send.rs` and `src/connection/streams/state.rs`, and are marked with comments that begin with `RemoteSync:`.
+Changes 1 to 5 leave the behavior of noq-proto's own congestion controllers and configuration unchanged.
 
 1. Each packet records the highest priority among its stream frames, or `i32::MAX` when it carries datagrams (`SentPacket::priority`).
    A packet with neither records `None`.
@@ -17,6 +17,10 @@ Each change leaves the behavior of noq-proto's own congestion controllers unchan
 4. The controller decides whether a packet may be sent (`Controller::admit`): with any stream's data, only with the data of streams of a priority or higher and datagrams, or not at all (`Admit`).
    The default admits any packet while the bytes in flight stay within the congestion window, which is noq-proto's own check.
    A packet admitted for a priority carries only the streams of that priority or higher, and is held back unless such a stream or a datagram has data waiting.
+5. A send stream may be limited in the data it holds unacknowledged, by its priority (`TransportConfig::send_buffer_by_priority`): a write at the limit is blocked until acknowledgements take the stream back under it, which gives its writer back pressure.
+   noq-proto 1.7.0 bounds the data of all streams together only (`TransportConfig::send_window`).
+6. A connection sends from its paths in turn, starting each time from the path after the one that sent last (`Connection::poll_transmit`).
+   noq-proto 1.7.0 starts from the first path every time, so that a path with data always ready, under a congestion controller that does not pace it, leaves the others no turn: a new path's validation is never sent.
 
 Everything else is noq-proto 1.7.0 as published.
 Its benchmarks are left out.
