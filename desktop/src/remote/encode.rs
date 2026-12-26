@@ -99,7 +99,7 @@ impl Encoder {
              ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false max-buffers=8";
         // 4:2:0 throughout: what every hardware decoder takes.
-        let candidates: [(&'static str, String); 5] = [
+        let candidates: [(&'static str, String); 6] = [
             (
                 "vah264enc",
                 format!(
@@ -114,8 +114,20 @@ impl Encoder {
                      ! vah264lpenc rate-control=cbr bitrate={kbps} key-int-max={gop} ! {tail}"
                 ),
             ),
-            // NVIDIA's encoder (NVENC), where VA-API isn't (its X driver);
-            // where it is present, nothing after it is tried.
+            // NVIDIA's encoder (NVENC), where VA-API isn't (its X driver):
+            // GStreamer 1.22's element, with the presets current drivers
+            // take (driver 595 refuses the older element's every preset);
+            // the older one only where it's alone (GStreamer 1.20). Where
+            // NVENC is present, nothing after it is tried.
+            (
+                "nvcudah264enc",
+                format!(
+                    "{src} ! videoconvert ! videoscale ! video/x-raw,format=NV12,width={ow},height={oh} \
+                     ! nvcudah264enc preset=p1 tune=ultra-low-latency rate-control=cbr \
+                     bitrate={kbps} gop-size={gop} zero-reorder-delay=true b-frames=0 \
+                     ! video/x-h264,profile=high ! {tail}"
+                ),
+            ),
             (
                 "nvh264enc",
                 format!(
@@ -145,13 +157,14 @@ impl Encoder {
         for (name, launch) in candidates {
             if gst::ElementFactory::find(name).is_none()
                 || (name == "vah264lpenc" && !holds_bitrate(name))
+                || (name == "nvh264enc" && gst::ElementFactory::find("nvcudah264enc").is_some())
             {
                 continue;
             }
             match Self::try_start(name, &launch) {
                 Ok(e) => return Ok(e),
                 // Not yet replaced by x264: NVENC's failures are seen.
-                Err(e) if name == "nvh264enc" => bail!("NVENC (nvh264enc) did not start: {e:#}"),
+                Err(e) if name.starts_with("nv") => bail!("NVENC ({name}) did not start: {e:#}"),
                 Err(e) => {
                     log::info!("desktop: {name} did not start: {e:#}");
                     failures.push(format!("{name}: {e:#}"));
