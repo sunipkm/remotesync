@@ -597,6 +597,8 @@ fn account_revoke_key(node: &Arc<Node>, id: String) -> Res<()> {
 
 fn account_clear_new_key(node: &Arc<Node>) -> Res<()> {
     node.account.locked().new_key = None;
+    // The window shows it until told.
+    node.notify();
     Ok(())
 }
 

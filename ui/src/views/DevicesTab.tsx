@@ -374,7 +374,9 @@ export function NewKeyDialog({ shell }: { shell: Shell }) {
     <Modal onClose={done} width={460}>
       <h2>Key for {k.name}</h2>
       <div className="dim">Shown once. On the device, run:</div>
-      <code className="signin-link mono" style={{ userSelect: "all", display: "block" }}>remotesync-cli login {a.server} --key {k.key}</code>
+      <code className="signin-link mono" style={{ userSelect: "all", display: "block" }}>remotesync login {a.server} --key {k.key}</code>
+      <div className="dim">On a host device:</div>
+      <code className="signin-link mono" style={{ userSelect: "all", display: "block" }}>sudo remotesync host login {a.server} --key {k.key}</code>
       <div className="faint">Fingerprint {k.fingerprint}</div>
       <div className="actions">
         <button className="btn" onClick={() => navigator.clipboard.writeText(k.key)

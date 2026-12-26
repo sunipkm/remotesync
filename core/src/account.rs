@@ -909,6 +909,8 @@ impl Node {
                         made: std::time::Instant::now(),
                     });
                 }
+                drop(st);
+                self.notify();
             }
             ServerMsg::Error { message } => {
                 self.log(format!("Account server: {message}"));
