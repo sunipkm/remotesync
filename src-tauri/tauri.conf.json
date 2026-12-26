@@ -58,8 +58,8 @@
       "deb": {
         "conflicts": ["remotesync-cli"],
         "replaces": ["remotesync-cli"],
-        "depends": ["libgstreamer1.0-0", "libgstreamer-plugins-base1.0-0", "gstreamer1.0-plugins-base"],
-        "recommends": ["gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly", "gstreamer1.0-plugins-good", "pulseaudio-utils"],
+        "depends": ["libgstreamer1.0-0", "libgstreamer-plugins-base1.0-0", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-bad"],
+        "recommends": ["gstreamer1.0-plugins-ugly", "gstreamer1.0-plugins-good", "pulseaudio-utils"],
         "files": {
           "/usr/lib/systemd/system/remotesync@.service": "../packaging/linux/remotesync@.service",
           "/usr/lib/systemd/system/remotesync-login-screen.service": "../packaging/linux/remotesync-login-screen.service",

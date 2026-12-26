@@ -37,8 +37,10 @@ section = "net"
 priority = "optional"
 # Built natively (GStreamer's libraries): the libraries it links found by
 # dpkg-shlibdeps; EGL is loaded at run time.
-depends = "$auto, adduser, gstreamer1.0-plugins-base, libegl1, libdrm2"
-recommends = "gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-plugins-good"
+# plugins-bad: h264parse, which every encoder's pipeline ends in, and the
+# VA-API and NVENC encoders; plugins-ugly: x264, where neither is.
+depends = "$auto, adduser, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, libegl1, libdrm2"
+recommends = "gstreamer1.0-plugins-ugly, gstreamer1.0-plugins-good"
 conflicts = "remote-sync, remotesync-cli"
 replaces = "remote-sync, remotesync-cli"
 extended-description = """\

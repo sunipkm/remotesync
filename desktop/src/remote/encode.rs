@@ -99,7 +99,7 @@ impl Encoder {
              ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false max-buffers=8";
         // 4:2:0 throughout: what every hardware decoder takes.
-        let candidates: [(&'static str, String); 4] = [
+        let candidates: [(&'static str, String); 5] = [
             (
                 "vah264enc",
                 format!(
@@ -112,6 +112,15 @@ impl Encoder {
                 format!(
                     "{src} ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width={ow},height={oh} \
                      ! vah264lpenc rate-control=cbr bitrate={kbps} key-int-max={gop} ! {tail}"
+                ),
+            ),
+            // NVIDIA's encoder (NVENC), where VA-API isn't (its X driver).
+            (
+                "nvh264enc",
+                format!(
+                    "{src} ! videoconvert ! videoscale ! video/x-raw,format=NV12,width={ow},height={oh} \
+                     ! nvh264enc preset=low-latency-hq rc-mode=cbr bitrate={kbps} gop-size={gop} \
+                     zerolatency=true bframes=0 ! video/x-h264,profile=high ! {tail}"
                 ),
             ),
             (
@@ -148,7 +157,7 @@ impl Encoder {
         }
         if failures.is_empty() {
             bail!(
-                "no H.264 encoder: install gstreamer1.0-plugins-bad (VA-API, OpenH264) \
+                "no H.264 encoder: install gstreamer1.0-plugins-bad (VA-API, NVENC, OpenH264) \
                  or gstreamer1.0-plugins-ugly (x264)"
             );
         }

@@ -519,7 +519,8 @@ Without Accessibility, a session shows the screen and takes no input.
 macOS asks from time to time whether RemoteSync may continue to record the screen.
 A Mac's display larger than 4096×2304 pixels is scaled down to that size.
 Sound is sent as Opus from Linux and macOS, and from Windows uncompressed over direct connections and as AAC through the relay.
-On Linux, the H.264 encoder is provided by `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-plugins-ugly` (x264).
+On Linux, the computer that is viewed requires `gstreamer1.0-plugins-bad`, which the package installs: it provides the H.264 parser and the encoders of the graphics hardware (VA-API, NVIDIA's NVENC) and OpenH264.
+`gstreamer1.0-plugins-ugly` provides x264, which is used when none of those starts.
 The viewer on Linux requires an H.264 decoder, from `gstreamer1.0-plugins-bad` (graphics hardware and OpenH264) or `gstreamer1.0-libav` (FFmpeg).
 
 ## Presence
