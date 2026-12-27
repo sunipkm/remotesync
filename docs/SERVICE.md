@@ -138,7 +138,7 @@ It shows the physical console: the login screen, or whichever session is on the 
 
 ### Windows
 
-`core/src/winservice.rs`, `desktop/src/console/` and `packaging/windows/`.
+`core/src/winservice.rs`, `core/src/winservice/`, `desktop/src/console/` and `packaging/windows/`.
 
 - **Installation.**
   The installer offers RemoteSync for everyone on the computer or for the current user only.

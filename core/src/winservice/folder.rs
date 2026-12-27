@@ -3,14 +3,20 @@
 //! if SYSTEM or an administrator made it, and always with the service's
 //! permissions.
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
-    SetSecurityInfo,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, GetSecurityInfo,
+    SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
@@ -19,7 +25,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
-use super::*;
+use super::security::{Owned, Sd, own_sid};
+use super::{data_dir, host, users_dir};
+
+/// The service's records: SYSTEM and administrators only, inherited by
+/// everything in them.
+const DATA_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
@@ -39,10 +50,26 @@ pub fn make_data_subdir(name: &str, sddl: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// `dir` and the service's folders above it, made with [`DATA_SDDL`].
+pub(super) fn make_private_dir(dir: &Path) -> Result<()> {
+    private_dir(dir, DATA_SDDL)
+}
+
+/// `dir` made with the permissions `sddl`, and the service's folders above
+/// it with [`DATA_SDDL`].
+pub(super) fn private_dir(dir: &Path, sddl: &str) -> Result<()> {
+    for d in [data_dir(), users_dir()] {
+        if d != dir {
+            make_dir(&d, DATA_SDDL)?;
+        }
+    }
+    make_dir(dir, sddl)
+}
+
 /// `dir` with the permissions `sddl`, owned by the administrators. One
 /// made by another user, or a link, is moved aside with what is in it: its
 /// owner may hold it open, and what it holds (a device's key) is theirs.
-pub(super) fn make_dir(dir: &Path, sddl: &str) -> Result<()> {
+fn make_dir(dir: &Path, sddl: &str) -> Result<()> {
     let sd = Sd::new(&format!("O:BA{sddl}"))?;
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,

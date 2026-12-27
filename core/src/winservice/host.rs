@@ -17,7 +17,21 @@
 //! - **Received files** go to [`downloads`]. They take the folder's
 //!   permissions, as Windows has files inherit them.
 
-use super::*;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcessId,
+    PROCESS_INFORMATION, STARTUPINFOW,
+};
+
+use super::folder::{make_private_dir, private_dir};
+use super::install::{ACCESS, manager, stop};
+use super::security::Owned;
+use super::{NO_SESSION, SERVICE, data_dir, user_dir};
 
 /// LocalService, whose account the node runs as.
 pub(super) const SID: &str = "S-1-5-19";
@@ -164,7 +178,7 @@ pub(super) fn create() -> Result<()> {
 }
 
 /// As an administrator (the uninstaller): the device's home goes, with its
-/// key (see [`super::uninstall`]). Received files stay.
+/// key (see [`super::install::uninstall`]). Received files stay.
 pub(super) fn remove() {
     let _ = on_path(false);
     let folder = downloads();

@@ -73,7 +73,7 @@ A Wayland program cannot observe or move the pointer, or take the keyboard and m
 
 On Windows, a node can run as a service in session 0, which has no desktop (*Keep running when logged out*).
 
-- The service's supervisor (`core/src/winservice.rs`) starts an agent in the console session, running as `SYSTEM`, which performs input on the real desktop, including administrator windows, UAC prompts and the lock screen.
+- The service's supervisor (`core/src/winservice/`) starts an agent in the console session, running as `SYSTEM`, which performs input on the real desktop, including administrator windows, UAC prompts and the lock screen.
 - To the node, the agent is a `Desktop` like any other: `console::AgentDesktop` forwards each call over the service's pipe, and the agent (`console::serve`) runs it and sends captured input back as it arrives.
 - The pipe carries frames of a little-endian `u32` length and a postcard message: a `Call` from the node, and a `Msg` back (an answer, in order, or a captured event at any time).
 - `core/src/console` defines the same messages with the input payloads replaced by stand-ins, so the service can relay frames without the input types.
