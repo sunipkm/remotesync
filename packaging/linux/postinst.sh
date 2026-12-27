@@ -1,7 +1,8 @@
 #!/bin/sh
 # After RemoteSync is installed or upgraded: `rss` (the RemoteSync Shell,
 # the same program), the virtual keyboard and pointer allowed, and users'
-# services run the new version.
+# services and the login-screen helper (root's, where it is on) run the new
+# version.
 if [ ! -e /usr/bin/rss ] || [ -L /usr/bin/rss ]; then
   ln -sf remotesync /usr/bin/rss
 fi
@@ -15,6 +16,7 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl try-restart remotesync-login-screen.service >/dev/null 2>&1 || true
   systemctl try-restart 'remotesync@*.service' >/dev/null 2>&1 || true
 fi
 exit 0

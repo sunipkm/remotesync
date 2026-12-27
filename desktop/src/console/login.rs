@@ -12,11 +12,12 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use remotesync_core::Locked;
 use remotesync_core::loginscreen::{self, Owner};
 
 /// The helper's command for a remote desktop session at the login screen,
@@ -92,23 +93,54 @@ fn on_display(owner: &Owner) -> bool {
 
 /// Serves the owner's node on a login-screen desktop until it goes away or
 /// the login screen does; the virtual devices go with it. A request for the
-/// screen hands the connection to a session of its own.
-fn serve_owner(s: UnixStream, owner: &Owner) -> Result<()> {
+/// screen hands the connection to a session of its own. `failed`: why the
+/// desktop last failed to open, said once until that changes (the node
+/// tries again and again while no display is lit).
+fn serve_owner(s: UnixStream, owner: &Owner, failed: &Mutex<Option<String>>) -> Result<()> {
+    let desktop = match open_desktop(owner) {
+        Ok(d) => d,
+        Err(e) => {
+            let why = format!("{e:#}");
+            let mut last = failed.locked();
+            if last.as_ref() != Some(&why) {
+                log::warn!("login screen: {why}");
+                *last = Some(why);
+            }
+            return Ok(());
+        }
+    };
+    *failed.locked() = None;
+    log::info!("login screen: {}'s RemoteSync connected", owner.user);
+    let r = serve_desktop(desktop, s, owner);
+    log::info!("login screen: done");
+    r
+}
+
+/// The login screen's input, for the owner's node.
+fn open_desktop(owner: &Owner) -> Result<remotesync_input::login::LoginScreen> {
     // A host device asks only for the screen, whose session finds its own
     // input: its virtual devices may go without a lit display (an X11
     // session on NVIDIA's driver shows none to DRM).
-    let desktop = if owner.host && loginscreen::session_x11().is_ok() {
+    if owner.host && loginscreen::session_x11().is_ok() {
         // Shown through X: nothing to wake or place over.
-        remotesync_input::login::LoginScreen::open_or_unplaced()?
+        remotesync_input::login::LoginScreen::open_or_unplaced()
     } else {
         match remotesync_input::login::LoginScreen::open() {
             Err(e) if owner.host => {
                 log::info!("login screen: {e:#}; the virtual devices are not placed");
-                remotesync_input::login::LoginScreen::open_unplaced()?
+                remotesync_input::login::LoginScreen::open_unplaced()
             }
-            d => d?,
+            d => d,
         }
-    };
+    }
+}
+
+/// Serves the node's calls on `desktop` (see [`serve_owner`]).
+fn serve_desktop(
+    desktop: remotesync_input::login::LoginScreen,
+    s: UnixStream,
+    owner: &Owner,
+) -> Result<()> {
     let done = Arc::new(AtomicBool::new(false));
     let watched = s.try_clone()?;
     let watching = done.clone();
@@ -234,6 +266,7 @@ pub fn run_login_helper() -> Result<()> {
             }
         });
     }
+    let failed: Arc<Mutex<Option<String>>> = Arc::default();
     for conn in listener.incoming() {
         let s = match conn {
             Ok(s) => s,
@@ -246,15 +279,13 @@ pub fn run_login_helper() -> Result<()> {
             log::info!("login screen: refused a connection: {why}");
             continue;
         }
-        log::info!("login screen: {}'s RemoteSync connected", owner.user);
-        let served = owner.clone();
+        let (served, failed) = (owner.clone(), failed.clone());
         let spawned = std::thread::Builder::new()
             .name("login-screen".into())
             .spawn(move || {
-                if let Err(e) = serve_owner(s, &served) {
+                if let Err(e) = serve_owner(s, &served, &failed) {
                     log::warn!("login screen: {e:#}");
                 }
-                log::info!("login screen: done");
             });
         if let Err(e) = spawned {
             log::warn!("login screen: {e}");

@@ -16,6 +16,20 @@ use remotesync_core::Locked;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 /// How soon to try the agent again after it couldn't be reached.
 const RETRY: Duration = Duration::from_secs(2);
+/// The longest wait before trying again an agent that takes the connection
+/// and doesn't answer (Linux's login-screen helper while no display is lit):
+/// it is there, and each try has it open the displays.
+const RETRY_MAX: Duration = Duration::from_secs(30);
+const NO_ANSWER: &str = "the console agent did not answer";
+
+/// How long to wait after a failure `msg`, given the last one and its wait:
+/// longer each time the agent is there without an answer.
+fn wait_after(msg: &str, last: Option<(&str, Duration)>) -> Duration {
+    match last {
+        Some((m, wait)) if m == msg && msg == NO_ANSWER => (wait * 2).min(RETRY_MAX),
+        _ => RETRY,
+    }
+}
 
 /// The agent's side: answers the node's calls on `desktop` until the node
 /// goes away, then gives back anything held or captured. Some(peer): the
@@ -142,7 +156,7 @@ struct Inner {
     link: Mutex<Option<Link>>,
     /// After a refused connection (this user isn't on the screen, no
     /// service), when to try again: callers poll often.
-    retry: Mutex<Option<(std::time::Instant, String)>>,
+    retry: Mutex<Option<(std::time::Instant, String, Duration)>>,
     /// Where captured input goes while capturing.
     sink: Arc<Mutex<Option<Sink>>>,
     /// The capture ended without being dropped (the agent went away).
@@ -215,7 +229,7 @@ impl AgentDesktop {
         write_frame(&mut link.w, call)?;
         link.answers
             .recv_timeout(ANSWER_TIMEOUT)
-            .map_err(|_| anyhow!("the console agent did not answer"))
+            .map_err(|_| anyhow!(NO_ANSWER))
     }
 
     fn call(&self, call: &Call) -> Result<Msg> {
@@ -225,7 +239,7 @@ impl AgentDesktop {
             .is_some_and(|l| l.alive.load(Ordering::Relaxed))
         {
             *guard = None;
-            if let Some((at, e)) = &*self.0.retry.locked()
+            if let Some((at, e, _)) = &*self.0.retry.locked()
                 && std::time::Instant::now() < *at
             {
                 bail!("{e}");
@@ -241,10 +255,12 @@ impl AgentDesktop {
                     let msg = format!("{e:#}");
                     let mut retry = self.0.retry.locked();
                     // Said once, until it changes.
-                    if retry.as_ref().is_none_or(|(_, m)| *m != msg) {
+                    if retry.as_ref().is_none_or(|(_, m, _)| *m != msg) {
                         log::warn!("keyboard and mouse: the console agent: {msg}");
                     }
-                    *retry = Some((std::time::Instant::now() + RETRY, msg));
+                    let last = retry.as_ref().map(|(_, m, w)| (m.as_str(), *w));
+                    let wait = wait_after(&msg, last);
+                    *retry = Some((std::time::Instant::now() + wait, msg, wait));
                     return Err(e);
                 }
             }
@@ -600,6 +616,21 @@ mod tests {
             }
         }
         fn request_access(&self) {}
+    }
+
+    #[test]
+    fn a_silent_agent_is_tried_less_and_less() {
+        let s = Duration::from_secs;
+        assert_eq!(wait_after(NO_ANSWER, None), RETRY);
+        assert_eq!(wait_after(NO_ANSWER, Some((NO_ANSWER, s(2)))), s(4));
+        assert_eq!(wait_after(NO_ANSWER, Some((NO_ANSWER, s(16)))), RETRY_MAX);
+        assert_eq!(
+            wait_after(NO_ANSWER, Some((NO_ANSWER, RETRY_MAX))),
+            RETRY_MAX
+        );
+        // Another failure (no agent there, say): soon again.
+        assert_eq!(wait_after("absent", Some(("absent", RETRY))), RETRY);
+        assert_eq!(wait_after("absent", Some((NO_ANSWER, RETRY_MAX))), RETRY);
     }
 
     #[test]
