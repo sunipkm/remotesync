@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
@@ -171,6 +171,9 @@ pub fn restore_after_crash(home: &Path) {
 pub struct SharedMute {
     home: PathBuf,
     lock: std::fs::File,
+    /// The default output as last seen, and when.
+    output: Option<String>,
+    looked: Instant,
 }
 
 pub fn mute_shared(home: &Path) -> Result<SharedMute> {
@@ -178,6 +181,8 @@ pub fn mute_shared(home: &Path) -> Result<SharedMute> {
     let shared = SharedMute {
         home: home.to_path_buf(),
         lock: std::fs::File::create(home.join("sound.lock"))?,
+        output: default_output().ok().map(|(id, _)| id),
+        looked: Instant::now(),
     };
     // Another process may be ending just now: its mute goes with it, and
     // this one's is tried again.
@@ -201,6 +206,51 @@ pub fn mute_shared(home: &Path) -> Result<SharedMute> {
     Ok(shared)
 }
 
+impl SharedMute {
+    /// How often the default output is looked at.
+    const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+    /// Mutes the default output if it is another one by now (a monitor with
+    /// sound that woke or was connected), and unmutes the last: to be called
+    /// often, it looks once a second.
+    pub fn follow(&mut self) {
+        if self.looked.elapsed() < Self::LOOK_EVERY {
+            return;
+        }
+        self.looked = Instant::now();
+        // (None while outputs change.)
+        let Ok((id, _)) = default_output() else {
+            return;
+        };
+        if self.output.as_ref() == Some(&id) {
+            return;
+        }
+        self.output = Some(id.clone());
+        let marker = marker(&self.home);
+        let last = std::fs::read_to_string(&marker).ok();
+        // (Another session's process was first.)
+        if last.as_deref().map(str::trim) == Some(id.as_str()) {
+            return;
+        }
+        log::info!("desktop: the sound goes to another output now");
+        if let Some(last) = last {
+            // (It may be gone.)
+            let _ = wpctl(&["set-mute", last.trim(), "0"]);
+            let _ = std::fs::remove_file(&marker);
+        }
+        match mute_default_output() {
+            Ok(Some(id)) => {
+                if let Err(e) = std::fs::write(&marker, &id) {
+                    log::warn!("desktop: the speakers stay on: {e}");
+                    set_mute(&id, false);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log::info!("desktop: the speakers stay on: {e:#}"),
+        }
+    }
+}
+
 impl Drop for SharedMute {
     fn drop(&mut self) {
         use rustix::fs::{FlockOperation, flock};
@@ -214,8 +264,23 @@ impl Drop for SharedMute {
 }
 
 /// Mutes the default output (PipeWire's `wpctl`): its ID if this muted it,
-/// None if it was muted already.
+/// None if it was muted already, or stays on because its monitor, which the
+/// session hears, would be muted with it.
 fn mute_default_output() -> Result<Option<String>> {
+    let (id, inspect) = default_output()?;
+    if monitor_is_muted_along(&inspect) {
+        log::info!("desktop: the output stays on: muting it would mute the session's sound");
+        return Ok(None);
+    }
+    if wpctl(&["get-volume", &id])?.contains("[MUTED]") {
+        return Ok(None);
+    }
+    set_mute(&id, true);
+    Ok(Some(id))
+}
+
+/// The default output: its ID, and what `wpctl inspect` prints of it.
+fn default_output() -> Result<(String, String)> {
     let inspect = wpctl(&["inspect", "@DEFAULT_AUDIO_SINK@"])?;
     // "id 46, type PipeWire:Interface:Node"
     let id = inspect
@@ -226,11 +291,20 @@ fn mute_default_output() -> Result<Option<String>> {
         .filter(|id| id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty())
         .context("no default output")?
         .to_string();
-    if wpctl(&["get-volume", &id])?.contains("[MUTED]") {
-        return Ok(None);
-    }
-    set_mute(&id, true);
-    Ok(Some(id))
+    Ok((id, inspect))
+}
+
+/// Whether an output (as `wpctl inspect` prints it) applies its volume and
+/// mute to its monitor too: PipeWire's placeholder for a computer without an
+/// output ("Dummy Output") and other virtual outputs, which no speaker plays.
+fn monitor_is_muted_along(inspect: &str) -> bool {
+    inspect
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| {
+            k.trim().trim_start_matches("* ") == "monitor.channel-volumes"
+                && v.trim().trim_matches('"') == "true"
+        })
 }
 
 fn set_mute(id: &str, mute: bool) {
@@ -271,6 +345,20 @@ mod tests {
         assert_eq!(choose(&aac_or_pcm, false), Some(AudioCodec::Pcm));
         assert_eq!(choose(&[AudioCodec::Aac], false), None);
         assert_eq!(choose(&[], false), None);
+    }
+
+    #[test]
+    fn an_output_whose_monitor_is_muted_along_is_known() {
+        let dummy = "id 33, type PipeWire:Interface:Node\n    \
+                     factory.name = \"support.null-audio-sink\"\n  \
+                     * media.class = \"Audio/Sink\"\n    \
+                     monitor.channel-volumes = \"true\"\n  \
+                     * node.name = \"auto_null\"\n";
+        assert!(monitor_is_muted_along(dummy));
+        assert!(!monitor_is_muted_along(&dummy.replace("true", "false")));
+        assert!(!monitor_is_muted_along(
+            "id 46, type PipeWire:Interface:Node\n  * media.class = \"Audio/Sink\"\n"
+        ));
     }
 
     /// Needs PipeWire with an unmuted output: muted for two sessions at

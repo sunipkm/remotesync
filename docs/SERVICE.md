@@ -73,9 +73,11 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   When someone logs in, it ends without a message, and the owner's node, until it has started again for their session, answers no new session: the viewer connects again, and continues with that session.
 - **Sound of the session on the display** (`desktop/src/remote/host/sound_user.rs`).
   The login screen has no sound.
-  While a user's session is on the display (any user's on a host device, otherwise the owner's own Wayland session), the session's process starts another process as that user (`remotesync login-screen sound`), because the user's sound server admits no other user.
+  While a user's session is on the display (any user's on a host device, otherwise the owner's own Wayland session), the session's process starts another process as that user (`remotesync login-screen sound`), because the user's sound server rejects other users.
   That process captures the default output, mutes the speakers and passes the sound on.
-  It ends when its line to the session's process closes, and restores the speakers, also when the helper is stopped or the session's process fails.
+  A virtual output, such as PipeWire's placeholder on a computer without an output, is not muted: muting it would also silence the captured sound.
+  When the default output changes during a session, the new output is muted and the previous one is restored.
+  The process ends when its line to the session's process closes, and restores the speakers, also when the helper is stopped or the session's process fails.
   With several sessions, the last one restores the speakers.
   Its files are in `/run/remotesync/sound-<user ID>`.
   The sound starts when a user logs in and stops when they log out.

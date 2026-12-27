@@ -130,10 +130,13 @@ fn capture(codec: AudioCodec, kbps: u32, home: &Path) -> Result<()> {
             ends.store(true, Ordering::Relaxed);
         })?;
     let capture = audio::AudioCapture::start(codec, kbps)?;
-    let _muted = audio::mute_shared(home)
+    let mut muted = audio::mute_shared(home)
         .map_err(|e| log::info!("desktop: the speakers stay on: {e:#}"))
         .ok();
     while !over.load(Ordering::Relaxed) {
+        if let Some(m) = &mut muted {
+            m.follow();
+        }
         if let Some((micros, data)) = capture.next(Duration::from_millis(100))?
             && tell(&ToViewer::Audio { micros, data }).is_err()
         {
