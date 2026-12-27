@@ -1,7 +1,7 @@
 //! The iroh endpoint every connection to another device goes through (see
 //! `remotesync_net::remote`): bound once, with its local path on the
 //! listening port, and given the account's relay once signed in
-//! (`account.rs`). TCP remains beside it for networks that block UDP.
+//! (`account/`). TCP remains beside it for networks that block UDP.
 
 use crate::Locked;
 use std::sync::Arc;

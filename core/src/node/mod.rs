@@ -3,7 +3,7 @@
 //! one-shot CLI commands.
 //!
 //! Which devices it knows, and how far it trusts them, comes from the
-//! account server (`account.rs`): the account's own devices, and
+//! account server (`account/`): the account's own devices, and
 //! collaborators'. Prompts (file offers from collaborators) are kept in a
 //! list that whichever front end is running answers: the GUI shows
 //! dialogs, the CLI asks on stdin, and the daemon waits for
@@ -12,14 +12,14 @@
 mod chat_devices;
 mod connect;
 mod endpoint;
+mod failure;
 mod messaging;
 mod serve;
 mod transfer;
 
+pub use failure::describe_failure;
 pub use messaging::progress_key;
-use {connect::*, messaging::*};
 
-use crate::Locked;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -30,12 +30,14 @@ use std::time::Duration;
 use anyhow::Result;
 use tokio::sync::oneshot;
 
-use crate::chat;
 use crate::config::{Config, Relation};
-use crate::identity::{self, Identity};
+use crate::identity::Identity;
 use crate::protocol::{Msg, Summary, write_msg};
-use crate::sync::{self, Progress};
-use crate::transport::{self, Transports};
+use crate::sync::Progress;
+use crate::transport::Transports;
+use crate::{Locked, chat, identity, sync, transport};
+use connect::*;
+use messaging::*;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG: usize = 200;
@@ -297,7 +299,7 @@ pub struct Node {
     pub chat_progress: Mutex<std::collections::HashMap<String, Arc<Progress>>>,
     /// When failed chat messages to a device were last retried.
     chat_retry: Mutex<std::collections::HashMap<String, std::time::Instant>>,
-    /// The account this device is signed in to (see `account.rs`).
+    /// The account this device is signed in to (see `account/`).
     pub account: Mutex<crate::account::State>,
     /// When chat history was last caught up from each of the account's
     /// other devices (ms), see `catch_up_chat`.
@@ -330,7 +332,7 @@ pub struct Node {
     /// `REMOTESYNC_NO_LOCAL_PATH`, for this node only).
     pub(crate) no_local_path: std::sync::atomic::AtomicBool,
     /// Keys of the devices that may connect to this one over iroh: the
-    /// account's devices and collaborators' (see `account.rs`).
+    /// account's devices and collaborators' (see `account/`).
     pub(crate) allow: Arc<Mutex<std::collections::HashSet<[u8; 32]>>>,
 }
 
@@ -577,50 +579,12 @@ impl Node {
             None => false,
         }
     }
-
-    // ───────────────────────────── server ─────────────────────────────
 }
 
 pub fn relation_label(r: Relation) -> &'static str {
     match r {
         Relation::Device => "your device",
         Relation::Contact => "collaborator",
-    }
-}
-
-/// The most telling reason a connection attempt failed, across all of a
-/// device's addresses. Ordered: a refusal anywhere means the machine is up
-/// but RemoteSync isn't listening, the clearest thing to tell the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ConnectFailure {
-    Other,
-    Timeout,
-    Refused,
-    /// No protocol version both speak.
-    Version,
-}
-
-impl ConnectFailure {
-    fn of(e: &anyhow::Error) -> ConnectFailure {
-        use std::io::ErrorKind::*;
-        if transport::is_version_mismatch(e) {
-            return ConnectFailure::Version;
-        }
-        let mut timeout = false;
-        for cause in e.chain() {
-            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-                match io.kind() {
-                    ConnectionRefused => return ConnectFailure::Refused,
-                    TimedOut | HostUnreachable | NetworkUnreachable => timeout = true,
-                    _ => {}
-                }
-            }
-        }
-        if timeout || format!("{e:#}").contains("timed out") {
-            ConnectFailure::Timeout
-        } else {
-            ConnectFailure::Other
-        }
     }
 }
 
@@ -647,51 +611,6 @@ async fn cancellable<T>(
     }
 }
 
-/// A user-facing description of why a transfer stopped. Raw transport
-/// errors ("peer closed connection without sending TLS close_notify")
-/// mean nothing to users; they all amount to "the connection dropped".
-pub fn describe_failure(e: &anyhow::Error, peer: &str) -> String {
-    for cause in e.chain() {
-        if let Some(abort) = cause.downcast_ref::<sync::Abort>() {
-            return match abort {
-                sync::Abort::Local => "Cancelled".into(),
-                sync::Abort::Remote => format!("Cancelled by {peer}"),
-            };
-        }
-    }
-    for cause in e.chain() {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            use std::io::ErrorKind::*;
-            match io.kind() {
-                UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected => {
-                    return format!("Connection to {peer} lost");
-                }
-                TimedOut => return format!("Connection to {peer} timed out"),
-                ConnectionRefused => return format!("{peer} refused the connection"),
-                _ => {}
-            }
-        }
-        if remotesync_net::transport::is_connection_lost(cause) {
-            return format!("Connection to {peer} lost");
-        }
-    }
-    let text = format!("{e:#}");
-    let lower = text.to_lowercase();
-    if lower.contains("close_notify") || lower.contains("connection lost") || lower.contains("eof")
-    {
-        return format!("Connection to {peer} lost");
-    }
-    if lower.contains("timed out") {
-        return format!("Connection to {peer} timed out");
-    }
-    // Protocol-level rejections arrive as "rejected: <reason>".
-    match text.strip_prefix("rejected: ") {
-        Some("declined") => format!("Declined by {peer}"),
-        Some(reason) => format!("Declined by {peer}: {reason}"),
-        None => text,
-    }
-}
-
 fn label(items: &[String]) -> String {
     match items {
         [] => "nothing".into(),
@@ -702,32 +621,6 @@ fn label(items: &[String]) -> String {
 
 async fn reject<S: tokio::io::AsyncWrite + Unpin>(s: &mut S, why: &str) -> Result<()> {
     write_msg(s, &Msg::Rejected(why.to_string())).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use anyhow::anyhow;
-
-    #[test]
-    fn connect_failures_are_classified() {
-        let refused =
-            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
-                .context("QUIC: QUIC handshake timed out; TCP");
-        assert_eq!(ConnectFailure::of(&refused), ConnectFailure::Refused);
-        let timeout =
-            anyhow!("TCP connect timed out").context("QUIC: QUIC handshake timed out; TCP");
-        assert_eq!(ConnectFailure::of(&timeout), ConnectFailure::Timeout);
-        assert_eq!(
-            ConnectFailure::of(&anyhow!("tls alert")),
-            ConnectFailure::Other
-        );
-        // One refusal among several addresses wins: the machine is up.
-        assert_eq!(
-            ConnectFailure::Timeout.max(ConnectFailure::Refused),
-            ConnectFailure::Refused
-        );
-    }
 }
 
 #[cfg(test)]
@@ -753,3 +646,6 @@ mod sync_tests {
         node.sign_out();
     }
 }
+
+#[cfg(test)]
+mod tests;

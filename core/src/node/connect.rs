@@ -12,6 +12,7 @@ use crate::identity::{self};
 use crate::protocol::{DirEntry, Msg, PROTOCOL, Request, SyncState, expect_msg};
 use crate::transport::Stream;
 
+use super::failure::ConnectFailure;
 use super::*;
 
 impl Node {
