@@ -28,13 +28,21 @@ pub fn main_if_view() -> Option<i32> {
             std::path::Path::new("/run/remotesync"),
             "login-screen-desktop.log",
         );
-        return Some(match host::serve_on_stdio(peer, false) {
+        return Some(match host::serve_on_stdio(peer) {
             Ok(()) => 0,
             Err(e) => {
                 log::warn!("login screen: the session: {e:#}");
                 1
             }
         });
+    }
+    // That session's sound, as the user on the display.
+    #[cfg(target_os = "linux")]
+    if args
+        .get(1..3)
+        .is_some_and(|a| a == crate::console::SOUND_COMMAND)
+    {
+        return Some(host::capture_user_sound(args.get(3..).unwrap_or_default()));
     }
     // The login-screen helper has X look for a display (see
     // `console::login`).

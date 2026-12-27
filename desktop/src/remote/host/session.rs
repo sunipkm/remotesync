@@ -16,6 +16,8 @@ use super::input::{apply, open_input, secure_attention};
 use super::pipeline::Pipeline;
 use super::relay_clock::{RelayClock, RouteNews};
 use super::sound::{Sound, open_sound};
+#[cfg(target_os = "linux")]
+use super::sound_user::{Change, Follow};
 use super::{Announced, Policy, Route, put, wayland_session};
 use crate::remote::encode::Encoded;
 use crate::remote::lock::Controlling;
@@ -96,8 +98,8 @@ pub(super) async fn session(
         0 => 128,
         k => k.clamp(32, 256),
     };
-    let mut sound = match audio::choose(&hello.audio, route.relayed()).filter(|_| policy.sound) {
-        Some(codec) => open_sound(codec, audio_kbps, &home, &mut wr).await?,
+    let mut sound = match audio::choose(&hello.audio, route.relayed()) {
+        Some(codec) => open_sound(codec, audio_kbps, &home, policy.sound, &mut wr).await?,
         None => None,
     };
 
@@ -125,6 +127,8 @@ pub(super) async fn session(
             catch_up: CatchUp::default(),
             adapt: Adapt::new(limits.3, FLOOR_KBPS),
             muted: false,
+            #[cfg(target_os = "linux")]
+            follow: Follow::default(),
             limits,
             frames,
             pipeline,
@@ -315,6 +319,9 @@ struct Sending<'a, W, R> {
     adapt: Adapt,
     /// The viewer turned the sound off.
     muted: bool,
+    /// The sound of whoever is on the display, as that changes.
+    #[cfg(target_os = "linux")]
+    follow: Follow,
     /// The bitrate changes with the session menu (and holds for a new
     /// pipeline).
     limits: (u32, u32, u32, u32),
@@ -398,11 +405,18 @@ where
 
     /// The sound's codec that the route calls for, if this session has sound.
     fn sound_codec(&self, relayed: bool) -> Option<AudioCodec> {
-        audio::choose(&self.hello.audio, relayed).filter(|_| self.policy.sound)
+        audio::choose(&self.hello.audio, relayed)
     }
 
     async fn open_sound(&mut self, codec: AudioCodec) -> Result<Option<Sound>> {
-        open_sound(codec, self.audio_kbps, self.home, self.wr).await
+        open_sound(
+            codec,
+            self.audio_kbps,
+            self.home,
+            self.policy.sound,
+            self.wr,
+        )
+        .await
     }
 
     /// Sets the encoder's bitrate; `why` goes to the log, after it.
@@ -550,6 +564,21 @@ where
             && want != s.codec
         {
             next = Next::Sound(want);
+        }
+        #[cfg(target_os = "linux")]
+        if let super::SoundOf::Display(user) = self.policy.sound
+            && !self.muted
+            && let Some(codec) = self.sound_codec(relayed)
+        {
+            let playing = self.sound.as_ref().and_then(Sound::user);
+            match self.follow.second(user(), playing) {
+                Change::Keep => {}
+                Change::Stop => *self.sound = None,
+                Change::Start => {
+                    *self.sound = None;
+                    next = Next::Sound(codec);
+                }
+            }
         }
         match self.relay.update(relayed, Instant::now()) {
             Some(RouteNews::Left(seconds_left)) => {

@@ -554,6 +554,7 @@ If the session cannot start, the window closes and a message gives the reason.
   The viewing device's pointer shows while the session connects again, and when the picture does not follow it for half a second.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
   On Linux, muting requires PipeWire.
+  A login screen has no sound; on a computer with the package for host devices, the sound is that of the user who is logged in at its display.
 - A Linux computer whose monitor sleeps, or that has none, shows a stand-in display of 1920×1080 at its login screen, until a monitor wakes or is connected.
   The administrator's own X11 desktop does so as well.
   Both require *Type at the login screen*, or the package for host devices.

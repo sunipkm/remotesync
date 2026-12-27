@@ -101,7 +101,7 @@ pub fn request_permission() {
 /// agent's line (see `host::serve_on_stdio`), with the console's sound.
 #[cfg(windows)]
 pub fn host_in_agent(peer: String) -> anyhow::Result<()> {
-    host::serve_on_stdio(peer, true)
+    host::serve_on_stdio(peer)
 }
 
 /// A rectangle of the desktop, in pixels.

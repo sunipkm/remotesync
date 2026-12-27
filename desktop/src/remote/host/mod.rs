@@ -23,6 +23,8 @@ mod pipeline;
 mod relay_clock;
 mod session;
 mod sound;
+#[cfg(target_os = "linux")]
+mod sound_user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +51,8 @@ use agent::{ask_agent, through_agent};
 #[cfg(feature = "viewer")]
 pub(crate) use input::apply;
 use session::session;
+#[cfg(target_os = "linux")]
+pub use sound_user::run as capture_user_sound;
 
 /// What a session needs to know of this device's settings.
 #[derive(Clone)]
@@ -61,9 +65,8 @@ struct Policy {
     /// so: the viewer connects again (the login screen's, when someone
     /// logs in: their session follows, once RemoteSync started for it).
     quietly: bool,
-    /// The computer's sound goes along (not at the login screen, which has
-    /// none to send, nor its user's).
-    sound: bool,
+    /// The computer's sound, which goes along.
+    sound: SoundOf,
     /// None in the console agent: its node locks.
     lock: Option<Arc<LockOnEnd>>,
     /// The viewer may control this computer, if it asks: not where a host
@@ -72,6 +75,17 @@ struct Policy {
     /// Tells the person at the computer that a session started (with
     /// whether the viewer controls it) and ended: a host device's.
     announce: Option<Announce>,
+}
+
+/// Whose sound goes along with a session.
+#[derive(Clone, Copy)]
+enum SoundOf {
+    /// This process's user's.
+    Mine,
+    /// That of the user this names, whose session is on the display; none
+    /// at the login screen.
+    #[cfg(target_os = "linux")]
+    Display(fn() -> Option<u32>),
 }
 
 /// Told the viewer's name and `Some(controls)` as a session starts, `None`
@@ -130,7 +144,7 @@ pub fn serve(node: &Arc<Node>) {
         }),
         off: OFF,
         quietly: false,
-        sound: true,
+        sound: SoundOf::Mine,
         lock: Some(LockOnEnd::new(
             node.rt.clone(),
             move || {

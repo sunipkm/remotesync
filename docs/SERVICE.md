@@ -69,8 +69,17 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   It receives the display and its access file (GDM's `Xauthority`, in its user's runtime directory), and nothing else of the helper's environment.
   The display number is read from the access file, or, when GDM leaves it out, from the listening socket of the X server started with that file.
   On a Wayland login screen, the process captures through KMS (below), and takes input through the helper's virtual devices.
-  The session wakes a display that power management turned off, and carries no sound.
+  The session wakes a display that power management turned off.
   When someone logs in, it ends without a message, and the owner's node, until it has started again for their session, answers no new session: the viewer connects again, and continues with that session.
+- **Sound of the session on the display** (`desktop/src/remote/host/sound_user.rs`).
+  The login screen has no sound.
+  While a user's session is on the display (any user's on a host device, otherwise the owner's own Wayland session), the session's process starts another process as that user (`remotesync login-screen sound`), because the user's sound server admits no other user.
+  That process captures the default output, mutes the speakers and passes the sound on.
+  It ends when its line to the session's process closes, and restores the speakers, also when the helper is stopped or the session's process fails.
+  With several sessions, the last one restores the speakers.
+  Its files are in `/run/remotesync/sound-<user ID>`.
+  The sound starts when a user logs in and stops when they log out.
+  A failed start is repeated up to five times, and the reason is in the helper's log.
 - **A display for a sleeping monitor** (`input/src/standin.rs`).
   Many monitors leave their port as they sleep: DRM shows no monitor, the desktop draws nothing, and a key press wakes nothing.
   Before a session starts, the node asks the helper for a display.

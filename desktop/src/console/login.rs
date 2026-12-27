@@ -31,6 +31,10 @@ pub const SCREEN_COMMAND: [&str; 2] = ["login-screen", "screen"];
 /// display, run as that session's user (see [`announce`]).
 pub const NOTIFY_COMMAND: [&str; 2] = ["login-screen", "notify"];
 
+/// A session's command that captures the sound of the session on the
+/// display, run as that session's user (see `remote::host::sound_user`).
+pub const SOUND_COMMAND: [&str; 2] = ["login-screen", "sound"];
+
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// The helper's command that has `$DISPLAY`'s X server look at its outputs
@@ -390,26 +394,11 @@ pub fn announce(peer: &str, controls: Option<bool>) {
 /// notification service, from a process of that session's user: the
 /// session bus admits its own user only.
 fn notify_active_user(title: &str, body: &str) -> Result<()> {
-    use std::os::unix::process::CommandExt;
     let uid = loginscreen::active_user().context("no user's session is on the display")?;
-    let gid = primary_group(uid).context("the session's user has no account")?;
-    let runtime = format!("/run/user/{uid}");
-    // Root's supplementary groups go with the user ID (the standard
-    // library drops them).
-    let mut child = std::process::Command::new(std::env::current_exe()?)
+    let mut child = command_as(uid)?
         .args(NOTIFY_COMMAND)
         .arg(title)
         .arg(body)
-        .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("HOME", &runtime)
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={runtime}/bus"),
-        )
-        .uid(uid)
-        .gid(gid)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -420,6 +409,30 @@ fn notify_active_user(title: &str, body: &str) -> Result<()> {
             let _ = child.wait();
         })?;
     Ok(())
+}
+
+/// This program as user `uid`, whose session is on the display, with what
+/// it needs to reach that session's services and nothing else of this
+/// process's environment.
+pub fn command_as(uid: u32) -> Result<std::process::Command> {
+    use std::os::unix::process::CommandExt;
+    let gid = primary_group(uid).context("the session's user has no account")?;
+    let runtime = format!("/run/user/{uid}");
+    // Root's supplementary groups go with the user ID (the standard
+    // library drops them).
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", &runtime)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={runtime}/bus"),
+        )
+        .uid(uid)
+        .gid(gid);
+    Ok(command)
 }
 
 /// User `uid`'s primary group.

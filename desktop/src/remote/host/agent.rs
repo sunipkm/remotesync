@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 #[cfg(windows)]
 use super::OFF;
-use super::{Announce, Policy, Route, put, session};
+use super::{Announce, Policy, Route, SoundOf, put, session};
 use crate::remote::wire::{self, Hello, ToHost, ToViewer};
 
 /// A login screen's session refused once someone logged in (a session that
@@ -276,10 +276,11 @@ pub(super) fn ask_agent(
 /// of [`through_agent`]: the session on this process's standard input and
 /// output (the line to the node), until the node goes away. On Windows it
 /// runs as SYSTEM in the console session, on whichever desktop has the
-/// input (the lock screen and UAC prompts included), with the sound; on
-/// Linux as root at the login screen's X display, until someone logs in.
+/// input (the lock screen and UAC prompts included); on Linux as root at the
+/// login screen's X display, until someone logs in, or for a host device.
+/// The sound goes along.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
+pub fn serve_on_stdio(peer: String) -> Result<()> {
     #[cfg(windows)]
     AGENT.store(true, Ordering::Relaxed);
     // SYSTEM's: the speakers' mute marker goes where only it and
@@ -290,9 +291,8 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
     let home = std::path::PathBuf::from("/run/remotesync");
     #[cfg(target_os = "linux")]
     let _ = std::fs::create_dir_all(&home);
-    if sound {
-        crate::remote::audio::restore_after_crash(&home);
-    }
+    #[cfg(windows)]
+    crate::remote::audio::restore_after_crash(&home);
     // The node's to decide; at the login screen, until someone logs in.
     #[cfg(windows)]
     let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (Arc::new(|| true), OFF);
@@ -315,6 +315,15 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
     #[cfg(windows)]
     let announce: Option<Announce> = remotesync_core::winservice::host::is()
         .then(|| Arc::new(crate::console::announce) as Announce);
+    #[cfg(windows)]
+    let sound = SoundOf::Mine;
+    #[cfg(target_os = "linux")]
+    let sound = SoundOf::Display(|| {
+        use remotesync_core::loginscreen;
+        let shown = loginscreen::active_user()?;
+        let owner = loginscreen::owner()?;
+        (owner.host || owner.uid == shown).then_some(shown)
+    });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -379,6 +388,64 @@ pub static AGENT: AtomicBool = AtomicBool::new(false);
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// A host device's session, as the login-screen helper starts it, carries
+    /// the sound of the user on the display. `REMOTESYNC_TEST_SCREEN`: the
+    /// shell command that runs `remotesync-host login-screen screen test` as
+    /// root, where `/etc/remotesync/login-screen.toml` names a host device.
+    /// `REMOTESYNC_TEST_SECONDS`: for how long (8).
+    #[test]
+    #[ignore = "needs root and a user on the display"]
+    fn a_host_devices_session_carries_the_users_sound() {
+        use crate::remote::wire::AudioCodec;
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &std::env::var("REMOTESYNC_TEST_SCREEN").unwrap()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let hello = Hello {
+            codecs: vec![wire::Codec::H264],
+            max_width: 1280,
+            max_height: 720,
+            fps: 30,
+            kbps: 3000,
+            control: false,
+            audio: vec![AudioCodec::Opus],
+            display: (0, 0),
+            monitor: None,
+            audio_kbps: 128,
+            acks: false,
+        };
+        to.write_all(&wire::frame(&hello).unwrap()).unwrap();
+        let secs = std::env::var("REMOTESYNC_TEST_SECONDS").map_or(8, |s| s.parse().unwrap());
+        let until = Instant::now() + Duration::from_secs(secs);
+        let (mut packets, mut bytes, mut frames, mut formats) = (0, 0, 0, 0);
+        while Instant::now() < until {
+            match wire::read_viewer(&mut from).unwrap() {
+                ToViewer::Audio { data, .. } => {
+                    packets += 1;
+                    bytes += data.len();
+                }
+                ToViewer::Frame { .. } => frames += 1,
+                ToViewer::AudioFormat { .. } => formats += 1,
+                ToViewer::Refused(why) | ToViewer::Ended(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+        println!("{packets} packets, {bytes} bytes, {frames} frames, {formats} formats");
+        to.write_all(&wire::frame(&ToHost::End).unwrap()).unwrap();
+        let ended = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(ended.elapsed() < Duration::from_secs(8), "it ends");
+            while wire::read_viewer(&mut from).is_ok() {}
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("ended after {:?}", ended.elapsed());
+        assert!(packets > 100 && frames > 10);
+    }
 
     #[test]
     fn a_screen_that_goes_away_is_asked_for_again_and_a_refusal_is_final() {

@@ -8,7 +8,8 @@ mod agent;
 mod login;
 #[cfg(target_os = "linux")]
 pub use login::{
-    LOOK_COMMAND, NOTIFY_COMMAND, SCREEN_COMMAND, announce, run_login_helper, show_notification,
+    LOOK_COMMAND, NOTIFY_COMMAND, SCREEN_COMMAND, SOUND_COMMAND, announce, command_as,
+    run_login_helper, show_notification,
 };
 
 #[cfg(windows)]

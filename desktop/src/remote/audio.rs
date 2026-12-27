@@ -166,6 +166,53 @@ pub fn restore_after_crash(home: &Path) {
     }
 }
 
+/// As [`mute`], for sessions whose sound is captured by processes of their
+/// own: they share `home`'s lock, and the last of them unmutes.
+pub struct SharedMute {
+    home: PathBuf,
+    lock: std::fs::File,
+}
+
+pub fn mute_shared(home: &Path) -> Result<SharedMute> {
+    use rustix::fs::{FlockOperation, flock};
+    let shared = SharedMute {
+        home: home.to_path_buf(),
+        lock: std::fs::File::create(home.join("sound.lock"))?,
+    };
+    // Another process may be ending just now: its mute goes with it, and
+    // this one's is tried again.
+    for _ in 0..10 {
+        let alone = flock(&shared.lock, FlockOperation::NonBlockingLockExclusive).is_ok();
+        if alone {
+            restore_after_crash(home);
+            if let Some(id) = mute_default_output()?
+                && let Err(e) = std::fs::write(marker(home), &id)
+            {
+                set_mute(&id, false);
+                return Err(e.into());
+            }
+        }
+        flock(&shared.lock, FlockOperation::LockShared)?;
+        if alone || marker(home).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(shared)
+}
+
+impl Drop for SharedMute {
+    fn drop(&mut self) {
+        use rustix::fs::{FlockOperation, flock};
+        if flock(&self.lock, FlockOperation::NonBlockingLockExclusive).is_ok()
+            && let Ok(id) = std::fs::read_to_string(marker(&self.home))
+        {
+            set_mute(id.trim(), false);
+            let _ = std::fs::remove_file(marker(&self.home));
+        }
+    }
+}
+
 /// Mutes the default output (PipeWire's `wpctl`): its ID if this muted it,
 /// None if it was muted already.
 fn mute_default_output() -> Result<Option<String>> {
@@ -242,6 +289,28 @@ mod tests {
         let b = mute(home.path());
         assert!(muted());
         assert!(marker(home.path()).exists());
+        drop(a);
+        assert!(muted(), "still one session");
+        drop(b);
+        assert!(!muted(), "restored");
+        assert!(!marker(home.path()).exists());
+    }
+
+    /// Needs PipeWire with an unmuted output: as above, of two processes'
+    /// (each opens the lock itself).
+    #[test]
+    #[ignore]
+    fn the_last_process_unmutes_the_speakers() {
+        let home = tempfile::tempdir().unwrap();
+        let muted = || {
+            wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                .unwrap()
+                .contains("[MUTED]")
+        };
+        assert!(!muted(), "needs an unmuted output");
+        let a = mute_shared(home.path()).unwrap();
+        let b = mute_shared(home.path()).unwrap();
+        assert!(muted());
         drop(a);
         assert!(muted(), "still one session");
         drop(b);
