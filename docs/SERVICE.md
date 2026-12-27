@@ -234,7 +234,7 @@ The service of a host device runs one node, which belongs to the computer, and n
 - **The command line** sends each command to the running app or daemon (the `cli` request), which runs it and streams the output back.
   Relative paths are resolved against the command's working directory, and closing the command cancels the operation.
   With nothing running, the command runs standalone.
-- **The TUI** (`remotesync tui`, `core/src/tui.rs`, the `tui` feature) is another client of the same interface: devices, transfers, offers and chats.
+- **The TUI** (`remotesync tui`, `core/src/tui/`, the `tui` feature) is another client of the same interface: devices, transfers, offers and chats.
 
 ## Security
 
