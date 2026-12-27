@@ -43,6 +43,10 @@ The app and `remotesync-cli` packages are mutually exclusive: the app includes t
 ## Getting Started
 
 Install the application depending on your platform.
+On macOS and Linux, the server's installation script installs it (`curl -fsSL https://<server>/install | sh`).
+On Linux, the script installs the `.deb` with apt, or the `.rpm` with dnf or zypper.
+With pacman (Arch Linux and its derivatives), it builds a package from the `.deb` with makepkg and installs it with pacman, and must be run as a regular user, who is asked for the administrator password.
+An installation made with pacman is updated by running the script again, not by the app's self-update.
 Then open the app, enter the server address and select **Sign in with GitHub**.
 Your other devices are notified of the new device.
 RemoteSync supports communication features exposed in the GUI through the command line interface, and provides additional capabilities such as SSH, file copy and port forwarding through the RemoteSync Shell (`rss`).

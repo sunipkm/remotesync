@@ -165,6 +165,22 @@ pub fn spawn_checks(app: AppHandle) {
     });
 }
 
+/// Whether pacman installed RemoteSync: its package (`remotesync`, as the
+/// installer builds it) is in pacman's database of installed packages.
+fn pacman_installed() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    std::fs::read_dir("/var/lib/pacman/local").is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            // Each entry is "<name>-<version>-<release>".
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.rsplitn(3, '-').nth(2) == Some("remotesync")
+        })
+    })
+}
+
 fn transfers_running(node: &Node) -> bool {
     node.transfers.locked().iter().any(|t| {
         matches!(
@@ -184,6 +200,22 @@ pub async fn install(
     // A daemon's transfers carry on while the app restarts.
     if matches!(engine, crate::commands::Engine::Local(_)) && transfers_running(node) {
         return Err("Transfers are running. Update after they finish, or cancel them.".into());
+    }
+    // Installed by pacman (the installer on Arch Linux and its
+    // derivatives repackages the .deb): the updater would install the .deb
+    // with dpkg, which pacman's systems lack.
+    if pacman_installed() {
+        let server = node
+            .config
+            .locked()
+            .account
+            .as_ref()
+            .map(|a| a.server.trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://<server>".into());
+        return Err(format!(
+            "RemoteSync was installed with pacman. Update it by running the installer again: curl -fsSL {server}/install | sh"
+        ));
     }
     let Some(update) = app.state::<Updates>().pending.locked().clone() else {
         return Err("No update to install. Check again.".into());
