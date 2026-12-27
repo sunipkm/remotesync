@@ -50,7 +50,7 @@ mod pointer;
 #[cfg(feature = "viewer")]
 #[cfg_attr(target_os = "linux", path = "screen_linux.rs")]
 #[cfg_attr(target_os = "macos", path = "screen_mac.rs")]
-#[cfg_attr(windows, path = "screen_win.rs")]
+#[cfg_attr(windows, path = "screen_win/mod.rs")]
 mod screen;
 mod timing;
 #[cfg(feature = "viewer")]
