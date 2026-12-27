@@ -6,8 +6,10 @@ resolver = "3"
 # user-notify/ is user-notify 0.4.2 with RemoteSync's changes
 # (user-notify/README.md), a path dependency of remotesync-core, kept out for
 # the same reason. noq-proto/ is noq-proto 1.7.0 with RemoteSync's changes
-# (noq-proto/README.md), patched in below, kept out for the same reason.
-exclude = ["iroh", "user-notify", "noq-proto"]
+# (noq-proto/README.md); noq/ and iroh-relay/ are noq 1.7.0 and iroh-relay
+# 1.7.0, which iroh uses with it, unchanged but for that dependency
+# (noq/README.md, iroh-relay/README.md); kept out for the same reason.
+exclude = ["iroh", "iroh-relay", "noq", "noq-proto", "user-notify"]
 members = ["core", "net", "coord", "input", "desktop", "server", "cli", "host", "stream", "src-tauri"]
 
 [workspace.package]
@@ -52,8 +54,3 @@ panic = "warn"
 unreachable = "warn"
 todo = "warn"
 unimplemented = "warn"
-
-# noq-proto with RemoteSync's changes (noq-proto/README.md), for every crate
-# that uses it: noq, iroh and iroh-relay.
-[patch.crates-io]
-noq-proto = { path = "noq-proto" }

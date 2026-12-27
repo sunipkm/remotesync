@@ -1,14 +1,12 @@
-# noq-proto 1.7.0, with RemoteSync's changes to congestion control: each
-# packet's stream priority reaches the congestion controller, which admits
-# packets by priority (README.md). It replaces noq-proto in RemoteSync's
-# build through the workspace's [patch.crates-io], so that noq, iroh and
-# iroh-relay use it too; the name and version stay noq-proto's.
-# noq-proto's own tests run here (`cargo test` in this folder).
+# noq-proto 1.7.0, with RemoteSync's changes to congestion control, send
+# buffers and the order of paths (README.md). Renamed so that it can be
+# published; the library keeps the name `noq_proto`, and the version is
+# noq-proto's. noq-proto's own tests run here (`cargo test` in this folder).
 
 [package]
 edition = "2024"
 rust-version = "1.89"
-name = "noq-proto"
+name = "remotesync-noq-proto"
 version = "1.7.0"
 build = false
 autolib = false
@@ -16,15 +14,16 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "State machine for the QUIC transport protocol"
-readme = false
+description = "noq-proto 1.7.0 with RemoteSync's changes: congestion control by stream priority, send buffers limited by priority, and paths sent in turn"
+readme = "README.md"
 keywords = ["quic"]
 categories = [
     "network-programming",
     "asynchronous",
 ]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/n0-computer/noq"
+repository = "https://github.com/sunipkm/remotesync"
+homepage = "https://github.com/n0-computer/noq"
 resolver = "2"
 
 [package.metadata.docs.rs]

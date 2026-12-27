@@ -56,9 +56,9 @@ clap_complete = "4"
 clap_mangen = "0.2"
 env_logger = "0.11.12"
 getrandom = "0.3"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 iroh-base = "1.7"
-iroh-relay = { version = "1.7", features = ["server"] }
+iroh-relay = { package = "remotesync-iroh-relay", path = "../iroh-relay", version = "=1.7.0", features = ["server"] }
 log = "0.4.35"
 remotesync-coord.workspace = true
 remotesync-net.workspace = true

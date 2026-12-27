@@ -1,0 +1,3 @@
+# Upstream code, kept as published: `cargo fmt --all` in the workspace also
+# formats the path dependencies.
+disable_all_formatting = true

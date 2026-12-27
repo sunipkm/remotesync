@@ -1,14 +1,15 @@
 # iroh 1.7.0, with RemoteSync's changes to 
 # src/socket/remote_map/remote_state.rs (README.md).
 # Renamed so that it can be published; the library keeps the name `iroh`, and
-# the version is iroh's.
+# the version is iroh's, its last number raised with each published change
+# (1.7.0 was published before changes 8 and 9 of README.md).
 # Its examples, integration tests and dev-dependencies are left out.
 
 [package]
 edition = "2024"
 rust-version = "1.91"
 name = "remotesync-iroh"
-version = "1.7.0"
+version = "1.7.1"
 authors = [
     "dignifiedquire <me@dignifiedquire.com>",
     "n0 team",
@@ -174,7 +175,9 @@ version = "1.0.2"
 default-features = false
 
 [dependencies.iroh-relay]
-version = "1.7.0"
+package = "remotesync-iroh-relay"
+path = "../iroh-relay"
+version = "=1.7.0"
 default-features = false
 
 [dependencies.n0-error]
@@ -190,12 +193,16 @@ version = "1.0.1"
 version = "0.20.3"
 
 [dependencies.noq]
-version = "1.7.0"
+package = "remotesync-noq"
+path = "../noq"
+version = "=1.7.0"
 features = ["rustls"]
 default-features = false
 
 [dependencies.noq-proto]
-version = "1.7.0"
+package = "remotesync-noq-proto"
+path = "../noq-proto"
+version = "=1.7.0"
 default-features = false
 
 [dependencies.noq-udp]
@@ -295,7 +302,9 @@ features = ["wasm-bindgen"]
 version = "0.4"
 
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies.noq]
-version = "1.7.0"
+package = "remotesync-noq"
+path = "../noq"
+version = "=1.7.0"
 features = [
     "runtime-tokio",
     "rustls",

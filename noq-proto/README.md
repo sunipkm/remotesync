@@ -1,8 +1,10 @@
-# noq-proto for RemoteSync
+# remotesync-noq-proto
 
 This crate is [noq-proto](https://github.com/n0-computer/noq) 1.7.0, by n0, with changes made for [RemoteSync](https://github.com/sunipkm/remotesync).
-It keeps the name and version of noq-proto.
-RemoteSync's workspace replaces noq-proto with it through `[patch.crates-io]`, so that noq, iroh and iroh-relay use it as well.
+It is published under its own name so that RemoteSync's crates can depend on it from crates.io, and its library keeps the name `noq_proto`.
+The crates noq, iroh-relay and iroh use it through `remotesync-noq`, `remotesync-iroh-relay` and `remotesync-iroh`.
+
+Use noq-proto itself unless you need these changes.
 
 ## Changes
 
