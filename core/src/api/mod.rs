@@ -698,6 +698,18 @@ fn set_remote_desktop_bitrates(node: &Arc<Node>, video_kbps: u32, audio_kbps: u3
     Ok(())
 }
 
+/// The frame rate this device asks of the ones it views, from the next
+/// session on.
+fn set_remote_desktop_frame_rate(node: &Arc<Node>, fps: u32) -> Res<()> {
+    if !crate::config::RemoteDesktop::FPS.contains(&fps) {
+        return Err("Frame rate out of range".into());
+    }
+    node.config.locked().remote_desktop.fps = fps;
+    node.save_config().map_err(plain)?;
+    node.notify();
+    Ok(())
+}
+
 /// What calls use here as `kind` (`microphone`, `speakers`, `camera`): a
 /// device (its ID and name), or the system's default. A call in progress
 /// follows.
@@ -904,6 +916,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
         "request_remote_desktop_access" => request_remote_desktop_access();
         "set_remote_desktop_bitrates" => set_remote_desktop_bitrates(video_kbps: u32, audio_kbps: u32);
+        "set_remote_desktop_frame_rate" => set_remote_desktop_frame_rate(fps: u32);
         "set_call_device" => set_call_device(kind: String, id: Option<String>, name: Option<String>);
         "set_remote_desktop" => set_remote_desktop(allow: bool, lock_on_disconnect: bool);
         "request_input_access" => request_input_access();

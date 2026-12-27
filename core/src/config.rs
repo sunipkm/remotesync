@@ -185,6 +185,9 @@ pub struct RemoteDesktop {
     pub video_kbps: u32,
     #[serde(default = "default_audio_kbps")]
     pub audio_kbps: u32,
+    /// Frames per second, at most, asked of them.
+    #[serde(default = "default_fps")]
+    pub fps: u32,
 }
 
 fn default_video_kbps() -> u32 {
@@ -195,7 +198,13 @@ fn default_audio_kbps() -> u32 {
     128
 }
 
+fn default_fps() -> u32 {
+    30
+}
+
 impl RemoteDesktop {
+    /// The frame rates that can be set.
+    pub const FPS: std::ops::RangeInclusive<u32> = 10..=120;
     /// The bitrates that can be set, in kbit/s.
     pub const VIDEO_KBPS: std::ops::RangeInclusive<u32> = 500..=50_000;
     pub const AUDIO_KBPS: std::ops::RangeInclusive<u32> = 32..=256;
@@ -223,6 +232,7 @@ impl Default for RemoteDesktop {
             lock_on_disconnect: true,
             video_kbps: default_video_kbps(),
             audio_kbps: default_audio_kbps(),
+            fps: default_fps(),
         }
     }
 }
@@ -904,6 +914,6 @@ mod tests {
         .unwrap();
         let r = RemoteDesktop::read(dir.path());
         assert_eq!((r.allow, r.lock_on_disconnect), (false, true));
-        assert_eq!((r.video_kbps, r.audio_kbps), (5000, 128));
+        assert_eq!((r.video_kbps, r.audio_kbps, r.fps), (5000, 128, 30));
     }
 }

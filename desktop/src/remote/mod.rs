@@ -441,7 +441,7 @@ fn run_viewer(
         // relay ends them after a few minutes).
         max_width: 0,
         max_height: 0,
-        fps: 30,
+        fps: settings.fps,
         kbps: settings.video_kbps,
         control,
         audio: playback::codecs(),

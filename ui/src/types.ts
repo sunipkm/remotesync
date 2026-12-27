@@ -58,6 +58,8 @@ export interface RemoteDesktop {
    *  older daemon). */
   videoKbps?: number;
   audioKbps?: number;
+  /** Frames per second asked of them (absent from an older daemon). */
+  fps?: number;
 }
 
 /** Keyboard and mouse sharing: settings and what's going on. */

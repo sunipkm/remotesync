@@ -236,7 +236,7 @@ const callDevices: CallDevices = {
 };
 let callChoice: CallChoice = { speakers: { id: "gone", name: "Conference Speaker" } };
 let testing: ReturnType<typeof setInterval> | undefined;
-const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess"), videoKbps: 20000, audioKbps: 128 };
+const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess"), videoKbps: 20000, audioKbps: 128, fps: 30 };
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
 /** Who may connect to each user device. */
@@ -511,6 +511,10 @@ export const mock = {
       }
       case "set_keep_screens_on":
         km.keepScreensOn = args.on as boolean;
+        push();
+        return undefined as T;
+      case "set_remote_desktop_frame_rate":
+        remoteDesktop.fps = args.fps as number;
         push();
         return undefined as T;
       case "set_remote_desktop_bitrates":

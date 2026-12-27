@@ -345,6 +345,8 @@ export const api = {
   /** Asked of the devices this one controls, in kbit/s. */
   setRemoteDesktopBitrates: (videoKbps: number, audioKbps: number) =>
     call<void>("set_remote_desktop_bitrates", { videoKbps, audioKbps }),
+  /** Frames per second asked of the devices this one views. */
+  setRemoteDesktopFrameRate: (fps: number) => call<void>("set_remote_desktop_frame_rate", { fps }),
   requestRemoteDesktopAccess: () => call<void>("request_remote_desktop_access"),
   requestInputAccess: () => call<void>("request_input_access"),
   /** The screen arrangement in a window of its own (a browser window here). */

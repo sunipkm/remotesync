@@ -42,7 +42,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, SSH and tunnels", <ShareNetworkIcon size={18} />],
     // Macs only view for now.
-    ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control and bitrates", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
+    ...(snap.remoteDesktop ? [["desktop", "Remote Desktop", "Control, bitrates, frame rate", <MonitorIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["input", "Keyboard and Mouse", "Shared with your devices", <MouseIcon size={18} />],
     ["folders", "Shared Folders", plural(snap.settings.shares.length, "folder") + " shared", <FolderSimpleIcon size={18} />],
     ...(a.id !== null && isOwner(a, Number(a.id)) ? [["managed", "Managed Devices", plural(a.managed.length, "device"), <TerminalWindowIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
@@ -801,6 +801,12 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
           <Seg<number> value={r.videoKbps} label="Video Bitrate" options={bitrates([5000, 10000, 20000, 50000], r.videoKbps, (k) => String(k / 1000))}
             set={(v) => bitrate(v, r.audioKbps ?? 128)} />
         </Row>
+        {r.fps !== undefined && (
+          <Row label="Frame Rate" hint="In frames per second. Takes effect with the next session.">
+            <Seg<number> value={r.fps} label="Frame Rate" options={bitrates([30, 60, 120], r.fps, String)}
+              set={(v) => api.setRemoteDesktopFrameRate(v).catch(shell.fail)} />
+          </Row>
+        )}
         <Row label="Sound Bitrate" hint="In kbit/s. Windows devices send uncompressed sound over direct connections.">
           <Seg<number> value={r.audioKbps} label="Sound Bitrate" options={bitrates([64, 128, 256], r.audioKbps, String)}
             set={(v) => bitrate(r.videoKbps ?? 20000, v)} />
