@@ -152,6 +152,7 @@ For a release, `scripts/version.py` stamps the tag's version into the checked-in
 
 **Updates.**
 The app checks this repository's releases one minute after startup and every six hours, and installs updates in the format it was installed from (`.deb`, `.rpm`, app bundle or installer), after running transfers complete.
+*Update* checks again before downloading, so that it installs the latest release.
 Every update file is signed with the project's updater key and bound to its version.
 Unsigned files are rejected.
 Pre-releases and server releases are never marked as GitHub's latest release, so they are not offered to applications.

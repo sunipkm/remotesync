@@ -190,7 +190,7 @@ fn transfers_running(node: &Node) -> bool {
     })
 }
 
-/// Downloads, verifies and installs the update on offer, then restarts.
+/// Downloads, verifies and installs the latest release, then restarts.
 /// Refused while files are moving: restarting would cut them off.
 pub async fn install(
     app: &AppHandle,
@@ -217,12 +217,18 @@ pub async fn install(
             "RemoteSync was installed with pacman. Update it by running the installer again: curl -fsSL {server}/install | sh"
         ));
     }
-    let Some(update) = app.state::<Updates>().pending.locked().clone() else {
-        return Err("No update to install. Check again.".into());
-    };
     if app.state::<Updates>().get().busy.is_some() {
         return Err("An update is already in progress.".into());
     }
+    // Checked again: the offer may be hours old (days, on a computer that
+    // slept), and installing it would leave a newer release for the next
+    // update.
+    if let Some(e) = check(app).await.error {
+        return Err(e);
+    }
+    let Some(update) = app.state::<Updates>().pending.locked().clone() else {
+        return Err("The installed version is the latest.".into());
+    };
     publish(app, |s| {
         s.busy = Some("downloading");
         s.progress = None;
