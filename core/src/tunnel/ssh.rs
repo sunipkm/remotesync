@@ -155,8 +155,6 @@ fn ssh_entries_ours() -> bool {
     }
 }
 
-/// A device's name as an ssh host name: lowercase letters, digits and
-/// dashes.
 /// Copies `old`'s entries in ~/.ssh/known_hosts to `new`, unless `new`
 /// has some already (best effort: ssh-keygen finds them, hashed or not).
 fn carry_known_host(old: &str, new: &str) {
@@ -209,6 +207,8 @@ pub fn ssh_host(alias: &str) -> String {
     format!("{alias}.rs.internal")
 }
 
+/// A device's name as an ssh host name: lowercase letters, digits and
+/// dashes.
 pub fn host_alias(name: &str) -> String {
     remotesync_coord::names::alias(name)
 }
