@@ -3,7 +3,7 @@
 //! The UI is driven by one [`Snapshot`] of everything on screen except
 //! chat histories and remote listings, which are fetched on demand. The
 //! backend pushes a fresh snapshot as the `state` event whenever something
-//! changes (see `app.rs`).
+//! changes (see `app/pump.rs`).
 
 mod account;
 mod chat;
