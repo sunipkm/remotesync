@@ -17,8 +17,8 @@ use anyhow::{Context, Result, bail};
 use tokio::sync::mpsc;
 
 use crate::console::{SOUND_COMMAND, command_as};
-use crate::remote::audio;
 use crate::remote::wire::{self, AudioCodec, ToViewer};
+use crate::remote::{audio, mute};
 
 /// The user's process: it ends when this is dropped.
 pub(super) struct Line {
@@ -130,7 +130,7 @@ fn capture(codec: AudioCodec, kbps: u32, home: &Path) -> Result<()> {
             ends.store(true, Ordering::Relaxed);
         })?;
     let capture = audio::AudioCapture::start(codec, kbps)?;
-    let mut muted = audio::mute_shared(home)
+    let mut muted = mute::mute_shared(home)
         .map_err(|e| log::info!("desktop: the speakers stay on: {e:#}"))
         .ok();
     while !over.load(Ordering::Relaxed) {

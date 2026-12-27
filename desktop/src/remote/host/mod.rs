@@ -133,7 +133,7 @@ fn lock_now() -> Result<()> {
 /// Registers the service: the account's own devices may view this screen
 /// and control it (grants for collaborators come later).
 pub fn serve(node: &Arc<Node>) {
-    super::audio::restore_after_crash(&node.home);
+    super::mute::restore_after_crash(&node.home);
     let home = node.home.clone();
     // Weak: the node holds this handler.
     let (me, us) = (Arc::downgrade(node), Arc::downgrade(node));

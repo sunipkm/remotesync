@@ -553,7 +553,10 @@ If the session cannot start, the window closes and a message gives the reason.
 - In control, the window shows the computer's pointer, which is part of the picture, and hides the viewing device's own pointer over the picture.
   The viewing device's pointer shows while the session connects again, and when the picture does not follow it for half a second.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
+  When the default output changes during a session, the new output is muted and the previous one is restored.
   On Linux, muting requires PipeWire.
+  On macOS, an output without a mute control, such as many monitors, continues to play.
+  A Windows computer without a sound output has no sound to send; the sound starts when an output is connected.
   A login screen has no sound.
   On a computer with the package for host devices, the sound is that of the user who is logged in at the display.
 - A Linux computer whose monitor sleeps, or that has none, shows a stand-in display of 1920×1080 at its login screen, until a monitor wakes or is connected.

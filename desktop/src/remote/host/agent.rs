@@ -292,7 +292,7 @@ pub fn serve_on_stdio(peer: String) -> Result<()> {
     #[cfg(target_os = "linux")]
     let _ = std::fs::create_dir_all(&home);
     #[cfg(windows)]
-    crate::remote::audio::restore_after_crash(&home);
+    crate::remote::mute::restore_after_crash(&home);
     // The node's to decide; at the login screen, until someone logs in.
     #[cfg(windows)]
     let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (Arc::new(|| true), OFF);

@@ -77,6 +77,7 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   That process captures the default output, mutes the speakers and passes the sound on.
   A virtual output, such as PipeWire's placeholder on a computer without an output, is not muted: muting it would also silence the captured sound.
   When the default output changes during a session, the new output is muted and the previous one is restored.
+  An output that is unplugged while muted is restored when it is connected again during a session, or by the next session.
   The process ends when its line to the session's process closes, and restores the speakers, also when the helper is stopped or the session's process fails.
   With several sessions, the last one restores the speakers.
   Its files are in `/run/remotesync/sound-<user ID>`.

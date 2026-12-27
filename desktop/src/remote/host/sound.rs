@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use super::sound_user;
 use super::{SoundOf, put};
-use crate::remote::audio;
 use crate::remote::wire::{self, ToViewer};
+use crate::remote::{audio, mute};
 
 /// The session's sound: captured on a thread of its own, packets waiting
 /// for the connection (dropped when it falls behind), the speakers muted.
@@ -22,7 +22,7 @@ pub(super) struct Sound {
     pub(super) packets: mpsc::Receiver<(u64, Vec<u8>)>,
     stop: Arc<AtomicBool>,
     /// (None: the user's process mutes.)
-    _muted: Option<audio::MuteGuard>,
+    _muted: Option<mute::MuteGuard>,
     #[cfg(target_os = "linux")]
     line: Option<sound_user::Line>,
 }
@@ -54,16 +54,17 @@ impl Sound {
     }
 
     fn start(codec: wire::AudioCodec, kbps: u32, home: &std::path::Path) -> Result<Sound> {
-        let capture = audio::AudioCapture::start(codec, kbps)?;
+        let mut capture = audio::AudioCapture::start(codec, kbps)?;
         let config = capture.config();
-        let muted = audio::mute(home);
+        let muted = mute::mute(home);
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, packets) = mpsc::channel(100);
-        let halt = stop.clone();
+        let (halt, follows) = (stop.clone(), home.to_path_buf());
         std::thread::Builder::new()
             .name("desktop-sound".into())
             .spawn(move || {
                 while !halt.load(Ordering::Relaxed) {
+                    mute::follow(&follows);
                     match capture.next(Duration::from_millis(100)) {
                         Ok(Some(p)) => {
                             if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(p) {
@@ -73,7 +74,10 @@ impl Sound {
                         Ok(None) => {}
                         Err(e) => {
                             log::warn!("desktop: {e:#}");
-                            break;
+                            match again(codec, kbps, &halt) {
+                                Some(c) => capture = c,
+                                None => break,
+                            }
                         }
                     }
                 }
@@ -87,6 +91,29 @@ impl Sound {
             #[cfg(target_os = "linux")]
             line: None,
         })
+    }
+}
+
+/// Capture that failed (the sound server started again, say), started again
+/// as soon as it can be: None once the session ended.
+fn again(codec: wire::AudioCodec, kbps: u32, halt: &AtomicBool) -> Option<audio::AudioCapture> {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            if halt.load(Ordering::Relaxed) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        match audio::AudioCapture::start(codec, kbps) {
+            Ok(c) => {
+                log::info!("desktop: sound capture started again");
+                return Some(c);
+            }
+            Err(e) => log::debug!("desktop: sound capture: {e:#}"),
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -132,5 +159,41 @@ pub(super) async fn open_sound(
             log::info!("desktop: no sound: {e:#}");
             Ok(None)
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Needs PipeWire: a session's sound goes on for `REMOTESYNC_TEST_SECONDS`
+    /// (2), while outputs may be connected and removed by hand; then the
+    /// process stays for `REMOTESYNC_TEST_AFTER` (0) more, for an output
+    /// unplugged while muted to be connected again.
+    #[test]
+    #[ignore = "mutes this computer's speakers"]
+    fn a_sessions_sound_goes_on_as_outputs_change() {
+        let secs = |name, or| {
+            let s = std::env::var(name).map_or(or, |s| s.parse().unwrap());
+            Duration::from_secs(s)
+        };
+        let home = tempfile::tempdir().unwrap();
+        let mut sound = Sound::start(wire::AudioCodec::Opus, 128, home.path()).unwrap();
+        let mut each = Vec::new();
+        let until = Instant::now() + secs("REMOTESYNC_TEST_SECONDS", 2);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_secs(1));
+            // (A packet of silence has a few bytes.)
+            let (mut all, mut heard) = (0, 0);
+            while let Ok((_, p)) = sound.packets.try_recv() {
+                all += 1;
+                heard += usize::from(p.len() > 100);
+            }
+            each.push((all, heard));
+        }
+        println!("packets a second, and those with sound: {each:?}");
+        assert!(each.iter().skip(1).all(|(all, _)| *all >= 30));
+        drop(sound);
+        std::thread::sleep(secs("REMOTESYNC_TEST_AFTER", 0));
     }
 }

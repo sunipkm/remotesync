@@ -8,11 +8,10 @@
 //! COM objects stay on the thread that made them: capture runs on its own.
 
 use std::mem::ManuallyDrop;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -85,25 +84,26 @@ impl AudioCapture {
         std::thread::Builder::new()
             .name("desktop-sound-capture".into())
             .spawn(move || {
-                let opened = Loopback::open().and_then(|l| {
-                    let aac = match codec {
-                        AudioCodec::Aac => Some(Aac::open(kbps)?),
-                        _ => None,
-                    };
-                    Ok((l, aac))
-                });
-                let (loopback, mut aac) = match opened {
-                    Ok(o) => {
-                        let config = o.1.as_ref().map(|a| a.config.clone()).unwrap_or_default();
+                let opened = match codec {
+                    AudioCodec::Aac => Aac::open(kbps).map(Some),
+                    _ => Ok(None),
+                };
+                let mut aac = match opened {
+                    Ok(aac) => {
+                        let config = aac.as_ref().map(|a| a.config.clone()).unwrap_or_default();
                         let _ = ready.send(Ok(config));
-                        o
+                        aac
                     }
                     Err(e) => {
                         let _ = ready.send(Err(e));
                         return;
                     }
                 };
-                if let Err(e) = run(&loopback, aac.as_mut(), &tx, &halt) {
+                // (None: it starts once there is one.)
+                let loopback = Loopback::open()
+                    .inspect_err(|e| log::info!("desktop: no sound output to capture: {e:#}"))
+                    .ok();
+                if let Err(e) = run(loopback, aac.as_mut(), &tx, &halt) {
                     let _ = tx.send(Err(e));
                 }
             })?;
@@ -138,9 +138,10 @@ impl Drop for AudioCapture {
     }
 }
 
-/// Captures until stopped: samples in 20 ms packets, or AAC's.
+/// Captures until stopped: samples in 20 ms packets, or AAC's. It follows
+/// the default output as that changes, and waits while there is none.
 fn run(
-    loopback: &Loopback,
+    mut loopback: Option<Loopback>,
     mut aac: Option<&mut Aac>,
     tx: &SyncSender<Result<Packet>>,
     stop: &AtomicBool,
@@ -148,9 +149,20 @@ fn run(
     let mut pcm: Vec<u8> = Vec::new();
     // Frames handed on, for the packets' times.
     let mut frames: u64 = 0;
+    let mut looked = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        loopback.read(&mut pcm)?;
+        if let Some(l) = &loopback
+            && let Err(e) = l.read(&mut pcm)
+        {
+            // Most likely its output was unplugged.
+            log::info!("desktop: sound capture: {e:#}");
+            loopback = None;
+        }
+        if looked.elapsed() >= LOOK_EVERY {
+            looked = Instant::now();
+            follow(&mut loopback);
+        }
         while pcm.len() >= CHUNK {
             let chunk: Vec<u8> = pcm.drain(..CHUNK).collect();
             let micros = frames * 1_000_000 / u64::from(RATE);
@@ -170,6 +182,29 @@ fn run(
     Ok(())
 }
 
+/// How often the default output is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// Captures the default output if `loopback` is not of it (any more).
+fn follow(loopback: &mut Option<Loopback>) {
+    let now = current_output().ok();
+    if now.as_deref() == loopback.as_ref().map(|l| l.output.as_str()) {
+        return;
+    }
+    *loopback = None;
+    if now.is_none() {
+        return;
+    }
+    match Loopback::open() {
+        Ok(l) => {
+            log::info!("desktop: the sound is captured from another output now");
+            *loopback = Some(l);
+        }
+        // (Tried again: Windows may still be changing outputs.)
+        Err(e) => log::debug!("desktop: sound capture after a change: {e:#}"),
+    }
+}
+
 /// COM on this thread (multithreaded); fine to ask again.
 fn com() {
     // SAFETY: initializes COM for the calling thread; a thread already
@@ -177,28 +212,29 @@ fn com() {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 }
 
-fn default_output() -> Result<(IMMDeviceEnumerator, IMMDevice)> {
+fn devices() -> Result<IMMDeviceEnumerator> {
     com();
-    // SAFETY: COM calls on an initialized thread.
-    unsafe {
-        let devices: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).context("audio devices")?;
-        let output = devices
-            .GetDefaultAudioEndpoint(eRender, eConsole)
-            .context("no sound output")?;
-        Ok((devices, output))
-    }
+    // SAFETY: a COM call on an initialized thread.
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.context("audio devices")
+}
+
+fn default_output() -> Result<IMMDevice> {
+    // SAFETY: a COM call on an initialized thread.
+    unsafe { devices()?.GetDefaultAudioEndpoint(eRender, eConsole) }.context("no sound output")
 }
 
 /// WASAPI loopback capture of the default output.
 struct Loopback {
+    /// The output's device ID.
+    output: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
 }
 
 impl Loopback {
     fn open() -> Result<Loopback> {
-        let (_, output) = default_output()?;
+        let output = default_output()?;
+        let id = id_of(&output)?;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
             nChannels: u16::from(CHANNELS),
@@ -226,7 +262,11 @@ impl Loopback {
                 .context("loopback capture")?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-            Ok(Loopback { client, capture })
+            Ok(Loopback {
+                output: id,
+                client,
+                capture,
+            })
         }
     }
 
@@ -429,101 +469,69 @@ fn aac_encoder() -> Result<IMFActivate> {
     }
 }
 
-/// Sessions taking sound now, and the output this host muted for them (its
-/// device ID).
-static MUTED: Mutex<(usize, Option<String>)> = Mutex::new((0, None));
-
-/// The file that records a mute made here, undone by the next start if
-/// RemoteSync stops first ([`restore_after_crash`]).
-fn marker(home: &Path) -> PathBuf {
-    home.join("remote-desktop-muted")
-}
-
-/// Mutes the default output for a session; dropping the guard unmutes it
-/// once no session takes sound. An output muted already stays as it was.
-pub struct MuteGuard {
-    home: PathBuf,
-}
-
-pub fn mute(home: &Path) -> MuteGuard {
-    let mut m = MUTED.lock().unwrap_or_else(|e| e.into_inner());
-    m.0 += 1;
-    if m.0 == 1 {
-        m.1 = mute_default_output()
-            .map_err(|e| log::info!("desktop: the speakers stay on: {e:#}"))
-            .ok()
-            .flatten();
-        if let Some(id) = &m.1 {
-            let _ = std::fs::write(marker(home), id);
-        }
-    }
-    MuteGuard {
-        home: home.to_path_buf(),
-    }
-}
-
-impl Drop for MuteGuard {
-    fn drop(&mut self) {
-        let mut m = MUTED.lock().unwrap_or_else(|e| e.into_inner());
-        m.0 = m.0.saturating_sub(1);
-        if m.0 == 0
-            && let Some(id) = m.1.take()
-        {
-            set_mute(&id, false);
-            let _ = std::fs::remove_file(marker(&self.home));
-        }
-    }
-}
-
-/// Unmutes what a RemoteSync that stopped mid-session left muted.
-pub fn restore_after_crash(home: &Path) {
-    if let Ok(id) = std::fs::read_to_string(marker(home)) {
-        log::info!("desktop: unmuting the speakers a session left muted");
-        set_mute(id.trim(), false);
-        let _ = std::fs::remove_file(marker(home));
-    }
-}
-
 /// Mutes the default output: its device ID if this muted it, None if it
 /// was muted already.
-fn mute_default_output() -> Result<Option<String>> {
-    let (_, output) = default_output()?;
-    // SAFETY: COM calls on an initialized thread; the ID string is freed
-    // once copied.
+pub fn mute_output() -> Result<Option<String>> {
+    let output = default_output()?;
+    let id = id_of(&output)?;
+    // SAFETY: COM calls on an initialized thread.
     unsafe {
-        let raw = output.GetId()?;
-        let id = raw.to_string();
-        CoTaskMemFree(Some(raw.0.cast_const().cast()));
-        let id = id?;
         let volume: IAudioEndpointVolume = output.Activate(CLSCTX_ALL, None)?;
         if volume.GetMute()?.as_bool() {
             return Ok(None);
         }
         volume.SetMute(true, std::ptr::null())?;
-        Ok(Some(id))
     }
+    Ok(Some(id))
 }
 
-fn set_mute(id: &str, mute: bool) {
-    let done = (|| -> Result<()> {
-        let (devices, _) = default_output()?;
-        let id = HSTRING::from(id);
-        // SAFETY: COM calls on an initialized thread; `id` outlives them.
-        unsafe {
-            let device = devices.GetDevice(PCWSTR(id.as_ptr()))?;
-            let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-            volume.SetMute(mute, std::ptr::null())?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = done {
-        log::warn!("desktop: muting the speakers: {e:#}");
+/// Unmutes the output with this device ID: an error while it is unplugged.
+pub fn unmute_output(id: &str) -> Result<()> {
+    let id = HSTRING::from(id);
+    // SAFETY: COM calls on an initialized thread; `id` outlives them.
+    unsafe {
+        let device = devices()?.GetDevice(PCWSTR(id.as_ptr()))?;
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        volume.SetMute(false, std::ptr::null())?;
+    }
+    Ok(())
+}
+
+/// The default output's device ID.
+pub fn current_output() -> Result<String> {
+    id_of(&default_output()?)
+}
+
+fn id_of(output: &IMMDevice) -> Result<String> {
+    // SAFETY: a COM call on an initialized thread; the string is freed once
+    // copied.
+    unsafe {
+        let raw = output.GetId()?;
+        let id = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast_const().cast()));
+        Ok(id?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a sound output: the capture opens it when there was none, and
+    /// when it was another one's.
+    #[test]
+    #[ignore = "needs a sound output"]
+    fn the_capture_follows_the_default_output() {
+        let default = current_output().unwrap();
+        let mut l = None;
+        follow(&mut l);
+        assert_eq!(l.as_ref().unwrap().output, default);
+        l.as_mut().unwrap().output = "another".into();
+        follow(&mut l);
+        let l = l.unwrap();
+        assert_eq!(l.output, default);
+        l.read(&mut Vec::new()).unwrap();
+    }
 
     #[test]
     fn aac_goes_through_the_relay_and_samples_go_direct() {

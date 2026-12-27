@@ -4,7 +4,6 @@
 //! programs, before the output's volume, so the session still hears it.
 
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
@@ -339,93 +338,50 @@ impl Opus {
     }
 }
 
-/// Sessions taking sound now, and the output this Mac muted for them (its
-/// UID).
-static MUTED: Mutex<(usize, Option<String>)> = Mutex::new((0, None));
-
-/// The file that records a mute made here, undone by the next start if
-/// RemoteSync stops first ([`restore_after_crash`]).
-fn marker(home: &Path) -> PathBuf {
-    home.join("remote-desktop-muted")
-}
-
-/// Mutes the default output for a session; dropping the guard unmutes it
-/// once no session takes sound. An output muted already stays as it was.
-pub struct MuteGuard {
-    home: PathBuf,
-}
-
-pub fn mute(home: &Path) -> MuteGuard {
-    let mut m = MUTED.lock().unwrap_or_else(|e| e.into_inner());
-    m.0 += 1;
-    if m.0 == 1 {
-        m.1 = mute_default_output()
-            .map_err(|e| log::info!("desktop: the speakers stay on: {e:#}"))
-            .ok()
-            .flatten();
-        if let Some(uid) = &m.1 {
-            let _ = std::fs::write(marker(home), uid);
-        }
-    }
-    MuteGuard {
-        home: home.to_path_buf(),
-    }
-}
-
-impl Drop for MuteGuard {
-    fn drop(&mut self) {
-        let mut m = MUTED.lock().unwrap_or_else(|e| e.into_inner());
-        m.0 = m.0.saturating_sub(1);
-        if m.0 == 0
-            && let Some(uid) = m.1.take()
-        {
-            unmute(&uid);
-            let _ = std::fs::remove_file(marker(&self.home));
-        }
-    }
-}
-
-/// Unmutes what a RemoteSync that stopped mid-session left muted.
-pub fn restore_after_crash(home: &Path) {
-    if let Ok(uid) = std::fs::read_to_string(marker(home)) {
-        log::info!("desktop: unmuting the speakers a session left muted");
-        unmute(&uid);
-        let _ = std::fs::remove_file(marker(home));
-    }
-}
-
 /// Mutes the default output: its UID if this muted it, None if it was
 /// muted already.
-fn mute_default_output() -> Result<Option<String>> {
-    let device: AudioObjectID = get(
-        kAudioObjectSystemObject as AudioObjectID,
-        address(kAudioHardwarePropertyDefaultOutputDevice),
-        None,
-    )
-    .context("no sound output")?;
+pub fn mute_output() -> Result<Option<String>> {
+    let device = default_device()?;
     let muted: u32 = get(device, mute_address(), None).context("it cannot be muted")?;
     if muted != 0 {
         return Ok(None);
     }
-    let uid: *mut CFString = get(device, address(kAudioDevicePropertyDeviceUID), None)?;
-    let uid = NonNull::new(uid).context("an output without a name")?;
-    // SAFETY: Core Audio gives this string to its caller (+1).
-    let uid = unsafe { CFRetained::from_raw(uid) }.to_string();
+    let uid = uid(device)?;
     set_mute(device, true)?;
     Ok(Some(uid))
 }
 
-fn unmute(uid: &str) {
+/// Unmutes the output with this UID: an error while it is unplugged.
+pub fn unmute_output(uid: &str) -> Result<()> {
     let name = CFString::from_str(uid);
     let name: *const CFString = &*name;
-    let device = get::<AudioObjectID>(
+    let device: AudioObjectID = get(
         kAudioObjectSystemObject as AudioObjectID,
         address(kAudioHardwarePropertyTranslateUIDToDevice),
         Some(name),
-    );
-    if let Err(e) = device.and_then(|d| set_mute(d, false)) {
-        log::warn!("desktop: unmuting the speakers: {e:#}");
-    }
+    )?;
+    set_mute(device, false)
+}
+
+/// The default output's UID.
+pub fn current_output() -> Result<String> {
+    uid(default_device()?)
+}
+
+fn default_device() -> Result<AudioObjectID> {
+    get(
+        kAudioObjectSystemObject as AudioObjectID,
+        address(kAudioHardwarePropertyDefaultOutputDevice),
+        None,
+    )
+    .context("no sound output")
+}
+
+fn uid(device: AudioObjectID) -> Result<String> {
+    let uid: *mut CFString = get(device, address(kAudioDevicePropertyDeviceUID), None)?;
+    let uid = NonNull::new(uid).context("an output without a name")?;
+    // SAFETY: Core Audio gives this string to its caller (+1).
+    Ok(unsafe { CFRetained::from_raw(uid) }.to_string())
 }
 
 fn address(selector: u32) -> AudioObjectPropertyAddress {
