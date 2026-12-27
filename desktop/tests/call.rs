@@ -6,7 +6,8 @@
 //!
 //!     cargo test -p remotesync-desktop --test call -- --ignored
 
-#![cfg(target_os = "linux")]
+// A host device's build has no calls.
+#![cfg(all(target_os = "linux", feature = "viewer"))]
 // Test code: unwrap, expect and panic say what failed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
