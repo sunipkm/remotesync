@@ -201,7 +201,7 @@ impl Node {
             let cfg = self.config.locked();
             let relation = cfg.relation(&peer_id);
             // A device with capabilities: Accept decides, except for SSH
-            // and tunnels (`tunnel.rs` decides, collaborators included)
+            // and tunnels (`tunnel/` decides, collaborators included)
             // and renaming (its sponsor's devices, whatever Accept says).
             let grant = cfg.grant(&peer_id);
             let tunnel = name == crate::tunnel::SERVICE;

@@ -1,5 +1,5 @@
 //! "Port 22" in a tunnel means this device's ssh server, wherever it
-//! listens (see `tunnel.rs`): `rss DEVICE`, and ssh through the ssh-config
+//! listens (see `tunnel/`): `rss DEVICE`, and ssh through the ssh-config
 //! entries, need no `-p` when sshd is on another port. When nothing answers
 //! on 22, the ports sshd's own configuration names are tried; an explicit
 //! other port (`rss -p 2222`) is taken as it is.

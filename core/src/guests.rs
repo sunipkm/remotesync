@@ -1,5 +1,5 @@
 //! Collaborators let in to a user device: over SSH, to ports, or both
-//! (tunnels, see `tunnel.rs`). None unless named here. A managed device
+//! (tunnels, see `tunnel/`). None unless named here. A managed device
 //! has capabilities for this instead (SSH In and Accept).
 //!
 //! The list is the device's own, kept and enforced there. Any of the
@@ -10,7 +10,7 @@
 //! collaboration ends.
 //!
 //! On the wire: the asker sends one [`Ask`] frame, the device answers one
-//! [`Answer`] with the list as it is after (frames as in `tunnel.rs`).
+//! [`Answer`] with the list as it is after (frames as in `tunnel/`).
 
 use std::sync::Arc;
 
