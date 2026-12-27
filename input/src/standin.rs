@@ -46,11 +46,23 @@ struct Output {
     debug: PathBuf,
     /// `HDMI-A-1`.
     name: String,
+    /// A computer's own panel, which no monitor can take the place of.
+    built_in: bool,
 }
 
 impl Output {
     fn connected(&self) -> bool {
         std::fs::read_to_string(self.dir.join("status")).is_ok_and(|s| s.trim() == "connected")
+    }
+
+    /// A person can see a picture on it: a monitor is connected, or the
+    /// desktop uses the built-in panel (which stays connected with the lid
+    /// closed).
+    fn shows(&self) -> bool {
+        let used = || {
+            std::fs::read_to_string(self.dir.join("enabled")).is_ok_and(|s| s.trim() == "enabled")
+        };
+        self.connected() && !self.ours() && (!self.built_in || used())
     }
 
     /// The stand-in is on it.
@@ -85,7 +97,8 @@ impl Output {
     }
 }
 
-/// The outputs a monitor can be on, those likeliest to have one first.
+/// The outputs a monitor can be on, those likeliest to have one first, and
+/// the built-in panels.
 fn outputs(sys: &Path, debug: &Path) -> Vec<Output> {
     let mut found: Vec<Output> = std::fs::read_dir(sys)
         .into_iter()
@@ -95,8 +108,9 @@ fn outputs(sys: &Path, debug: &Path) -> Vec<Output> {
             let file = e.file_name().into_string().ok()?;
             // `card0-HDMI-A-1`
             let (card, name) = file.strip_prefix("card")?.split_once('-')?;
-            rank(name)?;
+            let built_in = rank(name)? == BUILT_IN;
             Some(Output {
+                built_in,
                 dir: e.path(),
                 debug: debug.join(card).join(name),
                 name: name.into(),
@@ -107,6 +121,9 @@ fn outputs(sys: &Path, debug: &Path) -> Vec<Output> {
     found
 }
 
+/// The rank of a built-in panel.
+const BUILT_IN: u8 = 4;
+
 /// None: not an output for monitors (`Writeback-1`, `Virtual-1`).
 fn rank(name: &str) -> Option<u8> {
     match name {
@@ -114,11 +131,13 @@ fn rank(name: &str) -> Option<u8> {
         n if n.starts_with("DP") => Some(1),
         n if n.starts_with("DVI") => Some(2),
         n if n.starts_with("VGA") => Some(3),
+        n if ["eDP", "LVDS", "DSI"].iter().any(|p| n.starts_with(p)) => Some(BUILT_IN),
         _ => None,
     }
 }
 
-/// Whether a monitor (or the stand-in) is on any output.
+/// Whether a monitor (or the stand-in) is on any output, or the computer has
+/// a panel of its own.
 pub(crate) fn any_connected() -> bool {
     outputs(Path::new(OUTPUTS), Path::new(DEBUG))
         .iter()
@@ -154,7 +173,7 @@ pub(crate) fn make(look: &dyn Fn()) -> Result<Bounds> {
     let lit = || super::login::drm_display().ok();
     let mut why = anyhow::anyhow!("no free output");
     for o in outputs(Path::new(OUTPUTS), Path::new(DEBUG)) {
-        if o.connected() {
+        if o.connected() || o.built_in {
             continue;
         }
         if let Err(e) = o.take() {
@@ -187,13 +206,13 @@ pub(crate) fn make(look: &dyn Fn()) -> Result<Bounds> {
 }
 
 /// Lets the stand-in go once a real monitor is on another output (on its
-/// own, the monitor has replaced it). To be called now and then.
+/// own, the monitor has replaced it), or the built-in panel is used. To be called now and then.
 pub fn tend() {
     let all = outputs(Path::new(OUTPUTS), Path::new(DEBUG));
     let Some(ours) = all.iter().find(|o| o.ours()) else {
         return;
     };
-    if all.iter().any(|o| o.connected() && !o.ours()) {
+    if all.iter().any(Output::shows) {
         log::info!("display: a monitor is there: the stand-in goes");
         ours.release();
     }
@@ -218,6 +237,7 @@ mod tests {
             "card0-HDMI-A-1",
             "card1-HDMI-A-2",
             "card0-Writeback-1",
+            "card1-eDP-1",
             "renderD128",
             "version",
         ] {
@@ -226,11 +246,17 @@ mod tests {
         std::fs::write(sys.join("card0-DP-1/status"), "connected\n").unwrap();
         std::fs::write(sys.join("card0-HDMI-A-1/status"), "disconnected\n").unwrap();
         std::fs::write(sys.join("card0-HDMI-A-1/edid"), EDID).unwrap();
+        std::fs::write(sys.join("card1-eDP-1/status"), "connected\n").unwrap();
+        std::fs::write(sys.join("card1-eDP-1/enabled"), "disabled\n").unwrap();
         let all = outputs(&sys, Path::new("/d"));
         let seen: Vec<_> = all
             .iter()
             .map(|o| (o.debug.to_str().unwrap(), o.connected(), o.ours()))
             .collect();
+        let panel = || all.iter().find(|o| o.built_in).unwrap();
+        assert!(!panel().shows(), "the lid is closed");
+        std::fs::write(sys.join("card1-eDP-1/enabled"), "enabled\n").unwrap();
+        assert!(panel().shows());
         std::fs::remove_dir_all(&sys).unwrap();
         assert_eq!(
             seen,
@@ -238,6 +264,7 @@ mod tests {
                 ("/d/0/HDMI-A-1", false, true),
                 ("/d/1/HDMI-A-2", false, false),
                 ("/d/0/DP-1", true, false),
+                ("/d/1/eDP-1", true, false),
             ]
         );
     }

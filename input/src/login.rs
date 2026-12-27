@@ -309,6 +309,43 @@ pub(crate) fn tap_until_lit(most: std::time::Duration) -> Result<Option<Bounds>>
     Ok(None)
 }
 
+/// Keeps the login screen's display on while it is viewed: a login screen
+/// turns it off after about 30 seconds without input.
+pub struct KeepLit {
+    keyboard: Uinput,
+    pressed: std::time::Instant,
+}
+
+impl KeepLit {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+    pub fn new() -> Result<KeepLit> {
+        Ok(KeepLit {
+            // Only its keys are used.
+            keyboard: Uinput::new(Bounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            })?,
+            pressed: std::time::Instant::now(),
+        })
+    }
+
+    /// Taps Shift when it is time to, if `at_login`: to be called often.
+    pub fn tick(&mut self, at_login: impl FnOnce() -> bool) -> Result<()> {
+        if self.pressed.elapsed() < Self::EVERY {
+            return Ok(());
+        }
+        self.pressed = std::time::Instant::now();
+        if at_login() {
+            self.keyboard.key(KEY_LEFTSHIFT, true)?;
+            self.keyboard.key(KEY_LEFTSHIFT, false)?;
+        }
+        Ok(())
+    }
+}
+
 /// Has a display on: the one that is, one that a key wakes, or, where no
 /// monitor is seen (many leave their port as they sleep), a stand-in.
 /// `look` has the desktop look at the outputs, if it can be told to.

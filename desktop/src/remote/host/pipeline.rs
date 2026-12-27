@@ -259,9 +259,20 @@ impl Pipeline {
             let Ok(enc) = encoder_for.recv() else { return };
             let every = Duration::from_secs(1) / fps;
             let mut next = Instant::now();
+            // (A user's own desktop turns its display off as it is set to.)
+            let mut lit = remotesync_input::login::KeepLit::new()
+                .inspect_err(|e| log::info!("desktop: the display may turn off: {e:#}"))
+                .ok();
             let done = loop {
                 if halt.load(Ordering::Relaxed) {
                     break Ok(());
+                }
+                if let Some(Err(e)) = lit
+                    .as_mut()
+                    .map(|l| l.tick(|| !remotesync_core::loginscreen::user_session_active()))
+                {
+                    log::info!("desktop: the display may turn off: {e:#}");
+                    lit = None;
                 }
                 if let Err(e) = capture.frame_into(&enc) {
                     break Err(e);

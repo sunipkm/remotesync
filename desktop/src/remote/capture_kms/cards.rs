@@ -29,8 +29,8 @@ pub(super) struct Head {
     pub(super) rect: Rect,
 }
 
-/// The first DRM card (`/dev/dri/card*`) that has a monitor on.
-pub(super) fn first_card() -> Result<std::path::PathBuf> {
+/// The DRM cards (`/dev/dri/card*`), in order.
+fn cards() -> Result<Vec<std::path::PathBuf>> {
     let mut cards: Vec<_> = std::fs::read_dir(DRI)
         .with_context(|| format!("no {DRI}"))?
         .filter_map(|e| e.ok())
@@ -42,7 +42,16 @@ pub(super) fn first_card() -> Result<std::path::PathBuf> {
         })
         .collect();
     cards.sort();
-    for path in cards {
+    Ok(cards)
+}
+
+pub(super) fn any_card() -> bool {
+    cards().is_ok_and(|c| !c.is_empty())
+}
+
+/// The first DRM card that has a monitor on.
+pub(super) fn first_card() -> Result<std::path::PathBuf> {
+    for path in cards()? {
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
             continue;
         };

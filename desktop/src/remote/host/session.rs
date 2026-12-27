@@ -616,7 +616,19 @@ where
         }
         let key = self.shared.want_keyframe.clone();
         let (limits, same) = (self.limits, Some(self.pipeline.monitor));
-        match tokio::task::spawn_blocking(move || Pipeline::start(limits, key, same)).await? {
+        match tokio::task::spawn_blocking(move || {
+            // A display that turned off meanwhile is woken.
+            #[cfg(target_os = "linux")]
+            if !new_rate
+                && super::pipeline::use_kms()
+                && let Err(e) = remotesync_input::login::light_display(&|| ())
+            {
+                log::info!("desktop: the display was not woken: {e:#}");
+            }
+            Pipeline::start(limits, key, same)
+        })
+        .await?
+        {
             Ok((p, rx)) => {
                 *self.shared.rect.locked() = p.rect;
                 let (width, height) = p.size;

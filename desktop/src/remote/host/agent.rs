@@ -350,7 +350,9 @@ pub fn serve_on_stdio(peer: String) -> Result<()> {
     ));
     #[cfg(target_os = "linux")]
     end_within(END_WAIT)?;
-    drop(rt);
+    // (Not dropped: that waits for the read of the standard input, which the
+    // node may leave open.)
+    rt.shutdown_background();
     if !super::pipeline::wait_stopped(END_WAIT) {
         log::warn!("desktop: capture and encoding have not stopped");
     }

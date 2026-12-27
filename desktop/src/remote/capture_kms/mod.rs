@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 
-use cards::{Card, Head, first_card, heads, plane_props};
+use cards::{Card, Head, any_card, first_card, heads, plane_props};
 use draw::{FRAGMENT_BGRX, FRAGMENT_UV, FRAGMENT_Y, Programs, program};
 
 const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
@@ -65,9 +65,10 @@ pub struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    /// Whether KMS capture may work here: root's, with a GPU.
+    /// Whether KMS capture may work here: root's, with a GPU, also while its
+    /// monitors are off.
     pub fn possible() -> bool {
-        rustix::process::geteuid().is_root() && first_card().is_ok()
+        rustix::process::geteuid().is_root() && any_card()
     }
 
     /// Monitor `index` (as [`Capture::monitors`] lists them), or the first.
