@@ -123,28 +123,33 @@ fn serve(node: &Arc<Node>, dir: &tempfile::TempDir) {
     ipc::serve(l, node.clone(), None);
 }
 
-/// One frame as it arrived: when, after how long, and its size.
-type Arrived = (Instant, Duration, usize);
+/// A test picture as the camera and the shared screen, and no microphone or
+/// speakers: set once, before either test starts a thread.
+fn environment() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        for name in [
+            "REMOTESYNC_CAMERA_TEST",
+            "REMOTESYNC_SHARE_TEST",
+            "REMOTESYNC_CALL_NO_DEVICES",
+        ] {
+            // SAFETY: the other test waits for this at its start.
+            unsafe { std::env::set_var(name, "1") };
+        }
+    });
+}
 
-#[test]
-#[ignore = "needs GStreamer: cargo test -p remotesync-desktop --test call -- --ignored"]
-fn a_calls_video_follows_what_the_other_device_takes() {
-    // Set before any thread starts.
-    unsafe {
-        std::env::set_var("REMOTESYNC_CAMERA_TEST", "1");
-        std::env::set_var("REMOTESYNC_SHARE_TEST", "1");
-    }
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap();
+/// Two devices of one account that know each other, and their server.
+fn two_devices(
+    rt: &tokio::runtime::Runtime,
+    da: &tempfile::TempDir,
+    db: &tempfile::TempDir,
+) -> (remotesync_server::Running, Arc<Node>, Arc<Node>) {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (_server, a, b) = rt.block_on(async {
+    let made = rt.block_on(async {
         let (server, url) = server().await;
-        let (a, b) = (device("sender", &da), device("receiver", &db));
+        let (a, b) = (device("sender", da), device("receiver", db));
         sign_in(&a, &url, "1:ann").await;
         sign_in(&b, &url, "1:ann").await;
         let (ia, ib) = (a.id().to_string(), b.id().to_string());
@@ -155,8 +160,86 @@ fn a_calls_video_follows_what_the_other_device_takes() {
         .await;
         (server, a, b)
     });
-    serve(&a, &da);
-    serve(&b, &db);
+    serve(&made.1, da);
+    serve(&made.2, db);
+    made
+}
+
+/// A call between two devices without a microphone or speakers connects,
+/// says so on both sides, and goes on until one hangs up.
+#[test]
+#[ignore = "sets the environment: cargo test -p remotesync-desktop --test call -- --ignored"]
+fn a_call_needs_no_microphone_or_speakers() {
+    use remotesync_desktop::call::{Event, Events, PeerSound};
+    environment();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_server, _a, b) = two_devices(&rt, &da, &db);
+    let news = || {
+        let all: Arc<Mutex<Vec<Event>>> = Arc::default();
+        let to = all.clone();
+        let events: Events = Arc::new(move |e| to.lock().unwrap().push(e));
+        (all, events)
+    };
+    let ((caller, to_caller), (called, to_called)) = (news(), news());
+    let placed = call::place(da.path(), &[b.id().to_string()], to_caller);
+    let mut id = None;
+    rt.block_on(until("it rings", || {
+        id = b.ui_events.locked().iter().find_map(|e| match e {
+            UiEvent::IncomingCall { id, .. } => Some(*id),
+            _ => None,
+        });
+        id.is_some() && caller.lock().unwrap().contains(&Event::Ringing)
+    }));
+    let answered = call::answer(db.path(), id.unwrap(), to_called);
+    let lacks = Event::PeerSound(PeerSound {
+        muted: true,
+        no_microphone: true,
+        no_speakers: true,
+    });
+    for (who, all) in [("the caller", &caller), ("the one called", &called)] {
+        rt.block_on(until(who, || {
+            let all = all.lock().unwrap();
+            all.contains(&lacks)
+                && all.iter().any(|e| {
+                    matches!(e, Event::Devices(d) if d.microphone.is_none() && d.speaker.is_none())
+                })
+        }));
+    }
+    rt.block_on(until("the ringing is over", || {
+        b.ui_events
+            .locked()
+            .iter()
+            .any(|e| matches!(e, UiEvent::CallGone { .. }))
+    }));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!placed.is_over() && !answered.is_over(), "it goes on");
+    placed.hang_up();
+    rt.block_on(until("it ends", || placed.is_over() && answered.is_over()));
+    for all in [caller, called] {
+        let last = all.lock().unwrap().last().cloned();
+        assert_eq!(last, Some(Event::Ended { why: String::new() }));
+    }
+}
+
+/// One frame as it arrived: when, after how long, and its size.
+type Arrived = (Instant, Duration, usize);
+
+#[test]
+#[ignore = "needs GStreamer: cargo test -p remotesync-desktop --test call -- --ignored"]
+fn a_calls_video_follows_what_the_other_device_takes() {
+    environment();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_server, a, b) = two_devices(&rt, &da, &db);
     // The receiver calls the sender: video is taken only during a call.
     let ringing = Link::open(db.path(), a.id(), call::SERVICE).unwrap();
     // An offer of Opus, framed.

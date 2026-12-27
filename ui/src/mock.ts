@@ -2,7 +2,7 @@
 // developed and screenshotted (see scripts/ui-screenshots.mjs) without the
 // network stack. URL query parameters pick scenarios, e.g. `?prompt=offer`.
 
-import type { DirEntry, Guest, Message, Snapshot, Transfer } from "./types";
+import type { CallChoice, CallDevices, DirEntry, Guest, Message, Snapshot, Transfer } from "./types";
 
 const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
 const now = Date.now();
@@ -126,6 +126,7 @@ function snapshot(): Snapshot {
     autostart: false,
     tunnel: { allow: tunnelAllow, connect: [...tunnelConnect], listen: [...tunnelListen] },
     remoteDesktop: { ...remoteDesktop },
+    calls: callChoice,
     keyboardMouse: {
       allowControl: km.allowControl,
       naturalScrollingMouse: km.naturalMouse,
@@ -227,6 +228,14 @@ let busy: { until: number; reason: string | null } | null =
 let speedCancelled = false;
 /** Keyboard and mouse sharing (`?km`: bravo, a laptop, already to the left). */
 let tunnelAllow = false;
+const callDevices: CallDevices = {
+  microphones: [{ id: "mic-1", name: "Built-in Microphone" }, { id: "mic-2", name: "USB Headset" }],
+  speakers: [{ id: "spk-1", name: "Built-in Speakers" }, { id: "spk-2", name: "USB Headset" }],
+  cameras: [{ id: "cam-1", name: "Integrated Camera" }],
+  microphone: "mic-1", speaker: "spk-1",
+};
+let callChoice: CallChoice = { speakers: { id: "gone", name: "Conference Speaker" } };
+let testing: ReturnType<typeof setInterval> | undefined;
 const remoteDesktop = { allow: true, lockOnDisconnect: true, permitted: !params.has("noaccess"), videoKbps: 20000, audioKbps: 128 };
 const tunnelConnect: string[] = ["22"];
 const tunnelListen: string[] = [];
@@ -253,6 +262,10 @@ const push = () => listeners["state"]?.forEach((cb) => cb(snapshot()));
 const READS = ["get_state", "chat_messages", "list_dir", "update_state", "chat_storage", "list_local", "paths_info", "ui_ready", "search"];
 
 export const mock = {
+  testMicrophone(onLevel: (level: number) => void) {
+    clearInterval(testing);
+    testing = setInterval(() => onLevel(0.05 + Math.random() * 0.4), 50);
+  },
   async call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
     await new Promise((r) => setTimeout(r, 30));
     if (params.has("fail") && !READS.includes(cmd)) throw new Error("The server didn't respond. Try again in a moment.");
@@ -326,15 +339,23 @@ export const mock = {
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
       case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
-      // `?window=call&calls=share|request`: the call window with a call to look at.
+      // `?window=call&calls=share|request|video|none`: the call window with a call to look at.
       case "call_state": {
         if (params.get("window") !== "call") return null as T;
         const look = params.get("calls");
-        return { peer: "Ann's MacBook", stage: "connected", since: Date.now() - 754e3, muted: look === "share", peerMuted: look !== null,
+        return { peer: "Ann's MacBook", stage: "connected", since: Date.now() - 754e3, muted: look === "share",
+          peerSound: { muted: look !== null, noMicrophone: look === "none", noSpeakers: look === "none" },
+          devices: look === "none" ? { microphones: [], speakers: [], cameras: [], microphone: null, speaker: null } : callDevices,
           sharing: look === "share" || look === "request", controlled: false, controlRequested: look === "request",
           camera: look === "video", peerVideo: look === "video" } as T;
       }
       case "call_show": case "call_share": case "call_stop_sharing": case "call_answer_control": case "call_take_back":
+      case "call_devices": return callDevices as T;
+      case "set_call_device":
+        callChoice = { ...callChoice, [args.kind as string]: args.id === null ? undefined : { id: args.id, name: args.name } };
+        push();
+        return undefined as T;
+      case "call_stop_test": clearInterval(testing); return undefined as T;
       case "call_camera": case "call_keyframes": case "call_video": return undefined as T;
       case "account_set_name": {
         displayName = (args.name as string | null) ?? null;

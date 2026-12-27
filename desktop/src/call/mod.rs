@@ -8,10 +8,10 @@
 
 mod audio;
 mod camera;
+pub mod devices;
 mod jitter;
-#[cfg(any(target_os = "macos", windows))]
-mod native;
 mod opus;
+pub mod ring;
 mod rtp;
 pub mod share;
 pub mod video;
@@ -28,8 +28,11 @@ use remotesync_core::service::relay::{self, Link};
 use remotesync_core::service::{Flow, ServiceConn, Who};
 use tokio::io::AsyncWriteExt;
 
-use crate::remote::wire::{frame, read, read_async};
+use crate::remote::wire::{frame, read, read_async, read_older};
+pub use audio::Meter;
+use devices::Devices;
 use wire::Msg;
+pub use wire::PeerSound;
 
 /// The call service.
 pub const SERVICE: &str = "remotesync.call/1";
@@ -38,7 +41,7 @@ pub const SERVICE: &str = "remotesync.call/1";
 const KIND: &str = "call";
 
 /// How long a call rings before the caller hears there's no answer.
-const RING_FOR: Duration = Duration::from_secs(45);
+pub const RING_FOR: Duration = Duration::from_secs(45);
 
 /// Answers calls on `node`: rings, and holds the call for the user's
 /// program to take.
@@ -125,7 +128,6 @@ async fn ring(node: std::sync::Weak<Node>, conn: ServiceConn) -> Result<()> {
         Then::Claimed(claim) => {
             log::info!("call: from {peer_name}: answered here ({id})");
             let _ = claim.send(stream);
-            return Ok(());
         }
         Then::Cancelled => log::info!("call: {peer_name} stopped calling"),
         Then::Missed => {
@@ -147,9 +149,11 @@ pub enum Event {
     Connected {
         datagrams: bool,
     },
-    PeerMuted {
-        muted: bool,
-    },
+    /// The other side muted, or has no microphone or no speakers.
+    PeerSound(PeerSound),
+    /// This side's devices, and the ones in use: at first, and when they
+    /// change.
+    Devices(Devices),
     /// Over: why, in words (empty when either side hung up).
     Ended {
         why: String,
@@ -559,6 +563,8 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
     let mut best: Option<(String, u8)> = None;
     let mut left = devices.len();
     let mut rang = false;
+    // The caller hears that the other side rings.
+    let mut ringback = None;
     while left > 0 {
         let Ok(r) = rx.recv() else { break };
         match r {
@@ -566,6 +572,9 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
                 if !rang {
                     rang = true;
                     c.say(Event::Ringing);
+                    ringback = ring::Ring::start(home, ring::Tune::Ringback)
+                        .inspect_err(|e| log::info!("call: the ringback tone: {e:#}"))
+                        .ok();
                 }
             }
             Rang::Accepted(link, reader) => {
@@ -579,6 +588,10 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
                 }
             }
         }
+    }
+    // The speakers are free before the call opens them.
+    if let Some(r) = ringback {
+        r.stop();
     }
     let Some((link, reader)) = answered else {
         bail!(
@@ -605,7 +618,7 @@ fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Resu
         }
         l.close();
     }
-    talk(link, reader, c)
+    talk(home, link, reader, c)
 }
 
 /// Rings one device, telling `said` what becomes of it.
@@ -671,7 +684,7 @@ pub fn answer(home: &std::path::Path, id: u64, events: Events) -> Arc<Control> {
                     .push(link.clone());
                 send(&link, &Msg::Accept)?;
                 let reader = link.reader();
-                talk(link, reader, &c)
+                talk(&home, link, reader, &c)
             };
             let done = run();
             c.finish(done);
@@ -704,13 +717,15 @@ fn sep(why: &str) -> String {
 }
 
 /// The call itself: the microphone to the other side, theirs to the
-/// speakers, until either ends it.
+/// speakers, until either ends it. A missing or failing device does not end
+/// it.
 fn talk(
+    home: &std::path::Path,
     link: Arc<Link>,
     mut reader: remotesync_core::service::relay::LinkReader,
     c: &Arc<Control>,
 ) -> Result<()> {
-    let audio = Arc::new(audio::Audio::start()?);
+    let audio = Arc::new(audio::Audio::start(home)?);
     // Media as datagrams where the path carries them (a lost packet is
     // skipped, not waited for), else on the stream; taken either way.
     let datagrams = link.has_datagrams();
@@ -736,9 +751,9 @@ fn talk(
             .name("call-receive".into())
             .spawn(move || {
                 loop {
-                    match read::<Msg>(&mut reader) {
+                    match read_older::<Msg>(&mut reader) {
                         Ok(Msg::Media(rtp)) => audio.play(&rtp),
-                        Ok(Msg::Muted(muted)) => c.say(Event::PeerMuted { muted }),
+                        Ok(Msg::Sound(sound)) => c.say(Event::PeerSound(sound)),
                         Ok(Msg::End) => {
                             ended_there.store(true, Ordering::SeqCst);
                             break;
@@ -750,7 +765,10 @@ fn talk(
                 lost.store(true, Ordering::SeqCst);
             })?;
     }
-    let mut muted = false;
+    // What the other side was told of this one's sound, and the windows of
+    // its devices.
+    let mut told = PeerSound::default();
+    let mut shown: Option<Devices> = None;
     let why = loop {
         if c.hung_up.load(Ordering::Relaxed) {
             break String::new();
@@ -763,25 +781,36 @@ fn talk(
         if lost.load(Ordering::SeqCst) {
             break "The connection to the other device was lost".to_string();
         }
-        let want = c.muted();
-        if want != muted {
-            muted = want;
+        let devices = audio.devices();
+        let lacks = |used: fn(&Devices) -> &Option<String>| {
+            devices.as_ref().is_some_and(|d| used(d).is_none())
+        };
+        let (muted, no_microphone) = (c.muted(), lacks(|d| &d.microphone));
+        let sound = PeerSound {
+            muted: muted || no_microphone,
+            no_microphone,
+            no_speakers: lacks(|d| &d.speaker),
+        };
+        if sound != told {
+            told = sound;
             audio.set_muted(muted);
-            let _ = send(&link, &Msg::Muted(muted));
+            let _ = send(&link, &Msg::Sound(sound));
         }
-        match audio.capture(Duration::from_millis(100)) {
-            Ok(Some(rtp)) => {
-                let sent = if datagrams {
-                    link.send_datagram(&rtp).map_err(anyhow::Error::from)
-                } else {
-                    send(&link, &Msg::Media(rtp))
-                };
-                if sent.is_err() {
-                    break "The connection was lost".to_string();
-                }
+        if let Some(d) = devices
+            && shown.as_ref() != Some(&d)
+        {
+            shown = Some(d.clone());
+            c.say(Event::Devices(d));
+        }
+        if let Some(rtp) = audio.capture(Duration::from_millis(100)) {
+            let sent = if datagrams {
+                link.send_datagram(&rtp).map_err(anyhow::Error::from)
+            } else {
+                send(&link, &Msg::Media(rtp))
+            };
+            if sent.is_err() {
+                break "The connection was lost".to_string();
             }
-            Ok(None) => {}
-            Err(e) => break format!("{e:#}"),
         }
     };
     // A hang-up closes the link at once: whatever failed after it (a send,
@@ -811,6 +840,8 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
     let arg = |i: usize| args.get(i).map(String::as_str);
     let id = |i: usize| arg(i).and_then(|v| v.parse::<u64>().ok());
     let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+    // No microphone, no speakers, as last said.
+    let lacking = Mutex::new((false, false));
     let events: Events = Arc::new(move |e| match e {
         Event::Ringing => println!("Ringing…"),
         Event::Connected { datagrams } => println!(
@@ -821,8 +852,32 @@ pub fn main_if_call(args: &[String]) -> Option<i32> {
                 " (media on the stream)"
             }
         ),
-        Event::PeerMuted { muted: true } => println!("(the peer muted)"),
-        Event::PeerMuted { muted: false } => println!("(the peer unmuted)"),
+        Event::PeerSound(s) => {
+            println!(
+                "{}",
+                if s.no_microphone {
+                    "The other device has no microphone."
+                } else if s.muted {
+                    "The other device is muted."
+                } else {
+                    "The other device's microphone is on."
+                }
+            );
+            if s.no_speakers {
+                println!("The other device has no speakers.");
+            }
+        }
+        Event::Devices(d) => {
+            let now = (d.microphone.is_none(), d.speaker.is_none());
+            let before =
+                std::mem::replace(&mut *lacking.lock().unwrap_or_else(|e| e.into_inner()), now);
+            if now.0 && !before.0 {
+                println!("No microphone: the other device does not hear this one.");
+            }
+            if now.1 && !before.1 {
+                println!("No speakers: the other device is not heard.");
+            }
+        }
         Event::Ended { why } => {
             let _ = done_tx.send(why);
         }

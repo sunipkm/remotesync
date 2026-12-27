@@ -1,8 +1,6 @@
-//! The jitter buffer for systems without GStreamer's: packets in by
-//! sequence number, 20 ms frames out at the player's pace, a lost packet
-//! recovered from the next one's in-band redundancy, or concealed.
-
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+//! The jitter buffer: packets in by sequence number, 20 ms frames out at
+//! the player's pace, a lost packet recovered from the next one's in-band
+//! redundancy, or concealed.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +10,9 @@ use super::opus::Decoder;
 /// are skipped (each is 20 ms).
 const START: usize = 3;
 const MOST: usize = 10;
+/// Frames missing in a row (half a second) after which the sender paused:
+/// what comes then starts anew.
+const PAUSED: u32 = 25;
 
 pub struct Jitter {
     decoder: Decoder,
@@ -21,6 +22,8 @@ pub struct Jitter {
     next: Option<u64>,
     /// The last sequence number seen, extended.
     last: Option<u64>,
+    /// Frames missing in a row.
+    missing: u32,
 }
 
 impl Jitter {
@@ -30,6 +33,7 @@ impl Jitter {
             waiting: BTreeMap::new(),
             next: None,
             last: None,
+            missing: 0,
         }
     }
 
@@ -52,6 +56,10 @@ impl Jitter {
         }
         self.last = Some(self.last.map_or(seq, |l| l.max(seq)));
         self.waiting.insert(seq, payload.to_vec());
+        // Nothing plays (no speakers): only the latest are kept.
+        while self.waiting.len() > MOST * 2 {
+            self.waiting.pop_first();
+        }
     }
 
     /// The next 20 ms to play: `None` while waiting for the first packets.
@@ -73,6 +81,15 @@ impl Jitter {
             };
             self.waiting.remove(&first);
             next = next.max(first + 1);
+        }
+        if self.waiting.is_empty() {
+            self.missing += 1;
+            if self.missing >= PAUSED {
+                (self.next, self.last, self.missing) = (None, None, 0);
+                return None;
+            }
+        } else {
+            self.missing = 0;
         }
         let pcm = match self.waiting.remove(&next) {
             Some(p) => self.decoder.decode(Some(&p), false),
@@ -134,10 +151,33 @@ mod tests {
         let rms = (energy / f64::from(played - 10)).sqrt();
         assert!(rms > 2500.0, "the tone came out at {rms:.0}");
     }
+
+    #[test]
+    fn a_sender_that_paused_is_heard_again() {
+        let mut enc = Encoder::new(32).unwrap();
+        let mut j = Jitter::new(Decoder::new().unwrap());
+        let mut heard = |j: &mut Jitter, from: u16| {
+            for f in 0..5 {
+                j.push(from + f, &enc.encode(&tone(usize::from(f))).unwrap());
+            }
+            (0..5).filter(|_| j.pop().is_some()).count()
+        };
+        assert_eq!(heard(&mut j, 100), 5);
+        // Concealed for a while, then silence; numbered on as if nothing
+        // was missing.
+        let concealed = (0..200).filter(|_| j.pop().is_some()).count();
+        assert_eq!(concealed as u32, PAUSED - 1);
+        assert_eq!(heard(&mut j, 105), 5);
+        // Nobody plays: only the latest wait.
+        for _ in 0..100 {
+            heard(&mut j, 200);
+        }
+        assert!(j.waiting.len() <= MOST * 2);
+    }
 }
 
-/// The packets of macOS and Windows (this module's) and of Linux
-/// (GStreamer's) understand each other.
+/// These packets and GStreamer's (a call's on Linux up to 0.3.1) understand
+/// each other.
 #[cfg(all(test, target_os = "linux"))]
 mod interop {
     use super::super::opus::{Decoder, Encoder, FRAME, RATE};

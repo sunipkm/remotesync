@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
+use super::devices::Device;
 use crate::remote::capture::Picture;
 
 /// A picture and its size.
@@ -20,7 +21,7 @@ pub const LARGEST: (u32, u32) = (1280, 720);
 /// The camera's pictures, with their size, until dropped.
 pub struct Camera {
     pictures: mpsc::Receiver<Result<Shot, String>>,
-    /// What keeps the capture running (the system's session).
+    /// (Dropped after `pictures`.) What keeps the capture running (the system's session).
     _kept: Box<dyn Send>,
 }
 
@@ -36,9 +37,28 @@ impl Camera {
     }
 }
 
-/// Opens the system's default camera.
-pub fn open() -> Result<Camera> {
-    system::open()
+fn testing() -> bool {
+    std::env::var_os("REMOTESYNC_CAMERA_TEST").is_some()
+}
+
+/// The cameras, the system's default first.
+pub fn list() -> Vec<Device> {
+    if testing() {
+        return vec![Device {
+            id: "test".into(),
+            name: "Test Picture".into(),
+        }];
+    }
+    system::list().unwrap_or_else(|e| {
+        log::info!("camera: the list: {e:#}");
+        Vec::new()
+    })
+}
+
+/// Opens the camera `chosen` (its ID) if it is connected, else the system's
+/// default.
+pub fn open(chosen: Option<&str>) -> Result<Camera> {
+    system::open(chosen)
 }
 
 #[cfg(target_os = "linux")]
@@ -50,7 +70,7 @@ mod system {
     use gstreamer::prelude::*;
     use gstreamer_app as gst_app;
 
-    use super::{Camera, LARGEST};
+    use super::{Camera, Device, LARGEST};
 
     /// Stops the pipeline when the camera is dropped.
     struct Running(gst::Pipeline);
@@ -61,19 +81,49 @@ mod system {
         }
     }
 
-    /// The first camera GStreamer's device providers list, PipeWire's
-    /// first (it holds libcamera's cameras as well as V4L2's).
-    fn device() -> Result<gst::Element> {
+    /// The cameras of GStreamer's device providers: PipeWire's where there
+    /// are any (it holds libcamera's cameras as well as V4L2's), else the
+    /// others'.
+    fn devices() -> Result<Vec<gst::Device>> {
+        gst::init()?;
         let monitor = gst::DeviceMonitor::new();
         monitor.add_filter(Some("Video/Source"), None);
         monitor.start().context("the camera list")?;
         let mut devices = monitor.devices().into_iter().collect::<Vec<_>>();
         monitor.stop();
         // PipeWire's devices are GstPipeWireDevice.
-        devices.sort_by_key(|d| !d.type_().name().contains("PipeWire"));
-        let device = devices
+        let pipewire = |d: &gst::Device| d.type_().name().contains("PipeWire");
+        if devices.iter().any(pipewire) {
+            devices.retain(pipewire);
+        }
+        Ok(devices)
+    }
+
+    /// What names a camera from one time to the next.
+    fn id(d: &gst::Device) -> String {
+        let properties = d.properties();
+        ["node.name", "device.path", "api.v4l2.path"]
             .into_iter()
-            .next()
+            .find_map(|name| properties.as_ref()?.get::<String>(name).ok())
+            .unwrap_or_else(|| d.display_name().to_string())
+    }
+
+    pub fn list() -> Result<Vec<Device>> {
+        Ok(devices()?
+            .iter()
+            .map(|d| Device {
+                id: id(d),
+                name: d.display_name().to_string(),
+            })
+            .collect())
+    }
+
+    fn device(chosen: Option<&str>) -> Result<gst::Element> {
+        let devices = devices()?;
+        let device = devices
+            .iter()
+            .find(|d| Some(id(d).as_str()) == chosen)
+            .or(devices.first())
             .ok_or_else(|| anyhow!("No camera was found"))?;
         log::info!("camera: {}", device.display_name());
         device
@@ -81,7 +131,7 @@ mod system {
             .context("the camera could not be opened")
     }
 
-    pub fn open() -> Result<Camera> {
+    pub fn open(chosen: Option<&str>) -> Result<Camera> {
         gst::init()?;
         let (w, h) = LARGEST;
         let tail = format!(
@@ -90,14 +140,14 @@ mod system {
              ! appsink name=sink max-buffers=2 drop=true sync=false"
         );
         let pipeline = gst::Pipeline::new();
-        let source = if std::env::var_os("REMOTESYNC_CAMERA_TEST").is_some() {
+        let source = if super::testing() {
             gst::parse::bin_from_description(
                 "videotestsrc is-live=true pattern=smpte ! capsfilter caps=video/x-raw,width=1280,height=720,framerate=30/1",
                 true,
             )?
             .upcast::<gst::Element>()
         } else {
-            device()?
+            device(chosen)?
         };
         let rest = gst::parse::bin_from_description(&tail, true)?;
         // Decoded first where the camera sends compressed pictures (MJPEG);
@@ -203,7 +253,7 @@ mod system {
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-    use super::{Camera, LARGEST};
+    use super::{Camera, Device, LARGEST};
     use crate::remote::capture::Picture;
 
     type Pictures = mpsc::SyncSender<Result<super::Shot, String>>;
@@ -289,16 +339,49 @@ mod system {
         }
     }
 
-    pub fn open() -> Result<Camera> {
-        permitted()?;
+    /// Every camera connected, the default first (listing them needs no
+    /// permission).
+    fn devices() -> Result<Vec<Retained<AVCaptureDevice>>> {
         // SAFETY: AVFoundation's constant.
         let video = unsafe { AVMediaTypeVideo }.ok_or_else(|| anyhow!("no video type"))?;
-        // SAFETY: a plain query.
-        let device = unsafe { AVCaptureDevice::defaultDeviceWithMediaType(video) }
+        // SAFETY: plain queries. (The discovery session that replaces the
+        // list wants every type of camera named, which differ by version.)
+        unsafe {
+            #[allow(deprecated)]
+            let mut all = AVCaptureDevice::devicesWithMediaType(video).to_vec();
+            if let Some(default) = AVCaptureDevice::defaultDeviceWithMediaType(video) {
+                let first = default.uniqueID().to_string();
+                all.sort_by_key(|d| d.uniqueID().to_string() != first);
+            }
+            Ok(all)
+        }
+    }
+
+    pub fn list() -> Result<Vec<Device>> {
+        Ok(devices()?
+            .iter()
+            // SAFETY: plain queries.
+            .map(|d| unsafe {
+                Device {
+                    id: d.uniqueID().to_string(),
+                    name: d.localizedName().to_string(),
+                }
+            })
+            .collect())
+    }
+
+    pub fn open(chosen: Option<&str>) -> Result<Camera> {
+        permitted()?;
+        let devices = devices()?;
+        let device = devices
+            .iter()
+            // SAFETY: a plain query.
+            .find(|d| Some(unsafe { d.uniqueID() }.to_string().as_str()) == chosen)
+            .or(devices.first())
             .ok_or_else(|| anyhow!("No camera was found"))?;
         // SAFETY: a device's input.
         let input =
-            unsafe { AVCaptureDeviceInput::deviceInputWithDevice_error(&device) }.map_err(|e| {
+            unsafe { AVCaptureDeviceInput::deviceInputWithDevice_error(device) }.map_err(|e| {
                 anyhow!(
                     "The camera could not be opened: {}",
                     e.localizedDescription()
@@ -361,8 +444,10 @@ mod system {
     use anyhow::{Context, Result, anyhow};
     use windows::Win32::Media::MediaFoundation::{
         IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader,
-        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
-        MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+        MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_MT_DEFAULT_STRIDE,
+        MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
         MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
         MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
         MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video,
@@ -370,24 +455,36 @@ mod system {
     };
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 
-    use super::{Camera, LARGEST};
+    use super::{Camera, Device, LARGEST};
 
     type Pictures = mpsc::SyncSender<Result<super::Shot, String>>;
 
     const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-    pub fn open() -> Result<Camera> {
-        if std::env::var_os("REMOTESYNC_CAMERA_TEST").is_some() {
+    /// Waits for the reader's thread to let go of the camera (a moment at
+    /// most), so that it can be opened again.
+    struct Reading(mpsc::Receiver<()>);
+
+    impl Drop for Reading {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(std::time::Duration::from_secs(1));
+        }
+    }
+
+    pub fn open(chosen: Option<&str>) -> Result<Camera> {
+        if super::testing() {
             return Ok(test_picture());
         }
         let (tx, rx) = mpsc::sync_channel(2);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (done_tx, done_rx) = mpsc::channel();
+        let chosen = chosen.map(str::to_string);
         // The reader stays on the thread that made it: until the camera is
         // dropped (its pictures no longer taken).
         std::thread::Builder::new()
             .name("call-camera".into())
             .spawn(move || {
-                let reader = match reader() {
+                let reader = match reader(chosen.as_deref()) {
                     Ok(r) => {
                         let _ = ready_tx.send(Ok(()));
                         r
@@ -398,6 +495,8 @@ mod system {
                     }
                 };
                 read(&reader, &tx);
+                drop(reader);
+                let _ = done_tx.send(());
             })?;
         match ready_rx.recv() {
             Ok(Ok(())) => {}
@@ -406,7 +505,7 @@ mod system {
         }
         Ok(Camera {
             pictures: rx,
-            _kept: Box::new(()),
+            _kept: Box::new(Reading(done_rx)),
         })
     }
 
@@ -441,11 +540,10 @@ mod system {
         attributes.context("no attributes")
     }
 
-    /// The first camera, read as BGRx at its largest size within
-    /// [`LARGEST`].
-    fn reader() -> Result<IMFSourceReader> {
+    /// The cameras, on a thread with COM and Media Foundation.
+    fn devices() -> Result<Vec<(Device, IMFActivate)>> {
         // SAFETY: Media Foundation's calls, in their documented order; the
-        // device list is freed once its first entry is taken.
+        // device list is freed once its entries are taken.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation")?;
@@ -457,18 +555,50 @@ mod system {
             let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
             let mut count = 0u32;
             MFEnumDeviceSources(&find, &mut list, &mut count).context("the camera list")?;
-            let mut first: Option<IMFActivate> = None;
+            let mut found = Vec::new();
             if !list.is_null() {
                 let devices = std::slice::from_raw_parts_mut(list, count as usize);
-                for d in devices.iter_mut() {
-                    let d = d.take();
-                    if first.is_none() {
-                        first = d;
-                    }
+                for d in devices.iter_mut().filter_map(Option::take) {
+                    let text = |key: &windows::core::GUID| {
+                        let mut text = windows::core::PWSTR::null();
+                        let mut len = 0u32;
+                        d.GetAllocatedString(key, &mut text, &mut len).ok()?;
+                        let s = text.to_string().ok();
+                        CoTaskMemFree(Some(text.0 as *const _));
+                        s
+                    };
+                    let device = Device {
+                        id: text(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK)
+                            .unwrap_or_default(),
+                        name: text(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)
+                            .unwrap_or_else(|| "Camera".into()),
+                    };
+                    found.push((device, d));
                 }
                 CoTaskMemFree(Some(list as *const _));
             }
-            let device = first.ok_or_else(|| anyhow!("No camera was found"))?;
+            Ok(found)
+        }
+    }
+
+    pub fn list() -> Result<Vec<Device>> {
+        Ok(devices()?.into_iter().map(|(d, _)| d).collect())
+    }
+
+    /// The camera `chosen`, or the first, read as BGRx at its largest size
+    /// within [`LARGEST`].
+    fn reader(chosen: Option<&str>) -> Result<IMFSourceReader> {
+        let mut devices = devices()?;
+        let at = devices
+            .iter()
+            .position(|(d, _)| Some(d.id.as_str()) == chosen)
+            .unwrap_or(0);
+        if devices.is_empty() {
+            return Err(anyhow!("No camera was found"));
+        }
+        let (_, device) = devices.swap_remove(at);
+        // SAFETY: as above.
+        unsafe {
             let source: IMFMediaSource = device
                 .ActivateObject()
                 .context("the camera could not be opened")?;
@@ -582,7 +712,11 @@ mod system {
 mod system {
     use anyhow::{Result, bail};
 
-    pub fn open() -> Result<super::Camera> {
+    pub fn list() -> Result<Vec<super::Device>> {
+        Ok(Vec::new())
+    }
+
+    pub fn open(_chosen: Option<&str>) -> Result<super::Camera> {
         bail!("Video calls are not yet supported on this system")
     }
 }

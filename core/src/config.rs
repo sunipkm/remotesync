@@ -154,6 +154,9 @@ pub struct Config {
     /// Remote desktop to this device (the desktop crate's `remote`).
     #[serde(default)]
     pub remote_desktop: RemoteDesktop,
+    /// What calls use on this device (the desktop crate's `call`).
+    #[serde(default)]
+    pub calls: Calls,
     /// Tunnels to this device: ssh, port forwards (see `tunnel.rs`).
     #[serde(default)]
     pub tunnel: crate::tunnel::TunnelSettings,
@@ -224,6 +227,40 @@ impl Default for RemoteDesktop {
     }
 }
 
+/// The microphone, speakers and camera of calls, in `config.toml`
+/// (`[calls]`); none: the system's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Calls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<CallDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speakers: Option<CallDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CallDevice>,
+}
+
+/// A device the user chose: the system's ID of it, and its name, shown
+/// while it is not connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallDevice {
+    pub id: String,
+    pub name: String,
+}
+
+impl Calls {
+    /// The settings in `home`, for a program that isn't the node (the one
+    /// that holds the call): only read; `None` if they can't be.
+    pub fn read(home: &Path) -> Option<Calls> {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            calls: Calls,
+        }
+        let text = std::fs::read_to_string(home.join(CONFIG_FILE)).ok()?;
+        Some(toml::from_str::<File>(&text).ok()?.calls)
+    }
+}
+
 /// Where this device's account lives.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AccountConfig {
@@ -291,6 +328,7 @@ impl Default for Config {
             account: None,
             keyboard_mouse: Default::default(),
             remote_desktop: Default::default(),
+            calls: Default::default(),
             tunnel: Default::default(),
             streams: Default::default(),
             notifications: Default::default(),
@@ -829,6 +867,30 @@ mod relation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_calls_devices_are_kept_and_read_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls {
+            speakers: Some(CallDevice {
+                id: "{0.0.0}.{abc}".into(),
+                name: "Headset \"Two\"".into(),
+            }),
+            ..Default::default()
+        };
+        let cfg = Config {
+            calls: calls.clone(),
+            ..Default::default()
+        };
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            toml::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Calls::read(dir.path()), Some(calls));
+        std::fs::write(dir.path().join(CONFIG_FILE), "name = \"studio\"\n").unwrap();
+        assert_eq!(Calls::read(dir.path()), Some(Calls::default()));
+    }
 
     #[test]
     fn remote_desktops_settings_are_read_alone() {

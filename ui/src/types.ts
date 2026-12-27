@@ -21,6 +21,8 @@ export interface Snapshot {
   keyboardMouse: KeyboardMouse;
   /** Absent from an older daemon. */
   remoteDesktop?: RemoteDesktop;
+  /** What calls use here (none from an older service). */
+  calls?: CallChoice;
   /** Tunnels to this device (ssh, port forwards from your other devices). */
   tunnel: { allow: boolean; connect: string[]; listen: string[] };
 }
@@ -456,7 +458,7 @@ export type Target = { device: string } | { person: string };
 export type CallUpdate =
   | { peer: string; state: "ringing" }
   | { peer: string; state: "connected" }
-  | { peer: string; state: "peerMuted"; muted: boolean }
+  | { peer: string; state: "peerSound" | "devices" }
   | { peer: string; state: "ended"; why: string }
   /** This side shares a screen or a window, or no longer does (`why`: empty when stopped here). */
   | { peer: string; state: "sharing"; on: boolean; why: string }
@@ -464,6 +466,27 @@ export type CallUpdate =
   | { peer: string; state: "controlRequested" }
   /** The other device controls this side's shared screen, or no longer. */
   | { peer: string; state: "controlled"; on: boolean };
+
+/** A microphone, speakers or a camera: the system's ID of it, and its name. */
+export interface CallDevice {
+  id: string;
+  name: string;
+}
+
+export type CallDeviceKind = "microphone" | "speakers" | "camera";
+
+/** The devices calls use on this computer, where one was chosen (else the
+ *  system's default). */
+export type CallChoice = Partial<Record<CallDeviceKind, CallDevice>>;
+
+/** This computer's devices for calls, and the ones in use (IDs). */
+export interface CallDevices {
+  microphones: CallDevice[];
+  speakers: CallDevice[];
+  cameras: CallDevice[];
+  microphone: string | null;
+  speaker: string | null;
+}
 
 /** The call in progress, as the app keeps it (`call_state`, `call-state`). */
 export interface CallState {
@@ -473,7 +496,10 @@ export interface CallState {
   /** When it connected (Unix time in milliseconds). */
   since: number | null;
   muted: boolean;
-  peerMuted: boolean;
+  /** The other side muted, or has no microphone or no speakers. */
+  peerSound: { muted: boolean; noMicrophone: boolean; noSpeakers: boolean };
+  /** This side's devices, and the ones in use; null until they were opened. */
+  devices: CallDevices | null;
   /** This side shares a screen or a window. */
   sharing: boolean;
   /** The other device controls the shared screen. */

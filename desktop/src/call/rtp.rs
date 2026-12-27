@@ -1,7 +1,6 @@
 //! RTP (RFC 3550) for Opus (RFC 7587), as GStreamer's `rtpopuspay` and
-//! `rtpopusdepay` speak it on Linux: payload type 96, a 48 kHz clock.
-
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+//! `rtpopusdepay` speak it (Linux's up to 0.3.1): payload type 96, a 48 kHz
+//! clock.
 
 /// The payload type both sides use.
 const PAYLOAD_TYPE: u8 = 96;
@@ -40,6 +39,13 @@ impl Packetizer {
         self.seq = self.seq.wrapping_add(1);
         self.timestamp = self.timestamp.wrapping_add(samples);
         p
+    }
+
+    /// `packets` of `samples` each were not sent (nothing was captured): the
+    /// next one's number and time are as after them.
+    pub fn skip(&mut self, packets: u32, samples: u32) {
+        self.seq = self.seq.wrapping_add(packets as u16);
+        self.timestamp = self.timestamp.wrapping_add(packets.wrapping_mul(samples));
     }
 }
 

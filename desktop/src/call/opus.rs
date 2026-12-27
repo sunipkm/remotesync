@@ -1,8 +1,5 @@
-//! Opus for calls on systems without GStreamer's (macOS, Windows): libopus
-//! translated to Rust (`unsafe-libopus`), so no C compiler is needed to
-//! build it. Mono, 48 kHz, 20 ms frames, as the Linux side sends.
-
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+//! Opus for calls: libopus translated to Rust (`unsafe-libopus`), so no C
+//! compiler is needed to build it. Mono, 48 kHz, 20 ms frames.
 
 use anyhow::{Result, bail};
 use unsafe_libopus as unsafe_opus;

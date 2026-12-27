@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub account: AccountDto,
     pub keyboard_mouse: KeyboardMouseDto,
     pub remote_desktop: RemoteDesktopDto,
+    /// What calls use here, where the user chose (else the system's default).
+    pub calls: crate::config::Calls,
     pub tunnel: TunnelDto,
 }
 
@@ -1133,6 +1135,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
                 .and_then(|p| p.remote_desktop_permitted())
                 .unwrap_or(true),
         },
+        calls: cfg.calls.clone(),
         tunnel: TunnelDto {
             allow: cfg.tunnel.allow,
             connect: cfg.tunnel.connect.iter().map(|p| p.to_string()).collect(),

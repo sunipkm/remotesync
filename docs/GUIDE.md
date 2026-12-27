@@ -269,25 +269,36 @@ Voice and video calls connect two people who can message each other, from device
   A video call turns the camera on once the call connects.
   The first device to answer takes the call, and the others stop ringing.
   A device rings for 45 seconds, with *Accept* and *Decline*, and answers busy while it is in another call.
+  It plays a ringtone until the call is answered, declined or given up, also while the app's window is closed.
+  The caller hears a ringback tone while another device rings.
   The call fails only when every device has declined, is busy, or did not answer.
 - *Voice Call* and *Video Call*, beside each of your own devices under *Devices*, call that device alone (headless and managed devices have none).
 - *Settings → Notifications → Ring on This Device* excludes a device from the devices rung.
-- A call opens in a window of its own, which shows whom you talk to, the call's length and whether they muted, with *Mute*, *Start Video*, *Share Screen* and *Hang Up*.
+  The *Sound* setting of the notifications does not silence the ringtone.
+- A call opens in a window of its own, which shows whom you talk to, the call's length and whether they muted, with *Mute*, *Start Video*, *Share Screen*, *Devices* and *Hang Up*.
   Closing the call window hangs up.
   While the call lasts, a bar in the app's main window shows it, with *Show Call*, which brings the call window to the front.
+- A call requires neither a microphone, nor speakers, nor a camera.
+  Without a microphone or speakers, the call window says so, and the other device shows *No Microphone* or *No Speakers* beside your name; a device with an older RemoteSync shows a missing microphone as *Muted*.
+  *Start Video* is unavailable without a camera.
+- *Settings → Calls* chooses the microphone, the speakers and the camera, and tests the microphone; *Devices*, in the call window, changes them during a call.
+  *System Default* follows the system's choice: on Windows, the default communications devices.
+  While a chosen device is not connected, calls use the system's default, and return to the chosen device once it is connected again.
+  A device that is plugged in, unplugged or fails during a call is picked up within a few seconds, and the call goes on.
 - *Start Video* sends the camera's picture to the other device, which shows it in its call window; a small preview of your own picture appears in the corner.
   *Stop Video* turns the camera off.
   The picture is H.264 at up to 1280×720 and 30 frames per second, at about 1.2 Mbit/s, or 500 kbit/s through the relay.
   When the connection is slower than that, the bitrate is lowered, to 200 kbit/s at the lowest, and raised again step by step once the connection allows it; the sound's bitrate does not change.
   This requires both devices to run a RemoteSync version that supports it.
-  The camera is the system's default: on Linux, the first camera GStreamer lists, preferring PipeWire's; on macOS, the default camera, which macOS asks permission for the first time; on Windows, the first camera Media Foundation lists.
+  Unless another camera is chosen, the camera is the system's default: on Linux, the first camera GStreamer lists, preferring PipeWire's; on macOS, the default camera; on Windows, the first camera Media Foundation lists.
+  macOS asks for permission to use the camera the first time.
   A device with an older RemoteSync shows no video, and the call goes on.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:
   - **Linux**: PipeWire's echo canceller, loaded for the call; it requires PipeWire's PulseAudio server and `pactl` (`pulseaudio-utils`).
     Without it, use headphones.
   - **macOS**: the system's voice processing; macOS asks for the microphone the first time.
-  - **Windows**: the communications processing of the default communications devices, where the device provides it.
+  - **Windows**: the communications processing of the devices used, where the device provides it.
 - *Share Screen*, in the call window, shares a monitor or a single window with the other device.
   The system's picker chooses what is shared.
   On Linux, this is the desktop's screen-sharing dialog (the ScreenCast portal), on X11 and Wayland alike.
@@ -563,7 +574,7 @@ The notification of a completed download shows the file in its folder, as a doub
 | When the App Is in Front           | System notifications are also shown while the window is in front                                             |
 | People                             | Messages from collaborators                                                                                  |
 | My Devices                         | Messages in the conversation of your own devices                                                             |
-| Ring on This Device                | When off, calls are not offered on this device; the caller's other rings continue                            |
+| Ring on This Device                | When off, calls are not offered on this device, and it plays no ringtone; the caller's other rings continue  |
 | Finished Transfers                 | A completed transfer                                                                                         |
 | Collaborator Requests              | A request to collaborate                                                                                     |
 | Invitations to Approve             | An organization invitation awaiting approval; shown to Admins, Inviters and server Owners                    |

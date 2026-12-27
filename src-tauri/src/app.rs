@@ -72,6 +72,9 @@ pub fn run(node: Arc<Node>, remote: Option<Remote>) -> anyhow::Result<()> {
             commands::call_answer,
             commands::call_decline,
             commands::call_mute,
+            commands::call_devices,
+            commands::call_test_microphone,
+            commands::call_stop_test,
             commands::call_hang_up,
             commands::call_share,
             commands::call_stop_sharing,
@@ -832,8 +835,10 @@ fn handle_ui_event(app: &AppHandle, node: &Arc<Node>, ev: UiEvent) {
                 },
             );
             alert(app, node, &title, &body, Action::Show, None);
+            commands::ring(id);
         }
         UiEvent::CallGone { id } => {
+            commands::stop_ringing(id);
             let _ = app.emit("call-gone", id);
         }
         UiEvent::IncomingShare { id, from } => {

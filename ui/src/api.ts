@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { CallState, CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { CallDevice, CallDeviceKind, CallDevices, CallState, CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -28,6 +28,9 @@ export const APP_COMMANDS = new Set([
   "call_video",
   "call_keyframes",
   "call_camera",
+  "call_devices",
+  "call_test_microphone",
+  "call_stop_test",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -193,6 +196,20 @@ export const api = {
     show: () => call<void>("call_show"),
     /** Turns this side's camera on (sent to the other device) or off. */
     camera: (on: boolean) => call<void>("call_camera", { on }),
+    /** This computer's microphones, speakers and cameras. */
+    devices: () => call<CallDevices>("call_devices"),
+    /** What calls use here (null: the system's default); a call in progress follows. */
+    setDevice: (kind: CallDeviceKind, device: CallDevice | null) =>
+      call<void>("set_call_device", { kind, id: device?.id ?? null, name: device?.name ?? null }),
+    /** Tests the microphone calls use: its level (0 to 1), until `stopTest`. */
+    testMicrophone: async (onLevel: (level: number) => void) => {
+      if (!inTauri) return mock.testMicrophone(onLevel);
+      const { Channel, invoke } = await import("@tauri-apps/api/core");
+      const channel = new Channel<number>();
+      channel.onmessage = onLevel;
+      await invoke("call_test_microphone", { channel });
+    },
+    stopTest: () => call<void>("call_stop_test"),
     /** Asks both sides for a keyframe (a decoder restarting). */
     keyframes: () => call<void>("call_keyframes"),
     /** The call's video frames, to `onFrame` (see lib/video.ts's `parseFrame`). */

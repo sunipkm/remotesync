@@ -1,17 +1,18 @@
 // The call window: the call in progress in a window of its own, as in other
 // call programs. It shows with whom, how long, both microphones, the other
 // side's video and this side's preview, the share, the other device's
-// request to control the shared screen, and Mute, Start Video, Share Screen
-// and Hang Up. The app opens it when a call starts and closes it when the
+// request to control the shared screen, the devices in use, and Mute, Start
+// Video, Share Screen, Devices and Hang Up. The app opens it when a call starts and closes it when the
 // call ends; closing it hangs up.
 
 import { useEffect, useRef, useState } from "react";
 import {
-  HandPointingIcon, MicrophoneIcon, MicrophoneSlashIcon, MonitorArrowUpIcon, PhoneDisconnectIcon,
+  GearSixIcon, HandPointingIcon, MicrophoneIcon, MicrophoneSlashIcon, MonitorArrowUpIcon, PhoneDisconnectIcon, SpeakerSlashIcon,
   VideoCameraIcon, VideoCameraSlashIcon,
 } from "@phosphor-icons/react";
 import { api } from "../api";
-import type { CallState } from "../types";
+import type { CallChoice, CallState } from "../types";
+import { CallDeviceLists } from "../components/CallDevices";
 import { callStatus } from "../components/CallBar";
 import { VideoPlayer, parseFrame } from "../lib/video";
 
@@ -19,6 +20,8 @@ export function CallWindow() {
   const [call, setCall] = useState<CallState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [, tick] = useState(0);
+  // The devices chosen, while their list is open.
+  const [choice, setChoice] = useState<CallChoice | null>(null);
   // Whether each side's picture was drawn (until then, the portrait).
   const [remoteDrawn, setRemoteDrawn] = useState(false);
   const [ownDrawn, setOwnDrawn] = useState(false);
@@ -62,6 +65,11 @@ export function CallWindow() {
 
   const fail = (e: unknown) => setError(String(e));
   const connected = call?.stage === "connected";
+  const devices = call?.devices ?? null;
+  const noMicrophone = devices !== null && devices.microphone === null;
+  const noSpeakers = devices !== null && devices.speaker === null;
+  const noCamera = devices !== null && devices.cameras.length === 0 && !camera;
+  const loadChoice = () => { api.state().then((s) => setChoice(s.calls ?? {})).catch(fail); };
   const showRemote = peerVideo && remoteDrawn;
   const showOwn = camera && ownDrawn;
   return (
@@ -79,7 +87,8 @@ export function CallWindow() {
             {showRemote && <b className="truncate">{call.peer}</b>}
             {showRemote && " · "}
             {callStatus(call)}
-            {call.peerMuted && <> · <MicrophoneSlashIcon size={13} aria-hidden /> Muted</>}
+            {call.peerSound.muted && <> · <MicrophoneSlashIcon size={13} aria-hidden /> {call.peerSound.noMicrophone ? "No Microphone" : "Muted"}</>}
+            {call.peerSound.noSpeakers && <> · <SpeakerSlashIcon size={13} aria-hidden /> No Speakers</>}
           </div>
         )}
         <canvas ref={ownCanvas} className="call-preview" hidden={!showOwn} aria-label="Your video" />
@@ -107,24 +116,45 @@ export function CallWindow() {
           )}
         </div>
       )}
+      {connected && (noMicrophone || noSpeakers) && (
+        <div className="call-notice" role="status">
+          {noSpeakers ? <SpeakerSlashIcon size={18} aria-hidden /> : <MicrophoneSlashIcon size={18} aria-hidden />}
+          <div className="grow">
+            {noMicrophone && noSpeakers ? "No microphone and no speakers. You and the other person cannot hear each other."
+              : noMicrophone ? "No microphone. The other person cannot hear you."
+              : "No speakers. You cannot hear the other person."}
+          </div>
+        </div>
+      )}
+      {choice && devices && (
+        <div className="call-notice call-devices" role="group" aria-label="Devices">
+          <CallDeviceLists choice={choice} devices={devices} changed={loadChoice} fail={fail}
+            row={(label, control) => <label key={label}><span>{label}</span>{control}</label>} />
+        </div>
+      )}
       {error && <div className="call-error" role="alert">{error}</div>}
 
       {call && (
         <div className="call-controls">
-          <button className={`call-control ${call.muted ? "on" : ""}`} aria-pressed={call.muted} disabled={!connected}
+          <button className={`call-control ${call.muted ? "on" : ""}`} aria-pressed={call.muted} disabled={!connected || noMicrophone}
             onClick={() => api.calls.mute(!call.muted).catch(fail)}>
-            <span className="call-control-icon">{call.muted ? <MicrophoneSlashIcon size={22} /> : <MicrophoneIcon size={22} />}</span>
-            {call.muted ? "Unmute" : "Mute"}
+            <span className="call-control-icon">{call.muted || noMicrophone ? <MicrophoneSlashIcon size={22} /> : <MicrophoneIcon size={22} />}</span>
+            {noMicrophone ? "No Microphone" : call.muted ? "Unmute" : "Mute"}
           </button>
-          <button className={`call-control ${call.camera ? "on" : ""}`} aria-pressed={call.camera} disabled={!connected}
+          <button className={`call-control ${call.camera ? "on" : ""}`} aria-pressed={call.camera} disabled={!connected || noCamera}
             onClick={() => { setError(null); api.calls.camera(!call.camera).catch(fail); }}>
             <span className="call-control-icon">{call.camera ? <VideoCameraIcon size={22} /> : <VideoCameraSlashIcon size={22} />}</span>
-            {call.camera ? "Stop Video" : "Start Video"}
+            {noCamera ? "No Camera" : call.camera ? "Stop Video" : "Start Video"}
           </button>
           <button className={`call-control ${call.sharing ? "on" : ""}`} aria-pressed={call.sharing} disabled={!connected}
             onClick={() => { setError(null); (call.sharing ? api.calls.stopSharing() : api.calls.share()).catch(fail); }}>
             <span className="call-control-icon"><MonitorArrowUpIcon size={22} /></span>
             {call.sharing ? "Stop Sharing" : "Share Screen"}
+          </button>
+          <button className={`call-control ${choice ? "on" : ""}`} aria-expanded={!!choice} disabled={!connected || !devices}
+            onClick={() => { if (choice) setChoice(null); else loadChoice(); }}>
+            <span className="call-control-icon"><GearSixIcon size={22} /></span>
+            Devices
           </button>
           <button className="call-control hang-up" onClick={() => api.calls.hangUp().catch(fail)}>
             <span className="call-control-icon"><PhoneDisconnectIcon size={22} /></span>

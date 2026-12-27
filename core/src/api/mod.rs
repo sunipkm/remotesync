@@ -698,6 +698,33 @@ fn set_remote_desktop_bitrates(node: &Arc<Node>, video_kbps: u32, audio_kbps: u3
     Ok(())
 }
 
+/// What calls use here as `kind` (`microphone`, `speakers`, `camera`): a
+/// device (its ID and name), or the system's default. A call in progress
+/// follows.
+fn set_call_device(
+    node: &Arc<Node>,
+    kind: String,
+    id: Option<String>,
+    name: Option<String>,
+) -> Res<()> {
+    let device = id.map(|id| crate::config::CallDevice {
+        name: name.unwrap_or_else(|| id.clone()),
+        id,
+    });
+    {
+        let mut cfg = node.config.locked();
+        match kind.as_str() {
+            "microphone" => cfg.calls.microphone = device,
+            "speakers" => cfg.calls.speakers = device,
+            "camera" => cfg.calls.camera = device,
+            _ => return Err(format!("Unknown kind of device: {kind}")),
+        }
+    }
+    node.save_config().map_err(plain)?;
+    node.notify();
+    Ok(())
+}
+
 /// Asks the system for the permissions remote desktop to this device needs
 /// (macOS).
 fn request_remote_desktop_access(node: &Arc<Node>) -> Res<()> {
@@ -877,6 +904,7 @@ pub async fn call(node: &Arc<Node>, cmd: &str, args: Value) -> Res<Value> {
         "set_keep_screens_on" => set_keep_screens_on(on: bool);
         "request_remote_desktop_access" => request_remote_desktop_access();
         "set_remote_desktop_bitrates" => set_remote_desktop_bitrates(video_kbps: u32, audio_kbps: u32);
+        "set_call_device" => set_call_device(kind: String, id: Option<String>, name: Option<String>);
         "set_remote_desktop" => set_remote_desktop(allow: bool, lock_on_disconnect: bool);
         "request_input_access" => request_input_access();
         "write_ssh_config" => write_ssh_config();

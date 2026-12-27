@@ -1,13 +1,13 @@
 // The Settings tab: your profile (which opens Account), then the sections,
 // each a page of its own.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
-  ArrowLeftIcon, BellIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, WifiHighIcon,
+  ArrowLeftIcon, BellIcon, BuildingsIcon, CaretRightIcon, ChatCircleIcon, DotsThreeIcon, FolderSimpleIcon, GearSixIcon, InfoIcon, MonitorIcon, MouseIcon, PhoneIcon, ShareNetworkIcon, TerminalWindowIcon, TrashIcon, WifiHighIcon,
 } from "@phosphor-icons/react";
 import { api, isMac } from "../api";
 import type { Shell } from "../App";
-import type { CliToolState, Desk, LoginScreenState, NotificationSettings, Org, OrgRole, ServiceState, Settings, Transport } from "../types";
+import type { CallDevices, CliToolState, Desk, LoginScreenState, NotificationSettings, Org, OrgRole, ServiceState, Settings, Transport } from "../types";
 import { conversations } from "../lib/convos";
 import { mutedUntil } from "../components/Modal";
 import { AdminBadge, isOwner } from "../components/AdminBadge";
@@ -17,6 +17,8 @@ import { Seg, Switch } from "../components/Bits";
 import { ScreenLayout, deskLabel } from "../components/ScreenLayout";
 import { TextDialog } from "../components/Modal";
 import { Menu } from "../components/Menu";
+import { CallDeviceLists } from "../components/CallDevices";
+import { meter } from "../lib/callDevices";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
 import { PrivacySheet } from "../components/PrivacyNotice";
@@ -25,7 +27,7 @@ import { DndDialog, useUntil } from "../components/Dnd";
 import { busyUntil, clock } from "../lib/presence";
 import { ACCENTS, setAccent, setTheme, storedAccent, storedTheme, type Theme } from "../lib/prefs";
 
-export type SettingsPage = "account" | `org:${number}` | "general" | "notifications" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
+export type SettingsPage = "account" | `org:${number}` | "general" | "notifications" | "calls" | "chat" | "network" | "remote" | "desktop" | "input" | "folders" | "managed" | "about";
 const REPO = "https://github.com/sunipkm/remotesync";
 
 export function SettingsList({ shell, current }: { shell: Shell; current: SettingsPage | null }) {
@@ -35,6 +37,7 @@ export function SettingsList({ shell, current }: { shell: Shell; current: Settin
   const sections: [SettingsPage, string, string, ReactNode][] = [
     ["general", "General", "Name, downloads, theme", <GearSixIcon size={18} />],
     ["notifications", "Notifications", notificationsSummary(snap.settings.notifications), <BellIcon size={18} />],
+    ...(snap.calls ? [["calls", "Calls", "Microphone, speakers, camera", <PhoneIcon size={18} />] as [SettingsPage, string, string, ReactNode]] : []),
     ["chat", "Chat", "Read receipts, history", <ChatCircleIcon size={18} />],
     ["network", "Network", "Port, connection", <WifiHighIcon size={18} />],
     ["remote", "Remote Access", "Control, SSH and tunnels", <ShareNetworkIcon size={18} />],
@@ -132,6 +135,7 @@ export function SettingsPageView({ shell, page }: { shell: Shell; page: Settings
     case "general": return <General shell={shell} />;
     case "account": return <Account shell={shell} />;
     case "notifications": return <Notifications shell={shell} />;
+    case "calls": return <Calls shell={shell} />;
     case "chat": return <Chat shell={shell} />;
     case "network": return <Network shell={shell} />;
     case "remote": return <RemoteAccess shell={shell} />;
@@ -525,6 +529,50 @@ function Notifications({ shell }: { shell: Shell }) {
       {orgs.length > 0 && sw("invitationDecisions", "Decisions on Invitation Requests")}
       <div className="sect">Security</div>
       <div className="hint">Devices waiting to join the account and new sign-ins always notify.</div>
+    </Page>
+  );
+}
+
+/** What calls use on this device, and a test of the microphone. */
+function Calls({ shell }: { shell: Shell }) {
+  const [devices, setDevices] = useState<CallDevices | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [level, setLevel] = useState(0);
+  // Devices come and go while the page is open.
+  useEffect(() => {
+    let gone = false;
+    const load = () => { api.calls.devices().then((d) => { if (!gone) setDevices(d); }).catch(() => {}); };
+    load();
+    const t = setInterval(load, 3000);
+    return () => { gone = true; clearInterval(t); };
+  }, []);
+  // The microphone closes with the page, and after half a minute.
+  useEffect(() => {
+    if (!testing) return;
+    api.calls.testMicrophone(setLevel).catch((e) => { shell.fail(e); setTesting(false); });
+    const t = setTimeout(() => setTesting(false), 30000);
+    return () => { clearTimeout(t); setLevel(0); api.calls.stopTest().catch(() => {}); };
+  }, [testing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const none = devices !== null && devices.microphones.length === 0;
+  return (
+    <Page shell={shell} title="Calls">
+      {devices && (
+        <CallDeviceLists choice={shell.snap.calls ?? {}} devices={devices} fail={shell.fail}
+          row={(label, control, kind) => (
+            <Fragment key={kind}>
+              <Row label={label} hint={devices[({ microphone: "microphones", speakers: "speakers", camera: "cameras" } as const)[kind]].length === 0 ? "None is connected." : undefined}>{control}</Row>
+              {kind === "microphone" && (
+                <Row label="Microphone Test" hint="Speak, and the bar moves.">
+                  {testing && <div className="call-meter" role="meter" aria-label="Microphone Level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter(level) * 100)}>
+                    <div style={{ width: `${meter(level) * 100}%` }} />
+                  </div>}
+                  <button className="btn" disabled={none && !testing} onClick={() => setTesting(!testing)}>{testing ? "Stop" : "Test"}</button>
+                </Row>
+              )}
+            </Fragment>
+          )} />
+      )}
+      <div className="hint">While a chosen device is not connected, calls use the system's default.</div>
     </Page>
   );
 }

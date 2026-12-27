@@ -550,7 +550,11 @@ pub struct CallState {
     /// When it connected (Unix time in milliseconds).
     since: Option<u64>,
     muted: bool,
-    peer_muted: bool,
+    /// The other side muted, or has no microphone or no speakers.
+    peer_sound: remotesync_desktop::call::PeerSound,
+    /// This side's microphones, speakers and cameras, and the ones in use;
+    /// none until they were opened.
+    devices: Option<remotesync_desktop::call::devices::Devices>,
     /// This side shares a screen or a window.
     sharing: bool,
     /// The other device controls the shared screen.
@@ -615,7 +619,8 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
                     s.stage = "connected";
                     s.since = Some(unix_ms());
                 }
-                Event::PeerMuted { muted } => s.peer_muted = *muted,
+                Event::PeerSound(sound) => s.peer_sound = *sound,
+                Event::Devices(d) => s.devices = Some(d.clone()),
                 Event::Sharing { on, .. } => {
                     s.sharing = *on;
                     s.controlled &= *on;
@@ -826,7 +831,8 @@ fn start_call(
             stage,
             since: None,
             muted: false,
-            peer_muted: false,
+            peer_sound: Default::default(),
+            devices: None,
             sharing: false,
             controlled: false,
             control_requested: false,
@@ -910,6 +916,41 @@ pub fn take_video(id: u64, from: &str) {
     }
 }
 
+/// The incoming call that rings here (its ID), and its ringtone. (Only one rings at a time: others hear busy, or replace it.)
+static RINGTONE: std::sync::Mutex<Option<(u64, remotesync_desktop::call::ring::Ring)>> =
+    std::sync::Mutex::new(None);
+
+/// Plays the ringtone for incoming call `id`, until it is answered,
+/// declined or gone (or, should that not be heard of, for a little longer
+/// than calls ring). A device that does not ring (Settings →
+/// Notifications) gets no calls.
+pub fn ring(id: u64) {
+    use remotesync_desktop::call::ring::{Ring, Tune};
+    let ringing = Ring::start(&remotesync_core::config::home_dir(), Tune::Ringtone);
+    match ringing {
+        Ok(r) => {
+            *RINGTONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, r));
+        }
+        Err(e) => {
+            log::warn!("call: the ringtone: {e:#}");
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(remotesync_desktop::call::RING_FOR + std::time::Duration::from_secs(5));
+        stop_ringing(id);
+    });
+}
+
+/// Incoming call `id` rings no longer. (Closing the speakers is not waited
+/// for.)
+pub fn stop_ringing(id: u64) {
+    let mut ringing = RINGTONE.lock().unwrap_or_else(|e| e.into_inner());
+    if ringing.as_ref().is_some_and(|(r, _)| *r == id) {
+        *ringing = None;
+    }
+}
+
 /// Calls `devices` (IDs: a person's online devices, which all ring; the
 /// first to answer takes the call), shown as `name`: this app plays the call
 /// (it runs in the user's session, with the microphone and speakers).
@@ -932,6 +973,7 @@ pub fn call_place(
 /// Answers incoming call `id`, from `from`.
 #[tauri::command]
 pub fn call_answer(app: tauri::AppHandle, id: u64, from: String) -> Res<()> {
+    stop_ringing(id);
     WANT_CAMERA.store(false, std::sync::atomic::Ordering::Relaxed);
     let home = remotesync_core::config::home_dir();
     let events = call_events(app.clone(), from.clone());
@@ -942,8 +984,54 @@ pub fn call_answer(app: tauri::AppHandle, id: u64, from: String) -> Res<()> {
 
 #[tauri::command]
 pub fn call_decline(id: u64) -> Res<()> {
+    stop_ringing(id);
     remotesync_desktop::call::decline(&remotesync_core::config::home_dir(), id)
         .map_err(|e| format!("{e:#}"))
+}
+
+/// This computer's microphones, speakers and cameras (Settings → Calls).
+#[tauri::command]
+pub async fn call_devices() -> Res<remotesync_desktop::call::devices::Devices> {
+    tauri::async_runtime::spawn_blocking(remotesync_desktop::call::devices::list)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The microphone's test (Settings → Calls), while it runs, and its number.
+static METER: std::sync::Mutex<(u64, Option<remotesync_desktop::call::Meter>)> =
+    std::sync::Mutex::new((0, None));
+
+/// The longest a test of the microphone runs, should the page that began it
+/// not end it.
+const TEST_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Tests the microphone that calls use: its level (0 to 1), 20 times a
+/// second, on `channel`, until [`call_stop_test`].
+#[tauri::command]
+pub fn call_test_microphone(channel: tauri::ipc::Channel<f32>) -> Res<()> {
+    let home = remotesync_core::config::home_dir();
+    let meter = remotesync_desktop::call::Meter::start(&home, move |level| {
+        let _ = channel.send(level);
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    let number = {
+        let mut now = METER.lock().unwrap_or_else(|e| e.into_inner());
+        *now = (now.0 + 1, Some(meter));
+        now.0
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(TEST_FOR);
+        let mut now = METER.lock().unwrap_or_else(|e| e.into_inner());
+        if now.0 == number {
+            now.1 = None;
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn call_stop_test() {
+    METER.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
 }
 
 #[tauri::command]

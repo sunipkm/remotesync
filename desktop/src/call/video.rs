@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use remotesync_core::config::Calls;
 use remotesync_core::node::{Node, UiEvent};
 use remotesync_core::service::relay::{self, Link, LinkReader};
 use remotesync_core::service::{Flow, ServiceConn, Who};
@@ -220,7 +221,10 @@ fn send(
 ) -> Result<()> {
     use crate::remote::encode::Encoder;
 
-    let mut camera = super::camera::open()?;
+    let chosen = || Calls::read(home).map(|c| c.camera.map(|d| d.id));
+    let mut wanted = chosen().flatten();
+    let mut camera = super::camera::open(wanted.as_deref())?;
+    let (mut looked, mut opened) = (Instant::now(), Instant::now());
     // The first picture, before the stream: the camera works.
     let (first, size) = loop {
         if stop.load(Ordering::Relaxed) {
@@ -382,7 +386,32 @@ fn send(
         if keyframe.swap(false, Ordering::Relaxed) {
             encoder.keyframe();
         }
-        let next = match camera.next(Duration::from_millis(200)) {
+        // Another camera was chosen, or this one failed (unplugged, say):
+        // the one chosen if it is there, else the default. One that fails
+        // right after it was opened ends the video.
+        let mut next = camera.next(Duration::from_millis(200));
+        let mut other = next.is_err() && opened.elapsed() > Duration::from_secs(5);
+        if looked.elapsed() > Duration::from_millis(500) {
+            looked = Instant::now();
+            if let Some(now) = chosen()
+                && now != wanted
+            {
+                wanted = now;
+                other = true;
+            }
+        }
+        if other {
+            log::info!("video: opening the camera again");
+            // The old one first: a camera opens once only.
+            drop(camera);
+            camera = match super::camera::open(wanted.as_deref()) {
+                Ok(c) => c,
+                Err(e) => break Err(e),
+            };
+            opened = Instant::now();
+            next = Ok(None);
+        }
+        let next = match next {
             Ok(n) => n,
             Err(e) => break Err(e),
         };
@@ -571,7 +600,7 @@ mod tests {
         let path = std::env::var("REMOTESYNC_VIDEO_RECORD").unwrap();
         // SAFETY: set before any thread reads it.
         unsafe { std::env::set_var("REMOTESYNC_CAMERA_TEST", "1") };
-        let mut camera = crate::call::camera::open().unwrap();
+        let mut camera = crate::call::camera::open(None).unwrap();
         let (first, size) = loop {
             if let Some(p) = camera.next(Duration::from_millis(500)).unwrap() {
                 break p;
