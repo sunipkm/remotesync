@@ -281,85 +281,13 @@ async fn session(
     check: &tokio::sync::Notify,
 ) -> End {
     let res: Result<End> = async {
-        let url = ws_url(&cfg.server)?;
-        let builder = ClientBuilder::new()
-            .uri(&url)
-            .context("bad server URL")?
-            .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
-        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(20), async {
-            let stream = connect_stream(&url, cfg.tls.as_deref()).await?;
-            builder.connect_on(stream).await.map_err(|e| {
-                // Something answers there, but not RemoteSync's API (e.g. the
-                // relay on 443 when the API is on another port).
-                if e.to_string().contains("got status code 404") {
-                    anyhow!("no RemoteSync server at {} (check the address)", cfg.server)
-                } else {
-                    anyhow!(e).context("connecting to the server")
-                }
-            })
-        })
-        .await
-        .map_err(|_| anyhow!("connecting to the server timed out"))??;
+        let mut ws = connect(cfg).await?;
 
         // The server speaks first: a nonce to sign.
         // When the server last sent anything (pongs included).
         let mut heard = std::time::Instant::now();
-        let nonce = match recv(&mut ws, &mut heard).await? {
-            Some(ServerMsg::Challenge {
-                nonce,
-                info,
-                server_proof,
-            }) => {
-                let server = Window {
-                    current: info.protocol,
-                    min_major: info.protocol_min_major,
-                };
-                match PROTOCOL.agree(server) {
-                    Ok(v) => log::debug!("server protocol {}, using {v}", info.protocol),
-                    // Kept retrying: the server or this app may be updated.
-                    Err(Mismatch::TheyAreOlder) => bail!(
-                        "the server does not support this version of RemoteSync: the server requires an update"
-                    ),
-                    Err(Mismatch::TheyAreNewer) => {
-                        bail!("the server requires a newer version of RemoteSync: update RemoteSync on this device")
-                    }
-                }
-                // The server proves it is the one this device pinned,
-                // before anything it says is believed. (Plain TCP has
-                // nothing to bind a proof to: local tests.)
-                if let (Some(pinned), Some(exported)) = (cfg.server_key, exported(&ws)) {
-                    let key = check_server(&pinned, &info, server_proof.as_deref(), &exported)?;
-                    if key != pinned {
-                        log::info!("followed the server's new key for capabilities");
-                    }
-                    cfg.server_key = Some(key);
-                }
-                parse_hex(&nonce)?
-            }
-            Some(other) => bail!("unexpected first message: {other:?}"),
-            None => bail!("server closed the connection"),
-        };
-        let mut signed = HELLO_CONTEXT.to_vec();
-        signed.extend_from_slice(&nonce);
-        send(
-            &mut ws,
-            &ClientMsg::Hello {
-                protocol: PROTOCOL.current,
-                protocol_min_major: PROTOCOL.min_major,
-                cert: hex(identity.cert.as_ref()),
-                name: cfg.name.clone(),
-                platform: cfg.platform.clone(),
-                cli: cfg.cli,
-                host: cfg.host,
-                asleep: cfg.asleep.load(std::sync::atomic::Ordering::Relaxed),
-                away: cfg.away.load(std::sync::atomic::Ordering::Relaxed),
-                proof: hex(&identity.sign(&signed)?),
-                session: cfg.session.clone(),
-                enroll_key: cfg.enroll_key.clone(),
-                login_with: cfg.login_with.clone(),
-            },
-        )
-        .await?;
+        let nonce = challenge(cfg, &mut ws, &mut heard).await?;
+        hello(cfg, identity, &mut ws, &nonce).await?;
         if let Some(p) = presence.as_ref() {
             send(&mut ws, p).await?;
         }
@@ -426,6 +354,103 @@ async fn session(
         Ok(e) => e,
         Err(e) => End::Retry(e),
     }
+}
+
+/// Opens the WebSocket to the server.
+async fn connect(cfg: &Config) -> Result<Ws> {
+    let url = ws_url(&cfg.server)?;
+    let builder = ClientBuilder::new()
+        .uri(&url)
+        .context("bad server URL")?
+        .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
+    let (ws, _) = tokio::time::timeout(Duration::from_secs(20), async {
+        let stream = connect_stream(&url, cfg.tls.as_deref()).await?;
+        builder.connect_on(stream).await.map_err(|e| {
+            // Something answers there, but not RemoteSync's API (e.g. the
+            // relay on 443 when the API is on another port).
+            if e.to_string().contains("got status code 404") {
+                anyhow!("no RemoteSync server at {} (check the address)", cfg.server)
+            } else {
+                anyhow!(e).context("connecting to the server")
+            }
+        })
+    })
+    .await
+    .map_err(|_| anyhow!("connecting to the server timed out"))??;
+    Ok(ws)
+}
+
+/// The server's challenge: the nonce to sign, once the server speaks a
+/// protocol this device does and proved who it is (`cfg.server_key` follows
+/// its new key).
+async fn challenge(
+    cfg: &mut Config,
+    ws: &mut Ws,
+    heard: &mut std::time::Instant,
+) -> Result<Vec<u8>> {
+    match recv(ws, heard).await? {
+        Some(ServerMsg::Challenge {
+            nonce,
+            info,
+            server_proof,
+        }) => {
+            let server = Window {
+                current: info.protocol,
+                min_major: info.protocol_min_major,
+            };
+            match PROTOCOL.agree(server) {
+                Ok(v) => log::debug!("server protocol {}, using {v}", info.protocol),
+                // Kept retrying: the server or this app may be updated.
+                Err(Mismatch::TheyAreOlder) => bail!(
+                    "the server does not support this version of RemoteSync: the server requires an update"
+                ),
+                Err(Mismatch::TheyAreNewer) => {
+                    bail!(
+                        "the server requires a newer version of RemoteSync: update RemoteSync on this device"
+                    )
+                }
+            }
+            // The server proves it is the one this device pinned,
+            // before anything it says is believed. (Plain TCP has
+            // nothing to bind a proof to: local tests.)
+            if let (Some(pinned), Some(exported)) = (cfg.server_key, exported(ws)) {
+                let key = check_server(&pinned, &info, server_proof.as_deref(), &exported)?;
+                if key != pinned {
+                    log::info!("followed the server's new key for capabilities");
+                }
+                cfg.server_key = Some(key);
+            }
+            parse_hex(&nonce)
+        }
+        Some(other) => bail!("unexpected first message: {other:?}"),
+        None => bail!("server closed the connection"),
+    }
+}
+
+/// Answers the challenge: who this device is, proven by its key, and how it
+/// signs in.
+async fn hello(cfg: &Config, identity: &Identity, ws: &mut Ws, nonce: &[u8]) -> Result<()> {
+    let mut signed = HELLO_CONTEXT.to_vec();
+    signed.extend_from_slice(nonce);
+    send(
+        ws,
+        &ClientMsg::Hello {
+            protocol: PROTOCOL.current,
+            protocol_min_major: PROTOCOL.min_major,
+            cert: hex(identity.cert.as_ref()),
+            name: cfg.name.clone(),
+            platform: cfg.platform.clone(),
+            cli: cfg.cli,
+            host: cfg.host,
+            asleep: cfg.asleep.load(std::sync::atomic::Ordering::Relaxed),
+            away: cfg.away.load(std::sync::atomic::Ordering::Relaxed),
+            proof: hex(&identity.sign(&signed)?),
+            session: cfg.session.clone(),
+            enroll_key: cfg.enroll_key.clone(),
+            login_with: cfg.login_with.clone(),
+        },
+    )
+    .await
 }
 
 type Ws =
