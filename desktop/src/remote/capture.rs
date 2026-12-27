@@ -82,7 +82,7 @@ pub struct Capture {
 impl Capture {
     /// Monitor `index` of `$DISPLAY` (see [`Capture::monitors`]), or the
     /// primary (else the first).
-    pub fn open(index: Option<usize>) -> Result<Capture> {
+    pub fn open(index: Option<usize>, _fps: u32) -> Result<Capture> {
         let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
         let root = conn.setup().roots.get(screen).context("no such X screen")?;
         let (root, depth) = (root.root, root.root_depth);
@@ -316,7 +316,7 @@ mod screen_tests {
     #[test]
     #[ignore]
     fn the_primary_monitor_is_grabbed() {
-        let mut c = Capture::open(None).unwrap();
+        let mut c = Capture::open(None, 30).unwrap();
         let r = c.rect();
         let started = std::time::Instant::now();
         c.grab().unwrap();

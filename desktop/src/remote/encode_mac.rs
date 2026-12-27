@@ -81,7 +81,7 @@ impl Encoder {
     /// Starts an encoder for pictures of `_input` size, scaled to `output`
     /// (VideoToolbox scales what differs).
     pub fn start(_input: (u32, u32), output: (u32, u32), fps: u32, kbps: u32) -> Result<Encoder> {
-        let fps = fps.clamp(1, 60);
+        let fps = fps.clamp(1, super::wire::FPS_MOST);
         let (tx, encoded) = mpsc::sync_channel(16);
         let out = Box::into_raw(Box::new(Out(tx)));
         let mut session: *mut VTCompressionSession = std::ptr::null_mut();

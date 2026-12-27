@@ -90,7 +90,7 @@ impl Encoder {
         gst::init().context("GStreamer")?;
         let (iw, ih) = input;
         let (ow, oh) = output;
-        let fps = fps.clamp(1, 60);
+        let fps = fps.clamp(1, super::wire::FPS_MOST);
         let gop = KEYFRAME_EVERY;
         let src = format!(
             "appsrc name=src is-live=true format=time do-timestamp=true \
@@ -240,7 +240,7 @@ impl Encoder {
             )?;
         let modifier = nv12_modifier(&factory).context("the VA encoder takes no NV12 DMA-BUF")?;
         let (w, h) = size;
-        let fps = fps.clamp(1, 60);
+        let fps = fps.clamp(1, super::wire::FPS_MOST);
         let caps = format!(
             "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12:0x{modifier:016x},\
              width={w},height={h},framerate={fps}/1"

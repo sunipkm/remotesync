@@ -80,10 +80,13 @@ pub struct Hello {
     pub acks: bool,
 }
 
+/// The most frames a second a host sends, whatever the viewer asks for.
+pub const FPS_MOST: u32 = 120;
+
 /// Fields added at the end of a message since the first version, at most
-/// (`audio_kbps` and `acks` in [`Hello`]; `live` and `acks` in
+/// (`audio_kbps` and `acks` in [`Hello`]; `live`, `acks` and `fps_most` in
 /// [`ToViewer::Granted`]).
-const ADDED: usize = 2;
+const ADDED: usize = 3;
 
 /// `body` as a `T`, with as many fields added at its end as it lacks, each
 /// zero: false, 0. (A side from before them ignores what follows the
@@ -132,6 +135,11 @@ pub enum ToViewer {
         /// The host takes [`ToHost::Received`], and holds frames back
         /// while the viewer is behind. Added later, as `live`.
         acks: bool,
+        /// The host takes [`ToHost::FrameRate`], up to this many frames a
+        /// second. Added later, as `live`: 0 from a host from before, which
+        /// must not be sent one (it sends what the [`Hello`] asks for, up
+        /// to 60).
+        fps_most: u32,
     },
     /// No session: why, for the user.
     Refused(String),
@@ -216,6 +224,9 @@ pub enum ToHost {
     /// fell behind (or a path that slowed) shows the live picture again
     /// at once instead of every frame in between.
     Received(u64),
+    /// To a host that says it takes it (`fps_most`): frames per second from
+    /// here on, at most.
+    FrameRate(u32),
 }
 
 /// A message from the host, read blocking. A `Granted` from a host from
@@ -402,9 +413,25 @@ mod tests {
             monitors: vec![],
             live: true,
             acks: true,
+            fps_most: 120,
         };
         let sent = frame(&now).unwrap();
         assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
+        assert_eq!(read_viewer(&mut sent.as_slice()).unwrap(), now);
+        // One from before `fps_most` alone.
+        let mut sent = sent;
+        sent.pop();
+        let len = u32::try_from(sent.len() - 4).unwrap();
+        sent.splice(..4, len.to_be_bytes());
+        assert!(matches!(
+            read_viewer(&mut sent.as_slice()).unwrap(),
+            ToViewer::Granted {
+                live: true,
+                acks: true,
+                fps_most: 0,
+                ..
+            }
+        ));
     }
 
     /// A viewer from before `acks` (with `audio_kbps`) and one after.

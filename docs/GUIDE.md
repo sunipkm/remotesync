@@ -509,6 +509,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Send Ctrl+Alt+Del  | On Windows, the secure attention sequence, which shows the lock screen's options; on Linux, the three keys |
 | Bitrate            | Changes the video bitrate of the running sessions at once                                                  |
+| Frame Rate         | Changes the most frames per second of the running sessions: 30, 60 or 120                                  |
 | Sound              | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
 | Statistics         | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
 | Fullscreen         | Fills the screen with the window                                                                           |
@@ -521,7 +522,10 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - *Send Ctrl+Alt+Del* appears for Windows and Linux computers, and requires control.
   On Windows, it requires *Keep running when logged out*: only the console agent of RemoteSync's service, which runs as SYSTEM, may send the sequence, and it allows services to do so through the `SoftwareSASGeneration` policy the first time.
 - The bitrate chosen applies until the window closes; *Settings → Remote Desktop → Video Bitrate* remains the starting value.
-- The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
+- A session starts at 30 frames per second, and the frame rate chosen applies until the window closes.
+  The picture pauses briefly while the computer starts its encoder again.
+  A higher frame rate divides the same bitrate among more frames, and requires a screen, a graphics card and a connection that keep up.
+- The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Frame Rate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
 - On Linux under Wayland, the window has no button, and the shortcut opens the menu.
 
 Windows computers, Macs with macOS 15 or later and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.

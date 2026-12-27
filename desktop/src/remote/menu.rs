@@ -1,5 +1,5 @@
 //! The viewer's session menu (as in Parsec's): Ctrl+Alt+Del, the bitrate,
-//! sound, statistics, fullscreen, the monitors, letting go of keys, and
+//! the frame rate, sound, statistics, fullscreen, the monitors, letting go of keys, and
 //! disconnecting. A native menu (muda), shown where the session button or
 //! the shortcut asks for it.
 
@@ -10,6 +10,9 @@ use winit::window::Window;
 /// The bitrates offered, in kbit/s.
 pub const BITRATES: [u32; 7] = [5_000, 10_000, 15_000, 20_000, 30_000, 40_000, 50_000];
 
+/// The frame rates offered.
+pub const FRAME_RATES: [u32; 3] = [30, 60, 120];
+
 /// What the menu shows.
 pub struct State {
     /// The host takes the menu's requests (see `wire::ToViewer::Granted`).
@@ -19,6 +22,9 @@ pub struct State {
     /// The host has Ctrl+Alt+Del (Windows, Linux).
     pub cad: bool,
     pub kbps: u32,
+    pub fps: u32,
+    /// The host takes another frame rate, up to this (0: none).
+    pub fps_most: u32,
     /// None: no sound in this session.
     pub sound: Option<bool>,
     pub stats: bool,
@@ -40,6 +46,7 @@ pub struct State {
 pub enum Choice {
     CtrlAltDel,
     Bitrate(u32),
+    FrameRate(u32),
     Sound(bool),
     Stats(bool),
     Fullscreen(bool),
@@ -57,6 +64,7 @@ impl Choice {
         match self {
             Choice::CtrlAltDel => "cad".into(),
             Choice::Bitrate(k) => format!("kbps:{k}"),
+            Choice::FrameRate(f) => format!("fps:{f}"),
             Choice::Sound(on) => format!("sound:{on}"),
             Choice::Stats(on) => format!("stats:{on}"),
             Choice::Fullscreen(on) => format!("fullscreen:{on}"),
@@ -76,6 +84,7 @@ impl Choice {
         Some(match what {
             "cad" => Choice::CtrlAltDel,
             "kbps" => Choice::Bitrate(arg.parse().ok()?),
+            "fps" => Choice::FrameRate(arg.parse().ok()?),
             "sound" => Choice::Sound(on),
             "stats" => Choice::Stats(on),
             "fullscreen" => Choice::Fullscreen(on),
@@ -127,6 +136,16 @@ fn build(s: &State) -> Result<Menu> {
         ))?;
     }
     menu.append(&bitrate)?;
+    let rate = Submenu::new(format!("Frame Rate: {} fps", s.fps), s.fps_most > 0);
+    for f in FRAME_RATES {
+        rate.append(&check(
+            Choice::FrameRate(f),
+            &format!("{f} fps"),
+            f <= s.fps_most,
+            f == s.fps,
+        ))?;
+    }
+    menu.append(&rate)?;
     if let Some(on) = s.sound {
         menu.append(&check(Choice::Sound(!on), "Sound", s.live, on))?;
     }
@@ -236,6 +255,7 @@ mod tests {
         for c in [
             Choice::CtrlAltDel,
             Choice::Bitrate(15_000),
+            Choice::FrameRate(120),
             Choice::Sound(false),
             Choice::Stats(true),
             Choice::Fullscreen(true),

@@ -604,6 +604,7 @@ fn send_pictures(
         }],
         live: false,
         acks,
+        fps_most: 0,
     })?)?;
     let screen = controls
         .screen

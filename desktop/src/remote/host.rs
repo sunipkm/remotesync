@@ -38,8 +38,10 @@ use super::{Handover, Rect, fit};
 /// kbit/s: below, a remote desktop is barely readable.
 const FLOOR_KBPS: u32 = 1_000;
 
-/// Encoded frames waiting for the connection, at most.
-const QUEUE: usize = 4;
+/// Encoded frames waiting for the connection, at most: about 130 ms of them.
+fn queue(fps: u32) -> usize {
+    (fps as usize * 2 / 15).max(4)
+}
 
 /// A keyframe the viewer needs (frames were dropped, or it asks): asked of
 /// the encoder until one is sent. An encoder may miss a request, and a
@@ -405,7 +407,7 @@ async fn session(
         } else {
             hello.max_height.max(240)
         },
-        hello.fps.clamp(1, 60),
+        hello.fps.clamp(1, wire::FPS_MOST),
         hello.kbps.clamp(500, 50_000),
     );
     // With no display turned on (Windows), a virtual one, held for the
@@ -459,6 +461,7 @@ async fn session(
             monitors: pipeline.monitors.clone(),
             live: true,
             acks: true,
+            fps_most: wire::FPS_MOST,
         },
     )
     .await?;
@@ -515,6 +518,9 @@ async fn session(
                 Ok(ToHost::Bitrate(kbps)) => {
                     let _ = menu.send(Menu::Bitrate(kbps));
                 }
+                Ok(ToHost::FrameRate(fps)) => {
+                    let _ = menu.send(Menu::FrameRate(fps));
+                }
                 Ok(ToHost::Sound(on)) => {
                     let _ = menu.send(Menu::Sound(on));
                 }
@@ -564,6 +570,8 @@ async fn session(
             // The sound's codec the route calls for, when it changed.
             let mut switch_to = None;
             let mut restart = false;
+            // Why it starts again: a new frame rate, not a changed screen.
+            let mut new_rate = false;
             tokio::select! {
                 Some((micros, data)) = async {
                     match &mut sound {
@@ -582,6 +590,16 @@ async fn session(
                         match pipeline.encoder.set_kbps(kbps) {
                             Ok(()) => log::info!("desktop: {peer}: {kbps} kbit/s"),
                             Err(e) => log::warn!("desktop: {peer}: the bitrate: {e:#}"),
+                        }
+                    }
+                    // The encoder divides the bitrate by the rate it was
+                    // started with: another one is started.
+                    Menu::FrameRate(fps) => {
+                        let fps = fps.clamp(1, wire::FPS_MOST);
+                        if fps != limits.2 {
+                            log::info!("desktop: {peer}: {fps} frames a second");
+                            limits.2 = fps;
+                            (restart, new_rate) = (true, true);
                         }
                     }
                     Menu::Sound(on) => {
@@ -728,9 +746,11 @@ async fn session(
                     log::info!("desktop: {peer}: {why}");
                     break;
                 }
-                failed_restarts += 1;
-                // A display that is changing settles first.
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !new_rate {
+                    failed_restarts += 1;
+                    // A display that is changing settles first.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
                 let key = want_keyframe.clone();
                 let same = Some(pipeline.monitor);
                 match tokio::task::spawn_blocking(move || Pipeline::start(limits, key, same))
@@ -739,9 +759,11 @@ async fn session(
                     Ok((p, rx)) => {
                         *rect.lock().unwrap_or_else(|e| e.into_inner()) = p.rect;
                         let (width, height) = p.size;
-                        put(&mut wr, &ToViewer::Resized { width, height }).await?;
+                        if p.size != pipeline.size {
+                            put(&mut wr, &ToViewer::Resized { width, height }).await?;
+                        }
                         log::info!(
-                            "desktop: the screen changed: {width}×{height} for {peer} ({})",
+                            "desktop: capture started again: {width}×{height} for {peer} ({})",
                             p.encoder.name
                         );
                         (pipeline, frames) = (p, rx);
@@ -1076,6 +1098,7 @@ fn move_to(desktop: &dyn remotesync_input::Desktop, to: (i32, i32)) -> Result<()
 /// A session menu's request, for the side of the session that sends.
 enum Menu {
     Bitrate(u32),
+    FrameRate(u32),
     Sound(bool),
     Ping(u64),
 }
@@ -1139,7 +1162,8 @@ pub(crate) fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: To
         | ToHost::SecureAttention
         | ToHost::RequestControl
         | ToHost::ReleaseControl
-        | ToHost::Received(_) => Ok(()),
+        | ToHost::Received(_)
+        | ToHost::FrameRate(_) => Ok(()),
     };
     if let Err(e) = done {
         // Once for each reason in a row: every event may fail.
@@ -1153,14 +1177,10 @@ pub(crate) fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: To
     }
 }
 
-/// Pictures from `capture` to the encoder, one `every` so often, until
-/// `halt` or an error ([`Handover`] among them).
-fn push_pictures(
-    mut capture: Capture,
-    enc: &Encoder,
-    halt: &AtomicBool,
-    every: Duration,
-) -> Result<()> {
+/// Pictures from `capture` to the encoder, `fps` a second, until `halt` or
+/// an error ([`Handover`] among them).
+fn push_pictures(mut capture: Capture, enc: &Encoder, halt: &AtomicBool, fps: u32) -> Result<()> {
+    let every = Duration::from_secs(1) / fps.max(1);
     let mut next = Instant::now();
     while !halt.load(Ordering::Relaxed) {
         enc.push(capture.grab()?)?;
@@ -1179,18 +1199,12 @@ fn push_pictures(
 /// thread: Windows doesn't move one that has windows to another desktop, and
 /// Direct3D may have made some on the last one. While Windows switches,
 /// capture may not open yet, so it is tried for five seconds.
-fn hand_over(
-    monitor: usize,
-    rect: Rect,
-    enc: &Encoder,
-    halt: &AtomicBool,
-    every: Duration,
-) -> Result<()> {
+fn hand_over(monitor: usize, rect: Rect, enc: &Encoder, halt: &AtomicBool, fps: u32) -> Result<()> {
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         // None: it didn't open, and may yet.
         let attempt = || -> Option<Result<()>> {
-            let capture = match Capture::open(Some(monitor)) {
+            let capture = match Capture::open(Some(monitor), fps) {
                 Ok(c) => c,
                 Err(e) if Instant::now() < until => {
                     log::debug!("desktop: capture after a switch: {e:#}");
@@ -1206,7 +1220,7 @@ fn hand_over(
                     now.height
                 )));
             }
-            Some(push_pictures(capture, enc, halt, every))
+            Some(push_pictures(capture, enc, halt, fps))
         };
         let done = std::thread::scope(|s| {
             std::thread::Builder::new()
@@ -1247,7 +1261,7 @@ fn run_encoder(
                     refresh.need();
                 }
                 // Half the queue: what waits is nearly out.
-                if refresh.ask(tx.capacity() >= QUEUE / 2, Instant::now()) {
+                if refresh.ask(tx.capacity() >= tx.max_capacity() / 2, Instant::now()) {
                     enc.keyframe();
                 }
                 let frame = match enc.next(Duration::from_millis(100)) {
@@ -1328,15 +1342,34 @@ fn use_kms() -> bool {
 
 impl Pipeline {
     /// Starts capture and encoding; `want_keyframe`, set by the session,
-    /// asks the encoder for one.
+    /// asks the encoder for one. Where the encoder does not start at the
+    /// frame rate asked for (too many pixels a second, say), at a lower one.
     fn start(
+        limits: (u32, u32, u32, u32),
+        want_keyframe: Arc<AtomicBool>,
+        monitor: Option<usize>,
+    ) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
+        let (w, h, asked, kbps) = limits;
+        for fps in [asked, 60] {
+            if fps > asked || fps <= 30 {
+                break;
+            }
+            match Self::start_at((w, h, fps, kbps), want_keyframe.clone(), monitor) {
+                Ok(p) => return Ok(p),
+                Err(e) => log::warn!("desktop: at {fps} frames a second: {e:#}"),
+            }
+        }
+        Self::start_at((w, h, asked.min(30), kbps), want_keyframe, monitor)
+    }
+
+    fn start_at(
         limits: (u32, u32, u32, u32),
         want_keyframe: Arc<AtomicBool>,
         monitor: Option<usize>,
     ) -> Result<(Pipeline, mpsc::Receiver<Encoded>)> {
         let (max_width, max_height, fps, kbps) = limits;
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel(QUEUE);
+        let (tx, rx) = mpsc::channel(queue(fps));
 
         #[cfg(target_os = "linux")]
         let kms = use_kms();
@@ -1426,7 +1459,7 @@ impl Pipeline {
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
-                let capture = match Capture::open(monitor) {
+                let capture = match Capture::open(monitor, fps) {
                     Ok(c) => {
                         let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
                         c
@@ -1437,13 +1470,12 @@ impl Pipeline {
                     }
                 };
                 let Ok(enc) = encoder_for.recv() else { return };
-                let every = Duration::from_secs(1) / fps;
                 let (rect, monitor) = (capture.rect(), capture.monitor());
-                let mut done = push_pictures(capture, &enc, &halt, every);
+                let mut done = push_pictures(capture, &enc, &halt, fps);
                 while let Err(e) = &done
                     && e.is::<Handover>()
                 {
-                    done = hand_over(monitor, rect, &enc, &halt, every);
+                    done = hand_over(monitor, rect, &enc, &halt, fps);
                 }
                 if let Err(e) = done {
                     log::warn!("desktop: capture: {e:#}");

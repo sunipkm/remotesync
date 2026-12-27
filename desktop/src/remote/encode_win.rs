@@ -80,7 +80,7 @@ impl Encoder {
     /// Starts an encoder for BGRx pictures of `input` size, scaled to
     /// `output`.
     pub fn start(input: (u32, u32), output: (u32, u32), fps: u32, kbps: u32) -> Result<Encoder> {
-        let fps = fps.clamp(1, 60);
+        let fps = fps.clamp(1, super::wire::FPS_MOST);
         let (cmds, from_session) = mpsc::sync_channel(2);
         let (to_session, out) = mpsc::sync_channel(16);
         let (ready, started) = mpsc::channel::<Result<String>>();

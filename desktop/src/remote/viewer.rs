@@ -135,6 +135,8 @@ struct Granted {
     live: bool,
     /// The host takes acknowledgements of frames.
     acks: bool,
+    /// The host takes another frame rate, up to this (0: none).
+    fps_most: u32,
     /// The host's system.
     platform: String,
 }
@@ -153,6 +155,7 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
             monitors,
             live,
             acks,
+            fps_most,
             platform,
             ..
         } => Ok(Granted {
@@ -165,6 +168,7 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
             live,
             // Only where this viewer said it sends them.
             acks: acks && hello.acks,
+            fps_most,
             platform,
         }),
         ToViewer::Refused(why) | ToViewer::Ended(why) => Err(why),
@@ -224,6 +228,7 @@ pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
         sound: None,
         ended: None,
         kbps: hello.kbps,
+        fps: hello.fps,
         sound_on: true,
         sounds: hello.audio.clone(),
         show_stats: false,
@@ -337,6 +342,8 @@ struct App {
     /// The session menu's settings: the bitrate (kbit/s), the sound, the
     /// statistics in the titles, the session button.
     kbps: u32,
+    /// The frame rate asked for.
+    fps: u32,
     sound_on: bool,
     /// The sound's codecs asked for (the first session's).
     sounds: Vec<wire::AudioCodec>,
@@ -412,6 +419,8 @@ struct View {
     live: bool,
     /// The host takes acknowledgements of frames ([`ToHost::Received`]).
     acks: bool,
+    /// The host takes another frame rate, up to this (0: none).
+    fps_most: u32,
     platform: String,
     /// The session button (dropped before the window).
     button: Option<super::menu::Button>,
@@ -615,6 +624,7 @@ impl View {
         self.input = g.input;
         self.live = g.live;
         self.acks = g.acks;
+        self.fps_most = g.fps_most;
         self.wait_for_keyframe = false;
         if g.size != self.size {
             self.size = g.size;
@@ -844,6 +854,7 @@ impl App {
                 monitor: g.monitor as usize,
                 live: g.live,
                 acks: g.acks,
+                fps_most: g.fps_most,
                 platform: g.platform,
                 button: None,
                 stats: Stats::default(),
@@ -906,6 +917,8 @@ impl App {
             input: view.input,
             cad: view.platform != "macos",
             kbps: self.kbps,
+            fps: self.fps,
+            fps_most: view.fps_most,
             sound: self
                 .views
                 .first()
@@ -948,6 +961,15 @@ impl App {
                     v.again.kbps = kbps;
                     if v.live {
                         v.tell(&ToHost::Bitrate(kbps));
+                    }
+                }
+            }
+            Choice::FrameRate(fps) => {
+                self.fps = fps;
+                for v in &mut self.views {
+                    v.again.fps = fps;
+                    if v.fps_most > 0 {
+                        v.tell(&ToHost::FrameRate(fps));
                     }
                 }
             }
@@ -1489,6 +1511,7 @@ mod tests {
                 monitors: vec![],
                 live: true,
                 acks: false,
+                fps_most: 0,
             };
             let mut first = Some(first_writer);
             let write = |w: &mut std::io::PipeWriter, m: &ToViewer| {
@@ -1519,7 +1542,7 @@ mod tests {
                 }
                 match i {
                     60 => {
-                        let px = Capture::open(None).unwrap().grab().unwrap();
+                        let px = Capture::open(None, 30).unwrap().grab().unwrap();
                         // The middle of the window (900×506 at 60, 60: 90% of
                         // the screen's width).
                         let at = (313 * 1000 + 510) * 4;

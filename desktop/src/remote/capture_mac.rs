@@ -69,7 +69,7 @@ pub struct Capture {
 
 impl Capture {
     /// Display `index` (see [`Capture::monitors`]), or the main one.
-    pub fn open(index: Option<usize>) -> Result<Capture> {
+    pub fn open(index: Option<usize>, fps: u32) -> Result<Capture> {
         let found = displays()?;
         let mut all = Vec::new();
         for (n, d) in found.iter().enumerate() {
@@ -102,7 +102,7 @@ impl Capture {
             c.setHeight(size.1 as usize);
             c.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
             c.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
-            c.setMinimumFrameInterval(CMTime::new(1, 60));
+            c.setMinimumFrameInterval(CMTime::new(1, fps.max(60) as i32));
             // One waits here, one or two are being encoded.
             c.setQueueDepth(6);
             c.setShowsCursor(true);

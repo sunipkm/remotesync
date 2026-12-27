@@ -204,12 +204,14 @@ async fn run() {
         monitor,
         monitors,
         live,
+        fps_most,
         ..
     } = granted
     else {
         panic!("not granted: {granted:?}");
     };
     assert!(live, "the host takes the session menu's requests");
+    assert_eq!(fps_most, 120, "and another frame rate");
     assert_eq!(
         (width, height),
         (1280, 800),
@@ -305,6 +307,44 @@ async fn run() {
             other => panic!("unexpected: {other:?}"),
         }
     }
+    // Another frame rate, during the session: the pictures go on at it,
+    // from a keyframe, and at the same size (nothing says it changed).
+    for fps in [60, 120, 30] {
+        wr.write_all(&send(wire::ToHost::FrameRate(fps)))
+            .await
+            .unwrap();
+        let asked = tokio::time::Instant::now();
+        let (mut from, mut frames, mut keyframe_after) = (None, 0u32, None);
+        loop {
+            let m = wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap();
+            let now = tokio::time::Instant::now();
+            match m {
+                wire::ToViewer::Frame { keyframe, .. } => {
+                    if keyframe && keyframe_after.is_none() {
+                        keyframe_after = Some(now - asked);
+                    }
+                    // The new encoder has started, and settled.
+                    if now - asked < Duration::from_secs(2) {
+                        continue;
+                    }
+                    frames += 1;
+                    let from = *from.get_or_insert(now);
+                    if now - from >= Duration::from_secs(3) {
+                        break;
+                    }
+                }
+                wire::ToViewer::Audio { .. } => {}
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        let rate = f64::from(frames - 1) / 3.0;
+        println!("asked for {fps} a second: {rate:.1}, a keyframe after {keyframe_after:?}");
+        assert!(keyframe_after.is_some(), "a new encoder starts with one");
+        assert!(rate <= f64::from(fps) * 1.1, "{rate} a second for {fps}");
+        // 120 is up to the computer.
+        assert!(rate >= f64::from(fps.min(60)) * 0.8, "{rate} for {fps}");
+    }
+
     // Ctrl+Alt+Del is three keys on Linux: down and up again.
     wr.write_all(&send(wire::ToHost::SecureAttention))
         .await

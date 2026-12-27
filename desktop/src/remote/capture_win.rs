@@ -143,7 +143,7 @@ pub struct Capture {
 impl Capture {
     /// Monitor `index` (see [`Capture::monitors`]), or the primary (the
     /// one at the desktop's origin), else the first.
-    pub fn open(index: Option<usize>) -> Result<Capture> {
+    pub fn open(index: Option<usize>, _fps: u32) -> Result<Capture> {
         // In the console agent: the desktop shown (the lock screen, a UAC
         // prompt), not the one this thread started on.
         // Its name is read first: a switch in between is then seen by
