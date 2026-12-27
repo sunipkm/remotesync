@@ -457,6 +457,8 @@ Setting them to *Nothing* prevents this.
 
 Remote desktop shows another of your computers' screen in a window, and passes the keyboard and mouse to it.
 On the computer's page under *Devices*, *Control* opens the window, titled with the computer's name and its account (`RemoteSync: studio@ann`).
+The window opens at once, with a spinner and the title ending in *Connecting…*, and shows the screen once the computer answers.
+If the session cannot start, the window closes and a message gives the reason.
 `remotesync view <device>` opens it from a terminal, and `--view-only` sends no input.
 
 - Remote desktop is supported only between devices of the same account.

@@ -36,6 +36,8 @@ pub mod vdisplay;
 // The viewer: its windows, and each system's decoding, drawing and sound
 // behind the same names. Not in a host device's build.
 #[cfg(feature = "viewer")]
+mod connecting;
+#[cfg(feature = "viewer")]
 mod menu;
 #[cfg(feature = "viewer")]
 #[cfg_attr(target_os = "linux", path = "playback_linux.rs")]
@@ -224,11 +226,9 @@ fn view_command(args: &[String]) -> i32 {
         let title = title.unwrap_or_else(|| "Shared screen".into());
         remotesync_core::cli::log_to(&home, "remotesync-viewer.log");
         let viewed = crate::call::share::viewer_connection(&home, id).and_then(|connect| {
-            let first = connect()?;
             viewer::run(
                 &format!("RemoteSync: {title}"),
                 crate::call::share::viewer_hello(),
-                first,
                 connect,
             )
         });
@@ -425,7 +425,6 @@ fn run_viewer(
             send: Arc::new(move |bytes: &[u8]| link.send(bytes)),
         })
     });
-    let first = connect()?;
     let settings = remotesync_core::config::RemoteDesktop::read(home);
     let hello = wire::Hello {
         codecs: vec![wire::Codec::H264],
@@ -442,7 +441,7 @@ fn run_viewer(
         audio_kbps: settings.audio_kbps,
         acks: true,
     };
-    viewer::run(&format!("RemoteSync: {title}"), hello, first, connect)
+    viewer::run(&format!("RemoteSync: {title}"), hello, connect)
 }
 
 #[cfg(feature = "viewer")]

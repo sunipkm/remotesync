@@ -112,7 +112,15 @@ enum Incoming {
     /// The session button was pressed (macOS: its target says so).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenMenu,
+    /// The sessions were granted, the first monitor's first (to
+    /// [`CONNECTING`]).
+    Ready(Vec<Granted>),
+    /// The first session failed: why (to [`CONNECTING`]).
+    Failed(String),
 }
+
+/// The index of the events about connecting, before any view exists.
+const CONNECTING: usize = usize::MAX;
 
 /// A granted session, before its window opens.
 struct Granted {
@@ -176,18 +184,68 @@ fn granted(conn: Connection, hello: &Hello) -> Result<Granted> {
 }
 
 /// Shows the device's screens, each monitor in a window of its own, until
-/// they're closed or the host ends the sessions. `hello` opens the first
-/// session (the primary monitor, with the sound) on `first`; `connect`
-/// opens a connection for each other monitor, and again for a window whose
-/// connection was lost (see [`RECONNECT_FOR`]).
-pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Result<()> {
+/// they're closed or the host ends the sessions. The window opens at once,
+/// with a spinner ([`super::connecting`]), while `connect` opens the first
+/// session (the primary monitor, with the sound, asked with `hello`) in the
+/// background; `connect` then opens a connection for each other monitor,
+/// and again for a window whose connection was lost (see
+/// [`RECONNECT_FOR`]).
+pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
     // Kept on time while another window covers the viewer's (macOS's App
     // Nap would otherwise slow it, and the picture lag behind).
     let _awake = remotesync_core::power::Activity::latency_critical("Showing a remote screen");
-    let first = granted(first, &hello)?;
+    let mut event_loop = EventLoop::<(usize, Incoming)>::with_user_event();
+    // Tests don't run on the main thread.
+    #[cfg(all(test, target_os = "linux"))]
+    winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut event_loop, true);
+    let event_loop = event_loop.build()?;
+    {
+        let (hello, connect, proxy) = (hello.clone(), connect.clone(), event_loop.create_proxy());
+        std::thread::Builder::new()
+            .name("viewer-connect".into())
+            .spawn(move || {
+                let event = match sessions(&hello, &connect) {
+                    Ok(s) => Incoming::Ready(s),
+                    Err(e) => Incoming::Failed(format!("{e:#}")),
+                };
+                let _ = proxy.send_event((CONNECTING, event));
+            })?;
+    }
+    let mut app = App {
+        views: Vec::new(),
+        connecting: None,
+        pending: Some(Pending {
+            title: title.to_string(),
+            hello: hello.clone(),
+            connect,
+            proxy: event_loop.create_proxy(),
+        }),
+        sound: None,
+        ended: None,
+        kbps: hello.kbps,
+        sound_on: true,
+        sounds: hello.audio.clone(),
+        show_stats: false,
+        button_shown: true,
+        modifiers: winit::keyboard::ModifiersState::empty(),
+        monitor_names: Vec::new(),
+    };
+    LOOP_RAN.store(true, std::sync::atomic::Ordering::Relaxed);
+    event_loop.run_app(&mut app)?;
+    match app.ended {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
+/// Opens the first session (the primary monitor, with the sound), then one
+/// for each other monitor (a refusal of one of those is logged, and the
+/// others go on).
+fn sessions(hello: &Hello, connect: &Connect) -> Result<Vec<Granted>> {
+    let first = granted(connect()?, hello)?;
     let monitors = first.monitors.clone();
+    let shown = first.monitor;
     let mut sessions = vec![first];
-    let shown = sessions.first().map_or(0, |s| s.monitor);
     for other in (0..monitors.len() as u32).filter(|&m| m != shown) {
         let more = Hello {
             monitor: Some(other),
@@ -200,92 +258,15 @@ pub fn run(title: &str, hello: Hello, first: Connection, connect: Connect) -> Re
             Err(e) => log::warn!("viewer: monitor {}: {e:#}", other + 1),
         }
     }
-    let mut event_loop = EventLoop::<(usize, Incoming)>::with_user_event();
-    // Tests don't run on the main thread.
-    #[cfg(all(test, target_os = "linux"))]
-    winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut event_loop, true);
-    let event_loop = event_loop.build()?;
-    let several = sessions.len() > 1;
-    let mut views = Vec::new();
-    for (n, g) in sessions.into_iter().enumerate() {
-        let proxy = event_loop.create_proxy();
-        let decoded = proxy.clone();
-        let reader = g.reader;
-        let reading = proxy.clone();
-        std::thread::Builder::new()
-            .name(format!("viewer-read-{n}"))
-            .spawn(move || read_frames(reader, n, reading))?;
-        // Asked again as it was, for its own monitor: the sound with the
-        // first only.
-        let again = Hello {
-            monitor: Some(g.monitor),
-            audio: if n == 0 {
-                hello.audio.clone()
-            } else {
-                Vec::new()
-            },
-            ..hello.clone()
-        };
-        let name = monitors
-            .get(g.monitor as usize)
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
-        views.push(View {
-            title: if several {
-                format!("{title} — Monitor {} ({name})", g.monitor + 1)
-            } else {
-                title.to_string()
-            },
-            monitor: g.monitor as usize,
-            live: g.live,
-            acks: g.acks,
-            platform: g.platform,
-            button: None,
-            stats: Stats::default(),
-            size: g.size,
-            input: g.input,
-            asked_control: hello.control,
-            controllable: false,
-            requested: false,
-            send: g.send,
-            window: None,
-            screen: None,
-            wait_for_keyframe: false,
-            relay_ends: None,
-            open: true,
-            arrived: Timing::new(Instant::now()),
-            drawn: Timing::new(Instant::now()),
-            decoded: Arc::new(move || {
-                let _ = decoded.send_event((n, Incoming::Decoded));
-            }),
-            reconnecting: false,
-            again,
-            connect: connect.clone(),
-            proxy,
-        });
-    }
-    let mut app = App {
-        views,
-        sound: None,
-        ended: None,
-        kbps: hello.kbps,
-        sound_on: true,
-        sounds: hello.audio.clone(),
-        show_stats: false,
-        button_shown: true,
-        modifiers: winit::keyboard::ModifiersState::empty(),
-        monitor_names: monitors
-            .iter()
-            .enumerate()
-            .map(|(i, m)| format!("Monitor {} ({})", i + 1, m.name))
-            .collect(),
-    };
-    LOOP_RAN.store(true, std::sync::atomic::Ordering::Relaxed);
-    event_loop.run_app(&mut app)?;
-    match app.ended {
-        Some(why) => bail!("{why}"),
-        None => Ok(()),
-    }
+    Ok(sessions)
+}
+
+/// What the views need once their sessions are granted.
+struct Pending {
+    title: String,
+    hello: Hello,
+    connect: Connect,
+    proxy: EventLoopProxy<(usize, Incoming)>,
 }
 
 /// Reads a session's messages until the end, handing them to its window.
@@ -343,6 +324,10 @@ fn read_frames(
 /// The windows, one a monitor, and the sound.
 struct App {
     views: Vec<View>,
+    /// The window while the first session connects.
+    connecting: Option<super::connecting::Connecting>,
+    /// Until the first session is granted (or refused).
+    pending: Option<Pending>,
     /// The host's sound, playing (it comes with the first session).
     sound: Option<super::playback::Player>,
     /// Why the last session ended, when the host ended it.
@@ -508,13 +493,30 @@ impl View {
     }
 
     /// Opens the window, the `n`th, set off from the ones before it.
-    fn open_window(&mut self, event_loop: &ActiveEventLoop, n: usize) -> Result<()> {
-        let step = 40.0 * n as f64;
-        let attrs = Window::default_attributes()
-            .with_title(&self.title)
-            .with_inner_size(fit_window(event_loop.primary_monitor(), self.size))
-            .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step));
-        let window = Arc::new(event_loop.create_window(attrs)?);
+    /// Opens the window, the `n`th, set off from the ones before it; or
+    /// takes `adopt` over (the window it opened in while connecting), sized
+    /// for the picture.
+    fn open_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        n: usize,
+        adopt: Option<Arc<Window>>,
+    ) -> Result<()> {
+        let size = fit_window(event_loop.primary_monitor(), self.size);
+        let window = match adopt {
+            Some(w) => {
+                let _ = w.request_inner_size(size);
+                w
+            }
+            None => {
+                let step = 40.0 * n as f64;
+                let attrs = Window::default_attributes()
+                    .with_title(&self.title)
+                    .with_inner_size(size)
+                    .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step));
+                Arc::new(event_loop.create_window(attrs)?)
+            }
+        };
         self.screen = Some(Screen::new(&window, self.size, self.decoded.clone())?);
         self.button = self.new_button(event_loop, &window, n);
         self.window = Some(window);
@@ -730,8 +732,100 @@ impl View {
 
 impl App {
     /// Ends the viewer once no session runs.
+    /// The sessions were granted: a view for each, the first in the window
+    /// that opened while connecting.
+    fn start(&mut self, event_loop: &ActiveEventLoop, sessions: Vec<Granted>) {
+        let Some(Pending {
+            title,
+            hello,
+            connect,
+            proxy,
+        }) = self.pending.take()
+        else {
+            return;
+        };
+        let monitors = sessions
+            .first()
+            .map(|g| g.monitors.clone())
+            .unwrap_or_default();
+        self.monitor_names = monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| format!("Monitor {} ({})", i + 1, m.name))
+            .collect();
+        let several = sessions.len() > 1;
+        for (n, g) in sessions.into_iter().enumerate() {
+            let decoded = proxy.clone();
+            let reader = g.reader;
+            let reading = proxy.clone();
+            if let Err(e) = std::thread::Builder::new()
+                .name(format!("viewer-read-{n}"))
+                .spawn(move || read_frames(reader, n, reading))
+            {
+                log::warn!("viewer: monitor {}: {e}", g.monitor + 1);
+                continue;
+            }
+            // Asked again as it was, for its own monitor: the sound with the
+            // first only.
+            let again = Hello {
+                monitor: Some(g.monitor),
+                audio: if n == 0 {
+                    hello.audio.clone()
+                } else {
+                    Vec::new()
+                },
+                ..hello.clone()
+            };
+            let name = monitors
+                .get(g.monitor as usize)
+                .map(|m| m.name.clone())
+                .unwrap_or_default();
+            self.views.push(View {
+                title: if several {
+                    format!("{title} — Monitor {} ({name})", g.monitor + 1)
+                } else {
+                    title.clone()
+                },
+                monitor: g.monitor as usize,
+                live: g.live,
+                acks: g.acks,
+                platform: g.platform,
+                button: None,
+                stats: Stats::default(),
+                size: g.size,
+                input: g.input,
+                asked_control: hello.control,
+                controllable: false,
+                requested: false,
+                send: g.send,
+                window: None,
+                screen: None,
+                wait_for_keyframe: false,
+                relay_ends: None,
+                open: true,
+                arrived: Timing::new(Instant::now()),
+                drawn: Timing::new(Instant::now()),
+                decoded: Arc::new(move || {
+                    let _ = decoded.send_event((n, Incoming::Decoded));
+                }),
+                reconnecting: false,
+                again,
+                connect: connect.clone(),
+                proxy: proxy.clone(),
+            });
+        }
+        let mut adopt = self.connecting.take().map(|c| c.into_window());
+        for (n, view) in self.views.iter_mut().enumerate() {
+            if let Err(e) = view.open_window(event_loop, n, adopt.take()) {
+                self.ended = Some(format!("could not open the window: {e:#}"));
+                view.close();
+            }
+        }
+        self.exit_if_done(event_loop);
+    }
+
     fn exit_if_done(&self, event_loop: &ActiveEventLoop) {
-        if self.views.iter().all(|v| !v.open) {
+        if self.pending.is_none() && self.views.iter().all(|v| !v.open) {
             event_loop.exit();
         }
     }
@@ -884,10 +978,18 @@ fn is_menu_shortcut(event: &winit::event::KeyEvent, mods: winit::keyboard::Modif
 
 impl ApplicationHandler<(usize, Incoming)> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(p) = &self.pending
+            && self.connecting.is_none()
+        {
+            match super::connecting::Connecting::open(event_loop, &p.title) {
+                Ok(c) => self.connecting = Some(c),
+                Err(e) => log::warn!("viewer: no window while connecting: {e:#}"),
+            }
+        }
         for (n, view) in self.views.iter_mut().enumerate() {
             if view.open
                 && view.window.is_none()
-                && let Err(e) = view.open_window(event_loop, n)
+                && let Err(e) = view.open_window(event_loop, n, None)
             {
                 self.ended = Some(format!("could not open the window: {e:#}"));
                 view.close();
@@ -897,6 +999,19 @@ impl ApplicationHandler<(usize, Incoming)> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (n, event): (usize, Incoming)) {
+        if n == CONNECTING {
+            match event {
+                Incoming::Ready(sessions) => self.start(event_loop, sessions),
+                Incoming::Failed(why) => {
+                    self.pending = None;
+                    self.connecting = None;
+                    self.ended = Some(why);
+                    self.exit_if_done(event_loop);
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(view) = self.views.get_mut(n) else {
             return;
         };
@@ -959,6 +1074,8 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                     self.open_menu(event_loop, n, at);
                 }
             }
+            // Only ever to `CONNECTING`.
+            Incoming::Ready(_) | Incoming::Failed(_) => {}
             Incoming::Decoded => {
                 if let Some(w) = &view.window {
                     w.request_redraw();
@@ -1026,6 +1143,13 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 counting = true;
             }
         }
+        if let Some(c) = &self.connecting {
+            c.tick();
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + super::connecting::FRAME,
+            ));
+            return;
+        }
         event_loop.set_control_flow(if counting {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1))
         } else {
@@ -1036,6 +1160,19 @@ impl ApplicationHandler<(usize, Incoming)> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let WindowEvent::ModifiersChanged(m) = &event {
             self.modifiers = m.state();
+        }
+        // The window while connecting: closed, the viewer gives up.
+        if let Some(c) = self.connecting.as_mut().filter(|c| c.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.connecting = None;
+                    self.pending = None;
+                    event_loop.exit();
+                }
+                WindowEvent::RedrawRequested => c.draw(),
+                _ => {}
+            }
+            return;
         }
         // The session button's own window (Windows, X11).
         if let Some(n) = self
@@ -1226,15 +1363,17 @@ mod tests {
         };
         let (conn, first_writer, first_heard) = connection();
         let (second, mut writer, heard) = connection();
-        let second = Mutex::new(Some(second));
+        let (first, second) = (Mutex::new(Some(conn)), Mutex::new(Some(second)));
         let tries = std::sync::atomic::AtomicU32::new(0);
-        // Refused once (RemoteSync starting again), then the second.
+        // The first session; then, lost, refused once (RemoteSync starting
+        // again), then the second.
         let connect: Connect = Arc::new(move || {
-            if tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                bail!("not yet");
-            }
-            second
-                .lock()
+            let held = match tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => &first,
+                1 => bail!("not yet"),
+                _ => &second,
+            };
+            held.lock()
                 .unwrap()
                 .take()
                 .ok_or_else(|| anyhow::anyhow!("only two"))
@@ -1317,7 +1456,7 @@ mod tests {
             write(&mut writer, &ToViewer::Ended("done here".into()));
             seen.unwrap()
         });
-        let ended = run("RemoteSync: host@ann", hello, conn, connect);
+        let ended = run("RemoteSync: host@ann", hello, connect);
         assert_eq!(format!("{:#}", ended.unwrap_err()), "done here");
         let px = host.join().unwrap();
         for (got, want) in px.iter().zip([20i32, 100, 200]) {
