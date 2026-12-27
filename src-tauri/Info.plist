@@ -8,6 +8,8 @@
   <string>RemoteSync sends your voice in the calls you make and answer.</string>
   <key>NSCameraUsageDescription</key>
   <string>RemoteSync sends your camera's picture in the video calls you make and answer.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>RemoteSync plays this Mac's sound on the device that controls it, and silences this Mac's speakers.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_remotesync._tcp</string>

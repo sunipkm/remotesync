@@ -1,12 +1,15 @@
 //! The host's sound, on macOS: what the Mac plays, through ScreenCaptureKit,
 //! as Opus (AVAudioConverter) or uncompressed; and the default output muted
 //! while a session takes it. ScreenCaptureKit takes the sound from the
-//! programs, before the output's volume, so the session still hears it.
+//! programs, before the output's volume, so the session still hears it. An
+//! output without a mute control is silenced by a tap (`super::tap_mac`),
+//! whose sound then takes the place of ScreenCaptureKit's.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -19,18 +22,22 @@ use objc2_avf_audio::{
     AVAudioPacketCount,
 };
 use objc2_core_audio::{
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectSetPropertyData, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute,
+    AudioObjectGetPropertyData, AudioObjectHasProperty, AudioObjectID,
+    AudioObjectIsPropertySettable, AudioObjectPropertyAddress, AudioObjectSetPropertyData,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyTranslateUIDToDevice,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
-use objc2_core_audio_types::{AudioBuffer, AudioStreamBasicDescription, kAudioFormatOpus};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, kAudioFormatOpus,
+};
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTime};
 use objc2_screen_capture_kit::{SCStreamConfiguration, SCStreamOutputType};
 
 use super::stream_mac::{Stream, displays};
+use super::tap_mac;
 use super::wire::AudioCodec;
 
 pub const RATE: u32 = 48_000;
@@ -55,11 +62,102 @@ type Packet = (u64, Vec<u8>);
 pub struct AudioCapture {
     packets: Mutex<Receiver<Packet>>,
     stream: Stream,
+    /// Ends the thread that silences outputs without a mute control.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for AudioCapture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Where a capture's sound goes: into packets, from ScreenCaptureKit's
+/// stream, or from a tap while one has the sound.
+pub(super) struct Feed {
+    out: Mutex<Out>,
+    /// Samples of the stream's that weren't silence, since
+    /// [`Feed::listen_anew`].
+    heard: AtomicU64,
+}
+
+struct Out {
+    packer: Packer,
+    packets: SyncSender<Packet>,
+    from_tap: bool,
+}
+
+impl Out {
+    fn add(&mut self, samples: Vec<i16>) {
+        match self.packer.add(samples) {
+            // A full queue drops them (the session is behind).
+            Ok(packed) => packed.into_iter().for_each(|p| {
+                let _ = self.packets.try_send(p);
+            }),
+            Err(e) => log::debug!("desktop: sound: {e:#}"),
+        }
+    }
+}
+
+impl Feed {
+    fn new(packer: Packer) -> (Arc<Feed>, Receiver<Packet>) {
+        let (packets, rx) = mpsc::sync_channel(100);
+        let feed = Feed {
+            out: Mutex::new(Out {
+                packer,
+                packets,
+                from_tap: false,
+            }),
+            heard: AtomicU64::new(0),
+        };
+        (Arc::new(feed), rx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test() -> Arc<Feed> {
+        Feed::new(Packer::default()).0
+    }
+
+    fn out(&self) -> std::sync::MutexGuard<'_, Out> {
+        self.out.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The stream's sound, left out while a tap has it.
+    fn streamed(&self, samples: Vec<i16>) {
+        let loud = samples.iter().filter(|s| **s != 0).count();
+        self.heard.fetch_add(loud as u64, Ordering::Relaxed);
+        let mut out = self.out();
+        if !out.from_tap {
+            out.add(samples);
+        }
+    }
+
+    /// A tap's sound: in the stream's place from here on.
+    pub(super) fn tapped(&self, samples: Vec<i16>) {
+        let mut out = self.out();
+        out.from_tap = true;
+        out.add(samples);
+    }
+
+    /// The tap ended: the stream's sound again.
+    pub(super) fn back_to_stream(&self) {
+        self.out().from_tap = false;
+    }
+
+    pub(super) fn listen_anew(&self) {
+        self.heard.store(0, Ordering::Relaxed);
+    }
+
+    /// How much sound the stream had since.
+    pub(super) fn heard(&self) -> Duration {
+        let samples = self.heard.load(Ordering::Relaxed);
+        Duration::from_millis(samples * 1000 / (u64::from(RATE) * u64::from(CHANNELS)))
+    }
 }
 
 impl AudioCapture {
     pub fn start(codec: AudioCodec, kbps: u32) -> Result<AudioCapture> {
-        let mut packer = Packer {
+        let packer = Packer {
             waiting: Vec::new(),
             packets: 0,
             opus: match codec {
@@ -85,29 +183,27 @@ impl AudioCapture {
             c.setMinimumFrameInterval(CMTime::new(1, 1));
             c
         };
-        let (tx, packets) = mpsc::sync_channel(100);
-        let packer = Mutex::new(move |samples: Vec<i16>| packer.add(samples));
+        let (feed, packets) = Feed::new(packer);
+        let to = feed.clone();
         let stream = Stream::start(
             display,
             &configuration,
             SCStreamOutputType::Audio,
-            move |sample| {
-                let packed = samples(sample).and_then(|s| {
-                    let mut add = packer.lock().unwrap_or_else(|e| e.into_inner());
-                    add(s)
-                });
-                match packed {
-                    // A full queue drops them (the session is behind).
-                    Ok(packed) => packed.into_iter().for_each(|p| {
-                        let _ = tx.try_send(p);
-                    }),
-                    Err(e) => log::debug!("desktop: sound: {e:#}"),
-                }
+            move |sample| match samples(sample) {
+                Ok(s) => to.streamed(s),
+                Err(e) => log::debug!("desktop: sound: {e:#}"),
             },
         )?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let halt = stop.clone();
+        // (A thread of its own: a tap may wait for macOS's question.)
+        std::thread::Builder::new()
+            .name("desktop-silence".into())
+            .spawn(move || tap_mac::silence(&feed, &halt))?;
         Ok(AudioCapture {
             packets: Mutex::new(packets),
             stream,
+            stop,
         })
     }
 
@@ -132,6 +228,7 @@ impl AudioCapture {
 }
 
 /// Samples into packets of 20 ms.
+#[derive(Default)]
 struct Packer {
     waiting: Vec<i16>,
     packets: u64,
@@ -197,25 +294,47 @@ fn samples(sample: &CMSampleBuffer) -> Result<Vec<i16>> {
     if status != 0 {
         bail!("a sample's sound could not be read ({status})");
     }
+    // SAFETY: filled in above, and kept by the block.
+    unsafe { interleaved(NonNull::from(&mut list).cast()) }
+}
+
+/// Core Audio's buffers of 32-bit floats, as interleaved 16-bit samples.
+///
+/// # Safety
+/// The list and what it points to must be valid during the call.
+pub(super) unsafe fn interleaved(list: NonNull<AudioBufferList>) -> Result<Vec<i16>> {
+    let list = list.cast::<Buffers>().as_ptr();
+    // SAFETY: the list holds as many buffers as it counts, and only those
+    // are read.
+    let (count, first, second) = unsafe {
+        let count = (*list).count;
+        let buffers = (&raw const (*list).buffers).cast::<AudioBuffer>();
+        (
+            count,
+            (count >= 1).then(|| buffers.read()),
+            (count >= 2).then(|| buffers.add(1).read()),
+        )
+    };
     let floats = |b: &AudioBuffer| -> &[f32] {
         if b.mData.is_null() {
             return &[];
         }
-        // SAFETY: the buffer's bytes, which the block above keeps; Core
+        // SAFETY: the buffer's bytes, valid as the caller promises; Core
         // Audio aligns samples.
         unsafe { std::slice::from_raw_parts(b.mData.cast(), b.mDataByteSize as usize / 4) }
     };
     let to = |v: &f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
-    let [first, second] = &list.buffers;
-    Ok(match (list.count, first.mNumberChannels) {
-        (2, _) => floats(first)
+    Ok(match (first, second) {
+        (Some(l), Some(r)) if count == 2 => floats(&l)
             .iter()
-            .zip(floats(second))
+            .zip(floats(&r))
             .flat_map(|(l, r)| [to(l), to(r)])
             .collect(),
-        (1, 2) => floats(first).iter().map(to).collect(),
-        (1, 1) => floats(first).iter().flat_map(|m| [to(m); 2]).collect(),
-        (n, c) => bail!("sound in {n} buffers of {c} channels"),
+        (Some(b), None) if b.mNumberChannels == 2 => floats(&b).iter().map(to).collect(),
+        (Some(b), None) if b.mNumberChannels == 1 => {
+            floats(&b).iter().flat_map(|m| [to(m); 2]).collect()
+        }
+        _ => bail!("sound in {count} buffers"),
     })
 }
 
@@ -339,10 +458,13 @@ impl Opus {
 }
 
 /// Mutes the default output: its UID if this muted it, None if it was
-/// muted already.
+/// muted already or has no mute control (a session's capture silences it).
 pub fn mute_output() -> Result<Option<String>> {
     let device = default_device()?;
-    let muted: u32 = get(device, mute_address(), None).context("it cannot be muted")?;
+    if !can_mute(device) {
+        return Ok(None);
+    }
+    let muted: u32 = get(device, mute_address())?;
     if muted != 0 {
         return Ok(None);
     }
@@ -351,14 +473,31 @@ pub fn mute_output() -> Result<Option<String>> {
     Ok(Some(uid))
 }
 
+/// Whether this output has a mute control.
+pub(super) fn can_mute(device: AudioObjectID) -> bool {
+    let address = mute_address();
+    let mut settable = 0;
+    // SAFETY: plain queries of a property; the answer is written to a valid
+    // place.
+    unsafe {
+        AudioObjectHasProperty(device, NonNull::from(&address))
+            && AudioObjectIsPropertySettable(
+                device,
+                NonNull::from(&address),
+                NonNull::from(&mut settable),
+            ) == 0
+            && settable != 0
+    }
+}
+
 /// Unmutes the output with this UID: an error while it is unplugged.
 pub fn unmute_output(uid: &str) -> Result<()> {
     let name = CFString::from_str(uid);
     let name: *const CFString = &*name;
-    let device: AudioObjectID = get(
+    let device: AudioObjectID = get_for(
         kAudioObjectSystemObject as AudioObjectID,
         address(kAudioHardwarePropertyTranslateUIDToDevice),
-        Some(name),
+        name,
     )?;
     set_mute(device, false)
 }
@@ -368,23 +507,22 @@ pub fn current_output() -> Result<String> {
     uid(default_device()?)
 }
 
-fn default_device() -> Result<AudioObjectID> {
+pub(super) fn default_device() -> Result<AudioObjectID> {
     get(
         kAudioObjectSystemObject as AudioObjectID,
         address(kAudioHardwarePropertyDefaultOutputDevice),
-        None,
     )
     .context("no sound output")
 }
 
-fn uid(device: AudioObjectID) -> Result<String> {
-    let uid: *mut CFString = get(device, address(kAudioDevicePropertyDeviceUID), None)?;
+pub(super) fn uid(device: AudioObjectID) -> Result<String> {
+    let uid: *mut CFString = get(device, address(kAudioDevicePropertyDeviceUID))?;
     let uid = NonNull::new(uid).context("an output without a name")?;
     // SAFETY: Core Audio gives this string to its caller (+1).
     Ok(unsafe { CFRetained::from_raw(uid) }.to_string())
 }
 
-fn address(selector: u32) -> AudioObjectPropertyAddress {
+pub(super) fn address(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -399,21 +537,27 @@ fn mute_address() -> AudioObjectPropertyAddress {
     }
 }
 
-/// A plain value (a number, an ID or a pointer) of an audio object's;
-/// `named`: the name some properties look up.
-fn get<T: Copy>(
+/// A plain value (numbers, an ID or a pointer) of an audio object's.
+pub(super) fn get<T: Copy>(
     object: AudioObjectID,
     address: AudioObjectPropertyAddress,
-    named: Option<*const CFString>,
+) -> Result<T> {
+    get_for(object, address, ())
+}
+
+/// As [`get`], of a property that looks something up: `qualifier`.
+pub(super) fn get_for<T: Copy, Q: Copy>(
+    object: AudioObjectID,
+    address: AudioObjectPropertyAddress,
+    qualifier: Q,
 ) -> Result<T> {
     let mut value = std::mem::MaybeUninit::<T>::zeroed();
     let mut size = u32::try_from(size_of::<T>())?;
-    let (name_size, name) = match &named {
-        Some(n) => (
-            u32::try_from(size_of::<*const CFString>())?,
-            std::ptr::from_ref(n).cast::<c_void>(),
-        ),
-        None => (0, std::ptr::null()),
+    let name_size = u32::try_from(size_of::<Q>())?;
+    let name = if name_size == 0 {
+        std::ptr::null()
+    } else {
+        std::ptr::from_ref(&qualifier).cast::<c_void>()
     };
     // SAFETY: Core Audio writes at most `size` bytes into the value, which
     // is zeroed (valid for the integers and pointers asked for here).

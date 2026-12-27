@@ -33,6 +33,8 @@ pub(crate) mod pace;
 mod sas;
 #[cfg(target_os = "macos")]
 pub(crate) mod stream_mac;
+#[cfg(target_os = "macos")]
+mod tap_mac;
 #[cfg(windows)]
 #[path = "vdisplay_win.rs"]
 pub mod vdisplay;

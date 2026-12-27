@@ -555,7 +555,8 @@ If the session cannot start, the window closes and a message gives the reason.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
   When the default output changes during a session, the new output is muted and the previous one is restored.
   On Linux, muting requires PipeWire.
-  On macOS, an output without a mute control, such as many monitors, continues to play.
+  On macOS, silencing an output without a mute control, such as many monitors, requires the System Audio Recording permission.
+  macOS asks for it during the first session that requires it; without it, the output continues to play.
   A Windows computer without a sound output has no sound to send; the sound starts when an output is connected.
   A login screen has no sound.
   On a computer with the package for host devices, the sound is that of the user who is logged in at the display.

@@ -116,7 +116,7 @@ rfd = { version = "0.18", default-features = false, optional = true }
 # call's camera through AVCaptureSession (call/camera.rs).
 raw-window-handle = { version = "0.6", optional = true }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSGeometry", "NSArray", "NSBundle", "NSError", "NSDictionary", "NSValue"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSGeometry", "NSArray", "NSBundle", "NSError", "NSDictionary", "NSUUID", "NSValue"] }
 objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSButton", "NSControl", "NSProgressIndicator", "NSImage"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "AVQueuedSampleBufferRendering", "AVAnimation", "AVCaptureSession", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureVideoDataOutput", "AVCaptureSessionPreset", "AVMediaFormat", "objc2-quartz-core", "objc2-core-media", "objc2-core-video"] }
 objc2-core-media = "0.3"
@@ -131,7 +131,7 @@ objc2-audio-toolbox = "0.3"
 block2 = "0.6"
 # Its host: the screen and sound through ScreenCaptureKit
 # (remote/stream_mac.rs), H.264 from VideoToolbox (remote/encode_mac.rs), the
-# speakers muted through Core Audio (remote/audio_mac.rs).
+# speakers muted through Core Audio (remote/audio_mac.rs, remote/tap_mac.rs).
 dispatch2 = "0.3"
 objc2-core-audio = "0.3"
 objc2-core-graphics = "0.3"
