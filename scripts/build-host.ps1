@@ -28,9 +28,12 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed" } }
 
+# Tauri's folder names its NSIS's version (NSIS-3.13; before, only NSIS):
+# the one downloaded last.
 $makensis = @(
-  (Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'),
-  (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe')
+  Get-ChildItem (Join-Path $env:LOCALAPPDATA 'tauri\NSIS*\makensis.exe') -ErrorAction SilentlyContinue |
+    Sort-Object { $_.Directory.CreationTime } -Descending | ForEach-Object FullName
+  Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $makensis) { throw "NSIS not found. Run scripts\build-windows.ps1 once, or install it from https://nsis.sourceforge.io." }
 
