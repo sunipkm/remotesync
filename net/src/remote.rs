@@ -486,6 +486,13 @@ impl Remote {
             let mut peers = self.peers.locked();
             let known = peers.entry(*key).or_default();
             let before = known.local_paths();
+            // Listed offline after being online: its session with the server
+            // ended (it quit, or restarted). A connection kept to it would
+            // only hold the next operation until it timed out: closed, the
+            // next one connects afresh, to the device as it comes back.
+            if known.online && !online {
+                self.close_kept(key);
+            }
             known.online = online;
             known.addr = addr;
             self.lookup.set_endpoint_info(merged(id, known, relay)?);
@@ -811,6 +818,20 @@ impl Remote {
                 return Some(s);
             }
             self.kept_stream(&self.pool, key, true).await
+        }
+    }
+
+    /// Closes the connections kept to the device with this key, whichever
+    /// device opened them.
+    fn close_kept(&self, key: &[u8; 32]) {
+        for pool in [&self.pool, &self.accepted] {
+            if let Some(k) = pool.locked().remove(key) {
+                log::debug!(
+                    "connection to {}: closed, the device went offline",
+                    identity::short_id(&k.peer_id)
+                );
+                k.conn.close(0u32.into(), b"offline");
+            }
         }
     }
 
@@ -1342,6 +1363,30 @@ mod tests {
         assert!(rc.connect(&b.public_key()).await.is_err());
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         acceptor.abort();
+    }
+
+    /// A device listed offline after being online: the connection kept to
+    /// it is closed, and the next operation connects afresh.
+    #[tokio::test]
+    async fn a_device_gone_offline_loses_its_kept_connection() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        let b_addr = rb.addr();
+        sink(rb);
+        ra.add_peer(&b_addr).unwrap();
+        let key = b.public_key();
+        ra.set_listed(&key, true, Some(b_addr.clone())).unwrap();
+        let s = ra.connect(&key).await.unwrap();
+        let conn = s.iroh_connection().unwrap();
+        s.finish().await;
+        let kept = |r: &Remote| {
+            r.pool.locked().contains_key(&key) || r.accepted.locked().contains_key(&key)
+        };
+        assert!(kept(&ra));
+        ra.set_listed(&key, false, None).unwrap();
+        assert!(!kept(&ra));
+        assert!(conn.close_reason().is_some());
     }
 
     /// A stream starts as bulk data, and its class sets its priority, on
