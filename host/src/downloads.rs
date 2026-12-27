@@ -23,11 +23,11 @@ const UNIT: &str = "remotesync-host.service";
 const DEFAULT: &str = "/srv/remotesync";
 
 const USAGE: &str = "\
-usage: sudo remotesync host downloads                       show the folder for received files
+usage: sudo remotesync host downloads                       Shows the folder and the owner of received files
        sudo remotesync host downloads <folder> [--owner <user>[:<group>]]
-       sudo remotesync host downloads --default             back to /srv/remotesync
+       sudo remotesync host downloads --default             Restores /srv/remotesync
 
-Received files belong to the owner given, else to the owner of the folder.";
+Without --owner, received files belong to the owner of the folder.";
 
 /// Folders of the system's: neither they, nor what is in them, nor a folder
 /// that holds one.
@@ -119,18 +119,18 @@ fn current(text: &str) -> (PathBuf, Option<(u32, u32)>) {
 }
 
 fn show((folder, owner): &(PathBuf, Option<(u32, u32)>)) {
-    println!("Received files go to {}", folder.display());
+    println!("Folder for received files: {}", folder.display());
     match owner {
         // The group only where it was chosen: some drives give every file
         // theirs.
         Some((user, group)) => {
             let (user, group) = (user_name(*user), group_name(*group));
             match user == group {
-                true => println!("They belong to {user}"),
-                false => println!("They belong to {user}, group {group}"),
+                true => println!("Owner of received files: {user}"),
+                false => println!("Owner of received files: {user} (group: {group})"),
             }
         }
-        None => println!("Every user of this computer may read them"),
+        None => println!("Access to received files: every user of this computer (read-only)"),
     }
 }
 
@@ -143,7 +143,7 @@ fn allowed(folder: &Path) -> Result<()> {
         .chars()
         .any(|c| c.is_control() || matches!(c, '"' | '\\' | '%' | ':' | '$'))
     {
-        bail!("the folder's path contains a character that a systemd unit does not take");
+        bail!("the folder's path contains a character that systemd units do not support");
     }
     let run = folder.starts_with("/run") && !folder.starts_with("/run/media");
     if run
@@ -152,7 +152,7 @@ fn allowed(folder: &Path) -> Result<()> {
             .iter()
             .any(|s| folder.starts_with(s) || Path::new(s).starts_with(folder))
     {
-        bail!("{text} is a folder of the system: choose another one");
+        bail!("{text} is a system folder, which cannot hold received files");
     }
     Ok(())
 }
@@ -212,8 +212,9 @@ fn set(folder: &Path, owner: Option<&str>) -> Result<()> {
     if !meta.is_dir() {
         bail!("{} is not a folder", folder.display());
     }
-    let (me, my_group) = account(USER)
-        .with_context(|| format!("no user {USER}: the remotesync-host package creates it"))?;
+    let (me, my_group) = account(USER).with_context(|| {
+        format!("the user {USER}, which the remotesync-host package creates, does not exist")
+    })?;
     let owner = match owner {
         Some(o) => Some(named(o)?),
         // The system's own, or the node's: everyone reads them instead.
@@ -236,7 +237,7 @@ fn set(folder: &Path, owner: Option<&str>) -> Result<()> {
             .context("setfacl (the package acl)")?;
         if !done.status.success() {
             bail!(
-                "{USER} cannot be given access to {}: {}",
+                "access to {} cannot be granted to the user {USER}: {}",
                 folder.display(),
                 String::from_utf8_lossy(&done.stderr).trim()
             );
@@ -261,7 +262,7 @@ fn set(folder: &Path, owner: Option<&str>) -> Result<()> {
             .context("setpriv")?;
         if !writes.success() {
             bail!(
-                "{USER} cannot reach {}: a folder above it is closed to other users",
+                "the user {USER} cannot access {}: a parent folder denies access to other users",
                 folder.display()
             );
         }
@@ -317,9 +318,12 @@ fn named(owner: &str) -> Result<(u32, u32)> {
         Some((u, g)) => (u, Some(g)),
         None => (owner, None),
     };
-    let (uid, gid) = account(user).with_context(|| format!("no user {user} on this computer"))?;
+    let (uid, gid) = account(user)
+        .with_context(|| format!("the user {user} does not exist on this computer"))?;
     let gid = match group {
-        Some(g) => group_id(g).with_context(|| format!("no group {g} on this computer"))?,
+        Some(g) => {
+            group_id(g).with_context(|| format!("the group {g} does not exist on this computer"))?
+        }
         None => gid,
     };
     Ok((uid, gid))

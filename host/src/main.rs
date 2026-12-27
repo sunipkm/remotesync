@@ -47,7 +47,7 @@ fn as_host() -> Option<i32> {
             "usage: sudo remotesync host <command>\n\
              Runs a RemoteSync command as this host device: for example\n\
              `sudo remotesync host login <server> --key rsk_…`, or `sudo remotesync host status`.\n\
-             `sudo remotesync host downloads <folder>` sets where received files go."
+             `sudo remotesync host downloads <folder>` sets the folder for received files."
         );
         return Some(2);
     }
@@ -69,7 +69,7 @@ fn as_host() -> Option<i32> {
 #[cfg(target_os = "linux")]
 fn as_root() -> anyhow::Result<()> {
     if !rustix::process::geteuid().is_root() {
-        anyhow::bail!("run it as root: sudo remotesync host …");
+        anyhow::bail!("this command requires root: sudo remotesync host …");
     }
     Ok(())
 }

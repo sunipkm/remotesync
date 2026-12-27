@@ -211,9 +211,9 @@ sudo remotesync host downloads --default   # back to /srv/remotesync
 ```
 
 - The folder must exist.
-  Folders of the system, such as `/etc`, are rejected.
+  System folders, such as `/etc`, are rejected.
 - Without `--owner`, the files belong to the owner of the folder.
-- On a drive that gives every file the same owner, such as most NTFS and FAT drives, the files have the owner that the drive gives them.
+- On a drive mounted with a fixed owner for every file, such as most NTFS and FAT drives, that owner applies instead.
 - While the drive that holds the folder is not mounted, transfers are declined.
 - The command restarts the device, which ends its open connections.
 - Files received earlier are not moved.
