@@ -46,7 +46,7 @@ impl App {
     pub fn remove_device(&self, account: u64, key: &str, reason: &str) -> Result<()> {
         self.db.remove_device(key)?;
         self.kick(key, reason);
-        log::info!("removed: {}", &key[..8.min(key.len())]);
+        log::info!("removed: {}", crate::short(key, 8));
         self.push_devices(account);
         self.push_to_contacts(account);
         Ok(())

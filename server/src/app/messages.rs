@@ -302,7 +302,7 @@ impl App {
             log::info!(
                 "{} approved {} ({})",
                 crate::short(key, 8),
-                &target[..8.min(target.len())],
+                crate::short(target, 8),
                 d.name
             );
             self.push_devices(account);
