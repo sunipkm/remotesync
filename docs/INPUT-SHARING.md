@@ -86,7 +86,7 @@ The app, running in the user's session, hands the session's environment to the d
 
 ## Desks and Layout
 
-`kvm/layout.rs` and `kvm/geometry.rs`.
+`kvm/layout/` and `kvm/geometry.rs`.
 
 - A **desk** is one arrangement of devices, for one place where they are used together.
   A laptop may belong to a desk at work and a desk at home.
