@@ -486,12 +486,12 @@ impl Remote {
             let mut peers = self.peers.locked();
             let known = peers.entry(*key).or_default();
             let before = known.local_paths();
-            // Listed offline after being online: its session with the server
-            // ended (it quit, or restarted). A connection kept to it would
-            // only hold the next operation until it timed out: closed, the
-            // next one connects afresh, to the device as it comes back.
+            // Listed offline after being online: it may have quit or
+            // restarted, and an idle connection kept to it is closed, for the
+            // next operation to connect afresh. It may as well have lost the
+            // server only, or gone to sleep: whatever runs carries on.
             if known.online && !online {
-                self.close_kept(key);
+                self.close_idle(key);
             }
             known.online = online;
             known.addr = addr;
@@ -821,17 +821,22 @@ impl Remote {
         }
     }
 
-    /// Closes the connections kept to the device with this key, whichever
-    /// device opened them.
-    fn close_kept(&self, key: &[u8; 32]) {
-        for pool in [&self.pool, &self.accepted] {
-            if let Some(k) = pool.locked().remove(key) {
-                log::debug!(
-                    "connection to {}: closed, the device went offline",
-                    identity::short_id(&k.peer_id)
-                );
-                k.conn.close(0u32.into(), b"offline");
-            }
+    /// Closes the connection this device opened to the device with this key,
+    /// if no stream runs on it. (One the other device opened doesn't count
+    /// its streams here, and stays: if it is dead, the next operation finds
+    /// out within [`ACCEPT_WAIT`].)
+    fn close_idle(&self, key: &[u8; 32]) {
+        let mut pool = self.pool.locked();
+        if pool
+            .get(key)
+            .is_some_and(|k| Arc::strong_count(&k.lease) == 1)
+            && let Some(k) = pool.remove(key)
+        {
+            log::debug!(
+                "connection to {}: closed, idle and the device went offline",
+                identity::short_id(&k.peer_id)
+            );
+            k.conn.close(0u32.into(), b"offline");
         }
     }
 
@@ -1365,27 +1370,45 @@ mod tests {
         acceptor.abort();
     }
 
-    /// A device listed offline after being online: the connection kept to
-    /// it is closed, and the next operation connects afresh.
+    /// A device listed offline after being online (it may only have lost the
+    /// server): a stream that runs carries on, on either side, and an idle
+    /// connection to it is closed.
     #[tokio::test]
-    async fn a_device_gone_offline_loses_its_kept_connection() {
+    async fn a_device_gone_offline_loses_only_an_idle_connection() {
         let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
-        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (a, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
         let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
-        let b_addr = rb.addr();
-        sink(rb);
+        let (a_addr, b_addr) = (ra.addr(), rb.addr());
         ra.add_peer(&b_addr).unwrap();
-        let key = b.public_key();
-        ra.set_listed(&key, true, Some(b_addr.clone())).unwrap();
-        let s = ra.connect(&key).await.unwrap();
-        let conn = s.iroh_connection().unwrap();
-        s.finish().await;
-        let kept = |r: &Remote| {
-            r.pool.locked().contains_key(&key) || r.accepted.locked().contains_key(&key)
+        let (a_key, b_key) = (a.public_key(), b.public_key());
+        ra.set_listed(&b_key, true, Some(b_addr.clone())).unwrap();
+        rb.set_listed(&a_key, true, Some(a_addr)).unwrap();
+        let accepting = {
+            let rb = rb.clone();
+            tokio::spawn(async move { rb.accept().await.unwrap().unwrap() })
         };
-        assert!(kept(&ra));
-        ra.set_listed(&key, false, None).unwrap();
-        assert!(!kept(&ra));
+        let mut s = ra.connect(&b_key).await.unwrap();
+        let conn = s.iroh_connection().unwrap();
+        s.write_all(b"one").await.unwrap();
+        let mut theirs = accepting.await.unwrap();
+        let mut buf = [0u8; 3];
+        theirs.read_exact(&mut buf).await.unwrap();
+
+        // Both listed offline to each other while the stream runs.
+        ra.set_listed(&b_key, false, None).unwrap();
+        rb.set_listed(&a_key, false, None).unwrap();
+        s.write_all(b"two").await.unwrap();
+        theirs.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"two");
+        theirs.write_all(b"yes").await.unwrap();
+        s.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"yes");
+        assert!(conn.close_reason().is_none());
+
+        // Online again, and offline once the stream has ended: closed.
+        ra.set_listed(&b_key, true, Some(b_addr)).unwrap();
+        tokio::join!(s.finish(), theirs.finish());
+        ra.set_listed(&b_key, false, None).unwrap();
         assert!(conn.close_reason().is_some());
     }
 
