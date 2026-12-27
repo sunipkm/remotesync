@@ -127,6 +127,23 @@ impl Screen {
     }
 }
 
+/// Has no window of this process free itself as it closes: called before
+/// the event loop ends. winit then closes every window there is, AppKit's
+/// own among them: the glass behind a menu (macOS 26 and later), still
+/// there just after *Disconnect* was chosen in it, frees itself when
+/// closed, though its menu's window holds it, and the viewer crashed as
+/// that one went. What is left goes with the process.
+pub fn keep_closed_windows() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        // SAFETY: on the main thread. The window is freed later than it
+        // would be, or not at all, never earlier.
+        unsafe { window.setReleasedWhenClosed(false) };
+    }
+}
+
 /// The NAL units of an Annex B access unit, without their start codes.
 pub fn nal_units(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();

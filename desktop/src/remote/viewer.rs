@@ -894,7 +894,7 @@ impl App {
 
     fn exit_if_done(&self, event_loop: &ActiveEventLoop) {
         if self.pending.is_none() && self.views.iter().all(|v| !v.open) {
-            event_loop.exit();
+            exit(event_loop);
         }
     }
 
@@ -1046,6 +1046,13 @@ impl App {
             }
         }
     }
+}
+
+/// Ends the event loop, and with it the viewer.
+fn exit(event_loop: &ActiveEventLoop) {
+    #[cfg(target_os = "macos")]
+    super::screen::keep_closed_windows();
+    event_loop.exit();
 }
 
 /// The session menu's shortcut: ⌘⇧M on a Mac, Ctrl+Shift+M elsewhere.
@@ -1263,7 +1270,7 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 WindowEvent::CloseRequested => {
                     self.connecting = None;
                     self.pending = None;
-                    event_loop.exit();
+                    exit(event_loop);
                 }
                 WindowEvent::RedrawRequested => c.draw(),
                 _ => {}

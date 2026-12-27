@@ -407,10 +407,8 @@ mod mac {
 
     impl Drop for Button {
         fn drop(&mut self) {
-            // Left in its view, which frees it with the window: once
-            // pressed, AppKit holds the button (the window's first
-            // responder, its mouse tracking) without owning it, and freed
-            // before the window it crashed the viewer as the window closed.
+            // Left in its view, which frees it with the window (AppKit may
+            // still be tracking the mouse in it).
             // Its target goes now (a button doesn't retain its target).
             // SAFETY: on the main thread, where the button is used.
             unsafe { self.button.setTarget(None) };
