@@ -10,7 +10,7 @@ use crate::commands::{self, AppState, Engine};
 use crate::media;
 use remotesync_core::Locked;
 use remotesync_core::api::client::Remote;
-use remotesync_core::node::{Node, UiEvent};
+use remotesync_core::node::Node;
 use remotesync_core::notify;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -185,7 +185,7 @@ fn setup(
     // Dev-only: REMOTESYNC_OPEN_CHAT=<device id> opens that chat at start.
     #[cfg(debug_assertions)]
     if let Ok(peer) = std::env::var("REMOTESYNC_OPEN_CHAT") {
-        node.push_ui_event(UiEvent::OpenChat(peer));
+        node.push_ui_event(remotesync_core::node::UiEvent::OpenChat(peer));
     }
     Ok(())
 }
