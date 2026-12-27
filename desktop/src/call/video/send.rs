@@ -126,20 +126,8 @@ fn send(
         keyframe: keyframe.clone(),
         sink: sink.clone(),
     };
-    let mut encoding = Encoding::start(&out, size, KBPS)?;
-    encoding.encoder.push(first)?;
-    // The stream, on a thread of its own (opening it may take a while).
-    let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<Opened>>();
-    if let Some(peer) = peer {
-        let (home, peer) = (home.to_path_buf(), peer.to_string());
-        std::thread::Builder::new()
-            .name("call-video-open".into())
-            .spawn(move || {
-                let _ = opened_tx.send(open(&home, &peer));
-            })?;
-    }
-    let result = pictures(&out, &mut camera, &mut encoding, &opened_rx)?;
-    encoding.finish();
+    let result = encoded(&out, &mut camera, (first, size), home, peer);
+    // However it ended, the receiver is told.
     let link = out.link.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(l) = link {
         if let Ok(bytes) = frame(&ToReceiver::End) {
@@ -157,30 +145,56 @@ fn send(
     result
 }
 
-/// The camera's pictures to the encoder, until stopped or a failure: how it
-/// ended. (An error besides: a thread or another encoder did not start, and
-/// the video ends without the receiver told.)
+/// The camera's pictures, from `first` on, encoded and sent until stopped or
+/// a failure. The encoder and its thread have ended when this returns.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn encoded(
+    out: &Out,
+    camera: &mut Chosen,
+    (first, size): camera::Shot,
+    home: &Path,
+    peer: Option<&str>,
+) -> Result<()> {
+    let mut encoding = Encoding::start(out, size, KBPS)?;
+    encoding.encoder.push(first)?;
+    // The stream, on a thread of its own (opening it may take a while).
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<Opened>>();
+    if let Some(peer) = peer {
+        let (home, peer) = (home.to_path_buf(), peer.to_string());
+        std::thread::Builder::new()
+            .name("call-video-open".into())
+            .spawn(move || {
+                let _ = opened_tx.send(open(&home, &peer));
+            })?;
+    }
+    pictures(out, camera, &mut encoding, &opened_rx)
+}
+
+/// The camera's pictures to the encoder, until stopped or a failure.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn pictures(
     out: &Out,
     camera: &mut Chosen,
     encoding: &mut Encoding,
     opened: &Receiver<Result<Opened>>,
-) -> Result<Result<()>> {
+) -> Result<()> {
     let mut reached = false;
     loop {
         if out.stop.load(Ordering::Relaxed) {
-            return Ok(Ok(()));
+            return Ok(());
         }
         if !reached {
             match opened.try_recv() {
                 Ok(Ok(stream)) => {
                     reached = true;
-                    if let Err(e) = connected(out, encoding, stream)? {
-                        return Ok(Err(e));
+                    let link = stream.0.clone();
+                    if let Err(e) = connected(out, encoding, stream) {
+                        // (Not in `out` yet: closed here.)
+                        link.close();
+                        return Err(e);
                     }
                 }
-                Ok(Err(e)) => return Ok(Err(e)),
+                Ok(Err(e)) => return Err(e),
                 Err(_) => {}
             }
         }
@@ -194,11 +208,7 @@ fn pictures(
         if out.keyframe.swap(false, Ordering::Relaxed) {
             encoding.encoder.keyframe();
         }
-        let next = match camera.next_or_other() {
-            Ok(n) => n,
-            Err(e) => return Ok(Err(e)),
-        };
-        let Some((picture, size)) = next else {
+        let Some((picture, size)) = camera.next_or_other()? else {
             continue;
         };
         if size != encoding.input {
@@ -206,27 +216,19 @@ fn pictures(
             // (The one before goes once this one has started.)
             *encoding = Encoding::start(out, size, encoding.kbps)?;
         }
-        if let Err(e) = encoding.encoder.push(picture) {
-            return Ok(Err(e));
-        }
+        encoding.encoder.push(picture)?;
     }
 }
 
 /// The other side took the stream: frames go there from now on, and its
-/// requests are read. The results are those of [`pictures`].
+/// requests are read.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn connected(
-    out: &Out,
-    encoding: &mut Encoding,
-    (l, mut reader, acks): Opened,
-) -> Result<Result<()>> {
+fn connected(out: &Out, encoding: &mut Encoding, (l, mut reader, acks): Opened) -> Result<()> {
     let kbps = out.kbps(&l);
     log::info!("video: sending at {kbps} kbit/s");
     encoding.set_kbps(kbps);
     if acks {
-        if let Err(e) = frame(&ToReceiver::TakesAcks).and_then(|bytes| Ok(l.send(&bytes)?)) {
-            return Ok(Err(e));
-        }
+        l.send(&frame(&ToReceiver::TakesAcks)?)?;
         out.pacer().acknowledged();
     }
     // The receiver's requests, until it ends.
@@ -250,7 +252,7 @@ fn connected(
         })?;
     out.keyframe.store(true, Ordering::Relaxed);
     *out.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
-    Ok(Ok(()))
+    Ok(())
 }
 
 /// The camera chosen under Settings → Calls, else the default.
@@ -446,6 +448,14 @@ impl Encoding {
     }
 }
 
+/// However the video ends, its thread ends with it: nothing else stops it.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+impl Drop for Encoding {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn send(
     _home: &Path,
@@ -552,6 +562,26 @@ mod tests {
         }
         test.stop();
         assert_eq!(ended.recv_timeout(wait).unwrap(), "");
+    }
+
+    /// A video that ends without finishing its encoder (an error on the way)
+    /// leaves no thread behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the system's encoder"]
+    fn an_encoder_let_go_ends_its_thread() {
+        let out = Out {
+            link: Arc::default(),
+            pacer: Arc::new(Mutex::new(Pacer::new("video", KBPS, FLOOR_KBPS))),
+            stop: Arc::default(),
+            keyframe: Arc::default(),
+            sink: Arc::new(|_| {}),
+        };
+        let encoding = Encoding::start(&out, (640, 480), KBPS).unwrap();
+        let halt = encoding.halt.clone();
+        assert_eq!(Arc::strong_count(&halt), 3);
+        drop(encoding);
+        assert_eq!(Arc::strong_count(&halt), 1);
     }
 
     #[test]

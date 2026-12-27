@@ -114,7 +114,13 @@ impl Encoding {
         })
     }
 
-    fn finish(mut self) {
+    /// Stops its thread, and waits for it.
+    fn finish(self) {}
+}
+
+/// However the share ends, its thread ends with it: nothing else stops it.
+impl Drop for Encoding {
+    fn drop(&mut self) {
         self.halt.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
