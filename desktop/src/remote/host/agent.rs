@@ -1,0 +1,375 @@
+//! Sessions hosted by another process of this computer: the console agent
+//! (Windows) or the login-screen helper (Linux). The node's side relays
+//! ([`through_agent`]); theirs runs the session ([`serve_on_stdio`]).
+#![cfg(any(windows, target_os = "linux"))]
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use remotesync_core::Locked;
+use remotesync_core::service::ServiceConn;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+
+#[cfg(windows)]
+use super::OFF;
+use super::{Announce, Policy, Route, put, session};
+use crate::remote::wire::{self, Hello, ToHost, ToViewer};
+
+/// A login screen's session refused once someone logged in (a session that
+/// runs ends quietly, and the viewer connects again to their session).
+#[cfg(target_os = "linux")]
+const LOGGED_IN: &str = "A user logged in on the remote computer. Connect again in a minute.";
+
+/// Has the login-screen helper (root) turn a display on, where none is.
+#[cfg(target_os = "linux")]
+pub(super) fn ask_display() -> Result<()> {
+    use crate::console::{Call, Msg, read_frame, write_frame};
+    let mut s = std::os::unix::net::UnixStream::connect(remotesync_core::loginscreen::SOCKET)
+        .context("the login-screen helper")?;
+    write_frame(&mut s, &Call::Display)?;
+    match read_frame::<Msg>(&mut s).context("the login-screen helper did not answer")? {
+        Msg::Done => Ok(()),
+        Msg::Failed(e) => anyhow::bail!("{e}"),
+        other => anyhow::bail!("the login-screen helper answered {other:?}"),
+    }
+}
+
+/// A session hosted by the console agent (this node runs in Windows'
+/// session 0, which has no desktop), or at Linux's login screen by the
+/// login-screen helper: a line to it, then the viewer's messages relayed to it one by one (with the
+/// route, which only this node knows) and the agent's bytes back.
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
+    use std::io::{Read as _, Write as _};
+    let peer = conn.peer_name.clone();
+    let path = conn.stream.path();
+    let (mut rd, mut wr) = tokio::io::split(conn.stream);
+    let who = peer.clone();
+    // The viewer's hello first, as the agent's session expects.
+    let mut hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
+        .await
+        .context("the viewing device sent no request")??;
+    hello.control &= policy.control;
+    if !(policy.allowed)() {
+        put(&mut wr, &ToViewer::Refused(policy.off.into())).await?;
+        return Ok(());
+    }
+    log::info!("desktop: {who} is viewing this screen, through the console's helper");
+    #[cfg(target_os = "linux")]
+    if let Err(e) = tokio::task::spawn_blocking(ask_display).await? {
+        put(&mut wr, &ToViewer::Refused(format!("{e:#}"))).await?;
+        return Err(e);
+    }
+    let line = tokio::task::spawn_blocking(move || agent_screen(&who)).await?;
+    let (mut from_agent, mut to_agent) = match line {
+        Ok(l) => l,
+        Err(e) => {
+            put(&mut wr, &ToViewer::Refused(format!("{e:#}"))).await?;
+            return Err(e);
+        }
+    };
+    // To the agent: on a thread of its own (the line is a blocking pipe).
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("desktop-to-agent".into())
+        .spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                if to_agent
+                    .write_all(&bytes)
+                    .and_then(|()| to_agent.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })?;
+    // From the agent: its answer, then its bytes, as they come. The answer
+    // tells whether the viewer controls this computer.
+    let (back, mut from) = mpsc::channel::<Vec<u8>>(64);
+    let controlling = Arc::new(std::sync::Mutex::new(None));
+    let (locks, holds) = (policy.lock.clone(), Arc::downgrade(&controlling));
+    std::thread::Builder::new()
+        .name("desktop-from-agent".into())
+        .spawn(move || {
+            // (One from an agent of an earlier version may lack fields.)
+            let Ok(first) = wire::read_viewer(&mut from_agent) else {
+                return;
+            };
+            // (Gone if the session ended meanwhile.)
+            if let (ToViewer::Granted { input: true, .. }, Some(l), Some(c)) =
+                (&first, &locks, holds.upgrade())
+            {
+                *c.locked() = Some(l.control());
+            }
+            let Ok(first) = wire::frame(&first) else {
+                return;
+            };
+            if back.blocking_send(first).is_err() {
+                return;
+            }
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match from_agent.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        if back
+                            .blocking_send(buf.get(..n).unwrap_or_default().to_vec())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        })?;
+    tx.send(wire::frame(&hello)?)?;
+    let relayed = || path.kind() == remotesync_core::transport::Kind::Relay;
+    tx.send(wire::frame(&ToHost::Relayed(relayed()))?)?;
+    let to = tx.clone();
+    let ends = &controlling;
+    let viewer = async move {
+        loop {
+            match wire::read_async::<ToHost>(&mut rd).await {
+                // The route is this node's to tell.
+                Ok(ToHost::Relayed(_)) => {}
+                Ok(msg) => {
+                    let end = matches!(msg, ToHost::End);
+                    if end && let Some(c) = ends.locked().as_ref() {
+                        c.closed();
+                    }
+                    if to.send(wire::frame(&msg)?).is_err() || end {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        anyhow::Ok(())
+    };
+    let agent = async {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                bytes = from.recv() => {
+                    let Some(bytes) = bytes else { break };
+                    wr.write_all(&bytes).await?;
+                }
+                _ = tick.tick() => {
+                    // (Its line closes, which ends the agent's session.)
+                    if !(policy.allowed)()
+                        || tx.send(wire::frame(&ToHost::Relayed(relayed()))?).is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        r = viewer => r,
+        r = agent => r,
+    }
+}
+
+/// How long [`agent_screen`] asks again for.
+#[cfg(any(windows, target_os = "linux"))]
+const AGENT_WAIT: Duration = Duration::from_secs(8);
+
+/// The agent or helper answered, and said no: why, for the viewer.
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Debug)]
+struct AgentRefused(String);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl std::fmt::Display for AgentRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl std::error::Error for AgentRefused {}
+
+/// A line on which the computer's screen comes, for `peer`. One that goes
+/// away before it answers is no refusal, which would close the viewer's
+/// window: the user is logging out, or the computer restarts (this node
+/// then ends too, and the viewer connects again).
+#[cfg(any(windows, target_os = "linux"))]
+fn agent_screen(
+    peer: &str,
+) -> Result<(
+    Box<dyn std::io::Read + Send>,
+    Box<dyn std::io::Write + Send>,
+)> {
+    until_answered(AGENT_WAIT, Duration::from_millis(500), || {
+        ask_agent(crate::console::Call::Screen { peer: peer.into() })
+    })
+}
+
+/// `ask`, again every `pause` until it succeeds or is refused; after
+/// `limit`, an error for the viewer (the reason goes to the log).
+#[cfg(any(windows, target_os = "linux"))]
+fn until_answered<T>(
+    limit: Duration,
+    pause: Duration,
+    mut ask: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let until = Instant::now() + limit;
+    loop {
+        match ask() {
+            Err(e) if e.downcast_ref::<AgentRefused>().is_none() => {
+                log::info!("desktop: the screen is not available yet: {e:#}");
+                if Instant::now() + pause > until {
+                    anyhow::bail!(
+                        "The screen of the remote computer is not available. Try again in a minute."
+                    );
+                }
+                std::thread::sleep(pause);
+            }
+            done => return done,
+        }
+    }
+}
+
+/// A line to the console agent, through the service (Windows), or to the
+/// login-screen helper (Linux), on which it has answered `call`.
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn ask_agent(
+    call: crate::console::Call,
+) -> Result<(
+    Box<dyn std::io::Read + Send>,
+    Box<dyn std::io::Write + Send>,
+)> {
+    use crate::console::{Call, Msg, VERSION, read_frame, write_frame};
+    #[cfg(windows)]
+    let (mut r, mut w) = remotesync_core::winservice::connect_console()?;
+    #[cfg(target_os = "linux")]
+    let (mut r, mut w): (
+        Box<dyn std::io::Read + Send>,
+        Box<dyn std::io::Write + Send>,
+    ) = {
+        let s = std::os::unix::net::UnixStream::connect(remotesync_core::loginscreen::SOCKET)
+            .context("the login-screen helper")?;
+        (Box::new(s.try_clone()?), Box::new(s))
+    };
+    for call in [Call::Hello { version: VERSION }, call] {
+        write_frame(&mut w, &call)?;
+        let answer = read_frame::<Msg>(&mut r)
+            .context("the console agent or login-screen helper did not answer")?;
+        match answer {
+            Msg::Done => {}
+            // Shown to the viewer.
+            Msg::Failed(e) => return Err(AgentRefused(e).into()),
+            other => anyhow::bail!("the console agent answered {other:?}"),
+        }
+    }
+    Ok((r, w))
+}
+
+/// The console agent's (Windows) or the login-screen helper's (Linux) side
+/// of [`through_agent`]: the session on this process's standard input and
+/// output (the line to the node), until the node goes away. On Windows it
+/// runs as SYSTEM in the console session, on whichever desktop has the
+/// input (the lock screen and UAC prompts included), with the sound; on
+/// Linux as root at the login screen's X display, until someone logs in.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
+    #[cfg(windows)]
+    AGENT.store(true, Ordering::Relaxed);
+    // SYSTEM's: the speakers' mute marker goes where only it and
+    // administrators write.
+    #[cfg(windows)]
+    let home = remotesync_core::winservice::make_data_dir()?;
+    #[cfg(target_os = "linux")]
+    let home = std::path::PathBuf::from("/run/remotesync");
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::create_dir_all(&home);
+    if sound {
+        crate::remote::audio::restore_after_crash(&home);
+    }
+    // The node's to decide; at the login screen, until someone logs in.
+    #[cfg(windows)]
+    let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (Arc::new(|| true), OFF);
+    // At the login screen, or the owner's own Wayland session (which the
+    // helper shows through KMS): not once someone else's session shows.
+    #[cfg(target_os = "linux")]
+    let (allowed, off): (Arc<dyn Fn() -> bool + Send + Sync>, &str) = (
+        Arc::new(|| {
+            use remotesync_core::loginscreen;
+            loginscreen::owner().is_some_and(|o| loginscreen::shows(&o))
+        }),
+        LOGGED_IN,
+    );
+    // A host device's sessions are announced to whoever's session is on
+    // the display.
+    #[cfg(target_os = "linux")]
+    let announce: Option<Announce> = remotesync_core::loginscreen::owner()
+        .filter(|o| o.host)
+        .map(|_| Arc::new(crate::console::announce) as Announce);
+    #[cfg(windows)]
+    let announce: Option<Announce> = remotesync_core::winservice::host::is()
+        .then(|| Arc::new(crate::console::announce) as Announce);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    rt.block_on(session(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        peer,
+        Route::Told(Arc::new(AtomicBool::new(false))),
+        home,
+        Policy {
+            allowed,
+            off,
+            // At the login screen: the viewer connects again, to the session
+            // of whoever logged in.
+            quietly: cfg!(target_os = "linux"),
+            sound,
+            lock: None,
+            // The node cut the viewer's hello to what it may do.
+            control: true,
+            announce,
+        },
+        || None,
+    ))
+}
+
+/// This process is the console agent (it switches the virtual display on
+/// itself, as SYSTEM).
+#[cfg(windows)]
+pub static AGENT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_that_goes_away_is_asked_for_again_and_a_refusal_is_final() {
+        let ms = Duration::from_millis;
+        // Gone twice (the computer logs out), then there.
+        let mut asked = 0;
+        let got = until_answered(ms(500), ms(1), || {
+            asked += 1;
+            anyhow::ensure!(asked > 2, "gone");
+            Ok(asked)
+        });
+        assert_eq!(got.unwrap(), 3);
+        // Refused: at once, in its words.
+        let mut asked = 0;
+        let refused = until_answered::<()>(ms(500), ms(1), || {
+            asked += 1;
+            Err(AgentRefused("No".into()).into())
+        });
+        assert_eq!((refused.unwrap_err().to_string(), asked), ("No".into(), 1));
+        // Never there: said without the cause.
+        let never = until_answered::<()>(ms(5), ms(1), || anyhow::bail!("whole buffer"));
+        assert!(!format!("{:#}", never.unwrap_err()).contains("buffer"));
+    }
+}
