@@ -71,6 +71,14 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   On a Wayland login screen, the process captures through KMS (below), and takes input through the helper's virtual devices.
   The session wakes a display that power management turned off, and carries no sound.
   When someone logs in, it ends without a message, and the owner's node, until it has started again for their session, answers no new session: the viewer connects again, and continues with that session.
+- **A display for a sleeping monitor** (`input/src/standin.rs`).
+  Many monitors leave their port as they sleep: DRM shows no monitor, the desktop draws nothing, and a key press wakes nothing.
+  Before a session starts, the node asks the helper for a display.
+  Where none is lit and a key press lights none, the helper puts a stand-in on a free output, HDMI outputs first: it sets the output's status in sysfs to `on`, with the description (EDID) of a 1920×1080 monitor in debugfs.
+  The owner's node, in the owner's own X11 session, may also ask for a display, and for nothing else.
+  The stand-in stays after the session, so that logging in does not remove it.
+  A monitor that wakes on the same output replaces it where the graphics driver keeps the stand-in without the forced status, as AMD's does; a monitor on another output has the helper remove it.
+  A kernel in lockdown, as with Secure Boot on some distributions, does not permit the description, and then no stand-in is made.
 - **The owner's Wayland session.**
   X11 cannot capture a Wayland desktop, so the owner's node, running in a Wayland session, also requests its screen from the helper.
   The helper shows it, through KMS and with input through its virtual devices, while that session is the active one on `seat0`.

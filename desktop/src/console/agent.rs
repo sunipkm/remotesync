@@ -122,6 +122,7 @@ pub fn serve(
             | Call::HoldNode { .. }
             | Call::Enroll { .. }
             | Call::Leave
+            | Call::Display
             | Call::VirtualDisplay { .. } => Msg::Failed("supported only by the service".into()),
         };
         if write_frame(&mut *w.locked(), &msg).is_err() {

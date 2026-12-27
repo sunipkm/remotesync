@@ -33,6 +33,24 @@ pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any 
     Ok(None)
 }
 
+/// Whether X has a monitor, or gets one within `most`. (Unknown: it has.)
+pub fn has_monitor(most: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + most;
+    let look = || -> Result<bool> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots.get(screen).context("no such X screen")?;
+        let reply = conn.randr_get_monitors(root.root, true)?.reply()?;
+        Ok(!reply.monitors.is_empty())
+    };
+    while !look().unwrap_or(true) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
 /// Taps Shift through a virtual keyboard (uinput), and lets the compositor
 /// turn the display on.
 fn wake_by_key() -> Result<()> {

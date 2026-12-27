@@ -9,6 +9,7 @@
 //! desktop session, in a process of its own ([`SCREEN_COMMAND`]) with
 //! access to the login screen's X display.
 
+use std::io::Read as _;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,6 +21,8 @@ use anyhow::{Context, Result, bail};
 use remotesync_core::Locked;
 use remotesync_core::loginscreen::{self, Owner};
 
+use super::{Call, Msg, read_frame, write_frame};
+
 /// The helper's command for a remote desktop session at the login screen,
 /// on its standard input and output (see `remote::host_at_login_screen`).
 pub const SCREEN_COMMAND: [&str; 2] = ["login-screen", "screen"];
@@ -30,6 +33,10 @@ pub const NOTIFY_COMMAND: [&str; 2] = ["login-screen", "notify"];
 
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How long a connection may take to say what it is for.
+const FIRST_CALL: Duration = Duration::from_secs(5);
+/// How often a stand-in display is looked after.
+const TEND_EVERY: Duration = Duration::from_secs(2);
 /// How often the helper checks that its owner still exists.
 const OWNER_EVERY: Duration = Duration::from_secs(30);
 
@@ -78,7 +85,9 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
             owner.unit()
         ));
     }
-    if !on_display(owner) {
+    // (The owner's own X11 session, which their node shows by itself, may
+    // only ask for a display: see `serve_owner`.)
+    if !on_display(owner) && loginscreen::active_user() != Some(owner.uid) {
         return Some("nothing this helper may show is on the display".into());
     }
     None
@@ -97,6 +106,17 @@ fn on_display(owner: &Owner) -> bool {
 /// desktop last failed to open, said once until that changes (the node
 /// tries again and again while no display is lit).
 fn serve_owner(s: UnixStream, owner: &Owner, failed: &Mutex<Option<String>>) -> Result<()> {
+    // The first call says what the connection is for.
+    s.set_read_timeout(Some(FIRST_CALL))?;
+    let first: Call = read_frame(&mut &s)?;
+    s.set_read_timeout(None)?;
+    if matches!(first, Call::Display) {
+        return light(&s, owner);
+    }
+    if !on_display(owner) {
+        log::info!("login screen: refused a connection: nothing it may show is on the display");
+        return Ok(());
+    }
     let desktop = match open_desktop(owner) {
         Ok(d) => d,
         Err(e) => {
@@ -111,9 +131,31 @@ fn serve_owner(s: UnixStream, owner: &Owner, failed: &Mutex<Option<String>>) -> 
     };
     *failed.locked() = None;
     log::info!("login screen: {}'s RemoteSync connected", owner.user);
-    let r = serve_desktop(desktop, s, owner);
+    let r = serve_desktop(desktop, first, s, owner);
     log::info!("login screen: done");
     r
+}
+
+/// Answers [`Call::Display`]: has a display on for the owner's session.
+fn light(mut s: &UnixStream, owner: &Owner) -> Result<()> {
+    // A host device's X11 session is shown through X, which has its display
+    // where DRM shows none (NVIDIA's driver).
+    let through_x = owner.host && loginscreen::session_x11().is_ok();
+    let answer = if through_x {
+        Msg::Done
+    } else {
+        match remotesync_input::login::light_display() {
+            Ok(_) => Msg::Done,
+            Err(e) => {
+                log::warn!("login screen: no display: {e:#}");
+                // Shown to the viewer.
+                Msg::Failed(format!(
+                    "No display is on at this computer, and none could be turned on ({e:#})."
+                ))
+            }
+        }
+    };
+    write_frame(&mut s, &answer)
 }
 
 /// The login screen's input, for the owner's node.
@@ -138,6 +180,7 @@ fn open_desktop(owner: &Owner) -> Result<remotesync_input::login::LoginScreen> {
 /// Serves the node's calls on `desktop` (see [`serve_owner`]).
 fn serve_desktop(
     desktop: remotesync_input::login::LoginScreen,
+    first: Call,
     s: UnixStream,
     owner: &Owner,
 ) -> Result<()> {
@@ -156,7 +199,11 @@ fn serve_desktop(
         }
     });
     let session = s.try_clone()?;
-    let r = super::serve(&desktop, s.try_clone()?, s);
+    // The first call again, then the rest.
+    let mut read = Vec::new();
+    write_frame(&mut read, &first)?;
+    let calls = std::io::Cursor::new(read).chain(s.try_clone()?);
+    let r = super::serve(&desktop, calls, s);
     done.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     drop(desktop);
@@ -266,6 +313,14 @@ pub fn run_login_helper() -> Result<()> {
             }
         });
     }
+    // A stand-in display goes once a real monitor is seen, also one that an
+    // earlier run of this helper made.
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(TEND_EVERY);
+            remotesync_input::standin::tend();
+        }
+    });
     let failed: Arc<Mutex<Option<String>>> = Arc::default();
     for conn in listener.incoming() {
         let s = match conn {

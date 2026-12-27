@@ -82,6 +82,9 @@ pub enum Call {
     },
     /// To the agent: lock the console, as Windows+L does.
     Lock,
+    /// To Linux's login-screen helper, first on a connection: have a
+    /// display on, for a remote desktop session about to start.
+    Display,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -148,6 +151,7 @@ mod tests {
             },
             Call::Screen { peer: user() },
             Call::Lock,
+            Call::Display,
         ];
         for c in ours {
             let bytes = postcard::to_stdvec(&c).unwrap();

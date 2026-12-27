@@ -323,9 +323,41 @@ impl Drop for Sound {
     }
 }
 
+/// Has the login-screen helper (root) turn a display on, where none is.
+#[cfg(target_os = "linux")]
+fn ask_display() -> Result<()> {
+    use crate::console::{Call, Msg, read_frame, write_frame};
+    let mut s = std::os::unix::net::UnixStream::connect(remotesync_core::loginscreen::SOCKET)
+        .context("the login-screen helper")?;
+    write_frame(&mut s, &Call::Display)?;
+    match read_frame::<Msg>(&mut s).context("the login-screen helper did not answer")? {
+        Msg::Done => Ok(()),
+        Msg::Failed(e) => anyhow::bail!("{e}"),
+        other => anyhow::bail!("the login-screen helper answered {other:?}"),
+    }
+}
+
 /// A session on this node's own connection.
 async fn direct(conn: ServiceConn, home: std::path::PathBuf, policy: Policy) -> Result<()> {
     let peer = conn.peer_name.clone();
+    // The monitor left its port as it went to sleep: X has none, and the
+    // desktop draws nothing. Without the helper, the session goes on with
+    // what there is.
+    #[cfg(target_os = "linux")]
+    if (policy.allowed)() && !wayland_session() {
+        tokio::task::spawn_blocking(|| {
+            if super::capture::has_monitor(Duration::ZERO) {
+                return;
+            }
+            match ask_display() {
+                Ok(()) => {
+                    super::capture::has_monitor(Duration::from_secs(5));
+                }
+                Err(e) => log::info!("desktop: X shows no monitor: {e:#}"),
+            }
+        })
+        .await?;
+    }
     let route = Route::Path(conn.stream.path());
     let report = conn.stream.path_report();
     let report = move || report.as_ref().map(|r| r());
@@ -805,6 +837,11 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
         return Ok(());
     }
     log::info!("desktop: {who} is viewing this screen, through the console's helper");
+    #[cfg(target_os = "linux")]
+    if let Err(e) = tokio::task::spawn_blocking(ask_display).await? {
+        put(&mut wr, &ToViewer::Refused(format!("{e:#}"))).await?;
+        return Err(e);
+    }
     let line =
         tokio::task::spawn_blocking(move || ask_agent(crate::console::Call::Screen { peer: who }))
             .await?;
@@ -942,9 +979,12 @@ fn ask_agent(
     };
     for call in [Call::Hello { version: VERSION }, call] {
         write_frame(&mut w, &call)?;
-        match read_frame::<Msg>(&mut r)? {
+        let answer = read_frame::<Msg>(&mut r)
+            .context("the part of RemoteSync that shows this computer's screen did not answer")?;
+        match answer {
             Msg::Done => {}
-            Msg::Failed(e) => anyhow::bail!("the console agent: {e}"),
+            // Shown to the viewer.
+            Msg::Failed(e) => anyhow::bail!("{e}"),
             other => anyhow::bail!("the console agent answered {other:?}"),
         }
     }

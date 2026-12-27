@@ -299,6 +299,20 @@ fn wake_display() -> Result<Bounds> {
     bail!("no display lit after a key press: the display is off, or no monitor is connected")
 }
 
+/// Has a display on: the one that is, one that a key wakes, or, where no
+/// monitor is seen (many leave their port as they sleep), a stand-in.
+pub fn light_display() -> Result<Bounds> {
+    if let Ok(d) = drm_display() {
+        return Ok(d);
+    }
+    if crate::standin::any_connected()
+        && let Ok(d) = wake_display()
+    {
+        return Ok(d);
+    }
+    crate::standin::make()
+}
+
 /// The display the login screen is on: of the lit ones on every card, the
 /// one at the top left.
 pub fn drm_display() -> Result<Bounds> {

@@ -26,6 +26,8 @@ mod macos;
 #[cfg(any(target_os = "macos", windows, test))]
 mod repeat;
 #[cfg(target_os = "linux")]
+pub mod standin;
+#[cfg(target_os = "linux")]
 mod uinput;
 #[cfg(target_os = "linux")]
 mod wayland;

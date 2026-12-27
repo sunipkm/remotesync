@@ -487,6 +487,9 @@ If the session cannot start, the window closes and a message gives the reason.
   The viewing device's pointer shows while the session connects again, and when the picture does not follow it for half a second.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
   On Linux, muting requires PipeWire.
+- A Linux computer whose monitor sleeps, or that has none, shows a stand-in display of 1920×1080 at its login screen, until a monitor wakes or is connected.
+  The administrator's own X11 desktop does so as well.
+  Both require *Type at the login screen*, or the package for host devices.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
   *Control* warns before starting such a session, and the window shows the time remaining.
 - *Settings → Remote Desktop → Allow Remote Desktop*, on by default, is set on the computer being viewed.
@@ -496,7 +499,7 @@ If the session cannot start, the window closes and a message gives the reason.
   A lost connection locks it after 30 seconds, unless a device controls the computer again by then.
   A session that only viewed the screen does not lock it.
   On Linux, the lock requires a desktop that follows the login manager's lock request, as GNOME and KDE do.
-- *Settings → Remote Desktop → Video Bitrate* (20 Mbit/s by default) and *Sound Bitrate* (128 kbit/s) are set on the viewing device, and apply to the sessions it opens from then on.
+- *Settings → Remote Desktop → Video Bitrate* (20 Mbit/s by default), *Frame Rate* (30 frames per second) and *Sound Bitrate* (128 kbit/s) are set on the viewing device, and apply to the sessions it opens from then on.
   A lower video bitrate suits a slow connection.
   The sound bitrate applies to compressed sound: Windows computers send uncompressed sound (1.5 Mbit/s) over direct connections, and at most 192 kbit/s through the relay.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
@@ -522,7 +525,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - *Send Ctrl+Alt+Del* appears for Windows and Linux computers, and requires control.
   On Windows, it requires *Keep running when logged out*: only the console agent of RemoteSync's service, which runs as SYSTEM, may send the sequence, and it allows services to do so through the `SoftwareSASGeneration` policy the first time.
 - The bitrate chosen applies until the window closes; *Settings → Remote Desktop → Video Bitrate* remains the starting value.
-- A session starts at 30 frames per second, and the frame rate chosen applies until the window closes.
+- The frame rate chosen also applies until the window closes; *Settings → Remote Desktop → Frame Rate* remains the starting value.
   The picture pauses briefly while the computer starts its encoder again.
   A higher frame rate divides the same bitrate among more frames, and requires a screen, a graphics card and a connection that keep up.
 - The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Frame Rate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
