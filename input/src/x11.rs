@@ -461,7 +461,7 @@ mod tests {
     /// again for the next session). Needs Xvfb; skipped without it.
     #[test]
     fn a_server_that_goes_away_is_not_alive() {
-        let display = ":97";
+        let display = ":99";
         let Ok(mut xvfb) = std::process::Command::new("Xvfb")
             .args([display, "-nolisten", "tcp", "-screen", "0", "640x480x24"])
             .stderr(std::process::Stdio::null())

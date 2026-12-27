@@ -148,7 +148,9 @@ pub(crate) fn make() -> Result<Bounds> {
             why = e;
             continue;
         }
-        if !wait(Duration::from_secs(5), || lit().is_some()) {
+        let drawn = super::login::tap_until_lit(Duration::from_secs(5));
+        if !matches!(drawn, Ok(Some(_))) {
+            log::info!("display: a stand-in on {} was not drawn on", o.name);
             o.release();
             why = anyhow::anyhow!("the desktop did not draw on {}", o.name);
             continue;
@@ -163,7 +165,7 @@ pub(crate) fn make() -> Result<Bounds> {
         let let_go = o.describe(b"reset").and_then(|()| o.status("detect"));
         if let_go.is_err() || !o.connected() {
             o.take()?;
-            wait(Duration::from_secs(5), || lit().is_some());
+            super::login::tap_until_lit(Duration::from_secs(5))?;
         }
         log::info!("display: no monitor was seen: a stand-in is on {}", o.name);
         return lit().context("the stand-in display went off");

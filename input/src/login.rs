@@ -276,6 +276,17 @@ const KEY_LEFTSHIFT: u32 = 42;
 /// virtual keyboard taps Shift until DRM shows a lit display, for a few
 /// seconds.
 fn wake_display() -> Result<Bounds> {
+    let d = tap_until_lit(std::time::Duration::from_secs(4))?.context(
+        "no display lit after a key press: the display is off, or no monitor is connected",
+    )?;
+    log::info!("login screen: a key press lit the display");
+    Ok(d)
+}
+
+/// Taps Shift until DRM shows a lit display, for `most`: a desktop that
+/// blanked its screen lights a display only once someone is there, a new
+/// one too.
+pub(crate) fn tap_until_lit(most: std::time::Duration) -> Result<Option<Bounds>> {
     use std::time::{Duration, Instant};
     // The pointer's range is of no use here: only the keyboard is.
     let mut keyboard = Uinput::new(Bounds {
@@ -284,7 +295,7 @@ fn wake_display() -> Result<Bounds> {
         width: 1920,
         height: 1080,
     })?;
-    let until = Instant::now() + Duration::from_secs(4);
+    let until = Instant::now() + most;
     // The compositor takes a moment to find a new device.
     std::thread::sleep(Duration::from_millis(500));
     while Instant::now() < until {
@@ -292,11 +303,10 @@ fn wake_display() -> Result<Bounds> {
         keyboard.key(KEY_LEFTSHIFT, false)?;
         std::thread::sleep(Duration::from_millis(500));
         if let Ok(d) = drm_display() {
-            log::info!("login screen: a key press lit the display");
-            return Ok(d);
+            return Ok(Some(d));
         }
     }
-    bail!("no display lit after a key press: the display is off, or no monitor is connected")
+    Ok(None)
 }
 
 /// Has a display on: the one that is, one that a key wakes, or, where no
