@@ -22,7 +22,7 @@ use remotesync_core::service::Flow;
 use remotesync_desktop::remote::{SERVICE, wire};
 use remotesync_input::open_x11;
 use remotesync_server::{App, auth, config, db::Db};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 const HOST_DISPLAY: &str = ":95";
 
@@ -273,77 +273,8 @@ async fn run() {
     let x = open_x11(HOST_DISPLAY).unwrap();
     until("the pointer moved", || x.pointer().ok() == Some((320, 400))).await;
 
-    // The session menu: a ping is answered, the bitrate changes while the
-    // pictures go on, and with the sound off no more of it comes.
-    let send = |m: wire::ToHost| wire::frame(&m).unwrap();
-    wr.write_all(&send(wire::ToHost::Ping(7))).await.unwrap();
-    wr.write_all(&send(wire::ToHost::Bitrate(1_000)))
-        .await
-        .unwrap();
-    wr.write_all(&send(wire::ToHost::Sound(false)))
-        .await
-        .unwrap();
-    let (mut pong, mut frames, mut quiet_since) = (false, 0, None::<usize>);
-    let mut after_quiet = 0;
-    while !(pong && frames >= 60) {
-        match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
-            wire::ToViewer::Pong(7) => pong = true,
-            wire::ToViewer::Frame { .. } => {
-                frames += 1;
-                if quiet_since.is_some() {
-                    after_quiet += 1;
-                }
-                // Sound already sent may still arrive at first.
-                if frames == 15 {
-                    quiet_since = Some(frames);
-                }
-            }
-            wire::ToViewer::Audio { .. } => {
-                assert!(
-                    after_quiet < 15,
-                    "sound kept coming after it was turned off"
-                );
-            }
-            other => panic!("unexpected: {other:?}"),
-        }
-    }
-    // Another frame rate, during the session: the pictures go on at it,
-    // from a keyframe, and at the same size (nothing says it changed).
-    for fps in [60, 120, 30] {
-        wr.write_all(&send(wire::ToHost::FrameRate(fps)))
-            .await
-            .unwrap();
-        let asked = tokio::time::Instant::now();
-        let (mut from, mut frames, mut keyframe_after) = (None, 0u32, None);
-        loop {
-            let m = wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap();
-            let now = tokio::time::Instant::now();
-            match m {
-                wire::ToViewer::Frame { keyframe, .. } => {
-                    if keyframe && keyframe_after.is_none() {
-                        keyframe_after = Some(now - asked);
-                    }
-                    // The new encoder has started, and settled.
-                    if now - asked < Duration::from_secs(2) {
-                        continue;
-                    }
-                    frames += 1;
-                    let from = *from.get_or_insert(now);
-                    if now - from >= Duration::from_secs(3) {
-                        break;
-                    }
-                }
-                wire::ToViewer::Audio { .. } => {}
-                other => panic!("unexpected: {other:?}"),
-            }
-        }
-        let rate = f64::from(frames - 1) / 3.0;
-        println!("asked for {fps} a second: {rate:.1}, a keyframe after {keyframe_after:?}");
-        assert!(keyframe_after.is_some(), "a new encoder starts with one");
-        assert!(rate <= f64::from(fps) * 1.1, "{rate} a second for {fps}");
-        // 120 is up to the computer.
-        assert!(rate >= f64::from(fps.min(60)) * 0.8, "{rate} for {fps}");
-    }
+    session_menu(&mut rd, &mut wr).await;
+    frame_rates(&mut rd, &mut wr).await;
 
     // Ctrl+Alt+Del is three keys on Linux: down and up again.
     wr.write_all(&send(wire::ToHost::SecureAttention))
@@ -380,6 +311,91 @@ async fn run() {
     // What arrived decodes (where ffprobe is installed).
     let file = dv.path().join("screen.h264");
     std::fs::write(&file, &stream).unwrap();
+    decodes(&file);
+}
+
+fn send(m: wire::ToHost) -> Vec<u8> {
+    wire::frame(&m).unwrap()
+}
+
+/// The session menu: a ping is answered, the bitrate changes while the
+/// pictures go on, and with the sound off no more of it comes.
+async fn session_menu(mut rd: impl AsyncRead + Unpin, mut wr: impl AsyncWrite + Unpin) {
+    wr.write_all(&send(wire::ToHost::Ping(7))).await.unwrap();
+    wr.write_all(&send(wire::ToHost::Bitrate(1_000)))
+        .await
+        .unwrap();
+    wr.write_all(&send(wire::ToHost::Sound(false)))
+        .await
+        .unwrap();
+    let (mut pong, mut frames, mut quiet_since) = (false, 0, None::<usize>);
+    let mut after_quiet = 0;
+    while !(pong && frames >= 60) {
+        match wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap() {
+            wire::ToViewer::Pong(7) => pong = true,
+            wire::ToViewer::Frame { .. } => {
+                frames += 1;
+                if quiet_since.is_some() {
+                    after_quiet += 1;
+                }
+                // Sound already sent may still arrive at first.
+                if frames == 15 {
+                    quiet_since = Some(frames);
+                }
+            }
+            wire::ToViewer::Audio { .. } => {
+                assert!(
+                    after_quiet < 15,
+                    "sound kept coming after it was turned off"
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}
+
+/// Another frame rate, during the session: the pictures go on at it, from a
+/// keyframe, and at the same size (nothing says it changed).
+async fn frame_rates(mut rd: impl AsyncRead + Unpin, mut wr: impl AsyncWrite + Unpin) {
+    for fps in [60, 120, 30] {
+        wr.write_all(&send(wire::ToHost::FrameRate(fps)))
+            .await
+            .unwrap();
+        let asked = tokio::time::Instant::now();
+        let (mut from, mut frames, mut keyframe_after) = (None, 0u32, None);
+        loop {
+            let m = wire::read_async::<wire::ToViewer>(&mut rd).await.unwrap();
+            let now = tokio::time::Instant::now();
+            match m {
+                wire::ToViewer::Frame { keyframe, .. } => {
+                    if keyframe && keyframe_after.is_none() {
+                        keyframe_after = Some(now - asked);
+                    }
+                    // The new encoder has started, and settled.
+                    if now - asked < Duration::from_secs(2) {
+                        continue;
+                    }
+                    frames += 1;
+                    let from = *from.get_or_insert(now);
+                    if now - from >= Duration::from_secs(3) {
+                        break;
+                    }
+                }
+                wire::ToViewer::Audio { .. } => {}
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        let rate = f64::from(frames - 1) / 3.0;
+        println!("asked for {fps} a second: {rate:.1}, a keyframe after {keyframe_after:?}");
+        assert!(keyframe_after.is_some(), "a new encoder starts with one");
+        assert!(rate <= f64::from(fps) * 1.1, "{rate} a second for {fps}");
+        // 120 is up to the computer.
+        assert!(rate >= f64::from(fps.min(60)) * 0.8, "{rate} for {fps}");
+    }
+}
+
+/// Checks with ffprobe, where it is installed, the pictures in `file`.
+fn decodes(file: &std::path::Path) {
     if let Ok(out) = Command::new("ffprobe")
         .args(["-v", "error", "-count_frames", "-select_streams", "v"])
         .args([
@@ -388,7 +404,7 @@ async fn run() {
             "-of",
             "csv=p=0",
         ])
-        .arg(&file)
+        .arg(file)
         .output()
     {
         let said = String::from_utf8_lossy(&out.stdout);
