@@ -336,6 +336,8 @@ async fn run() {
             .find(|s| s.name == "camera")
             .map_or(0, |s| s.lost)
     };
+    // Counted just after the file is gone.
+    until("the deleted file was counted", || lost(&camera) > 0).await;
     assert_eq!(lost(&camera), 1);
     {
         let mut cfg = camera.config.locked();
