@@ -1,12 +1,13 @@
 //! Framebuffers and the encoder's frames (DMA-BUFs) as EGL images.
 
 use anyhow::{Context, Result, anyhow};
-use drm::control::{Device as _, framebuffer};
+use drm::buffer::DrmFourcc;
+use drm::control::Device as _;
 use glow::HasContext;
 use khronos_egl as egl;
 use std::os::fd::AsRawFd;
 
-use super::{Capture, Imported};
+use super::{Capture, Imported, Layer};
 
 const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
 const EGL_LINUX_DRM_FOURCC_EXT: usize = 0x3271;
@@ -19,6 +20,37 @@ pub(super) const GL_TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
 /// DRM's "no modifier given" (implicit layout).
 const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
+// EGL_EXT_image_dma_buf_import's hints for YUV.
+const YUV_COLOR_SPACE_HINT: usize = 0x327B;
+const SAMPLE_RANGE_HINT: usize = 0x327C;
+const REC601: usize = 0x327F;
+const FULL_RANGE: usize = 0x3282;
+const NARROW_RANGE: usize = 0x3283;
+
+/// Whether a format's colors need the hints (a video's).
+fn is_yuv(format: u32) -> bool {
+    use DrmFourcc::*;
+    [
+        Nv12, Nv21, Nv16, Nv61, P010, P012, P016, Yuv420, Yvu420, Yuyv, Yvyu, Uyvy, Vyuy,
+    ]
+    .iter()
+    .any(|f| *f as u32 == format)
+}
+
+/// A framebuffer: its memory and its layout. (DRM gives the ID of one that
+/// is gone to the next.)
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Key {
+    /// The first DMA-BUF's inode, which stays its own while it is open.
+    memory: u64,
+    size: (u32, u32),
+    format: u32,
+    modifier: u64,
+    planes: Vec<(u32, u32)>,
+    /// The encoding and whether it uses the full range, for YUV.
+    colors: Option<(u64, bool)>,
+}
+
 /// One plane of a DMA-BUF image.
 #[derive(Clone, Copy)]
 pub(super) struct PlaneDesc {
@@ -28,35 +60,59 @@ pub(super) struct PlaneDesc {
 }
 
 impl Capture {
-    /// A framebuffer, imported through EGL with all its planes.
-    pub(super) fn import(&mut self, fb: framebuffer::Handle) -> Result<Imported> {
+    /// A plane's framebuffer, imported through EGL with all its planes, or
+    /// as it was imported before.
+    pub(super) fn imported(&mut self, layer: &Layer) -> Result<Key> {
         let info = self
             .card
-            .get_planar_framebuffer(fb)
+            .get_planar_framebuffer(layer.fb)
             .context("the framebuffer (root, or CAP_SYS_ADMIN, is needed)")?;
-        let (w, h) = info.size();
-        let modifier = info.modifier().map(u64::from).unwrap_or(MOD_INVALID);
+        let buffers = info.buffers();
         let mut fds = Vec::new();
         let mut planes = Vec::new();
-        for ((buffer, offset), pitch) in info
-            .buffers()
-            .iter()
-            .zip(info.offsets().iter())
-            .zip(info.pitches().iter())
-        {
+        let mut exported = Ok(());
+        for ((buffer, offset), pitch) in buffers.iter().zip(info.offsets()).zip(info.pitches()) {
             let Some(b) = buffer else { break };
-            let fd = self
-                .card
-                .buffer_to_prime_fd(*b, drm::CLOEXEC)
-                .context("exporting the framebuffer")?;
-            planes.push(PlaneDesc {
-                fd: fd.as_raw_fd(),
-                offset: *offset,
-                pitch: *pitch,
-            });
-            fds.push(fd);
+            match self.card.buffer_to_prime_fd(*b, drm::CLOEXEC) {
+                Ok(fd) => {
+                    planes.push(PlaneDesc {
+                        fd: fd.as_raw_fd(),
+                        offset,
+                        pitch,
+                    });
+                    fds.push(fd);
+                }
+                Err(e) => {
+                    exported = Err(e).context("exporting the framebuffer");
+                    break;
+                }
+            }
         }
-        let image = self.image((w, h), info.pixel_format() as u32, modifier, &planes)?;
+        // The file descriptors keep the memory; the handles would, too, for
+        // as long as the card is open. (Planes may share one.)
+        let mut handles: Vec<_> = buffers.into_iter().flatten().collect();
+        handles.sort_by_key(|h| u32::from(*h));
+        handles.dedup();
+        for h in handles {
+            let _ = self.card.close_buffer(h);
+        }
+        exported?;
+        let first = fds.first().context("a framebuffer without memory")?;
+        let format = info.pixel_format() as u32;
+        let key = Key {
+            memory: rustix::fs::fstat(first).context("the framebuffer")?.st_ino,
+            size: info.size(),
+            format,
+            modifier: info.modifier().map(u64::from).unwrap_or(MOD_INVALID),
+            planes: planes.iter().map(|p| (p.offset, p.pitch)).collect(),
+            colors: is_yuv(format).then_some((layer.encoding, layer.full_range)),
+        };
+        let drawn = self.grabs;
+        if let Some(i) = self.images.get_mut(&key) {
+            i.drawn = drawn;
+            return Ok(key);
+        }
+        let image = self.image(key.size, format, key.modifier, &planes, key.colors)?;
         // SAFETY: GL calls on the current context; the image lives as long
         // as the texture (both kept in `Imported`).
         let texture = unsafe {
@@ -75,12 +131,15 @@ impl Capture {
             );
             t
         };
-        Ok(Imported {
+        let imported = Imported {
             image,
             texture,
             _fds: fds,
-            size: (w, h),
-        })
+            size: key.size,
+            drawn,
+        };
+        self.images.insert(key.clone(), imported);
+        Ok(key)
     }
 
     /// An EGL image of a DMA-BUF.
@@ -90,6 +149,7 @@ impl Capture {
         format: u32,
         modifier: u64,
         planes: &[PlaneDesc],
+        colors: Option<(u64, bool)>,
     ) -> Result<egl::Image> {
         let mut a: Vec<usize> = vec![
             egl::WIDTH as usize,
@@ -117,6 +177,15 @@ impl Capture {
                     (modifier >> 32) as usize,
                 ]);
             }
+        }
+        if let Some((encoding, full)) = colors {
+            // DRM's encodings in EGL's order: BT.601, BT.709, BT.2020.
+            a.extend([
+                YUV_COLOR_SPACE_HINT,
+                REC601 + encoding.min(2) as usize,
+                SAMPLE_RANGE_HINT,
+                if full { FULL_RANGE } else { NARROW_RANGE },
+            ]);
         }
         a.push(egl::NONE as usize);
         // SAFETY: EGL_EXT_image_dma_buf_import takes no context or client

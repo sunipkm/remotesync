@@ -4,12 +4,12 @@
 use crate::remote::capture::Picture;
 use crate::remote::encode::Encoder;
 use anyhow::{Context, Result, anyhow, bail};
-use drm::control::framebuffer;
 use glow::HasContext;
 use khronos_egl as egl;
 
 use super::Capture;
-use super::import::{GL_TEXTURE_EXTERNAL_OES, PlaneDesc};
+use super::import::{GL_TEXTURE_EXTERNAL_OES, Key, PlaneDesc};
+use super::layers::{Layer, OPAQUE};
 
 const fn fourcc(c: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*c)
@@ -24,63 +24,71 @@ pub(super) struct Programs {
 
 const VERTEX: &str = "#version 300 es
 uniform vec4 rect;
+uniform vec4 crop;
 out vec2 uv;
 void main() {
     vec2 p = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
-    uv = p;
+    uv = mix(crop.xy, crop.zw, p);
     vec2 at = mix(rect.xy, rect.zw, p);
     gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
 }";
 
+/// A plane's color, premultiplied, as it is blended over what is below:
+/// `blend` as in `layers`.
+macro_rules! layer {
+    () => {
+        "#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+in vec2 uv;
+uniform samplerExternalOES t;
+uniform int blend;
+uniform float alpha;
+out vec4 c;
+vec4 layer() {
+    vec4 s = texture(t, uv);
+    if (blend == 2) s.a = 1.0;
+    if (blend == 1) s.rgb *= s.a;
+    return s * alpha;
+}
+"
+    };
+}
+
 /// BT.709, limited range (what the encoders say they send).
-pub(super) const FRAGMENT_Y: &str = "#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
-precision highp float;
-in vec2 uv;
-uniform samplerExternalOES t;
-uniform float premultiplied;
-out vec4 c;
-void main() {
-    vec4 s = texture(t, uv);
-    float a = mix(1.0, s.a, premultiplied);
-    c = vec4(0.0625 * a + dot(s.rgb, vec3(0.1826, 0.6142, 0.0620)), 0.0, 0.0, a);
-}";
+pub(super) const FRAGMENT_Y: &str = concat!(
+    layer!(),
+    "void main() {
+    vec4 s = layer();
+    c = vec4(0.0625 * s.a + dot(s.rgb, vec3(0.1826, 0.6142, 0.0620)), 0.0, 0.0, s.a);
+}"
+);
 
-pub(super) const FRAGMENT_UV: &str = "#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
-precision highp float;
-in vec2 uv;
-uniform samplerExternalOES t;
-uniform float premultiplied;
-out vec4 c;
-void main() {
-    vec4 s = texture(t, uv);
-    float a = mix(1.0, s.a, premultiplied);
-    c = vec4(0.5 * a + dot(s.rgb, vec3(-0.1006, -0.3386, 0.4392)),
-             0.5 * a + dot(s.rgb, vec3(0.4392, -0.3989, -0.0403)), 0.0, a);
-}";
+pub(super) const FRAGMENT_UV: &str = concat!(
+    layer!(),
+    "void main() {
+    vec4 s = layer();
+    c = vec4(0.5 * s.a + dot(s.rgb, vec3(-0.1006, -0.3386, 0.4392)),
+             0.5 * s.a + dot(s.rgb, vec3(0.4392, -0.3989, -0.0403)), 0.0, s.a);
+}"
+);
 
-pub(super) const FRAGMENT_BGRX: &str = "#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
-precision highp float;
-in vec2 uv;
-uniform samplerExternalOES t;
-uniform float premultiplied;
-out vec4 c;
-void main() {
-    vec4 s = texture(t, uv);
-    float a = mix(1.0, s.a, premultiplied);
-    c = vec4(s.b, s.g, s.r, a);
-}";
+pub(super) const FRAGMENT_BGRX: &str = concat!(
+    layer!(),
+    "void main() {
+    vec4 s = layer();
+    c = vec4(s.b, s.g, s.r, s.a);
+}"
+);
+
+/// Black, as each program's output has it.
+const BLACK_Y: [f32; 4] = [0.0625, 0.0, 0.0, 1.0];
+const BLACK_UV: [f32; 4] = [0.5, 0.5, 0.0, 1.0];
+const BLACK_BGRX: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 impl Capture {
-    /// The screen (and cursor) into one of the VA encoder's NV12 frames.
-    pub(super) fn draw_nv12(
-        &mut self,
-        enc: &Encoder,
-        fb: framebuffer::Handle,
-        cursor: Option<(framebuffer::Handle, (i32, i32, u32, u32))>,
-    ) -> Result<()> {
+    /// The planes into one of the VA encoder's NV12 frames.
+    pub(super) fn draw_nv12(&mut self, enc: &Encoder, layers: &[(Layer, Key)]) -> Result<()> {
         let modifier = enc.gpu.as_ref().map(|g| g.modifier).unwrap_or(0);
         let frame = enc.frame()?;
         let meta = frame
@@ -98,15 +106,15 @@ impl Capture {
             offset: offsets.get(i).copied().unwrap_or(0) as u32,
             pitch: strides.get(i).copied().unwrap_or(0) as u32,
         };
-        let luma = self.image((w, h), fourcc(b"R8  "), modifier, &[plane(0)])?;
-        let chroma = self.image((w / 2, h / 2), fourcc(b"GR88"), modifier, &[plane(1)])?;
+        let luma = self.image((w, h), fourcc(b"R8  "), modifier, &[plane(0)], None)?;
+        let chroma = self.image((w / 2, h / 2), fourcc(b"GR88"), modifier, &[plane(1)], None)?;
         let passes = [
-            (&luma, self.programs.y, (w, h)),
-            (&chroma, self.programs.uv, (w / 2, h / 2)),
+            (&luma, self.programs.y, BLACK_Y, (w, h)),
+            (&chroma, self.programs.uv, BLACK_UV, (w / 2, h / 2)),
         ];
         let mut drawn = Ok(());
-        for (image, program, size) in passes {
-            if let Err(e) = self.pass(image, program, size, fb, cursor) {
+        for (image, program, black, size) in passes {
+            if let Err(e) = self.pass(image, (program, black), size, layers) {
                 drawn = Err(e);
                 break;
             }
@@ -119,14 +127,13 @@ impl Capture {
         enc.push_frame(frame)
     }
 
-    /// One pass of the screen (and cursor) into `target`, of `size`.
+    /// One pass of the planes into `target`, of `size`.
     fn pass(
         &self,
         target: &egl::Image,
-        program: glow::Program,
+        program: (glow::Program, [f32; 4]),
         size: (u32, u32),
-        fb: framebuffer::Handle,
-        cursor: Option<(framebuffer::Handle, (i32, i32, u32, u32))>,
+        layers: &[(Layer, Key)],
     ) -> Result<()> {
         // SAFETY: GL calls on the current context; the target texture and
         // framebuffer are made and deleted here, the image outlives them.
@@ -148,7 +155,7 @@ impl Capture {
                 gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             if complete {
                 gl.viewport(0, 0, size.0 as i32, size.1 as i32);
-                self.draw(program, fb, cursor);
+                self.draw(program, layers);
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.delete_framebuffer(fbo);
@@ -160,58 +167,47 @@ impl Capture {
         Ok(())
     }
 
-    /// The screen, then the cursor over it, with `program`, into the bound
-    /// framebuffer.
+    /// The planes, each over the last, on `black`, with `program`, into the
+    /// bound framebuffer.
     ///
     /// # Safety
     /// GL's context is current, and a framebuffer is bound.
-    unsafe fn draw(
-        &self,
-        program: glow::Program,
-        fb: framebuffer::Handle,
-        cursor: Option<(framebuffer::Handle, (i32, i32, u32, u32))>,
-    ) {
+    unsafe fn draw(&self, (program, black): (glow::Program, [f32; 4]), layers: &[(Layer, Key)]) {
         let gl = &self.gl;
         // SAFETY: as the caller promises.
         unsafe {
             gl.use_program(Some(program));
             gl.bind_vertex_array(Some(self.vao));
             let rect = gl.get_uniform_location(program, "rect");
-            let premultiplied = gl.get_uniform_location(program, "premultiplied");
-            gl.disable(glow::BLEND);
-            if let Some(screen) = self.frames.get(&fb) {
-                gl.uniform_4_f32(rect.as_ref(), 0.0, 0.0, 1.0, 1.0);
-                gl.uniform_1_f32(premultiplied.as_ref(), 0.0);
-                gl.bind_texture(GL_TEXTURE_EXTERNAL_OES, Some(screen.texture));
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-            }
-            if let Some((cfb, (x, y, cw, ch))) = cursor
-                && let Some(c) = self.cursors.get(&cfb)
-            {
-                let (mw, mh) = self.size();
-                let (mw, mh) = (mw.max(1) as f32, mh.max(1) as f32);
-                // The plane's size, else its framebuffer's.
-                let (cw, ch) = if cw > 0 && ch > 0 { (cw, ch) } else { c.size };
-                let (x0, y0) = (x as f32 / mw, y as f32 / mh);
-                let (x1, y1) = (x0 + cw as f32 / mw, y0 + ch as f32 / mh);
-                gl.enable(glow::BLEND);
-                // Cursor planes hold premultiplied ARGB.
-                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            let crop = gl.get_uniform_location(program, "crop");
+            let blend = gl.get_uniform_location(program, "blend");
+            let alpha = gl.get_uniform_location(program, "alpha");
+            let [r, g, b, a] = black;
+            gl.clear_color(r, g, b, a);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            for (i, (layer, key)) in layers.iter().enumerate() {
+                let Some(image) = self.images.get(key) else {
+                    continue;
+                };
+                let [x0, y0, x1, y1] = layer.rect(self.size(), image.size);
                 gl.uniform_4_f32(rect.as_ref(), x0, y0, x1, y1);
-                gl.uniform_1_f32(premultiplied.as_ref(), 1.0);
-                gl.bind_texture(GL_TEXTURE_EXTERNAL_OES, Some(c.texture));
+                let [x0, y0, x1, y1] = layer.crop(image.size);
+                gl.uniform_4_f32(crop.as_ref(), x0, y0, x1, y1);
+                // (Nothing is below the lowest.)
+                let mode = if i == 0 { OPAQUE } else { layer.blend };
+                gl.uniform_1_i32(blend.as_ref(), mode as i32);
+                gl.uniform_1_f32(alpha.as_ref(), layer.alpha);
+                gl.bind_texture(GL_TEXTURE_EXTERNAL_OES, Some(image.texture));
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                gl.disable(glow::BLEND);
             }
+            gl.disable(glow::BLEND);
         }
     }
 
-    /// The screen (and cursor) as a BGRx picture of the output's size.
-    pub(super) fn draw_bgrx(
-        &mut self,
-        fb: framebuffer::Handle,
-        cursor: Option<(framebuffer::Handle, (i32, i32, u32, u32))>,
-    ) -> Result<Picture> {
+    /// The planes as a BGRx picture of the output's size.
+    pub(super) fn draw_bgrx(&mut self, layers: &[(Layer, Key)]) -> Result<Picture> {
         let (w, h) = self.out;
         // SAFETY: GL calls on the current context; the texture and
         // framebuffer are kept for the next pictures.
@@ -238,7 +234,7 @@ impl Capture {
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             gl.viewport(0, 0, w as i32, h as i32);
-            self.draw(self.programs.bgrx, fb, cursor);
+            self.draw((self.programs.bgrx, BLACK_BGRX), layers);
             let mut picture = vec![0u8; w as usize * h as usize * 4];
             gl.read_pixels(
                 0,

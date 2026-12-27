@@ -1,8 +1,9 @@
 //! The screen through KMS, on Linux, where X11 can't capture it: Wayland
 //! desktops and login screens. As root (the login-screen helper), one
-//! monitor's scanout framebuffer is read from DRM as DMA-BUFs, imported
+//! monitor's scanout framebuffers are read from DRM as DMA-BUFs, imported
 //! through EGL with all its planes (GPUs keep it tiled and compressed:
-//! AMD's DCC, Intel's CCS), and drawn with the cursor plane, scaled, either
+//! AMD's DCC, Intel's CCS), and drawn over each other as the display
+//! hardware puts them together (`layers`), scaled, either
 //! straight into the VA encoder's NV12 frames, or into an RGB picture read
 //! back for a software encoder. Nothing is copied by the CPU on the first
 //! path.
@@ -10,13 +11,14 @@
 mod cards;
 mod draw;
 mod import;
+mod layers;
 
 use super::Rect;
 use super::encode::Encoder;
 use super::wire::Monitor;
 use anyhow::{Context, Result, anyhow, bail};
 use drm::Device as _;
-use drm::control::{Device as _, crtc, framebuffer};
+use drm::control::Device as _;
 use glow::HasContext;
 use khronos_egl as egl;
 use std::collections::HashMap;
@@ -24,8 +26,10 @@ use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 
-use cards::{Card, Head, any_card, first_card, heads, plane_props};
+use cards::{Card, Head, any_card, first_card, heads};
 use draw::{FRAGMENT_BGRX, FRAGMENT_UV, FRAGMENT_Y, Programs, program};
+use import::Key;
+use layers::{Layer, Names};
 
 const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
 
@@ -35,7 +39,13 @@ struct Imported {
     texture: glow::Texture,
     _fds: Vec<OwnedFd>,
     size: (u32, u32),
+    /// The picture it was last drawn in.
+    drawn: u32,
 }
+
+/// Pictures a framebuffer is kept for after it was last drawn: a second or
+/// two. (A desktop flips between a few; a menu's go with it.)
+const KEPT: u32 = 60;
 
 /// One monitor, captured through KMS.
 pub struct Capture {
@@ -51,9 +61,11 @@ pub struct Capture {
     index: usize,
     /// The pictures' size (the monitor scaled down to the session's limits).
     out: (u32, u32),
-    /// Framebuffers imported, by handle (compositors flip between a few).
-    frames: HashMap<framebuffer::Handle, Imported>,
-    cursors: HashMap<framebuffer::Handle, Imported>,
+    names: Names,
+    /// Framebuffers imported.
+    images: HashMap<Key, Imported>,
+    /// The most planes shown over the desktop's so far, for the log.
+    over: usize,
     /// The software path's target: an RGB texture, read back each frame.
     readback: Option<(glow::Framebuffer, glow::Texture)>,
     grabs: u32,
@@ -165,8 +177,9 @@ impl Capture {
             heads,
             index,
             out,
-            frames: HashMap::new(),
-            cursors: HashMap::new(),
+            names: Names::default(),
+            images: HashMap::new(),
+            over: 0,
             readback: None,
             grabs: 0,
         })
@@ -220,9 +233,9 @@ impl Capture {
         };
         let crtc = head.crtc;
         let info = self.card.get_crtc(crtc).context("its CRTC")?;
-        let Some(fb) = info.framebuffer() else {
+        if info.framebuffer().is_none() {
             bail!("the monitor shows nothing (switched off)");
-        };
+        }
         // A new resolution: capture starts again at its size.
         if let Some(mode) = info.mode() {
             let (w, h) = mode.size();
@@ -230,72 +243,38 @@ impl Capture {
                 bail!("the monitor changed to {w}×{h}");
             }
         }
-        if !self.frames.contains_key(&fb) {
-            // A compositor flips between a few: older ones go.
-            if self.frames.len() >= 8 {
-                self.forget_frames();
-            }
-            let imported = self.import(fb)?;
-            self.frames.insert(fb, imported);
+        let shown = self.names.layers(&self.card, crtc);
+        let over = shown.iter().filter(|l| !l.is_primary()).count();
+        if over > self.over {
+            self.over = over;
+            log::info!("desktop: {over} planes over the desktop's (the pointer's among them)");
         }
-        let cursor = self.cursor(crtc);
+        let mut layers = Vec::with_capacity(shown.len());
+        for l in shown {
+            match self.imported(&l) {
+                Ok(key) => layers.push((l, key)),
+                Err(e) if l.is_primary() => return Err(e),
+                // (It may be gone by now.)
+                Err(e) => log::debug!("desktop: a plane: {e:#}"),
+            }
+        }
+        self.forget(|i, now| now.wrapping_sub(i.drawn) > KEPT);
         match enc.gpu.is_some() {
-            true => self.draw_nv12(enc, fb, cursor),
+            true => self.draw_nv12(enc, &layers),
             false => {
-                let picture = self.draw_bgrx(fb, cursor)?;
+                let picture = self.draw_bgrx(&layers)?;
                 enc.push(picture)
             }
         }
     }
 
-    /// The cursor plane on `crtc`, if it shows one: its framebuffer and
-    /// where it is (its top left, and size, on the monitor).
-    fn cursor(
-        &mut self,
-        crtc: crtc::Handle,
-    ) -> Option<(framebuffer::Handle, (i32, i32, u32, u32))> {
-        let planes = self.card.plane_handles().ok()?;
-        for p in planes {
-            let Ok(info) = self.card.get_plane(p) else {
-                continue;
-            };
-            if info.crtc() != Some(crtc) {
-                continue;
-            }
-            let Some(fb) = info.framebuffer() else {
-                continue;
-            };
-            let props = plane_props(&self.card, p);
-            if props.get("type") != Some(&2) {
-                continue;
-            }
-            let get = |k: &str| props.get(k).copied().unwrap_or(0);
-            let at = (
-                get("CRTC_X") as i64 as i32,
-                get("CRTC_Y") as i64 as i32,
-                get("CRTC_W") as u32,
-                get("CRTC_H") as u32,
-            );
-            if !self.cursors.contains_key(&fb) {
-                if self.cursors.len() >= 8 {
-                    let old: Vec<_> = self.cursors.drain().map(|(_, v)| v).collect();
-                    for i in old {
-                        self.drop_imported(i);
-                    }
-                }
-                match self.import(fb) {
-                    Ok(i) => {
-                        self.cursors.insert(fb, i);
-                    }
-                    Err(e) => {
-                        log::debug!("desktop: the cursor plane: {e:#}");
-                        return None;
-                    }
-                }
-            }
-            return Some((fb, at));
+    /// Lets go of the images that `which` says, of them and this picture.
+    fn forget(&mut self, which: impl Fn(&Imported, u32) -> bool) {
+        let now = self.grabs;
+        let old: Vec<_> = self.images.extract_if(|_, i| which(i, now)).collect();
+        for (_, i) in old {
+            self.drop_imported(i);
         }
-        None
     }
 
     fn drop_imported(&self, i: Imported) {
@@ -303,23 +282,113 @@ impl Capture {
         unsafe { self.gl.delete_texture(i.texture) };
         let _ = self.egl.destroy_image(self.display, i.image);
     }
-
-    fn forget_frames(&mut self) {
-        let old: Vec<_> = self.frames.drain().map(|(_, v)| v).collect();
-        for i in old {
-            self.drop_imported(i);
-        }
-    }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        self.forget_frames();
-        let old: Vec<_> = self.cursors.drain().map(|(_, v)| v).collect();
-        for i in old {
-            self.drop_imported(i);
-        }
+        self.forget(|_, _| true);
         let _ = self.egl.make_current(self.display, None, None, None);
         let _ = self.egl.destroy_context(self.display, self.context);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drm::buffer::{Buffer as _, DrmFourcc};
+    use drm::control::{dumbbuffer::DumbBuffer, framebuffer};
+
+    /// A buffer filled with one color (BGRA, premultiplied), but for its left
+    /// half, which is blue.
+    fn filled(card: &Card, size: (u32, u32), color: [u8; 4]) -> (DumbBuffer, framebuffer::Handle) {
+        let mut b = card
+            .create_dumb_buffer(size, DrmFourcc::Argb8888, 32)
+            .unwrap();
+        let pitch = b.pitch() as usize;
+        let mut map = card.map_dumb_buffer(&mut b).unwrap();
+        for row in map.chunks_mut(pitch) {
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *p = if x < size.0 as usize / 2 {
+                    [255, 0, 0, 255]
+                } else {
+                    color
+                };
+            }
+        }
+        drop(map);
+        let fb = card.add_framebuffer(&b, 32, 32).unwrap();
+        (b, fb)
+    }
+
+    /// Planes of its own making, which aren't shown, drawn as the hardware
+    /// would put them together. Needs root, and a monitor that is on.
+    #[test]
+    #[ignore = "needs root and a GPU"]
+    fn planes_are_drawn_over_each_other() {
+        let mut c = Capture::open(None).unwrap();
+        let (w, h) = c.size();
+        c.set_output((w, h));
+        let place = |at: (u32, u32, u32, u32), src: (u32, u32, u32)| {
+            HashMap::from([
+                ("CRTC_X", at.0.into()),
+                ("CRTC_Y", at.1.into()),
+                ("CRTC_W", at.2.into()),
+                ("CRTC_H", at.3.into()),
+                ("SRC_X", u64::from(src.0) << 16),
+                ("SRC_W", u64::from(src.1) << 16),
+                ("SRC_H", u64::from(src.2) << 16),
+            ])
+        };
+        // Red below; a half-transparent green menu, of which the right half
+        // is shown.
+        let (_a, red) = filled(&c.card, (w, h), [0, 0, 255, 255]);
+        let (menu, green) = filled(&c.card, (128, 64), [0, 128, 0, 128]);
+        let below = Layer::new(red, &place((0, 0, w, h), (0, w, h)));
+        let mut props = place((w - 164, 40, 64, 64), (64, 64, 64));
+        let draw = |c: &mut Capture, layers: &[Layer]| {
+            let l: Vec<_> = layers
+                .iter()
+                .map(|l| (l.clone(), c.imported(l).unwrap()))
+                .collect();
+            let picture = c.draw_bgrx(&l).unwrap();
+            move |x: u32, y: u32| -> [u8; 3] {
+                let i = (y as usize * w as usize + x as usize) * 4;
+                picture[i..i + 3].try_into().unwrap()
+            }
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| {
+            assert!(
+                a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2),
+                "{a:?} {b:?}"
+            );
+        };
+        let at = draw(&mut c, &[below.clone(), Layer::new(green, &props)]);
+        near(at(10, 10), [255, 0, 0]);
+        near(at(w - 10, 10), [0, 0, 255]);
+        near(at(w - 132, 72), [0, 128, 127]);
+        near(at(w - 162, 42), [0, 128, 127]);
+        near(at(w - 168, 72), [0, 0, 255]);
+        near(at(w - 96, 72), [0, 0, 255]);
+        assert_eq!(c.images.len(), 2);
+        // Straight alpha, with the whole plane at half.
+        props.extend([("pixel blend mode", 1), ("alpha", 0x7fff)]);
+        let at = draw(&mut c, &[below.clone(), Layer::new(green, &props)]);
+        near(at(w - 132, 72), [0, 32, 191]);
+        assert_eq!(c.images.len(), 2, "imported once");
+        // The menu goes, and another framebuffer gets its ID.
+        c.card.destroy_framebuffer(green).unwrap();
+        c.card.destroy_dumb_buffer(menu).unwrap();
+        let (_b, white) = filled(&c.card, (128, 64), [255; 4]);
+        println!("the same ID: {}", white == green);
+        let at = draw(
+            &mut c,
+            &[
+                below,
+                Layer::new(white, &place((w - 164, 40, 64, 64), (64, 64, 64))),
+            ],
+        );
+        near(at(w - 132, 72), [255; 3]);
+        c.forget(|_, _| true);
+        assert!(c.images.is_empty());
     }
 }

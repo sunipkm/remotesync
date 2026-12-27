@@ -2,8 +2,7 @@
 
 use crate::remote::Rect;
 use anyhow::{Context, Result, bail};
-use drm::control::{Device as _, crtc, plane};
-use std::collections::HashMap;
+use drm::control::{Device as _, crtc};
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -113,19 +112,4 @@ pub(super) fn heads(card: &Card) -> Result<Vec<Head>> {
     }
     out.sort_by_key(|(internal, _)| !internal);
     Ok(out.into_iter().map(|(_, h)| h).collect())
-}
-
-/// A plane's properties, by name.
-pub(super) fn plane_props(card: &Card, p: plane::Handle) -> HashMap<String, u64> {
-    let mut out = HashMap::new();
-    let Ok(props) = card.get_properties(p) else {
-        return out;
-    };
-    let (ids, values) = props.as_props_and_values();
-    for (id, value) in ids.iter().zip(values.iter()) {
-        if let Ok(info) = card.get_property(*id) {
-            out.insert(info.name().to_string_lossy().into_owned(), *value);
-        }
-    }
-    out
 }
