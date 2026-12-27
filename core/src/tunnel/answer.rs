@@ -20,7 +20,7 @@ use remotesync_stream::proto::Caller;
 
 pub(super) type Callers = Arc<std::sync::Mutex<HashMap<SocketAddr, Caller>>>;
 
-/// A connection in [`State::callers`], until it ends.
+/// A connection in [`super::State::callers`], until it ends.
 struct Known(Callers, SocketAddr);
 
 impl Drop for Known {
