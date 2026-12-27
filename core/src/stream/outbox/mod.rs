@@ -196,6 +196,11 @@ impl Outbox {
         self.inner.locked().sent = seq;
     }
 
+    #[cfg(test)]
+    pub fn sent(&self) -> u64 {
+        self.inner.locked().sent
+    }
+
     /// Deletes the oldest records on disk not yet sent, to make room: their
     /// numbers, reported as dropped.
     pub fn drop_oldest_unsent(&self) -> Result<Option<(u64, u64)>> {

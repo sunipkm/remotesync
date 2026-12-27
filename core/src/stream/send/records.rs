@@ -30,6 +30,22 @@ const IDLE_CLOSE: Duration = Duration::from_secs(30);
 const WINDOW: u64 = 100_000;
 const WINDOW_BYTES: u64 = 64 << 20;
 
+/// A session's hold on its outbox and on the task that reads the
+/// acknowledgements, let go however the session ends (an error, or the
+/// stream removed while it runs).
+struct Session {
+    ob: Arc<Outbox>,
+    reader: tokio::task::AbortHandle,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.reader.abort();
+        // Unacknowledged records are no longer in flight.
+        self.ob.set_sent(0);
+    }
+}
+
 impl Node {
     /// One session of records: batches out, acknowledgements in. It ends
     /// once everything is acknowledged and nothing new came for a while.
@@ -88,6 +104,10 @@ impl Node {
                 }
             })
         };
+        let session = Session {
+            ob: ob.clone(),
+            reader: reader.abort_handle(),
+        };
         let mut sent = last;
         ob.set_sent(sent);
         let mut pace = Pace::new(rate_of(self, &name));
@@ -127,9 +147,12 @@ impl Node {
                 tokio::time::sleep(BATCH_WAIT).await;
                 batch = ob.records_after(sent, BATCH_RECORDS, BATCH_BYTES)?;
             }
+            // None left: they were dropped meanwhile, to make room.
+            let Some(first) = batch.first().map(|r| r.seq) else {
+                continue;
+            };
             idle_since = std::time::Instant::now();
             // Numbers in a row (a dropped range ends a batch).
-            let first = batch[0].seq;
             let run: Vec<_> = batch
                 .iter()
                 .enumerate()
@@ -165,12 +188,34 @@ impl Node {
             }
         })
         .await;
-        reader.abort();
-        // Unacknowledged records are no longer in flight.
-        ob.set_sent(0);
+        drop(session);
         if let Ok((rd, _)) = reader.await {
             rd.unsplit(wr).finish().await;
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However a session ends, its outbox no longer counts records as in
+    /// flight, and nothing waits for their acknowledgements.
+    #[tokio::test]
+    async fn a_session_lets_go_of_its_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        use remotesync_stream::proto::{Boundary, Format, Open};
+        let def = Open::records("nas", "log", Format::Jsonl, Boundary::Hour);
+        let ob = Outbox::open(dir.path().to_path_buf(), def, "id".into()).unwrap();
+        let reader = tokio::spawn(std::future::pending::<()>());
+        let session = Session {
+            ob: ob.clone(),
+            reader: reader.abort_handle(),
+        };
+        ob.set_sent(5);
+        drop(session);
+        assert_eq!(ob.sent(), 0);
+        assert!(reader.await.unwrap_err().is_cancelled());
     }
 }
