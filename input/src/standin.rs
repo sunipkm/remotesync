@@ -19,6 +19,9 @@ use crate::Bounds;
 const OUTPUTS: &str = "/sys/class/drm";
 const DEBUG: &str = "/sys/kernel/debug/dri";
 
+/// How long the desktop may take to draw on the stand-in.
+const DRAWN_WITHIN: Duration = Duration::from_secs(12);
+
 /// The stand-in's size.
 const SIZE: (i32, i32) = (1920, 1080);
 
@@ -135,8 +138,19 @@ fn wait(most: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// Puts the stand-in on a free output and waits for the desktop to draw on
-/// it.
-pub(crate) fn make() -> Result<Bounds> {
+/// it. The kernel tells the desktop of it by itself, but only at its next
+/// look at the outputs, up to 10 s later: `look` has the desktop look now.
+pub(crate) fn make(look: &dyn Fn()) -> Result<Bounds> {
+    let drawn = || {
+        let until = Instant::now() + DRAWN_WITHIN;
+        while Instant::now() < until {
+            look();
+            if super::login::tap_until_lit(Duration::from_secs(1))?.is_some() {
+                return Ok(());
+            }
+        }
+        bail!("the desktop did not draw on it")
+    };
     let lit = || super::login::drm_display().ok();
     let mut why = anyhow::anyhow!("no free output");
     for o in outputs(Path::new(OUTPUTS), Path::new(DEBUG)) {
@@ -148,11 +162,10 @@ pub(crate) fn make() -> Result<Bounds> {
             why = e;
             continue;
         }
-        let drawn = super::login::tap_until_lit(Duration::from_secs(5));
-        if !matches!(drawn, Ok(Some(_))) {
-            log::info!("display: a stand-in on {} was not drawn on", o.name);
+        if let Err(e) = drawn() {
             o.release();
-            why = anyhow::anyhow!("the desktop did not draw on {}", o.name);
+            why = e.context(format!("a stand-in on {}", o.name));
+            log::info!("display: {why:#}");
             continue;
         }
         // The desktop may start with a smaller picture.
@@ -165,7 +178,7 @@ pub(crate) fn make() -> Result<Bounds> {
         let let_go = o.describe(b"reset").and_then(|()| o.status("detect"));
         if let_go.is_err() || !o.connected() {
             o.take()?;
-            super::login::tap_until_lit(Duration::from_secs(5))?;
+            drawn()?;
         }
         log::info!("display: no monitor was seen: a stand-in is on {}", o.name);
         return lit().context("the stand-in display went off");

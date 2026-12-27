@@ -311,7 +311,8 @@ pub(crate) fn tap_until_lit(most: std::time::Duration) -> Result<Option<Bounds>>
 
 /// Has a display on: the one that is, one that a key wakes, or, where no
 /// monitor is seen (many leave their port as they sleep), a stand-in.
-pub fn light_display() -> Result<Bounds> {
+/// `look` has the desktop look at the outputs, if it can be told to.
+pub fn light_display(look: &dyn Fn()) -> Result<Bounds> {
     if let Ok(d) = drm_display() {
         return Ok(d);
     }
@@ -320,7 +321,7 @@ pub fn light_display() -> Result<Bounds> {
     {
         return Ok(d);
     }
-    crate::standin::make()
+    crate::standin::make(look)
 }
 
 /// The display the login screen is on: of the lit ones on every card, the

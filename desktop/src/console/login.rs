@@ -33,6 +33,10 @@ pub const NOTIFY_COMMAND: [&str; 2] = ["login-screen", "notify"];
 
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// The helper's command that has `$DISPLAY`'s X server look at its outputs
+/// (see [`look`]).
+pub const LOOK_COMMAND: [&str; 2] = ["login-screen", "look"];
+
 /// How long a connection may take to say what it is for.
 const FIRST_CALL: Duration = Duration::from_secs(5);
 /// How often a stand-in display is looked after.
@@ -136,6 +140,26 @@ fn serve_owner(s: UnixStream, owner: &Owner, failed: &Mutex<Option<String>>) -> 
     r
 }
 
+/// Has the X server on the display, if one is, look at its outputs: as a
+/// process of its own, which has that server's display and access file.
+fn look() {
+    let Ok((display, auth)) = loginscreen::session_x11() else {
+        return;
+    };
+    let done = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(LOOK_COMMAND)
+            .env_clear()
+            .env("DISPLAY", display)
+            .env("XAUTHORITY", auth)
+            .stdin(std::process::Stdio::null())
+            .status()
+    });
+    if let Err(e) = done {
+        log::info!("login screen: looking at the outputs: {e}");
+    }
+}
+
 /// Answers [`Call::Display`]: has a display on for the owner's session.
 fn light(mut s: &UnixStream, owner: &Owner) -> Result<()> {
     // A host device's X11 session is shown through X, which has its display
@@ -144,7 +168,7 @@ fn light(mut s: &UnixStream, owner: &Owner) -> Result<()> {
     let answer = if through_x {
         Msg::Done
     } else {
-        match remotesync_input::login::light_display() {
+        match remotesync_input::login::light_display(&look) {
             Ok(_) => Msg::Done,
             Err(e) => {
                 log::warn!("login screen: no display: {e:#}");

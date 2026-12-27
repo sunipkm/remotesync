@@ -173,6 +173,21 @@ pub fn main_if_view() -> Option<i32> {
             }
         });
     }
+    // The login-screen helper has X look for a display (see
+    // `console::login`).
+    #[cfg(target_os = "linux")]
+    if args
+        .get(1..3)
+        .is_some_and(|a| a == crate::console::LOOK_COMMAND)
+    {
+        return Some(match capture::look_at_outputs() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("remotesync: {e:#}");
+                1
+            }
+        });
+    }
     // A host device's announcement, as the user on the display (see
     // `console::announce`).
     #[cfg(target_os = "linux")]

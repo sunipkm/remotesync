@@ -75,6 +75,7 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   Many monitors leave their port as they sleep: DRM shows no monitor, the desktop draws nothing, and a key press wakes nothing.
   Before a session starts, the node asks the helper for a display.
   Where none is lit and a key press lights none, the helper puts a stand-in on a free output, HDMI outputs first: it sets the output's status in sysfs to `on`, with the description (EDID) of a 1920×1080 monitor in debugfs.
+  It then has the X server look at its outputs, because the kernel announces the change only seconds later, and taps a key, because a blanked desktop lights no display.
   The owner's node, in the owner's own X11 session, may also ask for a display, and for nothing else.
   The stand-in stays after the session, so that logging in does not remove it.
   A monitor that wakes on the same output replaces it where the graphics driver keeps the stand-in without the forced status, as AMD's does; a monitor on another output has the helper remove it.

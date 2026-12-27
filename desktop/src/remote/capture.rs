@@ -33,6 +33,14 @@ pub fn ensure_display(_size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any 
     Ok(None)
 }
 
+/// Has the X server look at what is connected to its outputs, now.
+pub fn look_at_outputs() -> Result<()> {
+    let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    let root = conn.setup().roots.get(screen).context("no such X screen")?;
+    conn.randr_get_screen_resources(root.root)?.reply()?;
+    Ok(())
+}
+
 /// Whether X has a monitor, or gets one within `most`. (Unknown: it has.)
 pub fn has_monitor(most: std::time::Duration) -> bool {
     let until = std::time::Instant::now() + most;
