@@ -1,7 +1,7 @@
 // The Privacy & Security notice's text (from docs/security-notice.md). Its
 // version: raise it when the text changes, and the bubble shows again.
 
-export const NOTICE_VERSION = 6;
+export const NOTICE_VERSION = 7;
 
 export type System = "macos" | "windows" | "linux-x11" | "linux-wayland";
 /** A point, or a point with sub-points. `*italic*`, `**bold**`. */
@@ -27,6 +27,7 @@ export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
   { system: "windows", title: "Windows", items: [
     "**Keyboard and mouse input:** while input sharing is configured, RemoteSync receives all keyboard and mouse input on this computer. Required to forward input to another computer when the pointer crosses a screen edge.",
     "With *Keep running when logged out* enabled, a RemoteSync component runs with system privileges. Other devices in your account can then type into the lock screen and into administrator prompts, and approve them.",
+    "With *Type at the login screen* enabled by an administrator, that administrator's other devices can also type at the sign-in screen while nobody is signed in.",
     "With *Keep running when logged out* enabled, a firewall rule allows incoming connections to RemoteSync on every network profile. RemoteSync accepts connections only from authenticated devices in your account or belonging to your collaborators.",
   ] },
   { system: "linux-x11", title: "Linux (X11)", items: [

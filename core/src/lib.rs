@@ -41,6 +41,8 @@ pub mod protocol;
 pub mod punched;
 pub mod rss;
 pub mod service;
+#[cfg(any(windows, test))]
+pub mod signin;
 pub mod sleep;
 pub mod speed;
 pub mod sshkey;

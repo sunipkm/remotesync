@@ -6,13 +6,13 @@ User-facing settings are described in [GUIDE.md](GUIDE.md#background-operation).
 
 ## Layers
 
-| Layer                               | Runs as                                                           | Function                                                                            | Keys Accessed                                 | Network Access                            |
-| ----------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
-| **Supervisor** (the service)        | root or LocalSystem, one per machine                              | Starts, restarts and enrolls each user's node; on Windows, starts the console agent | Windows: enrolled users' device keys, at rest | No                                        |
-| **Login-screen helper** (Linux)     | root, one per machine; disabled until an administrator enables it | Input at the login screen for that administrator's node, or a host device's console | None                                          | No; communicates only with that node      |
-| **Console agent** (Windows)         | LocalSystem, in the active console session                        | Input for the console user's node                                                   | None                                          | No; communicates only with the supervisor |
-| **Node** (the engine)               | The user, without elevation                                       | Identity, account, networking, files, chat, tunnels, input sharing, policy          | Device key, session token                     | Yes                                       |
-| **Clients**: app, command line, TUI | The user, without elevation                                       | The user interface, over the node's local socket                                    | None                                          | No                                        |
+| Layer                               | Runs as                                                           | Function                                                                                            | Keys Accessed                                 | Network Access                            |
+| ----------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| **Supervisor** (the service)        | root or LocalSystem, one per machine                              | Starts, restarts and enrolls each user's node; on Windows, starts the console agent                 | Windows: enrolled users' device keys, at rest | No                                        |
+| **Login-screen helper** (Linux)     | root, one per machine; disabled until an administrator enables it | Input at the login screen for that administrator's node, or a host device's console                 | None                                          | No; communicates only with that node      |
+| **Console agent** (Windows)         | LocalSystem, in the active console session                        | Input and screen for the console user's node, or at the sign-in screen for one administrator's node | None                                          | No; communicates only with the supervisor |
+| **Node** (the engine)               | The user, without elevation                                       | Identity, account, networking, files, chat, tunnels, input sharing, policy                          | Device key, session token                     | Yes                                       |
+| **Clients**: app, command line, TUI | The user, without elevation                                       | The user interface, over the node's local socket                                                    | None                                          | No                                        |
 
 Only the node accesses the network.
 The network identity of a device is the device key in the user's RemoteSync home: it is both the TLS certificate peers verify and the iroh endpoint ID.
@@ -168,6 +168,21 @@ It shows the physical console: the login screen, or whichever session is on the 
   It also hosts remote desktop sessions, and locks the console when the node asks for it after one.
   It sends Ctrl+Alt+Del for a session's viewer with `SendSAS`, which requires SYSTEM, and sets the `SoftwareSASGeneration` policy to allow services the first time (1, or 3 where Ease of Access applications were already allowed).
   Capturing local input is supported on the normal desktop, including administrator windows, but not on the secure desktop.
+- **The sign-in screen.**
+  The service runs enrolled users' nodes from boot, before anyone signs in, but no session on the console belongs to any of them.
+  The setting *Type at the login screen* (`remotesync login-screen on|off|status`, `core/src/signin.rs`) gives the sign-in screen to one node.
+  - The administrator who enables it owns it, and must be enrolled.
+    Their SID is stored under `HKEY_LOCAL_MACHINE\SOFTWARE\RemoteSync`, which every user can read and only administrators and SYSTEM can write, so enabling and disabling it require elevation.
+    The setting ends when its owner leaves enrollment, and at uninstallation.
+  - While nobody is signed in on the console, the service starts the agent for the owner's node.
+    It checks the console every half second, and ends that agent when anyone signs in or the setting is disabled.
+    After the owner signs in, their node receives the console as usual.
+    After another user signs in, the owner's node is refused.
+  - Windows must report that the session has no user (`ERROR_NO_TOKEN`).
+    Any other failure to read the console's user refuses every node.
+  - A session at the sign-in screen locks nothing when it ends.
+  - The setting selects a node, not the devices that use it.
+    The node applies its own remote desktop and input sharing permissions, as it does for its user's desktop.
 - **Updates.**
   The installer stops the service, which ends every node and console agent and waits for them to exit, replaces the program, and starts the service again, which starts the enrolled users' nodes.
   When the installer runs the previous installation's uninstaller, it marks the run as an update (`REMOTESYNC_REINSTALL`), and the uninstaller keeps the service, its enrolled users and the start at login.
@@ -206,14 +221,14 @@ It shows the physical console: the login screen, or whichever session is on the 
   On Windows, it holds enrolled users' keys at rest and hands each only to that user's node.
 - **The console agent is the most sensitive component**: it can type into administrator windows and UAC prompts, which Windows keeps from a user's programs.
   It must not allow a program run by the user to approve an elevation that program requested:
-  - The service provides an agent only to a node it started, identified by process ID, and only while that node's user is on the console.
+  - The service provides an agent only to a node it started, identified by process ID, and only while that node's user is on the console, or, at the sign-in screen, to the node of the administrator who enabled *Type at the login screen*.
   - The node's process cannot be opened by the user's other programs, so they cannot take it over to drive the agent.
   - The agent listens on nothing, and nodes verify that the console pipe's server is the service.
 - **Protected nodes (Windows, with the service).**
   A program running as the user can neither read the device key, which the service holds, nor open the node's process to read its memory, inject code or change its permissions.
   Such a program can still use the node through the local socket while it runs, and administrators and SYSTEM retain full access.
   Linux and macOS have no privileged component, so a program running as the user can read the key from the RemoteSync home there.
-- **A compromised node** exposes that user's RemoteSync, not another user's: it cannot request input outside its user's console session.
+- **A compromised node** exposes that user's RemoteSync, not another user's: it cannot request input outside its user's console session, except at the sign-in screen where that user enabled *Type at the login screen*.
 
 ## Installation on Headless Linux Devices
 

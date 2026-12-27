@@ -25,6 +25,8 @@
 //!   it in the console session as SYSTEM, which can reach administrator
 //!   windows and UAC prompts, and relays between the agent and that user's
 //!   node ([`crate::console`]), only for a node the service itself started.
+//!   At the sign-in screen, with nobody signed in, the node of the
+//!   administrator who turned that on receives it ([`crate::signin`]).
 //!   The service holds no network connection; the agent listens to nothing.
 
 use std::collections::{BTreeMap, HashMap};
@@ -46,8 +48,8 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LUID, LocalFree, SetHandleInformation,
-    WAIT_OBJECT_0,
+    CloseHandle, ERROR_NO_TOKEN, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LUID, LocalFree,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
     KERB_S4U_LOGON, KerbS4ULogon, LSA_STRING, LSA_UNICODE_STRING, LsaDeregisterLogonProcess,
@@ -60,8 +62,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     AllocateLocallyUniqueId, DuplicateTokenEx, GetTokenInformation, PSECURITY_DESCRIPTOR,
     QUOTA_LIMITS, RevertToSelf, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
-    TOKEN_ALL_ACCESS, TOKEN_QUERY, TOKEN_SOURCE, TOKEN_USER, TokenPrimary, TokenSessionId,
-    TokenUser,
+    TOKEN_ALL_ACCESS, TOKEN_QUERY, TOKEN_SOURCE, TOKEN_USER, TokenElevationType, TokenPrimary,
+    TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::Pipes::{
@@ -159,6 +161,35 @@ pub fn current_user() -> Option<String> {
 /// Whether the service holds this user's key (they're enrolled).
 pub fn enrolled() -> bool {
     remotesync_net::identity::Identity::held(&crate::config::home_dir())
+}
+
+/// Whether the service keeps `sid`'s RemoteSync running, from its own
+/// records (which administrators and SYSTEM can read).
+pub(crate) fn keeps_running(sid: &str) -> bool {
+    user_dir(sid).is_dir()
+}
+
+/// How this process's rights relate to its user's
+/// (`TOKEN_ELEVATION_TYPE`): an administrator's programs run with limited
+/// ones until Windows asks.
+pub(crate) fn elevation_type() -> Option<i32> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let token = Owned(token);
+    let mut kind = 0i32;
+    let mut len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevationType,
+            (&raw mut kind).cast(),
+            std::mem::size_of::<i32>() as u32,
+            &mut len,
+        )
+    };
+    (ok != 0).then_some(kind)
 }
 
 /// Whether this process runs in session 0 (a service's, with no desktop).
@@ -492,7 +523,7 @@ fn process_user(pid: u32) -> Result<String> {
 }
 
 /// The SID of the user this process runs as.
-fn own_sid() -> Result<String> {
+pub(crate) fn own_sid() -> Result<String> {
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         bail!("cannot read this process's user");
@@ -552,9 +583,9 @@ pub fn owned_by_me(handle: std::os::windows::io::RawHandle) -> bool {
 }
 
 /// A connection on the pipe: a request from a user's app or installer
-/// (answered, then closed), or a node asking for the console agent (if it's
-/// the console user's node, an agent starts there, relayed to until either
-/// ends or the console changes hands).
+/// (answered, then closed), or a node asking for the console agent (if the
+/// screen is its to receive, see [`crate::signin::shown_to`], an agent
+/// starts there, relayed to until either ends or the console changes hands).
 fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let pid = conn.client_process_id()?;
     let user = process_user(pid)?;
@@ -630,18 +661,33 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             return Ok(());
         }
     }
-    let (session, console_user) = match console() {
-        Some((s, u)) if u == user => (s, u),
-        _ => {
-            let _ = write_frame(
-                &mut conn,
-                &Msg::Failed("this user is not on the computer's screen".into()),
-            );
-            return Ok(());
+    // Whose session is on the screen: this node's user's, or nobody's (the
+    // sign-in screen), which one administrator's node receives.
+    let refused = |s: Option<&Screen>| match s {
+        Some(s) => {
+            crate::signin::shown_to(s.user.as_deref(), &user, crate::signin::owner().as_deref())
+                .err()
         }
+        None => Some("This computer's screen is not available"),
     };
-    log::info!("console agent: for {console_user} in session {session}");
-    let mut agent = spawn_agent(session)?;
+    let at = settled_screen();
+    if let Some(why) = refused(at.as_ref()) {
+        let _ = write_frame(&mut conn, &Msg::Failed(why.into()));
+        return Ok(());
+    }
+    let Some(at) = at else {
+        return Ok(());
+    };
+    log::info!(
+        "console agent: for {user} in session {}{}",
+        at.session,
+        if at.user.is_none() {
+            " (the sign-in screen)"
+        } else {
+            ""
+        }
+    );
+    let mut agent = spawn_agent(at.session)?;
     // The node's hello, read above, is the agent's.
     write_frame(&mut agent.stdin, &first)?;
     let conn = Arc::new(conn);
@@ -661,12 +707,15 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     let answers = std::thread::spawn(move || {
         let _ = std::io::copy(&mut from_agent, &mut to_node);
     });
-    // The console changing hands (switch user, log out) ends it too.
+    // The console changing hands (switch user, log out, someone signing in
+    // at the sign-in screen) ends it too, and so does the sign-in screen's
+    // setting going off.
     loop {
         if unsafe { WaitForSingleObject(process.0, 500) } == WAIT_OBJECT_0 {
             break;
         }
-        if console().map(|(s, _)| s) != Some(session) {
+        let now = screen();
+        if now.as_ref() != Some(&at) || refused(now.as_ref()).is_some() {
             log::info!("console agent: the console changed hands");
             unsafe { TerminateProcess(process.0, 1) };
             break;
@@ -683,18 +732,55 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
 /// The console agents running, ended with the service.
 static AGENTS: Mutex<Vec<Arc<Owned>>> = Mutex::new(Vec::new());
 
-/// The console session and its user (SID), if someone's logged in there.
-fn console() -> Option<(u32, String)> {
+/// The computer's screen: the console session, and its user (SID), or
+/// nobody at the sign-in screen.
+#[derive(Debug, PartialEq, Eq)]
+struct Screen {
+    session: u32,
+    user: Option<String>,
+}
+
+/// What is on the computer's screen. `None` between two sessions, and when
+/// Windows doesn't say whose it is: never taken for the sign-in screen.
+fn screen() -> Option<Screen> {
     let session = unsafe { WTSGetActiveConsoleSessionId() };
     if session == NO_SESSION {
         return None;
     }
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
-        return None; // nobody logged in (the login screen)
+        let nobody = unsafe { GetLastError() } == ERROR_NO_TOKEN;
+        return nobody.then_some(Screen {
+            session,
+            user: None,
+        });
     }
     let token = Owned(token);
-    Some((session, token_user(token.0).ok()?))
+    let user = Some(token_user(token.0).ok()?);
+    Some(Screen { session, user })
+}
+
+/// [`screen`], waiting a few seconds for the next session where one just
+/// ended: a refusal would close the viewer's window.
+fn settled_screen() -> Option<Screen> {
+    for _ in 0..20 {
+        if let Some(s) = screen() {
+            return Some(s);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+/// The console session and its user (SID), if someone's logged in there.
+fn console() -> Option<(u32, String)> {
+    screen().and_then(|s| Some((s.session, s.user?)))
+}
+
+/// Whether the sign-in screen, with nobody signed in, is on the computer's
+/// screen (for the console agent: only SYSTEM is told).
+pub fn at_sign_in_screen() -> bool {
+    screen().is_some_and(|s| s.user.is_none())
 }
 
 // ───────────────────────────── nodes ─────────────────────────────
@@ -1219,6 +1305,12 @@ fn leave_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str) -> Result<()
         let _ = std::fs::remove_file(home.join(HELD_FILE));
     }
     std::fs::remove_dir_all(&dir)?;
+    // The sign-in screen was reached through the node that ended.
+    if crate::signin::owner().as_deref() == Some(sid)
+        && let Err(e) = crate::signin::forget()
+    {
+        log::warn!("turning off the sign-in screen's setting: {e:#}");
+    }
     log::info!("took {sid} out");
     Ok(())
 }
@@ -1244,7 +1336,7 @@ fn give_back_all() {
 }
 
 /// An account's `DOMAIN\name`, by SID.
-fn account_name(sid: &str) -> Result<String> {
+pub(crate) fn account_name(sid: &str) -> Result<String> {
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
     let w = widestring::U16CString::from_str(sid)?;
@@ -1515,6 +1607,7 @@ fn uninstall() -> Result<()> {
     }
     give_back_all();
     let _ = firewall(false);
+    let _ = crate::signin::forget();
     let _ = std::fs::remove_dir_all(users_dir());
     log::info!("removed the service");
     Ok(())

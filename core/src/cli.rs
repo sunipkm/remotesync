@@ -316,8 +316,9 @@ enum Cmd {
     #[command(hide = true)]
     Agent,
     /// Permit your other devices to type at the login screen before anyone
-    /// logs in (Linux only).
+    /// logs in (Linux and Windows).
     /// The input passes through an administrator's RemoteSync, which runs from boot.
+    /// On Windows, this requires RemoteSync installed for everyone on the computer.
     /// Only the administrator who turned it on may turn it off.
     LoginScreen {
         #[command(subcommand)]
@@ -1012,8 +1013,18 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "linux"))]
-        Some(Cmd::LoginScreen { .. }) => bail!("supported only on Linux"),
+        #[cfg(windows)]
+        Some(Cmd::LoginScreen { cmd }) => {
+            match cmd {
+                LoginScreenCmd::On => println!("{}", crate::signin::on()?),
+                LoginScreenCmd::Off => println!("{}", crate::signin::off()?),
+                LoginScreenCmd::Status => println!("{}", crate::signin::status()),
+                LoginScreenCmd::Helper => bail!("supported only on Linux"),
+            }
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Some(Cmd::LoginScreen { .. }) => bail!("supported only on Linux and Windows"),
         Some(Cmd::Rss { args }) => crate::rss::main(args),
         Some(Cmd::Completions { shell }) => {
             crate::docs::completions(own_command(), shell, &mut std::io::stdout());

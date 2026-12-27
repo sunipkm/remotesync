@@ -714,5 +714,9 @@ fn lock_console() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("no one's session is on the display"))?;
         return remotesync_input::lock::lock_session_of(uid);
     }
+    #[cfg(windows)]
+    if remotesync_core::winservice::at_sign_in_screen() {
+        anyhow::bail!("nobody is signed in");
+    }
     remotesync_input::lock::lock()
 }
