@@ -1,5 +1,5 @@
 //! RTP (RFC 3550) for Opus (RFC 7587), as GStreamer's `rtpopuspay` and
-//! `rtpopusdepay` speak it (Linux's up to 0.3.1): payload type 96, a 48 kHz
+//! `rtpopusdepay` speak it (Linux's up to 0.3.0): payload type 96, a 48 kHz
 //! clock.
 
 /// The payload type both sides use.

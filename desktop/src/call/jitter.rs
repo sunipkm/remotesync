@@ -176,7 +176,7 @@ mod tests {
     }
 }
 
-/// These packets and GStreamer's (a call's on Linux up to 0.3.1) understand
+/// These packets and GStreamer's (a call's on Linux up to 0.3.0) understand
 /// each other.
 #[cfg(all(test, target_os = "linux"))]
 mod interop {

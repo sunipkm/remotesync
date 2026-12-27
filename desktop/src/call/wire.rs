@@ -44,7 +44,7 @@ pub enum Msg {
     /// One RTP packet.
     Media(Vec<u8>),
     /// The sender's sound: whether its microphone is muted (also where it
-    /// has none), and what it lacks. A version up to 0.3.1 sends and reads
+    /// has none), and what it lacks. A version up to 0.3.0 sends and reads
     /// the first alone; read with `read_older`.
     Sound(PeerSound),
     End,
@@ -55,7 +55,7 @@ mod tests {
     use super::*;
     use crate::remote::wire::{frame, read, read_older};
 
-    /// The messages up to 0.3.1.
+    /// The messages up to 0.3.0.
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     enum Before {
         Offer { codecs: Vec<Codec> },
