@@ -51,7 +51,7 @@ impl AudioCapture {
                 u64::from(kbps) * 1000
             ),
             AudioCodec::Pcm => format!("{src} ! appsink name=sink sync=false max-buffers=100"),
-            AudioCodec::Aac => bail!("this host sends Opus or uncompressed sound"),
+            AudioCodec::Aac => bail!("this computer sends Opus or uncompressed sound"),
         };
         let pipeline = gst::parse::launch(&launch)?
             .downcast::<gst::Pipeline>()

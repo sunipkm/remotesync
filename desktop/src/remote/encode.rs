@@ -235,8 +235,7 @@ impl Encoder {
             .filter_map(|n| gst::ElementFactory::find(n).map(|f| (n, f)))
             .find(|(n, _)| holds_bitrate(n))
             .context(
-                "no VA-API H.264 encoder that holds a bitrate (on Intel, the low-power \
-                 encoder needs the HuC firmware: the kernel option i915.enable_guc=2)",
+                "no VA-API H.264 encoder supports a constant bitrate (on Intel, the low-power encoder requires the HuC firmware: the kernel option i915.enable_guc=2)",
             )?;
         let modifier = nv12_modifier(&factory).context("the VA encoder takes no NV12 DMA-BUF")?;
         let (w, h) = size;

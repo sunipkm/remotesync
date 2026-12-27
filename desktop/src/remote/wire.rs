@@ -7,6 +7,7 @@
 //! 3. The host sends [`ToViewer::Frame`]s; the viewer sends input and
 //!    requests ([`ToHost`]).
 
+use remotesync_core::protocol::closed;
 use serde::{Deserialize, Serialize};
 
 /// How long a session may run through the relay, in all: the relay is
@@ -239,9 +240,9 @@ pub fn read_viewer(r: &mut impl std::io::Read) -> anyhow::Result<ToViewer> {
 /// fields added at its end since: they read as zero.
 pub fn read_older<T: for<'a> Deserialize<'a>>(r: &mut impl std::io::Read) -> anyhow::Result<T> {
     let mut prefix = [0u8; 4];
-    r.read_exact(&mut prefix)?;
+    r.read_exact(&mut prefix).map_err(closed)?;
     let mut body = vec![0u8; length(prefix)?];
-    r.read_exact(&mut body)?;
+    r.read_exact(&mut body).map_err(closed)?;
     decode(body)
 }
 
@@ -268,9 +269,9 @@ pub fn length(prefix: [u8; 4]) -> std::io::Result<usize> {
 /// Reads one message (blocking).
 pub fn read<T: for<'a> Deserialize<'a>>(r: &mut impl std::io::Read) -> anyhow::Result<T> {
     let mut prefix = [0u8; 4];
-    r.read_exact(&mut prefix)?;
+    r.read_exact(&mut prefix).map_err(closed)?;
     let mut body = vec![0u8; length(prefix)?];
-    r.read_exact(&mut body)?;
+    r.read_exact(&mut body).map_err(closed)?;
     Ok(postcard::from_bytes(&body)?)
 }
 
@@ -285,9 +286,9 @@ pub async fn read_async<T: for<'a> Deserialize<'a>>(
 async fn body(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> anyhow::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut prefix = [0u8; 4];
-    r.read_exact(&mut prefix).await?;
+    r.read_exact(&mut prefix).await.map_err(closed)?;
     let mut body = vec![0u8; length(prefix)?];
-    r.read_exact(&mut body).await?;
+    r.read_exact(&mut body).await.map_err(closed)?;
     Ok(body)
 }
 

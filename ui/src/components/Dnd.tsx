@@ -41,7 +41,7 @@ export function DndButton({ shell }: { shell: Shell }) {
         </svg>
       </button>
       {menu && <ContextMenu at={menu} close={() => setMenu(null)} items={until
-        ? [{ label: "Turn Off Do Not Disturb", onClick: () => { api.account.setBusy(null, null).catch(shell.fail); } }]
+        ? [{ label: "Disable Do Not Disturb", onClick: () => { api.account.setBusy(null, null).catch(shell.fail); } }]
         : [{ label: "Do Not Disturb For…", onClick: () => setAsk(true) }]} />}
       {ask && <DndDialog shell={shell} close={() => setAsk(false)} />}
     </>
@@ -77,7 +77,7 @@ export function DndDialog({ shell, close }: { shell: Shell; close: () => void })
       </div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={!ok} onClick={go}>Turn On</button>
+        <button className="btn primary" disabled={!ok} onClick={go}>Enable</button>
       </div>
     </Modal>
   );

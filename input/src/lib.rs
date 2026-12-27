@@ -280,7 +280,7 @@ pub fn open() -> anyhow::Result<Box<dyn Desktop>> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        anyhow::bail!("keyboard and mouse sharing is not available on this system yet")
+        anyhow::bail!("keyboard and mouse sharing is not supported on this system")
     }
 }
 

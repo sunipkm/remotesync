@@ -214,7 +214,7 @@ function General({ shell }: { shell: Shell }) {
           </label>
         </div>
       </div>
-      <Row label="Skip files in .gitignore" hint="Not accessed.">
+      <Row label="Skip files in .gitignore" hint="These files are neither read nor sent.">
         <Switch on={d.s.respectGitignore} set={(v) => d.set("respectGitignore", v)} label="Skip files in .gitignore" />
       </Row>
       <Row label="Start when you log in">
@@ -270,8 +270,8 @@ function DndRow({ shell }: { shell: Shell }) {
   return (
     <Row label="Do Not Disturb" hint={until ? `Until ${clock(until)}${a.busyReason ? ` · ${a.busyReason}` : ""}` : undefined}>
       {until
-        ? <button className="btn" onClick={() => api.account.setBusy(null, null).catch(shell.fail)}>Turn Off</button>
-        : <button className="btn" onClick={() => setAsk(true)}>Turn On…</button>}
+        ? <button className="btn" onClick={() => api.account.setBusy(null, null).catch(shell.fail)}>Disable</button>
+        : <button className="btn" onClick={() => setAsk(true)}>Enable…</button>}
       {ask && <DndDialog shell={shell} close={() => setAsk(false)} />}
     </Row>
   );
@@ -357,7 +357,7 @@ function Account({ shell }: { shell: Shell }) {
               <div className="body"><div className="t"><span className="nm">@{x.login}</span></div></div>
               {!known && (
                 <div className="acts-r">
-                  <button className="btn small" onClick={() => run(() => api.account.addCollaborator(x.login), `Asked @${x.login} to collaborate`)}>Add Collaborator</button>
+                  <button className="btn small" onClick={() => run(() => api.account.addCollaborator(x.login), `Invitation sent to @${x.login}`)}>Add Collaborator</button>
                 </div>
               )}
             </div>
@@ -502,8 +502,8 @@ function Notifications({ shell }: { shell: Shell }) {
   return (
     <Page shell={shell} title="Notifications" edit={d}>
       <div className="sect">On This Device</div>
-      {sw("enabled", "Notifications", "When off, only calls, file offers and new devices on the account notify.")}
-      {sw("showText", "Show Message Text", "When off, notifications show the sender without the message text.")}
+      {sw("enabled", "Notifications", "When disabled, only calls, file offers and new devices on the account notify.")}
+      {sw("showText", "Show Message Text", "When disabled, notifications show the sender without the message text.")}
       {sw("sound", "Sound", "Notifications play the system's notification sound.")}
       {sw("inFront", "When the App Is in Front", "System notifications are also shown while the window is in front.")}
       <div className="sect">Messages</div>
@@ -518,7 +518,7 @@ function Notifications({ shell }: { shell: Shell }) {
         ))}
       </>}
       <div className="sect">Calls</div>
-      {sw("ring", "Ring on This Device", "When off, calls ring only the account's other devices.")}
+      {sw("ring", "Ring on This Device", "When disabled, calls ring only the account's other devices.")}
       <div className="sect">Files</div>
       {sw("transfers", "Finished Transfers", "File offers always notify. They expire after two minutes.")}
       <div className="sect">People and Organizations</div>
@@ -560,9 +560,9 @@ function Calls({ shell }: { shell: Shell }) {
         <CallDeviceLists choice={shell.snap.calls ?? {}} devices={devices} fail={shell.fail}
           row={(label, control, kind) => (
             <Fragment key={kind}>
-              <Row label={label} hint={devices[({ microphone: "microphones", speakers: "speakers", camera: "cameras" } as const)[kind]].length === 0 ? "None is connected." : undefined}>{control}</Row>
+              <Row label={label} hint={devices[({ microphone: "microphones", speakers: "speakers", camera: "cameras" } as const)[kind]].length === 0 ? "No device is connected." : undefined}>{control}</Row>
               {kind === "microphone" && (
-                <Row label="Microphone Test" hint="Speak, and the bar moves.">
+                <Row label="Microphone Test" hint="The bar shows the level of the microphone.">
                   {testing && <div className="call-meter" role="meter" aria-label="Microphone Level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter(level) * 100)}>
                     <div style={{ width: `${meter(level) * 100}%` }} />
                   </div>}
@@ -694,8 +694,8 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       </Row>
       {!st.unavailable && (!st.canCapture || !st.canInject) && (
         <Row label="Permission" hint={!st.canCapture
-          ? (isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Input capture, asked once.")
-          : (isMac ? "Accessibility. Then restart RemoteSync." : "Control of this computer, asked once.")}>
+          ? (isMac ? "Requires Accessibility and Input Monitoring, and a restart of RemoteSync." : "Permits RemoteSync to capture input. Requested once.")
+          : (isMac ? "Requires Accessibility, and a restart of RemoteSync." : "Permits RemoteSync to control this computer. Requested once.")}>
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
@@ -747,13 +747,13 @@ function RemoteAccess({ shell }: { shell: Shell }) {
       <Row label="SSH Entries" hint="Devices configured as SSH hosts with <name>.rs.internal.">
         <button className="btn" onClick={async () => {
           try { shell.toast(await api.writeSshConfig()); } catch (e) { shell.fail(e); }
-        }}>Set up</button>
+        }}>Set Up</button>
       </Row>
       <CollaboratorAccess shell={shell} id={shell.snap.me.id} online />
       {login && (login.available || login.on) && <>
         <div className="sect">Login Screen</div>
           <Row label="Type at the login screen" hint={login.on && !login.mine
-            ? `Turned on by ${login.owner}. Only ${login.owner} can turn it off.`
+            ? `Enabled by ${login.owner}. Only ${login.owner} may disable it.`
             : "The account's other devices may type at the login screen before any user logs in."}>
             <Switch on={login.on} disabled={login.on && !login.mine} label="Type at the login screen" set={async (v) => {
               try {
@@ -791,7 +791,7 @@ function RemoteDesktop({ shell }: { shell: Shell }) {
         </Row>
       )}
       {r.allow && r.permitted === false && (
-        <Row label="Permission" hint="Screen Recording and Accessibility. Then restart RemoteSync.">
+        <Row label="Permission" hint="Requires Screen Recording and Accessibility, and a restart of RemoteSync.">
           <button className="btn" onClick={() => api.requestRemoteDesktopAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}

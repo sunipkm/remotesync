@@ -367,13 +367,13 @@ pub fn on() -> Result<String> {
         bail!("{user} is not an administrator of this computer");
     }
     if !runs_from_boot(&user) {
-        bail!("turn on Keep running when logged out first: the login screen is reached through it");
+        bail!("enable Keep running when logged out first: the login screen is reached through it");
     }
     if let Some(o) = owner()
         && o.uid != uid
     {
         bail!(
-            "{} turned this on. Only {} may turn it off.",
+            "{} enabled this setting. Only {} may disable it.",
             o.user,
             o.user
         );
@@ -390,7 +390,7 @@ pub fn on() -> Result<String> {
     systemctl(&["enable", "--now", UNIT])?;
     systemctl(&["restart", UNIT])?;
     Ok(format!(
-        "Your other devices can now type at the login screen, through {user}'s RemoteSync"
+        "Your other devices may now type at the login screen, through {user}'s RemoteSync"
     ))
 }
 
@@ -404,7 +404,7 @@ pub fn off() -> Result<String> {
         && o.uid != uid
     {
         bail!(
-            "{} turned this on. Only {} may turn it off.",
+            "{} enabled this setting. Only {} may disable it.",
             o.user,
             o.user
         );
@@ -419,7 +419,7 @@ pub fn remove() -> Result<String> {
         _ => {}
     }
     systemctl(&["disable", "--now", UNIT])?;
-    Ok("Your other devices can no longer type at the login screen".into())
+    Ok("Your other devices may no longer type at the login screen".into())
 }
 
 /// The app's view of the setting (see [`state`]).
@@ -459,11 +459,11 @@ pub fn state() -> State {
 pub fn status() -> String {
     match owner() {
         Some(o) if owner_valid(&o) => format!(
-            "On: {}'s other devices can type at the login screen (turned on by {})",
-            o.user, o.user
+            "Enabled by {}, whose other devices may type at the login screen",
+            o.user
         ),
         Some(o) => format!(
-            "On, but {} no longer runs RemoteSync from boot. The setting ends at the helper's next check.",
+            "Enabled, but {} no longer runs RemoteSync from boot. The setting will be disabled shortly.",
             o.user
         ),
         None => "Off".into(),

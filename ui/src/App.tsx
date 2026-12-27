@@ -78,7 +78,9 @@ const params = new URLSearchParams(location.search);
 const TABS: Tab[] = ["chats", "people", "devices", "transfers", "settings"];
 
 /** An error as a sentence ("Error: …" prefixes dropped). */
-export const errorText = (e: unknown) => String(e).replace(/^Error:\s*/, "");
+/** An error's words, with a capital first unless they start with a command. */
+export const errorText = (e: unknown) => String(e).replace(/^Error:\s*/, "")
+  .replace(/^(?!(?:remotesync|rss|systemctl|ssh|sudo)\b)[a-z]+(?=[ ,:'’])/, (w) => w[0].toUpperCase() + w.slice(1));
 
 export default function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);

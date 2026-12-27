@@ -609,9 +609,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             log::warn!("console agent: refused process {pid} of {user}: not a node it started");
             write_frame(
                 &mut conn,
-                &Msg::Failed(
-                    "only a node started by RemoteSync's service receives the console".into(),
-                ),
+                &Msg::Failed("only RemoteSync started by its service receives the screen".into()),
             )?;
             return Ok(());
         }
@@ -640,7 +638,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             if console().is_none_or(|(_, u)| u != user) {
                 write_frame(
                     &mut conn,
-                    &Msg::Failed("only the console's user receives a virtual display".into()),
+                    &Msg::Failed("only the user at the screen receives a virtual display".into()),
                 )?;
                 return Ok(());
             }
@@ -668,7 +666,7 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
             crate::signin::shown_to(s.user.as_deref(), &user, crate::signin::owner().as_deref())
                 .err()
         }
-        None => Some("This computer's screen is not available"),
+        None => Some("The screen of the remote computer is not available"),
     };
     let at = settled_screen();
     if let Some(why) = refused(at.as_ref()) {

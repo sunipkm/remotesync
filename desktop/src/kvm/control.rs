@@ -189,7 +189,7 @@ impl Kvm {
         {
             let mut cfg = self.node.config.locked();
             if cfg.relation(device) != Some(remotesync_core::config::Relation::Device) {
-                bail!("only this account's own devices can share a keyboard and mouse");
+                bail!("only devices of this account may share a keyboard and mouse");
             }
             let active = self.kvm.active.locked().clone();
             let km = &mut cfg.keyboard_mouse;
@@ -293,7 +293,7 @@ impl Kvm {
         {
             let name = self.node.device_name(&by).unwrap_or(by);
             bail!(
-                "Not while {name} controls this computer: change it with this computer's own keyboard and mouse"
+                "{name} controls this computer. Change this setting with the keyboard and mouse attached to this computer."
             );
         }
         {

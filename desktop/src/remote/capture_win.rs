@@ -69,28 +69,26 @@ pub fn ensure_display(size: (u32, u32)) -> Result<Option<Box<dyn std::any::Any +
         (0, _) | (_, 0) => (1920, 1080),
         (w, h) => (w & !1, h & !1),
     };
-    let held: Box<dyn std::any::Any + Send> =
-        if super::host::AGENT.load(std::sync::atomic::Ordering::Relaxed) {
-            // The console agent is SYSTEM: it switches the display itself.
-            super::vdisplay::set(Some((w, h))).context(
-                "this computer has no display turned on, and RemoteSync's virtual display is not \
-             available",
+    let held: Box<dyn std::any::Any + Send> = if super::host::AGENT
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        // The console agent is SYSTEM: it switches the display itself.
+        super::vdisplay::set(Some((w, h))).context(
+                "the remote computer has no active display, and RemoteSync's virtual display is not available",
             )?;
-            Box::new(OwnDisplay)
-        } else {
-            Box::new(remotesync_core::winservice::virtual_display(w, h).context(
-                "this computer has no display turned on, and RemoteSync's virtual display is not \
-             available",
+        Box::new(OwnDisplay)
+    } else {
+        Box::new(remotesync_core::winservice::virtual_display(w, h).context(
+                "the remote computer has no active display, and RemoteSync's virtual display is not available",
             )?)
-        };
+    };
     let started = std::time::Instant::now();
     let mut extended = false;
     while !has_display() {
         let waited = started.elapsed();
         if waited > std::time::Duration::from_secs(15) {
             bail!(
-                "the virtual display is on, but Windows does not show the desktop on it \
-                 (Display settings may list it as not in use)"
+                "the virtual display is active, but Windows does not show the desktop on it (the Display settings may list it as disconnected)"
             );
         }
         // Connected but not part of the desktop: Windows is asked to
@@ -156,8 +154,7 @@ impl Capture {
             let all = outputs()?;
             if all.is_empty() {
                 bail!(
-                    "this computer has no display turned on (Windows lists none): \
-                     turn a monitor on, or attach a display emulator plug"
+                    "the remote computer has no active display: switch a monitor on, or attach a display emulator plug"
                 );
             }
             let listed: Vec<(Monitor, ())> = all.iter().map(|(m, ..)| (m.clone(), ())).collect();

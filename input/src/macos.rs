@@ -407,7 +407,7 @@ impl Desktop for MacDesktop {
 
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
         if unsafe { AXIsProcessTrusted() } == 0 {
-            bail!("sharing this Mac's keyboard and mouse needs Accessibility");
+            bail!("sharing this Mac's keyboard and mouse requires Accessibility");
         }
         // Without Input Monitoring, ask for it: macOS lists an app under
         // Input Monitoring only once it has asked (or tried to watch the
@@ -530,11 +530,11 @@ pub fn lock_screen() -> Result<()> {
             RTLD_LAZY,
         );
         if library.is_null() {
-            bail!("macOS' login framework is not there");
+            bail!("the login framework of macOS is missing");
         }
         let lock = dlsym(library, c"SACLockScreenImmediate".as_ptr());
         if lock.is_null() {
-            bail!("this macOS has no call that locks the screen");
+            bail!("this version of macOS does not support locking the screen");
         }
         let lock: unsafe extern "C" fn() -> i32 = std::mem::transmute(lock);
         lock()
@@ -949,7 +949,7 @@ fn capture_loop(
         Some(t) => t,
         None => {
             let _ = ready.send(Err(anyhow!(
-                "sharing this Mac's keyboard and mouse needs Input Monitoring (macOS applies it once RemoteSync restarts)"
+                "sharing this Mac's keyboard and mouse requires Input Monitoring (macOS applies it once RemoteSync restarts)"
             )));
             return;
         }

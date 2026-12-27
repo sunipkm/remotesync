@@ -213,7 +213,7 @@ export function ScreenLayout({ snap: state, desk: deskId, fail, height = 260, po
               onPointerDown={(e) => start(e, g)}>
               {d === main && (
                 <>
-                  {!compact && <button className="layout-x" title={`Take ${p.name} out`} aria-label={`Take ${p.name} out`} onClick={() => remove(g.device)}>
+                  {!compact && <button className="layout-x" title={`Remove ${p.name} from the desk`} aria-label={`Remove ${p.name} from the desk`} onClick={() => remove(g.device)}>
                     <XIcon size={11} />
                   </button>}
                   <div className="truncate">{p.name}</div>

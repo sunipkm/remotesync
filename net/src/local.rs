@@ -65,7 +65,7 @@ impl Local {
         let sock = tokio::net::UdpSocket::from_std(std)?;
         let bound = match sock.local_addr()? {
             SocketAddr::V4(a) => a,
-            SocketAddr::V6(_) => anyhow::bail!("the local path's socket isn't IPv4"),
+            SocketAddr::V6(_) => anyhow::bail!("the socket of the local path is not IPv4"),
         };
         log::info!("local path: UDP {}", bound.port());
         Ok(Local {

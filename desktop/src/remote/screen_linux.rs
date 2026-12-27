@@ -208,7 +208,7 @@ impl Decoder {
             }
         }
         bail!(
-            "no H.264 decoder works here: install gstreamer1.0-plugins-bad (VA-API, OpenH264) \
+            "no H.264 decoder works on this device: install gstreamer1.0-plugins-bad (VA-API, OpenH264) \
              or gstreamer1.0-libav (FFmpeg)"
         )
     }

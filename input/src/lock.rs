@@ -233,6 +233,6 @@ mod imp {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     pub fn lock() -> anyhow::Result<()> {
-        anyhow::bail!("locking the screen is not available on this system yet")
+        anyhow::bail!("locking the screen is not supported on this system")
     }
 }

@@ -179,7 +179,7 @@ fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result<Granted, S
         | ToViewer::Audio { .. }
         | ToViewer::Controllable(_)
         | ToViewer::Control(_)
-        | ToViewer::Pong(_) => Err("the device sent the session before answering".into()),
+        | ToViewer::Pong(_) => Err("the remote computer sent an invalid answer".into()),
     })
 }
 

@@ -103,7 +103,7 @@ impl Device {
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
             .open("/dev/uinput")
             .context(
-                "opening /dev/uinput (RemoteSync's package allows it for whoever is signed in)",
+                "opening /dev/uinput (RemoteSync's package permits it for the logged-in user)",
             )?;
         setup(&f)?;
         let mut s = Setup {

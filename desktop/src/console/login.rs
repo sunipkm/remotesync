@@ -80,7 +80,7 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
         Err(e) => return Some(format!("{e:#}")),
     };
     if uid != owner.uid {
-        return Some(format!("user {uid} is not the setting's owner"));
+        return Some(format!("user {uid} did not enable the setting"));
     }
     if !loginscreen::in_unit_of(pid, owner) {
         return Some(format!(
@@ -92,7 +92,7 @@ fn refusal(s: &UnixStream, owner: &Owner) -> Option<String> {
     // (The owner's own X11 session, which their node shows by itself, may
     // only ask for a display: see `serve_owner`.)
     if !on_display(owner) && loginscreen::active_user() != Some(owner.uid) {
-        return Some("nothing this helper may show is on the display".into());
+        return Some("the session on the display belongs to another user".into());
     }
     None
 }
@@ -174,7 +174,7 @@ fn light(mut s: &UnixStream, owner: &Owner) -> Result<()> {
                 log::warn!("login screen: no display: {e:#}");
                 // Shown to the viewer.
                 Msg::Failed(format!(
-                    "No display is on at this computer, and none could be turned on ({e:#})."
+                    "The remote computer has no active display, and none could be activated ({e:#})."
                 ))
             }
         }
@@ -292,7 +292,7 @@ const RUNTIME: &str = "/run/remotesync";
 /// setting, once its owner no longer exists or no longer runs RemoteSync
 /// from boot.
 pub fn run_login_helper() -> Result<()> {
-    let owner = loginscreen::owner().context("the login screen setting is off")?;
+    let owner = loginscreen::owner().context("Type at the login screen is disabled")?;
     if !loginscreen::owner_valid(&owner) {
         log::warn!(
             "login screen: {} no longer runs RemoteSync from boot; turning the setting off",
@@ -395,7 +395,7 @@ pub fn announce(peer: &str, controls: Option<bool>) {
 /// session bus admits its own user only.
 fn notify_active_user(title: &str, body: &str) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    let uid = loginscreen::active_user().context("no one's session is on the display")?;
+    let uid = loginscreen::active_user().context("no user's session is on the display")?;
     let gid = primary_group(uid).context("the session's user has no account")?;
     let runtime = format!("/run/user/{uid}");
     // Root's supplementary groups go with the user ID (the standard

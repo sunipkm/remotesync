@@ -202,7 +202,7 @@ pub(crate) enum StreamCmd {
     },
     /// Make room for new data.
     /// When free space where the stream `name` keeps its backlog falls below `mib`, its oldest undelivered files or records are deleted.
-    /// `--off` turns this off (the default).
+    /// `--off` disables this (the default).
     Room {
         name: String,
         mib: Option<u64>,
@@ -319,7 +319,7 @@ enum Cmd {
     /// logs in (Linux and Windows).
     /// The input passes through an administrator's RemoteSync, which runs from boot.
     /// On Windows, this requires RemoteSync installed for everyone on the computer.
-    /// Only the administrator who turned it on may turn it off.
+    /// Only the administrator who enabled it may disable it.
     LoginScreen {
         #[command(subcommand)]
         cmd: LoginScreenCmd,
@@ -589,12 +589,13 @@ enum CollaboratorsCmd {
 
 #[derive(Subcommand)]
 pub enum LoginScreenCmd {
-    /// Turn it on (requires an administrator).
+    /// Enable it.
+    /// Requires an administrator.
     On,
-    /// Turn it off.
-    /// Requires the administrator who turned it on.
+    /// Disable it.
+    /// Requires the administrator who enabled it.
     Off,
-    /// Show whether it is on, and for whom.
+    /// Show whether it is enabled, and for whom.
     Status,
     /// What the system unit runs (root).
     #[command(hide = true)]

@@ -318,11 +318,10 @@ async fn session(
                     Ok(v) => log::debug!("server protocol {}, using {v}", info.protocol),
                     // Kept retrying: the server or this app may be updated.
                     Err(Mismatch::TheyAreOlder) => bail!(
-                        "the server is too old for this version of RemoteSync; ask its \
-                         administrator to update it"
+                        "the server does not support this version of RemoteSync: the server requires an update"
                     ),
                     Err(Mismatch::TheyAreNewer) => {
-                        bail!("the server needs a newer version of RemoteSync; update this app")
+                        bail!("the server requires a newer version of RemoteSync: update RemoteSync on this device")
                     }
                 }
                 // The server proves it is the one this device pinned,

@@ -77,8 +77,7 @@ unsafe impl<T> Send for Handed<T> {}
 pub fn displays() -> Result<Vec<Retained<SCDisplay>>> {
     if !may_capture() {
         bail!(
-            "this Mac does not permit RemoteSync to record its screen: allow it on the Mac, in \
-             RemoteSync's Settings → Remote Desktop, then restart RemoteSync there"
+            "the remote Mac does not permit RemoteSync to record its screen. Allow it on that Mac, under Settings → Remote Desktop, then restart RemoteSync there."
         );
     }
     let (tx, answer) = mpsc::channel();
@@ -105,7 +104,7 @@ pub fn displays() -> Result<Vec<Retained<SCDisplay>>> {
     // SAFETY: as above.
     all.sort_by_key(|d| unsafe { d.displayID() });
     if all.is_empty() {
-        bail!("this Mac has no display turned on");
+        bail!("the remote Mac has no active display");
     }
     Ok(all)
 }

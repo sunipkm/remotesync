@@ -54,7 +54,7 @@ export function InviteMemberDialog({ shell, close }: { shell: Shell; close: () =
       </div>
       <div className="actions">
         <button className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={!valid || !o || busy} onClick={send}>{vetted ? "Ask to Invite" : "Invite"}</button>
+        <button className="btn primary" disabled={!valid || !o || busy} onClick={send}>{vetted ? "Request Invitation" : "Invite"}</button>
       </div>
     </Modal>
   );

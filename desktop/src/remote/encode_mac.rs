@@ -104,7 +104,7 @@ impl Encoder {
         let Some(session) = NonNull::new(session).filter(|_| status == 0) else {
             // SAFETY: made above, given to no session.
             drop(unsafe { Box::from_raw(out) });
-            bail!("this Mac's H.264 encoder did not start ({status})");
+            bail!("the H.264 encoder of the Mac did not start ({status})");
         };
         let encoder = Encoder {
             // SAFETY: created (+1), now owned here.

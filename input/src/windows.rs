@@ -112,7 +112,7 @@ fn send(inputs: &[INPUT]) -> Result<()> {
     };
     if n as usize != inputs.len() {
         bail!(
-            "Windows refused the input (the lock screen, or a program running as administrator?)"
+            "Windows rejected the input (the lock screen, or a program running as administrator, may be in front)"
         );
     }
     Ok(())
@@ -354,7 +354,7 @@ fn cursor() -> Result<(i32, i32)> {
     on_input_desktop();
     let mut p = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut p) } == 0 {
-        bail!("no pointer (the lock screen?)");
+        bail!("no pointer (the lock screen may be shown)");
     }
     Ok((p.x, p.y))
 }

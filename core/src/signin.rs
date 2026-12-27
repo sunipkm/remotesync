@@ -20,10 +20,10 @@ pub fn shown_to(
 ) -> Result<(), &'static str> {
     match on_screen {
         Some(user) if user == node => Ok(()),
-        Some(_) => Err("Another user is signed in on this computer"),
+        Some(_) => Err("Another user is logged in on the remote computer"),
         None if owner == Some(node) => Ok(()),
         None => Err(
-            "Nobody is signed in on this computer, and Type at the login screen is off for this device",
+            "No user is logged in on the remote computer, and Type at the login screen is not enabled there for this account",
         ),
     }
 }
@@ -149,7 +149,7 @@ mod imp {
             && o != me
         {
             let who = winservice::account_name(&o).unwrap_or(o);
-            bail!("{who} turned this on. Only {who} may turn it off.");
+            bail!("{who} enabled this setting. Only {who} may disable it.");
         }
         Ok(())
     }
@@ -166,7 +166,7 @@ mod imp {
         }
         if !winservice::enrolled() {
             bail!(
-                "turn on Keep running when logged out first: the login screen is reached through it"
+                "enable Keep running when logged out first: the login screen is reached through it"
             );
         }
         not_anothers(&me)?;
@@ -184,7 +184,7 @@ mod imp {
             elevate("on")?;
         }
         Ok(
-            "Your other devices can now type at the login screen, through this user's RemoteSync"
+            "Your other devices may now type at the login screen, through this user's RemoteSync"
                 .into(),
         )
     }
@@ -199,7 +199,7 @@ mod imp {
                 elevate("off")?;
             }
         }
-        Ok("Your other devices can no longer type at the login screen".into())
+        Ok("Your other devices may no longer type at the login screen".into())
     }
 
     /// The app's view of the setting, as `loginscreen::State` on Linux.
@@ -235,9 +235,7 @@ mod imp {
         match owner() {
             Some(o) => {
                 let who = winservice::account_name(&o).unwrap_or(o);
-                format!(
-                    "On: {who}'s other devices can type at the login screen (turned on by {who})"
-                )
+                format!("Enabled by {who}, whose other devices may type at the login screen")
             }
             None => "Off".into(),
         }

@@ -53,7 +53,9 @@ pub fn name(raw: &str) -> Result<String, String> {
     let n: String = raw.chars().filter(|c| !c.is_control()).collect();
     let n: String = n.trim().chars().take(NAME_MAX).collect();
     if n.chars().count() < NAME_MIN {
-        return Err(format!("a key's name needs at least {NAME_MIN} characters"));
+        return Err(format!(
+            "A device name requires at least {NAME_MIN} characters"
+        ));
     }
     Ok(n)
 }

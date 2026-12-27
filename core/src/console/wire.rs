@@ -132,12 +132,12 @@ pub fn write_frame<T: Serialize>(w: &mut impl Write, v: &T) -> Result<()> {
 
 pub fn read_frame<T: for<'a> Deserialize<'a>>(r: &mut impl Read) -> Result<T> {
     let mut len = [0u8; 4];
-    r.read_exact(&mut len)?;
+    r.read_exact(&mut len).map_err(crate::protocol::closed)?;
     let len = u32::from_le_bytes(len) as usize;
     if len > FRAME_MAX {
         bail!("frame of {len} bytes");
     }
     let mut buf = vec![0; len];
-    r.read_exact(&mut buf)?;
+    r.read_exact(&mut buf).map_err(crate::protocol::closed)?;
     Ok(postcard::from_bytes(&buf)?)
 }

@@ -67,7 +67,10 @@ pub fn settings_dir() -> PathBuf {
 /// and catalog), its publisher trusted, the device created and disabled.
 pub fn install(folder: &Path) -> Result<String> {
     if find_device()?.is_some() && !ours() {
-        return Ok("another program's virtual display driver is installed: left as it is".into());
+        return Ok(
+            "the virtual display driver of another program is installed and was left unchanged"
+                .into(),
+        );
     }
     let step = |what: &str| eprintln!("virtual display: {what}");
     step("trusting the driver's publisher");
@@ -92,10 +95,9 @@ pub fn install(folder: &Path) -> Result<String> {
     step("disabling it until a session needs it");
     set_enabled(false)?;
     Ok(if restart {
-        "installed (disabled until a session needs it); Windows wants a restart before it works"
-            .into()
+        "installed (disabled until a session requires it); Windows requires a restart first".into()
     } else {
-        "installed (disabled until a session needs it)".into()
+        "installed (disabled until a session requires it)".into()
     })
 }
 
@@ -193,12 +195,12 @@ fn wait_started() -> Result<()> {
             bail!(
                 "Windows did not start the virtual display: {}",
                 match problem.0 {
-                    14 => "it wants a restart first (problem 14)".to_string(),
+                    14 => "a restart is required first (problem 14)".to_string(),
                     10 => "its driver did not start (problem 10)".to_string(),
                     22 => "it is disabled (problem 22)".to_string(),
                     28 => "its driver is not installed (problem 28)".to_string(),
-                    52 => "Windows refused the driver's signature (problem 52)".to_string(),
-                    0 => "it gave no reason".to_string(),
+                    52 => "Windows rejected the driver's signature (problem 52)".to_string(),
+                    0 => "no reason was given".to_string(),
                     n => format!("problem {n}"),
                 }
             );

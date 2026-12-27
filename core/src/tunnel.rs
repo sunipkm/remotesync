@@ -718,8 +718,7 @@ impl Node {
                 )
             } else {
                 format!(
-                    "{} does not permit tunnels. Turn them on there (`remotesync tunnel allow on`, \
-                     or Settings → Network).",
+                    "{} does not permit tunnels. Enable them on that device (`remotesync tunnel allow on`, or Settings → Remote Access).",
                     self.name()
                 )
             });

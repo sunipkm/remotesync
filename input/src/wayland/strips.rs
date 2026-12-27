@@ -181,7 +181,7 @@ fn run(
         }
         let revents = fds[0].revents();
         if revents.intersects(PollFlags::HUP | PollFlags::ERR) {
-            bail!("the compositor went away");
+            bail!("the connection to the compositor closed");
         }
         if revents.contains(PollFlags::IN) {
             match guard.read() {

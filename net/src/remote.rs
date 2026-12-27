@@ -147,7 +147,7 @@ pub fn parse_key(s: &str) -> Result<[u8; 32]> {
     }
     let mut out = [0u8; 32];
     for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).context("key isn't hex")?;
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).context("key is not hexadecimal")?;
     }
     Ok(out)
 }
@@ -340,7 +340,7 @@ struct Known {
 impl Remote {
     pub async fn bind(identity: &Identity, cfg: RemoteConfig, allow: AllowFn) -> Result<Remote> {
         if cfg.alpns.is_empty() {
-            bail!("an endpoint needs at least one protocol (ALPN)");
+            bail!("an endpoint requires at least one protocol (ALPN)");
         }
         let secret = SecretKey::from_bytes(&identity.signing_key()?.to_bytes());
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
@@ -1144,7 +1144,7 @@ async fn later_stream(conn: &Connection) -> Result<(SendStream, RecvStream)> {
     let mut byte = [0u8; 1];
     tokio::time::timeout(ACCEPT_WAIT, recv.read_exact(&mut byte))
         .await
-        .map_err(|_| anyhow!("the other device didn't take a second stream"))??;
+        .map_err(|_| anyhow!("the other device did not accept a second stream"))??;
     if byte[0] != STREAM_ACCEPTED {
         bail!("unexpected answer {} on a kept connection", byte[0]);
     }
@@ -1248,9 +1248,9 @@ async fn exchange_certs(
     let mut cert = vec![0u8; len];
     recv.read_exact(&mut cert).await?;
     let key = identity::cert_public_key(&cert)
-        .ok_or_else(|| anyhow!("peer certificate isn't Ed25519"))?;
+        .ok_or_else(|| anyhow!("the peer's certificate is not Ed25519"))?;
     if key != *conn.remote_id().as_bytes() {
-        bail!("peer certificate doesn't match its key");
+        bail!("the peer's certificate does not match its key");
     }
     Ok(identity::fingerprint(&cert.into()))
 }

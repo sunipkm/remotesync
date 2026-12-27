@@ -18,7 +18,7 @@ impl Node {
     pub(crate) async fn candidates(&self, target: &Target) -> Result<Vec<SocketAddr>> {
         let mut out: Vec<SocketAddr> = Vec::new();
         let Target::Device(id) = target else {
-            bail!("connect to one device at a time");
+            bail!("only one device may be connected at a time");
         };
         if let Some(d) = self.discovered.locked().get(id) {
             out.extend(d.addrs.iter().copied());
@@ -49,7 +49,7 @@ impl Node {
         let label = self.target_label(target);
         let mut failure = ConnectFailure::Other;
         let Target::Device(id) = target else {
-            bail!("connect to one device at a time");
+            bail!("only one device may be connected at a time");
         };
         if self.device_asleep(id) {
             bail!("{label} is asleep");

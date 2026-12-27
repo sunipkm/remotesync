@@ -277,7 +277,7 @@ const KEY_LEFTSHIFT: u32 = 42;
 /// seconds.
 fn wake_display() -> Result<Bounds> {
     let d = tap_until_lit(std::time::Duration::from_secs(4))?.context(
-        "no display lit after a key press: the display is off, or no monitor is connected",
+        "no display became active after a key press: the display is off, or no monitor is connected",
     )?;
     log::info!("login screen: a key press lit the display");
     Ok(d)
@@ -347,7 +347,7 @@ pub fn drm_display() -> Result<Bounds> {
     found
         .into_iter()
         .min_by_key(|b| (b.y, b.x))
-        .context("no lit display (DRM shows no active CRTC)")
+        .context("no active display (DRM shows no active CRTC)")
 }
 
 #[cfg(test)]

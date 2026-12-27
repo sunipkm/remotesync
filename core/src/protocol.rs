@@ -357,15 +357,25 @@ pub async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, msg: &Msg) -> Result<()
     Ok(())
 }
 
+/// A read's error in words for people: a connection that ended within a
+/// message says so (its kind stays), not "failed to fill whole buffer".
+pub fn closed(e: std::io::Error) -> std::io::Error {
+    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+        std::io::Error::new(e.kind(), "the connection closed")
+    } else {
+        e
+    }
+}
+
 pub async fn read_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
     let mut len = [0u8; 4];
-    r.read_exact(&mut len).await?;
+    r.read_exact(&mut len).await.map_err(closed)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_FRAME {
         bail!("peer sent an oversized frame ({len} bytes)");
     }
     let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
+    r.read_exact(&mut buf).await.map_err(closed)?;
     Ok(postcard::from_bytes(&buf)?)
 }
 
@@ -374,13 +384,13 @@ pub async fn read_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Msg> {
 /// request; answer it with [`Msg::Unsupported`].
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Msg>> {
     let mut len = [0u8; 4];
-    r.read_exact(&mut len).await?;
+    r.read_exact(&mut len).await.map_err(closed)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_FRAME {
         bail!("peer sent an oversized frame ({len} bytes)");
     }
     let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
+    r.read_exact(&mut buf).await.map_err(closed)?;
     Ok(postcard::from_bytes(&buf).ok())
 }
 

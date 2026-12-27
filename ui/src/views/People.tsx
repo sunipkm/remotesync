@@ -53,7 +53,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             <Avatar id={String(r.from.accountId)} login={r.from.login} size={38} />
             <div className="body">
               <div className="t"><span className="nm">@{r.from.login}</span></div>
-              <div className="s">Asks to invite {r.invitee} to {r.org}</div>
+              <div className="s">Requests to invite {r.invitee} to {r.org}</div>
             </div>
             <div className="acts-r">
               <button className="btn small primary" onClick={() => run(() => api.account.decide(r.id, true), `GitHub sent ${r.invitee} an invitation`)}>Approve</button>
@@ -78,7 +78,7 @@ export function People({ shell, current }: { shell: Shell; current: string | nul
             <Avatar id={String(i.accountId)} login={i.login} size={38} />
             <div className="body">
               <div className="t"><span className="nm">@{i.login}</span>{isAdmin(a, i.accountId) && <AdminBadge />}</div>
-              <div className="s">Asks to collaborate</div>
+              <div className="s">Requests to collaborate</div>
             </div>
             <div className="acts-r">
               <button className="btn small primary" onClick={() => run(() => api.account.answer(i.accountId, true), `Collaborating with @${i.login}`)}>Accept</button>

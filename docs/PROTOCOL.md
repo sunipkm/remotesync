@@ -68,7 +68,7 @@ The full version is also sent in `Hello` and in the [mDNS](https://www.rfc-edito
 
 1. The server's `challenge` carries its supported range (`info.protocol`, `info.protocol_min_major`).
 2. The device checks the range before signing in.
-   Without a common major version, it reports "the server is too old for this version of RemoteSync; ask its administrator to update it", or "the server needs a newer version of RemoteSync; update this app".
+   Without a common major version, it reports "the server does not support this version of RemoteSync: the server requires an update", or "the server requires a newer version of RemoteSync: update RemoteSync on this device".
 3. The device keeps retrying, since either peer may be updated in the meantime.
 4. The device's `hello` carries its supported range as well, and the server rejects a device outside its range.
 

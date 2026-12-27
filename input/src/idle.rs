@@ -222,7 +222,7 @@ mod imp {
                         Err(e) => return Err(e.into()),
                     }
                 } else if n > 0 && revents.intersects(PollFlags::HUP | PollFlags::ERR) {
-                    bail!("the compositor went away");
+                    bail!("the connection to the compositor closed");
                 } else {
                     drop(guard);
                 }

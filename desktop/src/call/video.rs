@@ -455,7 +455,7 @@ fn send(
     _keyframe: &Arc<AtomicBool>,
     _sink: &Sink,
 ) -> Result<()> {
-    bail!("Video calls are not yet supported on this system")
+    bail!("Video calls are not supported on this system")
 }
 
 /// The stream to `peer`, once the other side took it, its reader, and

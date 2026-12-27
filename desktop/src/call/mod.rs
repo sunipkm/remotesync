@@ -542,7 +542,7 @@ enum Rang {
 /// first to accept takes the call, and the others stop ringing.
 fn placing(home: &std::path::Path, devices: &[String], c: &Arc<Control>) -> Result<()> {
     if devices.is_empty() {
-        bail!("none of their devices is online");
+        bail!("none of the person's devices is online");
     }
     let (tx, rx) = std::sync::mpsc::channel::<Rang>();
     for device in devices {

@@ -323,7 +323,7 @@ impl WaylandDesktop {
             return Ok((x, y));
         }
         if st.rd != Portal::On {
-            bail!("not allowed to move the pointer here yet");
+            bail!("permission to move the pointer has not been granted");
         }
         let Some((o, node, s)) = Self::targets(st).into_iter().min_by_key(|(o, _, _)| {
             let (cx, cy) = o.clamp(x, y);
@@ -368,7 +368,7 @@ impl Desktop for WaylandDesktop {
         }
         st.pos
             .filter(|_| st.placed.is_some_and(|t| t.elapsed() < PLACED_FOR))
-            .ok_or_else(|| anyhow!("where the pointer is is not known here"))
+            .ok_or_else(|| anyhow!("the position of the pointer is unknown"))
     }
 
     fn warp(&self, x: i32, y: i32) -> Result<()> {
@@ -379,7 +379,7 @@ impl Desktop for WaylandDesktop {
     fn inject(&self, event: &Event) -> Result<(i32, i32)> {
         let mut st = self.shared.st();
         if st.rd != Portal::On && st.uinput.is_none() {
-            bail!("not allowed to inject input here yet");
+            bail!("permission to control this computer has not been granted");
         }
         let here = match st.pos {
             Some(p) => p,
@@ -817,7 +817,7 @@ async fn start_remote_desktop(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     if token.is_none() && !ask {
-        bail!("not allowed yet");
+        bail!("permission has not been granted");
     }
     let proxy = RemoteDesktop::new().await?;
     let session = proxy.create_session(Default::default()).await?;
@@ -846,7 +846,7 @@ async fn start_remote_desktop(
         .await?
         .response()?;
     if !started.devices().contains(DeviceType::POINTER) {
-        bail!("the pointer was not allowed");
+        bail!("permission to use the pointer was declined");
     }
     if let (Some(path), Some(t)) = (path, started.restore_token()) {
         if let Some(dir) = path.parent() {
@@ -964,7 +964,7 @@ impl CaptureSession {
             )
             .await?;
         if !caps.contains(ic::Capabilities::POINTER) {
-            bail!("the pointer was not allowed");
+            bail!("permission to use the pointer was declined");
         }
         let zones = proxy
             .zones(&session, Default::default())

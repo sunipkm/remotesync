@@ -373,7 +373,7 @@ async fn run() {
             }
         }
     });
-    assert!(ended.await.expect("it ends").contains("off"));
+    assert!(ended.await.expect("it ends").contains("disabled"));
     let (_, _, first) = open().await;
     assert!(matches!(first, wire::ToViewer::Refused(_)), "{first:?}");
 

@@ -76,7 +76,7 @@ export function OrgDirectory({ shell, org, query }: { shell: Shell; org: Org; qu
                 ? <button className="btn round" title="Message" aria-label={`Message @${m.login}`} onClick={() => message(m)}><ChatCircleIcon size={17} /></button>
                 : !invited(m.accountId) && (
                   <button className="btn round" title="Add Collaborator" aria-label={`Add @${m.login} as a collaborator`}
-                    onClick={() => run(() => api.account.addCollaborator(m.login), `Asked @${m.login} to collaborate`)}><UserPlusIcon size={17} /></button>
+                    onClick={() => run(() => api.account.addCollaborator(m.login), `Invitation sent to @${m.login}`)}><UserPlusIcon size={17} /></button>
                 )}
             </div>
           </div>

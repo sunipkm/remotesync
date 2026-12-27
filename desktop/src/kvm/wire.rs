@@ -74,7 +74,9 @@ pub(crate) async fn read_frame<R: AsyncRead + Unpin, T: for<'a> Deserialize<'a>>
         bail!("frame of {len} bytes");
     }
     let mut buf = vec![0; len];
-    r.read_exact(&mut buf).await?;
+    r.read_exact(&mut buf)
+        .await
+        .map_err(remotesync_core::protocol::closed)?;
     Ok(postcard::from_bytes(&buf)?)
 }
 

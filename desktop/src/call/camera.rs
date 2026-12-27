@@ -324,7 +324,7 @@ mod system {
         }
         if status != AVAuthorizationStatus::NotDetermined {
             bail!(
-                "macOS does not let RemoteSync use the camera: allow it in System Settings → Privacy & Security → Camera"
+                "macOS does not permit RemoteSync to use the camera. Allow it in System Settings → Privacy & Security → Camera."
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -335,7 +335,7 @@ mod system {
         unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &answer) };
         match rx.recv_timeout(Duration::from_secs(300)) {
             Ok(true) => Ok(()),
-            _ => bail!("RemoteSync was not allowed to use the camera"),
+            _ => bail!("RemoteSync is not permitted to use the camera"),
         }
     }
 
@@ -717,6 +717,6 @@ mod system {
     }
 
     pub fn open(_chosen: Option<&str>) -> Result<super::Camera> {
-        bail!("Video calls are not yet supported on this system")
+        bail!("Video calls are not supported on this system")
     }
 }

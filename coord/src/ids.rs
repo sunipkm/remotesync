@@ -27,7 +27,7 @@ pub fn device_id(d: &DeviceInfo) -> Result<String> {
     let cert = parse_hex(&d.cert)?;
     let key = identity::cert_public_key(&cert).ok_or_else(|| anyhow!("not an Ed25519 cert"))?;
     if hex(&key) != d.key {
-        bail!("certificate doesn't match the device key");
+        bail!("certificate does not match the device key");
     }
     Ok(identity::fingerprint(&cert.into()))
 }

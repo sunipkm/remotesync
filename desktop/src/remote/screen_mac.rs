@@ -193,7 +193,7 @@ fn format_description(sps: &[u8], pps: &[u8]) -> Result<CFRetained<CMFormatDescr
         )
     };
     if status != 0 {
-        bail!("the stream's parameter sets weren't taken ({status})");
+        bail!("the stream's parameter sets were rejected ({status})");
     }
     let out = NonNull::new(out.cast_mut()).ok_or_else(|| anyhow!("no format description"))?;
     // SAFETY: a created (+1) description, now owned here.

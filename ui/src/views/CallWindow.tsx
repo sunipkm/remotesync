@@ -98,7 +98,7 @@ export function CallWindow() {
         <div className="call-notice" role="alert">
           <HandPointingIcon size={18} aria-hidden />
           <div className="grow">
-            {call.peer} asks to control your shared screen.
+            {call.peer} requests control of your shared screen.
             Take Back Control ends it at any time.
           </div>
           <div className="call-notice-actions">

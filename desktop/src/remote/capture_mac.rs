@@ -139,7 +139,7 @@ impl Capture {
                 .wait_timeout_while(waiting, Duration::from_secs(5), |g| g.newest.is_none())
                 .unwrap_or_else(|e| e.into_inner());
             if now.newest.is_none() {
-                bail!("this Mac's screen gives no picture (it may be asleep)");
+                bail!("the screen of the remote Mac shows no picture (it may be asleep)");
             }
         }
         Ok(Capture {

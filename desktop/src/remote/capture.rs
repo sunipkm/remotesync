@@ -113,7 +113,7 @@ impl Capture {
         let root = conn.setup().roots.get(screen).context("no such X screen")?;
         let (root, depth) = (root.root, root.root_depth);
         if depth != 24 && depth != 32 {
-            bail!("the screen has {depth}-bit colour (24 or 32 needed)");
+            bail!("the screen has a color depth of {depth} bits (24 or 32 required)");
         }
         let shm = conn
             .shm_query_version()
@@ -122,7 +122,7 @@ impl Capture {
             .context("no MIT-SHM")?;
         if (shm.major_version, shm.minor_version) < (1, 2) {
             bail!(
-                "MIT-SHM {}.{} (1.2 needed)",
+                "MIT-SHM {}.{} (1.2 required)",
                 shm.major_version,
                 shm.minor_version
             );

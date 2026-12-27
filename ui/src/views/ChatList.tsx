@@ -142,9 +142,9 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
           </div>
         )}
         {request && !q && (
-          <div className="banner" title={`@${request.login} asks to collaborate`}>
+          <div className="banner" title={`@${request.login} requests to collaborate`}>
             <Avatar id={String(request.accountId)} login={request.login} size={26} />
-            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{request.login}</b> asks to collaborate</div>
+            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{request.login}</b> requests to collaborate</div>
             <button className="btn small primary pill" onClick={() => api.account.answer(request.accountId, true)
               .then(() => shell.toast(`Collaborating with @${request.login}`), shell.fail)}>Accept</button>
             <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.answer(request.accountId, false).catch(shell.fail)}>
@@ -154,9 +154,9 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
           </div>
         )}
         {vet && !q && (
-          <div className="banner" title={`@${vet.from.login} asks to invite ${vet.invitee} to ${vet.org}`}>
+          <div className="banner" title={`@${vet.from.login} requests to invite ${vet.invitee} to ${vet.org}`}>
             <Avatar id={String(vet.from.accountId)} login={vet.from.login} size={26} />
-            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{vet.from.login}</b> asks to invite {vet.invitee} to {vet.org}{a.requests.toDecide.length > 1 ? ` (+${a.requests.toDecide.length - 1})` : ""}</div>
+            <div className="grow truncate"><b style={{ fontWeight: 500 }}>@{vet.from.login}</b> requests to invite {vet.invitee} to {vet.org}{a.requests.toDecide.length > 1 ? ` (+${a.requests.toDecide.length - 1})` : ""}</div>
             <button className="btn small primary pill" onClick={() => api.account.decide(vet.id, true)
               .then(() => shell.toast(`GitHub sent ${vet.invitee} an invitation`), shell.fail)}>Approve</button>
             <button className="btn round banner-x" title="Decline" aria-label="Decline" onClick={() => api.account.decide(vet.id, false).catch(shell.fail)}>

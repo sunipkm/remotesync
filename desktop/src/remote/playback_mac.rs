@@ -100,7 +100,7 @@ impl Player {
                 format
             }
         }
-        .context("the host's sound format is not playable here")?;
+        .context("the remote computer's sound format is not supported on this device")?;
         // SAFETY: a standard format (32-bit float, deinterleaved).
         let output = unsafe {
             AVAudioFormat::initStandardFormatWithSampleRate_channels(
@@ -114,7 +114,7 @@ impl Player {
         let converter = unsafe {
             AVAudioConverter::initFromFormat_toFormat(AVAudioConverter::alloc(), &input, &output)
         }
-        .context("no decoder for the host's sound")?;
+        .context("no decoder supports the remote computer's sound")?;
         // SAFETY: a new engine and player, connected before starting, all
         // on this (the main) thread.
         let (engine, node) = unsafe {

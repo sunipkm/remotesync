@@ -66,7 +66,7 @@ impl AudioCapture {
             opus: match codec {
                 AudioCodec::Opus => Some(Opus::new(kbps)?),
                 AudioCodec::Pcm => None,
-                AudioCodec::Aac => bail!("this host sends Opus or uncompressed sound"),
+                AudioCodec::Aac => bail!("this computer sends Opus or uncompressed sound"),
             },
         };
         let all = displays()?;

@@ -77,7 +77,7 @@ fn read_png(from: impl std::io::BufRead + std::io::Seek) -> Result<(Vec<u8>, u32
             .iter()
             .flat_map(|p| p.iter().copied().chain([255]))
             .collect(),
-        other => anyhow::bail!("not in colour ({other:?})"),
+        other => anyhow::bail!("not in color ({other:?})"),
     };
     Ok((rgba, info.width, info.height))
 }

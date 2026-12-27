@@ -117,11 +117,11 @@ impl Drop for Announced {
     }
 }
 
-const OFF: &str = "Remote Desktop is off on this computer";
+const OFF: &str = "Remote Desktop is disabled on the remote computer";
 /// A login screen's session refused once someone logged in (a session that
 /// runs ends quietly, and the viewer connects again to their session).
 #[cfg(target_os = "linux")]
-const LOGGED_IN: &str = "Someone logged in on this computer: connect again in a minute";
+const LOGGED_IN: &str = "A user logged in on the remote computer. Connect again in a minute.";
 
 /// Locks this computer's screen, on a thread of its own.
 fn lock_screen() {
@@ -404,7 +404,7 @@ async fn session(
 ) -> Result<()> {
     let mut hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
-        .context("no hello from the viewer")??;
+        .context("the viewing device sent no request")??;
     hello.control &= policy.control;
     let refuse = |why: String| ToViewer::Refused(why);
     if !(policy.allowed)() {
@@ -471,7 +471,9 @@ async fn session(
             .and_then(|d| {
                 // macOS drops input without its permission, and says nothing.
                 if cfg!(target_os = "macos") && !d.access().inject {
-                    anyhow::bail!("macOS does not let RemoteSync control this Mac (Accessibility)");
+                    anyhow::bail!(
+                        "macOS does not permit RemoteSync to control this Mac (Accessibility)"
+                    );
                 }
                 Ok(d)
             })
@@ -830,7 +832,7 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     // The viewer's hello first, as the agent's session expects.
     let mut hello: Hello = tokio::time::timeout(Duration::from_secs(10), wire::hello(&mut rd))
         .await
-        .context("no hello from the viewer")??;
+        .context("the viewing device sent no request")??;
     hello.control &= policy.control;
     if !(policy.allowed)() {
         put(&mut wr, &ToViewer::Refused(policy.off.into())).await?;
@@ -842,9 +844,7 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
         put(&mut wr, &ToViewer::Refused(format!("{e:#}"))).await?;
         return Err(e);
     }
-    let line =
-        tokio::task::spawn_blocking(move || ask_agent(crate::console::Call::Screen { peer: who }))
-            .await?;
+    let line = tokio::task::spawn_blocking(move || agent_screen(&who)).await?;
     let (mut from_agent, mut to_agent) = match line {
         Ok(l) => l,
         Err(e) => {
@@ -956,6 +956,66 @@ async fn through_agent(conn: ServiceConn, policy: Policy) -> Result<()> {
     }
 }
 
+/// How long [`agent_screen`] asks again for.
+#[cfg(any(windows, target_os = "linux"))]
+const AGENT_WAIT: Duration = Duration::from_secs(8);
+
+/// The agent or helper answered, and said no: why, for the viewer.
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Debug)]
+struct AgentRefused(String);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl std::fmt::Display for AgentRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl std::error::Error for AgentRefused {}
+
+/// A line on which the computer's screen comes, for `peer`. One that goes
+/// away before it answers is no refusal, which would close the viewer's
+/// window: the user is logging out, or the computer restarts (this node
+/// then ends too, and the viewer connects again).
+#[cfg(any(windows, target_os = "linux"))]
+fn agent_screen(
+    peer: &str,
+) -> Result<(
+    Box<dyn std::io::Read + Send>,
+    Box<dyn std::io::Write + Send>,
+)> {
+    until_answered(AGENT_WAIT, Duration::from_millis(500), || {
+        ask_agent(crate::console::Call::Screen { peer: peer.into() })
+    })
+}
+
+/// `ask`, again every `pause` until it succeeds or is refused; after
+/// `limit`, an error for the viewer (the reason goes to the log).
+#[cfg(any(windows, target_os = "linux"))]
+fn until_answered<T>(
+    limit: Duration,
+    pause: Duration,
+    mut ask: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let until = Instant::now() + limit;
+    loop {
+        match ask() {
+            Err(e) if e.downcast_ref::<AgentRefused>().is_none() => {
+                log::info!("desktop: the screen is not available yet: {e:#}");
+                if Instant::now() + pause > until {
+                    anyhow::bail!(
+                        "The screen of the remote computer is not available. Try again in a minute."
+                    );
+                }
+                std::thread::sleep(pause);
+            }
+            done => return done,
+        }
+    }
+}
+
 /// A line to the console agent, through the service (Windows), or to the
 /// login-screen helper (Linux), on which it has answered `call`.
 #[cfg(any(windows, target_os = "linux"))]
@@ -980,11 +1040,11 @@ fn ask_agent(
     for call in [Call::Hello { version: VERSION }, call] {
         write_frame(&mut w, &call)?;
         let answer = read_frame::<Msg>(&mut r)
-            .context("the part of RemoteSync that shows this computer's screen did not answer")?;
+            .context("the console agent or login-screen helper did not answer")?;
         match answer {
             Msg::Done => {}
             // Shown to the viewer.
-            Msg::Failed(e) => anyhow::bail!("{e}"),
+            Msg::Failed(e) => return Err(AgentRefused(e).into()),
             other => anyhow::bail!("the console agent answered {other:?}"),
         }
     }
@@ -1563,6 +1623,30 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_screen_that_goes_away_is_asked_for_again_and_a_refusal_is_final() {
+        let ms = Duration::from_millis;
+        // Gone twice (the computer logs out), then there.
+        let mut asked = 0;
+        let got = until_answered(ms(500), ms(1), || {
+            asked += 1;
+            anyhow::ensure!(asked > 2, "gone");
+            Ok(asked)
+        });
+        assert_eq!(got.unwrap(), 3);
+        // Refused: at once, in its words.
+        let mut asked = 0;
+        let refused = until_answered::<()>(ms(500), ms(1), || {
+            asked += 1;
+            Err(AgentRefused("No".into()).into())
+        });
+        assert_eq!((refused.unwrap_err().to_string(), asked), ("No".into(), 1));
+        // Never there: said without the cause.
+        let never = until_answered::<()>(ms(5), ms(1), || anyhow::bail!("whole buffer"));
+        assert!(!format!("{:#}", never.unwrap_err()).contains("buffer"));
+    }
 
     /// KMS capture into the encoder, as root (`sudo` the test binary, with
     /// `REMOTESYNC_CAPTURE=kms`): a second of the screen, scaled to 1280

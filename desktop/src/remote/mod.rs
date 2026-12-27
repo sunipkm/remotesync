@@ -123,7 +123,7 @@ pub fn pick<R>(monitors: &[(wire::Monitor, R)], index: Option<usize>) -> anyhow:
     match index {
         Some(i) if i < monitors.len() => Ok(i),
         Some(i) => anyhow::bail!(
-            "there's no monitor {} (there are {})",
+            "monitor {} does not exist (the remote computer has {})",
             i + 1,
             monitors.len()
         ),
@@ -469,8 +469,14 @@ fn run_viewer(
 }
 
 #[cfg(feature = "viewer")]
-/// Says `message` in a dialog.
+/// Says `message` in a dialog, with a capital first (an error's words
+/// start without one, as they may follow others).
 fn alert(title: &str, message: &str) {
+    let mut chars = message.chars();
+    let message = &match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect::<String>(),
+        None => String::new(),
+    };
     #[cfg(target_os = "macos")]
     screen::alert(title, message);
     #[cfg(not(target_os = "macos"))]

@@ -213,7 +213,7 @@ mod managed {
         const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
         let (Some(bundle), Some(service)) = (super::agent::bundle(), super::agent::service())
         else {
-            bail!("this copy of RemoteSync has no background agent");
+            bail!("this installation of RemoteSync has no background agent");
         };
         use objc2_service_management::SMAppServiceStatus;
         let _ = std::process::Command::new(LSREGISTER)
@@ -255,7 +255,7 @@ mod managed {
     pub fn set(on: bool) -> Result<String> {
         use objc2_service_management::{SMAppService, SMAppServiceStatus};
         let Some(service) = super::agent::service() else {
-            bail!("this copy of RemoteSync has no background agent");
+            bail!("this installation of RemoteSync has no background agent");
         };
         let status = unsafe { service.status() };
         let err = |e: objc2::rc::Retained<objc2_foundation::NSError>| {
@@ -380,7 +380,7 @@ mod plain {
     /// it now.
     pub fn load() -> Result<()> {
         let (Some(path), Some(exe)) = (plist_path(), exe()) else {
-            bail!("this copy of RemoteSync does not support running in the background");
+            bail!("this installation of RemoteSync does not support running in the background");
         };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -492,5 +492,5 @@ pub fn state() -> ServiceState {
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn set(_on: bool) -> Result<String> {
-    bail!("not available on this system yet")
+    bail!("not supported on this system")
 }

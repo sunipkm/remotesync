@@ -20,7 +20,7 @@ const RETRY: Duration = Duration::from_secs(2);
 /// and doesn't answer (Linux's login-screen helper while no display is lit):
 /// it is there, and each try has it open the displays.
 const RETRY_MAX: Duration = Duration::from_secs(30);
-const NO_ANSWER: &str = "the console agent did not answer";
+const NO_ANSWER: &str = "RemoteSync's service did not answer";
 
 /// How long to wait after a failure `msg`, given the last one and its wait:
 /// longer each time the agent is there without an answer.
@@ -222,7 +222,7 @@ impl AgentDesktop {
         match Self::exchange(&mut link, &Call::Hello { version: VERSION })? {
             Msg::Done => Ok(link),
             Msg::Failed(e) => bail!("{e}"),
-            other => bail!("the console agent said {other:?}"),
+            other => bail!("RemoteSync's service sent an unexpected answer: {other:?}"),
         }
     }
 
@@ -312,7 +312,7 @@ fn login_screen_still(seen: bool, shown: bool) -> (bool, bool) {
 }
 
 fn unexpected<T>(msg: Msg) -> Result<T> {
-    bail!("the console agent answered {msg:?}")
+    bail!("RemoteSync's service sent an unexpected answer: {msg:?}")
 }
 
 impl Desktop for AgentDesktop {
@@ -711,12 +711,12 @@ fn lock_console() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     if rustix::process::geteuid().is_root() {
         let uid = remotesync_core::loginscreen::active_user()
-            .ok_or_else(|| anyhow::anyhow!("no one's session is on the display"))?;
+            .ok_or_else(|| anyhow::anyhow!("no user's session is on the display"))?;
         return remotesync_input::lock::lock_session_of(uid);
     }
     #[cfg(windows)]
     if remotesync_core::winservice::at_sign_in_screen() {
-        anyhow::bail!("nobody is signed in");
+        anyhow::bail!("no user is logged in");
     }
     remotesync_input::lock::lock()
 }

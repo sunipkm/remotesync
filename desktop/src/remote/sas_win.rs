@@ -55,7 +55,7 @@ fn allow_services() -> Result<()> {
         );
         if r != ERROR_SUCCESS {
             bail!(
-                "the SoftwareSASGeneration policy cannot be set ({r:?}): Ctrl+Alt+Del needs Keep running when logged out"
+                "the SoftwareSASGeneration policy cannot be set ({r:?}): Ctrl+Alt+Del requires Keep running when logged out"
             );
         }
         let mut value = [0u8; 4];

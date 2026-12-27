@@ -532,16 +532,16 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - On Linux under Wayland, the window has no button, and the shortcut opens the menu.
 
 Windows computers, Macs with macOS 15 or later and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
-A Linux computer running Wayland shares its screen through the login-screen helper, which requires *Type at the login screen*, turned on by an administrator whose RemoteSync runs from boot, and shows only that administrator's own session.
+A Linux computer running Wayland shares its screen through the login-screen helper, which requires *Type at the login screen*, enabled by an administrator whose RemoteSync runs from boot, and shows only that administrator's own session.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.
 On Linux, with *Type at the login screen*, a session shows the login screen before anyone logs in, and accepts input there, on X11 and on Wayland.
 On Wayland, the screen is read from the graphics hardware (KMS) and encoded by its H.264 encoder through VA-API, or by x264 where VA-API has none that holds a bitrate (Intel's low-power encoder requires the kernel option `i915.enable_guc=2`).
-On Windows, with *Type at the login screen*, a session shows the sign-in screen while nobody is signed in, such as after a restart, and accepts input there.
-When the administrator who enabled the setting signs in, the window continues with their desktop.
-When another user signs in, the session ends, as that user's desktop is not shared.
+On Windows, with *Type at the login screen*, a session shows the login screen while no user is logged in, such as after a restart, and accepts input there.
+When the administrator who enabled the setting logs in, the window continues with their desktop.
+When another user logs in, the session ends, as that user's desktop is not shared.
 On Linux, when someone logs in, the window continues with their desktop once RemoteSync has started again for it, a few seconds later.
-A Windows computer with no display turned on shows a virtual display for the session, at the size of the viewing device's screen.
+A Windows computer without an active display shows a virtual display for the session, at the size of the viewing device's screen.
 The virtual display requires the installation for everyone on the computer, which installs the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) and keeps it disabled while no session needs it.
 On macOS, sharing the screen requires the Screen Recording and Accessibility permissions, and RemoteSync must be restarted after they are granted.
 *Settings → Remote Desktop → Permission* on the Mac requests them; macOS accepts them only from someone at the Mac.

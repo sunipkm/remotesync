@@ -76,7 +76,7 @@ pub struct AudioCapture {
 impl AudioCapture {
     pub fn start(codec: AudioCodec, kbps: u32) -> Result<AudioCapture> {
         if codec == AudioCodec::Opus {
-            bail!("this host sends AAC or uncompressed sound");
+            bail!("this computer sends AAC or uncompressed sound");
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, packets) = mpsc::sync_channel(100);

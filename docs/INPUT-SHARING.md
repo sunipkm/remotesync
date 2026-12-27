@@ -196,7 +196,7 @@ Any other message sends the pending motion first, so the order of events is pres
 | X11                     | Accepts input                                 | XTest reaches the lock screen                                                                                             |
 | Wayland                 | Accepts input with one monitor                | Through the virtual keyboard and pointer; the remote desktop portal's input does not reach the lock screen                |
 | Linux, login screen     | Accepts input with *Type at the login screen* | Through the login-screen helper's virtual keyboard and absolute pointer, for the node of the administrator who enabled it |
-| Windows, sign-in screen | Accepts input with *Type at the login screen* | Through the console agent, for the node of the administrator who enabled it                                               |
+| Windows, login screen   | Accepts input with *Type at the login screen* | Through the console agent, for the node of the administrator who enabled it                                               |
 
 - On Wayland with several monitors, a computer whose screen locks while it is controlled returns the keyboard and mouse, and rejects them while locked.
 - The lock state on Linux comes from logind's `LockedHint` of the user's active graphical session (set by GNOME's and KDE's lock screens), polled in the background, and from that session's `Lock` signal, which COSMIC's lock screen uses.

@@ -55,8 +55,7 @@ impl Identity {
         let key_path = home.join(KEY_FILE);
         if !key_path.exists() && home.join(HELD_FILE).exists() {
             bail!(
-                "this device's key is held by RemoteSync's service, which is not running \
-                 (start the RemoteSync service, or turn off Keep running when logged out)"
+                "this device's key is held by RemoteSync's service, which is not running (start the RemoteSync service, or disable Keep running when logged out)"
             );
         }
         if !cert_path.exists() || !key_path.exists() {
@@ -171,10 +170,10 @@ pub fn validate(cert_pem: &str, key_pem: &str) -> Result<String> {
         // `Unknown`: the key type can't report its public half; the TLS
         // handshake will still catch a mismatch.
         Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
-        Err(_) => bail!("the private key doesn't belong to the certificate"),
+        Err(_) => bail!("the private key does not belong to the certificate"),
     }
     if cert_public_key(cert.as_ref()).is_none() {
-        bail!("not an Ed25519 identity (RemoteSync needs one)");
+        bail!("an Ed25519 identity is required");
     }
     signing_key(key_pem)?;
     Ok(fingerprint(&cert))

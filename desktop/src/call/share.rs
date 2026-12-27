@@ -343,7 +343,7 @@ pub fn start(
     _notify: Notify,
     _ended: Box<dyn FnOnce(String) + Send>,
 ) -> Result<Sharing> {
-    bail!("Sharing a screen is not yet supported on this system")
+    bail!("Sharing a screen is not supported on this system")
 }
 
 /// The share itself, until stopped or either side ends it.
