@@ -3,7 +3,7 @@
 This document is intended for developers measuring RemoteSync's connections between devices on different networks.
 It defines the network pairs to test, the measurement procedure, and the table in which results are recorded.
 
-Automated tests cover direct and relayed connections on one machine (`server/tests/e2e.rs`, `core/tests/account.rs`).
+Automated tests cover direct and relayed connections on one machine (`server/tests/e2e/`, `core/tests/account.rs`).
 The measurements below require a deployed server ([SERVER.md](SERVER.md)) and devices on the networks under test.
 
 ## Networks

@@ -31,7 +31,7 @@ cargo test --workspace && npm test   # Rust and frontend tests
 node scripts/ui-screenshots.mjs      # screenshots of every screen, using the mock backend
 ```
 
-The test suite includes end-to-end tests that run a server, relay and several devices in one process, covering sign-in, collaboration, file transfer and chat replication (`core/tests/account.rs`, `server/tests/e2e.rs`).
+The test suite includes end-to-end tests that run a server, relay and several devices in one process, covering sign-in, collaboration, file transfer and chat replication (`core/tests/account.rs`, `server/tests/e2e/`).
 
 ## Code Conventions
 
