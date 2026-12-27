@@ -180,18 +180,28 @@ pub fn start(
     sink: Sink,
     ended: Box<dyn FnOnce(String) + Send>,
 ) -> Result<Sending> {
+    run(home, Some(peer.to_string()), sink, ended)
+}
+
+/// Shows this side's camera to `sink` alone, for its test under Settings →
+/// Calls: opened and encoded as in a call, and sent nowhere.
+pub fn test(home: &Path, sink: Sink, ended: Box<dyn FnOnce(String) + Send>) -> Result<Sending> {
+    run(home, None, sink, ended)
+}
+
+fn run(
+    home: &Path,
+    peer: Option<String>,
+    sink: Sink,
+    ended: Box<dyn FnOnce(String) + Send>,
+) -> Result<Sending> {
     let stop = Arc::new(AtomicBool::new(false));
     let keyframe = Arc::new(AtomicBool::new(false));
-    let (home, peer, halt, key) = (
-        home.to_path_buf(),
-        peer.to_string(),
-        stop.clone(),
-        keyframe.clone(),
-    );
+    let (home, halt, key) = (home.to_path_buf(), stop.clone(), keyframe.clone());
     std::thread::Builder::new()
         .name("call-video".into())
         .spawn(move || {
-            let why = match send(&home, &peer, &halt, &key, &sink) {
+            let why = match send(&home, peer.as_deref(), &halt, &key, &sink) {
                 Ok(()) => String::new(),
                 Err(e) => format!("{e:#}"),
             };
@@ -211,10 +221,11 @@ fn sent_size(size: (u32, u32)) -> (u32, u32) {
     (even(f64::from(w) * scale), even(f64::from(h) * scale))
 }
 
+/// The camera to `sink`, and to `peer` (none: the camera's test).
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn send(
     home: &Path,
-    peer: &str,
+    peer: Option<&str>,
     stop: &Arc<AtomicBool>,
     keyframe: &Arc<AtomicBool>,
     sink: &Sink,
@@ -318,7 +329,7 @@ fn send(
     // The stream, on a thread of its own (opening it may take a while).
     let (opened_tx, opened_rx) =
         std::sync::mpsc::channel::<Result<(Arc<Link>, LinkReader, bool)>>();
-    {
+    if let Some(peer) = peer {
         let (home, peer) = (home.to_path_buf(), peer.to_string());
         std::thread::Builder::new()
             .name("call-video-open".into())
@@ -450,7 +461,7 @@ fn send(
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn send(
     _home: &Path,
-    _peer: &str,
+    _peer: Option<&str>,
     _stop: &Arc<AtomicBool>,
     _keyframe: &Arc<AtomicBool>,
     _sink: &Sink,
@@ -622,6 +633,37 @@ mod tests {
                 frames += 1;
             }
         }
+    }
+
+    /// The camera's test shows the camera's pictures from a keyframe on, needs
+    /// no other device, and ends when it is stopped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the system's encoder"]
+    fn the_cameras_test_needs_no_other_device() {
+        // SAFETY: set before any thread reads it.
+        unsafe { std::env::set_var("REMOTESYNC_CAMERA_TEST", "1") };
+        let home = tempfile::tempdir().unwrap();
+        let (tx, frames) = std::sync::mpsc::channel();
+        let (over, ended) = std::sync::mpsc::channel();
+        let test = super::test(
+            home.path(),
+            Arc::new(move |f: VideoFrame| {
+                let _ = tx.send(f);
+            }),
+            Box::new(move |why| {
+                let _ = over.send(why);
+            }),
+        )
+        .unwrap();
+        let wait = Duration::from_secs(20);
+        let first = frames.recv_timeout(wait).unwrap();
+        assert!(first.own && first.keyframe);
+        for _ in 0..20 {
+            assert!(frames.recv_timeout(wait).unwrap().own);
+        }
+        test.stop();
+        assert_eq!(ended.recv_timeout(wait).unwrap(), "");
     }
 
     #[test]

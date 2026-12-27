@@ -281,7 +281,8 @@ Voice and video calls connect two people who can message each other, from device
 - A call requires neither a microphone, nor speakers, nor a camera.
   Without a microphone or speakers, the call window says so, and the other device shows *No Microphone* or *No Speakers* beside your name; a device with an older RemoteSync shows a missing microphone as *Muted*.
   *Start Video* is unavailable without a camera.
-- *Settings → Calls* chooses the microphone, the speakers and the camera, and tests the microphone; *Devices*, in the call window, changes them during a call.
+- *Settings → Calls* chooses the microphone, the speakers and the camera; *Devices*, in the call window, changes them during a call.
+  *Microphone Test* shows the level of the microphone, and *Camera Test* shows the camera's picture, on this device only, for 30 seconds or until *Stop*.
   *System Default* follows the system's choice: on Windows, the default communications devices.
   While a chosen device is not connected, calls use the system's default, and return to the chosen device once it is connected again.
   A device that is plugged in, unplugged or fails during a call is picked up within a few seconds, and the call goes on.
@@ -291,7 +292,8 @@ Voice and video calls connect two people who can message each other, from device
   When the connection is slower than that, the bitrate is lowered, to 200 kbit/s at the lowest, and raised again step by step once the connection allows it; the sound's bitrate does not change.
   This requires both devices to run a RemoteSync version that supports it.
   Unless another camera is chosen, the camera is the system's default: on Linux, the first camera GStreamer lists, preferring PipeWire's; on macOS, the default camera; on Windows, the first camera Media Foundation lists.
-  macOS asks for permission to use the camera the first time.
+  macOS asks for permission to use the camera the first time, in a call or in *Camera Test*.
+  When the permission was declined, macOS does not ask again: the call window and *Settings → Calls* then show a notice whose *Open System Settings* opens the page that grants it.
   A device with an older RemoteSync shows no video, and the call goes on.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
 - Echo cancellation keeps each side from hearing itself through the other's speakers:

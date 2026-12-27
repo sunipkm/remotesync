@@ -481,6 +481,13 @@ export type CallDeviceKind = "microphone" | "speakers" | "camera";
  *  system's default). */
 export type CallChoice = Partial<Record<CallDeviceKind, CallDevice>>;
 
+/** Why the camera stopped; `declined`: the user declined it to RemoteSync, and
+ *  only the system's settings permit it. */
+export interface CameraFailed {
+  why: string;
+  declined: boolean;
+}
+
 /** This computer's devices for calls, and the ones in use (IDs). */
 export interface CallDevices {
   microphones: CallDevice[];

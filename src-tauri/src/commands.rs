@@ -661,7 +661,7 @@ fn call_events(app: tauri::AppHandle, peer: String) -> remotesync_desktop::call:
         if let Event::Camera { on: false, why } = &event
             && !why.is_empty()
         {
-            let _ = app.emit("call-camera-failed", why.clone());
+            let _ = app.emit("call-camera-failed", CameraFailed::new(why.clone()));
         }
         let _ = app.emit(
             "call",
@@ -887,11 +887,16 @@ pub fn call_video(channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) 
     call_keyframes()
 }
 
-/// Asks both sides for a keyframe (a decoder in the call window restarting).
+/// Asks both sides, and the camera's test, for a keyframe (a decoder
+/// restarting).
 #[tauri::command]
 pub fn call_keyframes() -> Res<()> {
     if let Some(c) = CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         c.video_keyframes();
+    }
+    let test = CAMERA_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = test.1.as_ref() {
+        t.0.keyframe();
     }
     Ok(())
 }
@@ -1038,6 +1043,94 @@ pub fn call_test_microphone(channel: tauri::ipc::Channel<f32>) -> Res<()> {
 #[tauri::command]
 pub fn call_stop_test() {
     METER.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+}
+
+/// Why the camera stopped, and whether the user declined it to RemoteSync
+/// (then only the system's settings permit it).
+#[derive(Clone, serde::Serialize)]
+pub struct CameraFailed {
+    why: String,
+    declined: bool,
+}
+
+impl CameraFailed {
+    fn new(why: String) -> CameraFailed {
+        CameraFailed {
+            why,
+            declined: remotesync_desktop::call::camera_declined(),
+        }
+    }
+}
+
+/// The camera's test, which stops with this.
+struct CameraTest(remotesync_desktop::call::video::Sending);
+
+impl Drop for CameraTest {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// The camera's test (Settings → Calls), while it runs, and its number.
+static CAMERA_TEST: std::sync::Mutex<(u64, Option<CameraTest>)> = std::sync::Mutex::new((0, None));
+
+/// Tests the camera that calls use: its frames on `channel`, as
+/// [`call_video`] gives them, until [`call_stop_camera_test`]. A camera that
+/// fails ends it with a [`CameraFailed`] on `channel`.
+#[tauri::command]
+pub fn call_test_camera(channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) -> Res<()> {
+    let home = remotesync_core::config::home_dir();
+    // Held until the test is kept, so that its first frame finds it.
+    let mut now = CAMERA_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    // The one before first: a camera opens once only.
+    now.1 = None;
+    now.0 += 1;
+    let number = now.0;
+    let (frames, limited) = (channel.clone(), std::sync::Once::new());
+    let test = remotesync_desktop::call::video::test(
+        &home,
+        Arc::new(move |f| {
+            // Counted from the first picture: the system may ask the user
+            // for the camera before it.
+            limited.call_once(|| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(TEST_FOR);
+                    let mut now = CAMERA_TEST.lock().unwrap_or_else(|e| e.into_inner());
+                    if now.0 == number {
+                        now.1 = None;
+                    }
+                });
+            });
+            let _ = frames.send(tauri::ipc::InvokeResponseBody::Raw(video_message(&f)));
+        }),
+        Box::new(move |why| {
+            if why.is_empty() {
+                return;
+            }
+            log::info!("the camera's test: {why}");
+            if let Ok(json) = serde_json::to_string(&CameraFailed::new(why)) {
+                let _ = channel.send(tauri::ipc::InvokeResponseBody::Json(json));
+            }
+        }),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    now.1 = Some(CameraTest(test));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn call_stop_camera_test() {
+    CAMERA_TEST.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+}
+
+/// Opens the system's settings where the camera is permitted to apps (macOS).
+#[tauri::command]
+pub fn call_camera_settings() -> Res<()> {
+    tauri_plugin_opener::open_url(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -13,12 +13,15 @@ import {
 import { api } from "../api";
 import type { CallChoice, CallState } from "../types";
 import { CallDeviceLists } from "../components/CallDevices";
+import { CameraDeclined } from "../components/CameraDeclined";
 import { callStatus } from "../components/CallBar";
 import { VideoPlayer, parseFrame } from "../lib/video";
 
 export function CallWindow() {
   const [call, setCall] = useState<CallState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The camera was declined to RemoteSync, as the last attempt found.
+  const [declined, setDeclined] = useState(false);
   const [, tick] = useState(0);
   // The devices chosen, while their list is open.
   const [choice, setChoice] = useState<CallChoice | null>(null);
@@ -33,7 +36,7 @@ export function CallWindow() {
     let off: (() => void) | undefined;
     let offFailed: (() => void) | undefined;
     api.onCallState(setCall).then((f) => { off = f; });
-    api.onCameraFailed((why) => setError(why)).then((f) => { offFailed = f; });
+    api.onCameraFailed((f) => { if (f.declined) setDeclined(true); else setError(f.why); }).then((f) => { offFailed = f; });
     api.calls.state().then(setCall).catch(() => {});
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => { off?.(); offFailed?.(); clearInterval(t); };
@@ -126,6 +129,7 @@ export function CallWindow() {
           </div>
         </div>
       )}
+      {declined && <CameraDeclined fail={fail} />}
       {choice && devices && (
         <div className="call-notice call-devices" role="group" aria-label="Devices">
           <CallDeviceLists choice={choice} devices={devices} changed={loadChoice} fail={fail}
@@ -142,7 +146,7 @@ export function CallWindow() {
             {noMicrophone ? "No Microphone" : call.muted ? "Unmute" : "Mute"}
           </button>
           <button className={`call-control ${call.camera ? "on" : ""}`} aria-pressed={call.camera} disabled={!connected || noCamera}
-            onClick={() => { setError(null); api.calls.camera(!call.camera).catch(fail); }}>
+            onClick={() => { setError(null); setDeclined(false); api.calls.camera(!call.camera).catch(fail); }}>
             <span className="call-control-icon">{call.camera ? <VideoCameraIcon size={22} /> : <VideoCameraSlashIcon size={22} />}</span>
             {noCamera ? "No Camera" : call.camera ? "Stop Video" : "Start Video"}
           </button>

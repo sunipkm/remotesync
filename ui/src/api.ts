@@ -1,7 +1,7 @@
 // The backend: Tauri commands and events, or (in a plain browser, for UI
 // work and screenshots) the in-memory mock in ./mock.ts.
 
-import type { CallDevice, CallDeviceKind, CallDevices, CallState, CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
+import type { CallDevice, CallDeviceKind, CameraFailed, CallDevices, CallState, CallUpdate, Caps, CliToolState, ConnTest, DirectoryPage, Guest, OrgRole, OrgSettings, LoginScreenState, ServiceState, DirEntry, LocalListing, Message, Notice, SearchResult, Settings, Snapshot, Target, UpdateInfo, SpeedTest, SpeedProgress } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -31,6 +31,9 @@ export const APP_COMMANDS = new Set([
   "call_devices",
   "call_test_microphone",
   "call_stop_test",
+  "call_test_camera",
+  "call_stop_camera_test",
+  "call_camera_settings",
   "paths_info",
   "account_open_sign_in",
   "pick_items",
@@ -210,6 +213,22 @@ export const api = {
       await invoke("call_test_microphone", { channel });
     },
     stopTest: () => call<void>("call_stop_test"),
+    /** Tests the camera calls use: its frames (as `video` gives them), until
+     *  `stopCameraTest` or `onFailed`. */
+    testCamera: async (onFrame: (message: ArrayBuffer) => void, onFailed: (f: CameraFailed) => void) => {
+      if (!inTauri) return mock.testCamera(onFailed);
+      const { Channel, invoke } = await import("@tauri-apps/api/core");
+      const channel = new Channel<ArrayBuffer | number[] | CameraFailed>();
+      channel.onmessage = (m) => {
+        if (m instanceof ArrayBuffer) onFrame(m);
+        else if (Array.isArray(m)) onFrame(new Uint8Array(m).buffer);
+        else onFailed(m);
+      };
+      await invoke("call_test_camera", { channel });
+    },
+    stopCameraTest: () => call<void>("call_stop_camera_test"),
+    /** Opens System Settings where the camera is permitted to apps (macOS). */
+    cameraSettings: () => call<void>("call_camera_settings"),
     /** Asks both sides for a keyframe (a decoder restarting). */
     keyframes: () => call<void>("call_keyframes"),
     /** The call's video frames, to `onFrame` (see lib/video.ts's `parseFrame`). */
@@ -299,7 +318,7 @@ export const api = {
   onNotice: (cb: (n: Notice) => void) => on<Notice>("notice", cb),
   onCall: (cb: (c: CallUpdate) => void) => on<CallUpdate>("call", cb),
   /** This side's camera stopped: why. */
-  onCameraFailed: (cb: (why: string) => void) => on<string>("call-camera-failed", cb),
+  onCameraFailed: (cb: (f: CameraFailed) => void) => on<CameraFailed>("call-camera-failed", cb),
   /** The call in progress changed (null: none). */
   onCallState: (cb: (c: CallState | null) => void) => on<CallState | null>("call-state", cb),
   /** The devices whose viewer runs changed. */

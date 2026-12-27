@@ -30,6 +30,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::remote::wire::{frame, read, read_async, read_older};
 pub use audio::Meter;
+pub use camera::declined as camera_declined;
 use devices::Devices;
 use wire::Msg;
 pub use wire::PeerSound;

@@ -18,6 +18,7 @@ import { ScreenLayout, deskLabel } from "../components/ScreenLayout";
 import { TextDialog } from "../components/Modal";
 import { Menu } from "../components/Menu";
 import { CallDeviceLists } from "../components/CallDevices";
+import { CameraTest } from "../components/CameraTest";
 import { meter } from "../lib/callDevices";
 import { UpdatesSection } from "../components/UpdatesSection";
 import { bytes, plural } from "../lib/format";
@@ -533,7 +534,7 @@ function Notifications({ shell }: { shell: Shell }) {
   );
 }
 
-/** What calls use on this device, and a test of the microphone. */
+/** What calls use on this device, and tests of the microphone and the camera. */
 function Calls({ shell }: { shell: Shell }) {
   const [devices, setDevices] = useState<CallDevices | null>(null);
   const [testing, setTesting] = useState(false);
@@ -568,6 +569,10 @@ function Calls({ shell }: { shell: Shell }) {
                   </div>}
                   <button className="btn" disabled={none && !testing} onClick={() => setTesting(!testing)}>{testing ? "Stop" : "Test"}</button>
                 </Row>
+              )}
+              {kind === "camera" && (
+                <CameraTest none={devices.cameras.length === 0} fail={shell.fail}
+                  row={(button) => <Row label="Camera Test" hint="The picture is shown on this device only.">{button}</Row>} />
               )}
             </Fragment>
           )} />

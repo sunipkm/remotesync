@@ -2,7 +2,7 @@
 // developed and screenshotted (see scripts/ui-screenshots.mjs) without the
 // network stack. URL query parameters pick scenarios, e.g. `?prompt=offer`.
 
-import type { CallChoice, CallDevices, DirEntry, Guest, Message, Snapshot, Transfer } from "./types";
+import type { CallChoice, CallDevices, CameraFailed, DirEntry, Guest, Message, Snapshot, Transfer } from "./types";
 
 const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
 const now = Date.now();
@@ -266,6 +266,10 @@ export const mock = {
     clearInterval(testing);
     testing = setInterval(() => onLevel(0.05 + Math.random() * 0.4), 50);
   },
+  /** `?calls=declined`: the camera was declined to RemoteSync. */
+  testCamera(onFailed: (f: CameraFailed) => void) {
+    if (params.get("calls") === "declined") setTimeout(() => onFailed({ why: "The camera was declined", declined: true }), 50);
+  },
   async call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
     await new Promise((r) => setTimeout(r, 30));
     if (params.has("fail") && !READS.includes(cmd)) throw new Error("The server didn't respond. Try again in a moment.");
@@ -339,12 +343,12 @@ export const mock = {
       }
       case "org_converse": case "org_set_role": case "org_decide": return undefined as T;
       case "call_place": case "call_answer": case "call_decline": case "call_mute": case "call_hang_up": return undefined as T;
-      // `?window=call&calls=share|request|video|none`: the call window with a call to look at.
+      // `?window=call&calls=share|request|video|none|declined`: the call window with a call to look at.
       case "call_state": {
         if (params.get("window") !== "call") return null as T;
         const look = params.get("calls");
         return { peer: "Ann's MacBook", stage: "connected", since: Date.now() - 754e3, muted: look === "share",
-          peerSound: { muted: look !== null, noMicrophone: look === "none", noSpeakers: look === "none" },
+          peerSound: { muted: look !== null && look !== "declined", noMicrophone: look === "none", noSpeakers: look === "none" },
           devices: look === "none" ? { microphones: [], speakers: [], cameras: [], microphone: null, speaker: null } : callDevices,
           sharing: look === "share" || look === "request", controlled: false, controlRequested: look === "request",
           camera: look === "video", peerVideo: look === "video" } as T;
@@ -356,7 +360,11 @@ export const mock = {
         push();
         return undefined as T;
       case "call_stop_test": clearInterval(testing); return undefined as T;
-      case "call_camera": case "call_keyframes": case "call_video": return undefined as T;
+      case "call_stop_camera_test": case "call_camera_settings": return undefined as T;
+      case "call_camera":
+        if (params.get("calls") === "declined") listeners["call-camera-failed"]?.forEach((cb) => cb({ why: "The camera was declined", declined: true }));
+        return undefined as T;
+      case "call_keyframes": case "call_video": return undefined as T;
       case "account_set_name": {
         displayName = (args.name as string | null) ?? null;
         push();

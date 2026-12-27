@@ -61,6 +61,19 @@ pub fn open(chosen: Option<&str>) -> Result<Camera> {
     system::open(chosen)
 }
 
+/// Whether the user declined the camera to this app: the system does not ask
+/// again, and only its settings permit it.
+pub fn declined() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        !testing() && system::declined()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod system {
     use std::sync::mpsc;
@@ -310,6 +323,16 @@ mod system {
         fn drop(&mut self) {
             // SAFETY: stopping a running session.
             unsafe { self.session.stopRunning() };
+        }
+    }
+
+    pub fn declined() -> bool {
+        // SAFETY: AVFoundation's constant, and a plain query.
+        unsafe {
+            AVMediaTypeVideo.is_some_and(|video| {
+                AVCaptureDevice::authorizationStatusForMediaType(video)
+                    == AVAuthorizationStatus::Denied
+            })
         }
     }
 
