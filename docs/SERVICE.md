@@ -150,6 +150,9 @@ It shows the physical console: the login screen, or whichever session is on the 
 - **One copy per computer.**
   Installing for everyone removes an installation for the current user, and an installation for one user is rejected beside an installation for everyone.
   Both would share the user's RemoteSync home, and an earlier build there would make the device a new one.
+- **The service's folder**, `ProgramData\RemoteSync`, belongs to the administrators, and only they and SYSTEM can read and change it.
+  Windows permits every user to create folders in `ProgramData`.
+  A folder that another user created there, or a link, is therefore renamed (`RemoteSync.untrusted-<number>`) and never used.
 - **Enrolling** is the user's request to the service over `\\.\pipe\remotesync-console`.
   It requires no administrator.
   The service reads the device key from the user's RemoteSync home while impersonating the user, so it reaches only what the user can.

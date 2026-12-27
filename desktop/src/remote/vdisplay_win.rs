@@ -22,10 +22,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiSetClassInstallParamsW,
     SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
+use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Security::Cryptography::{
     CERT_CONTEXT, CERT_OPEN_STORE_FLAGS, CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_FLAG_ALL,
     CERT_QUERY_CONTENT_TYPE, CERT_QUERY_FORMAT_FLAG_ALL, CERT_QUERY_OBJECT_FILE,
@@ -33,10 +30,6 @@ use windows::Win32::Security::Cryptography::{
     CTL_CONTEXT, CertAddCertificateContextToStore, CertCloseStore, CertFreeCTLContext,
     CertFreeCertificateContext, CertOpenStore, CryptMsgClose, CryptMsgGetAndVerifySigner,
     CryptQueryObject, HCERTSTORE,
-};
-use windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SetFileSecurityW,
 };
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -56,10 +49,14 @@ const OURS_KEY: &str = r"SOFTWARE\RemoteSync";
 const OURS_VALUE: &str = "VirtualDisplay";
 
 /// The driver's settings, in a folder only SYSTEM and administrators
-/// change.
-pub fn settings_dir() -> PathBuf {
-    let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    PathBuf::from(data).join("RemoteSync").join("display")
+/// change. The driver runs in Windows' driver host, as a service account:
+/// it reads them. (ProgramData\RemoteSync itself is for SYSTEM and
+/// administrators only.)
+fn settings_dir() -> Result<PathBuf> {
+    remotesync_core::winservice::make_data_subdir(
+        "display",
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)",
+    )
 }
 
 /// `remotesync virtual-display install <folder>` (by the installation for
@@ -83,7 +80,11 @@ pub fn install(folder: &Path) -> Result<String> {
     }
     step("writing its settings");
     write_settings(1920, 1080)?;
-    set_string(DRIVER_KEY, "VDDPATH", &settings_dir().display().to_string())?;
+    set_string(
+        DRIVER_KEY,
+        "VDDPATH",
+        &settings_dir()?.display().to_string(),
+    )?;
     set_dword(OURS_KEY, OURS_VALUE, 1)?;
     if find_device()?.is_none() {
         step("creating its device");
@@ -142,39 +143,11 @@ fn write_settings(width: u32, height: u32) -> Result<()> {
     let xml = SETTINGS
         .replace("{width}", &width.to_string())
         .replace("{height}", &height.to_string());
-    let dir = settings_dir();
-    std::fs::create_dir_all(&dir)?;
-    open_to_readers(&dir).context("letting the driver read its settings")?;
+    let dir = settings_dir().context("the folder of the driver's settings")?;
     // Written anew, so the file takes the folder's permissions.
     let file = dir.join("vdd_settings.xml");
     let _ = std::fs::remove_file(&file);
     std::fs::write(&file, xml)?;
-    Ok(())
-}
-
-/// The driver runs in Windows' driver host, as a service account: it
-/// reads its settings, which nobody but SYSTEM and administrators changes.
-/// (ProgramData\RemoteSync itself is for SYSTEM and administrators only.)
-fn open_to_readers(dir: &Path) -> Result<()> {
-    let sddl = HSTRING::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)");
-    let path = HSTRING::from(dir.as_os_str());
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: a descriptor made from the string, applied, then freed once.
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &sddl,
-            SDDL_REVISION_1,
-            &mut sd,
-            None,
-        )?;
-        let ok = SetFileSecurityW(
-            &path,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            sd,
-        );
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        ok.ok()?;
-    }
     Ok(())
 }
 

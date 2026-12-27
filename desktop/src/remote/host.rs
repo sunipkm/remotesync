@@ -1064,12 +1064,10 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
     // SYSTEM's: the speakers' mute marker goes where only it and
     // administrators write.
     #[cfg(windows)]
-    let home = std::path::PathBuf::from(
-        std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()),
-    )
-    .join("RemoteSync");
+    let home = remotesync_core::winservice::make_data_dir()?;
     #[cfg(target_os = "linux")]
     let home = std::path::PathBuf::from("/run/remotesync");
+    #[cfg(target_os = "linux")]
     let _ = std::fs::create_dir_all(&home);
     if sound {
         super::audio::restore_after_crash(&home);

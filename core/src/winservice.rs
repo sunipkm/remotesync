@@ -82,7 +82,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::{LoadUserProfileW, PROFILEINFOW, UnloadUserProfile};
 
+mod folder;
 pub mod host;
+
+use folder::make_dir;
+pub use folder::{make_data_dir, make_data_subdir};
 
 use crate::Locked;
 use crate::cli::ServiceCmd;
@@ -1415,26 +1419,6 @@ fn private_dir(dir: &Path, sddl: &str) -> Result<()> {
         }
     }
     make_dir(dir, sddl)
-}
-
-fn make_dir(d: &Path, sddl: &str) -> Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-    if d.is_dir() {
-        return Ok(());
-    }
-    let sd = Sd::new(sddl)?;
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0,
-        bInheritHandle: 0,
-    };
-    let w = widestring::U16CString::from_os_str(d.as_os_str())?;
-    if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 && !d.is_dir() {
-        bail!("cannot make {} ({})", d.display(), unsafe {
-            GetLastError()
-        });
-    }
-    Ok(())
 }
 
 struct Agent {

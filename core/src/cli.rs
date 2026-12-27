@@ -834,7 +834,12 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
         logger.target(env_logger::Target::Pipe(Box::new(Tee(file))));
     }
     #[cfg(windows)]
-    if system && let Some(file) = open_log_file(&crate::winservice::data_dir()) {
+    if system
+        // Not a user's own `service` command: the folder is the service's.
+        && crate::signin::elevated()
+        && let Ok(dir) = crate::winservice::make_data_dir()
+        && let Some(file) = open_log_file(&dir)
+    {
         logger.target(env_logger::Target::Pipe(Box::new(file)));
     }
     // Already set when `remotesync rss …` runs a command through here.
