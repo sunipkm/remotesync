@@ -8,10 +8,32 @@ use std::time::Duration;
 use anyhow::Result;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 /// How often the spinner moves (where it is drawn here: Linux, Windows).
 pub const FRAME: Duration = Duration::from_millis(80);
+
+/// The program's icon on a viewer window, in its title bar and the taskbar
+/// (Windows: from the program's resources, where the app's build puts it
+/// as resource 32512; winit otherwise gives the system's generic icon).
+/// Elsewhere the system takes it from the app.
+pub fn with_app_icon(attrs: WindowAttributes) -> WindowAttributes {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+        match winit::window::Icon::from_resource(32512, None) {
+            Ok(icon) => attrs
+                .with_window_icon(Some(icon.clone()))
+                .with_taskbar_icon(Some(icon)),
+            Err(e) => {
+                log::debug!("viewer: no icon from the program's resources: {e}");
+                attrs
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    attrs
+}
 
 pub struct Connecting {
     window: Arc<Window>,
@@ -21,10 +43,12 @@ pub struct Connecting {
 impl Connecting {
     /// The window, titled "`title` — Connecting…", with its spinner.
     pub fn open(event_loop: &ActiveEventLoop, title: &str) -> Result<Connecting> {
-        let attrs = Window::default_attributes()
-            .with_title(format!("{title} — Connecting…"))
-            .with_inner_size(LogicalSize::new(960.0, 600.0))
-            .with_position(LogicalPosition::new(60.0, 60.0));
+        let attrs = with_app_icon(
+            Window::default_attributes()
+                .with_title(format!("{title} — Connecting…"))
+                .with_inner_size(LogicalSize::new(960.0, 600.0))
+                .with_position(LogicalPosition::new(60.0, 60.0)),
+        );
         let window = Arc::new(event_loop.create_window(attrs)?);
         let spinner = Spinner::new(&window)
             .map_err(|e| log::info!("viewer: no spinner while connecting ({e:#})"))

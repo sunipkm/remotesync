@@ -414,7 +414,7 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
 - The most recently used computer has control.
   <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Alt</kbd> + <kbd>Super</kbd> (<kbd>⊞ Win</kbd> or <kbd>⌘</kbd>) returns control to the computer the keyboard is attached to.
 - Input sharing is supported only between devices of the same account on the same local network.
-  A computer accepts control only with *Settings → Remote Access → Allow control from the account's devices* enabled.
+  A computer accepts control only with *Settings → Keyboard and Mouse → Allow control from the account's devices* enabled.
 - Each location has a separate arrangement (a desk), shared by its devices.
   A laptop may belong to several desks.
 - A named desk is a profile: several profiles may hold the same devices, for example a laptop to the left of a desktop and to its right.
@@ -577,8 +577,8 @@ The notification of a completed download shows the file in its folder, as a doub
 | ------------------------------ | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Start when you log in          | *Settings → General*       | All            | Starts in the tray at login (`remotesync autostart on`)                                                                                                                                                                        |
 | Keep running in the tray       | *Settings → General*       | All            | Closing the window leaves RemoteSync running                                                                                                                                                                                   |
-| Keep running when logged out   | *Settings → Remote Access* | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer                                                            |
-| Keep running in the background | *Settings → Remote Access* | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                                                                                       |
+| Keep running when logged out   | *Settings → General*       | Linux, Windows | Runs at boot as a system service under your account; Linux requires administrator approval once; Windows requires RemoteSync installed for everyone on the computer                                                            |
+| Keep running in the background | *Settings → General*       | macOS          | Runs at login as a launchd agent, independent of the app                                                                                                                                                                       |
 | Type at the login screen       | *Settings → Remote Access* | Linux          | The other devices of the account may type at the login screen, before anyone logs in (`remotesync login-screen on`); available to an administrator whose RemoteSync runs from boot, and only that administrator may disable it |
 
 When the service runs, the app and the command line act as its front ends.

@@ -510,10 +510,12 @@ impl View {
             }
             None => {
                 let step = 40.0 * n as f64;
-                let attrs = Window::default_attributes()
-                    .with_title(&self.title)
-                    .with_inner_size(size)
-                    .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step));
+                let attrs = super::connecting::with_app_icon(
+                    Window::default_attributes()
+                        .with_title(&self.title)
+                        .with_inner_size(size)
+                        .with_position(winit::dpi::LogicalPosition::new(60.0 + step, 60.0 + step)),
+                );
                 Arc::new(event_loop.create_window(attrs)?)
             }
         };

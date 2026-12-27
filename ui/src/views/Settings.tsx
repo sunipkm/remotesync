@@ -171,6 +171,8 @@ function General({ shell }: { shell: Shell }) {
   const preset = ACCENTS.find(([, c]) => c.toLowerCase() === accent.toLowerCase());
   const [cliTool, setCliToolState] = useState<CliToolState | null>(null);
   useEffect(() => { api.cliToolState().then(setCliToolState).catch(() => setCliToolState(null)); }, []);
+  const [service, setService] = useState<ServiceState | null>(null);
+  useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
   const cli = async (on: boolean) => {
     try {
       shell.toast(await api.setCliTool(on));
@@ -219,6 +221,24 @@ function General({ shell }: { shell: Shell }) {
       <Row label="Keep running in the tray" hint="Closing the window leaves RemoteSync running.">
         <Switch on={d.s.closeToTray} set={(v) => d.set("closeToTray", v)} label="Keep running in the tray" />
       </Row>
+      {service?.available && (
+        <Row label={service.label} hint={service.stale ? "The service requires an update to this version." : service.hint}>
+          {service.stale && (
+            <button className="btn small primary" onClick={async () => {
+              try {
+                shell.toast(await api.updateService());
+                setService(await api.serviceState());
+              } catch (e) { shell.fail(e); }
+            }}>Update</button>
+          )}
+          <Switch on={service.enabled} label={service.label} set={async (v) => {
+            try {
+              shell.toast(await api.setService(v));
+              setService(await api.serviceState());
+            } catch (e) { shell.fail(e); }
+          }} />
+        </Row>
+      )}
       <Row label={integrationLabel}>
         {snap.integrationInstalled
           ? <button className="btn small" onClick={() => api.setIntegration(false).then(shell.toast, shell.fail)}>Remove</button>
@@ -610,6 +630,10 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
           actions={<NewDesk shell={shell} />} readOnly />
       )}
       {!st.unavailable && <Desks shell={shell} />}
+      <Row label="Allow control from the account's devices" hint={st.controlledBy ? "Changeable only on this computer." : undefined}>
+        <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from the account's devices"
+          set={(v) => set(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad)} />
+      </Row>
       <Row label="Keep screens on while this desk is in use">
         <Switch on={km.keepScreensOn ?? true} set={(v) => api.setKeepScreensOn(v).catch(shell.fail)} label="Keep screens on while this desk is in use" />
       </Row>
@@ -620,8 +644,10 @@ function KeyboardMouse({ shell }: { shell: Shell }) {
       <Row label="Trackpad" hint={isMac ? undefined : /Win/.test(navigator.platform) ? "Functions as mouse." : "Functions as mouse."}>
         <Switch on={km.naturalScrollingTrackpad} set={(v) => set(km.allowControl, km.naturalScrollingMouse, v)} label="Natural scrolling, trackpad" />
       </Row>
-      {!st.unavailable && !st.canCapture && (
-        <Row label="Permission" hint={isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Input capture, asked once."}>
+      {!st.unavailable && (!st.canCapture || !st.canInject) && (
+        <Row label="Permission" hint={!st.canCapture
+          ? (isMac ? "Accessibility and Input Monitoring. Then restart RemoteSync." : "Input capture, asked once.")
+          : (isMac ? "Accessibility. Then restart RemoteSync." : "Control of this computer, asked once.")}>
           <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
         </Row>
       )}
@@ -650,28 +676,14 @@ function Network({ shell }: { shell: Shell }) {
   );
 }
 
-/** Everything about other devices reaching this one: control of its
- *  keyboard and mouse, ssh and tunnels, and staying reachable. */
+/** Other devices reaching this one: ssh and tunnels, collaborators, and
+ *  the login screen. */
 function RemoteAccess({ shell }: { shell: Shell }) {
-  const km = shell.snap.keyboardMouse;
-  const st = km.status;
   const t = shell.snap.tunnel;
-  const [service, setService] = useState<ServiceState | null>(null);
-  useEffect(() => { api.serviceState().then(setService).catch(() => setService(null)); }, []);
   const [login, setLogin] = useState<LoginScreenState | null>(null);
-  useEffect(() => { api.loginScreenState().then(setLogin).catch(() => setLogin(null)); }, [service?.enabled]);
+  useEffect(() => { api.loginScreenState().then(setLogin).catch(() => setLogin(null)); }, []);
   return (
     <Page shell={shell} title="Remote Access">
-      <div className="sect">Keyboard and Mouse</div>
-      <Row label="Allow control from the account's devices" hint={st.controlledBy ? "Changeable only on this computer." : undefined}>
-        <Switch on={km.allowControl} disabled={!!st.controlledBy} label="Allow control from the account's devices"
-          set={(v) => api.setKeyboardMouse(v, km.naturalScrollingMouse, km.naturalScrollingTrackpad).catch(shell.fail)} />
-      </Row>
-      {!st.unavailable && !st.canInject && (
-        <Row label="Permission" hint={isMac ? "Accessibility. Then restart RemoteSync." : "Remote desktop, asked once."}>
-          <button className="btn" onClick={() => api.requestInputAccess().catch(shell.fail)}>Allow…</button>
-        </Row>
-      )}
       <div className="sect">SSH and Tunnels</div>
       <Row label="SSH and Tunnels" hint={t.allow ? undefined : "Permits your devices to access this device over SSH."}>
         <Switch on={t.allow} label="SSH and Tunnels" set={(v) => api.setTunnelAllow(v).catch(shell.fail)} />
@@ -690,25 +702,8 @@ function RemoteAccess({ shell }: { shell: Shell }) {
         }}>Set up</button>
       </Row>
       <CollaboratorAccess shell={shell} id={shell.snap.me.id} online />
-      {service?.available && <>
-        <div className="sect">Reachable</div>
-        <Row label={service.label} hint={service.stale ? "The service requires an update to this version." : service.hint}>
-          {service.stale && (
-            <button className="btn small primary" onClick={async () => {
-              try {
-                shell.toast(await api.updateService());
-                setService(await api.serviceState());
-              } catch (e) { shell.fail(e); }
-            }}>Update</button>
-          )}
-          <Switch on={service.enabled} label={service.label} set={async (v) => {
-            try {
-              shell.toast(await api.setService(v));
-              setService(await api.serviceState());
-            } catch (e) { shell.fail(e); }
-          }} />
-        </Row>
-        {login && (login.available || login.on) && (
+      {login && (login.available || login.on) && <>
+        <div className="sect">Login Screen</div>
           <Row label="Type at the login screen" hint={login.on && !login.mine
             ? `Turned on by ${login.owner}. Only ${login.owner} can turn it off.`
             : "The account's other devices may type at the login screen before any user logs in."}>
@@ -719,7 +714,6 @@ function RemoteAccess({ shell }: { shell: Shell }) {
               } catch (e) { shell.fail(e); }
             }} />
           </Row>
-        )}
       </>}
     </Page>
   );
