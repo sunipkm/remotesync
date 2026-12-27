@@ -34,7 +34,7 @@ impl Class {
 }
 
 /// What an interactive stream may send at once and stay interactive (see
-/// [`Stream::yield_when_heavy`]): a terminal's screens, a page.
+/// [`Stream::yield_when_heavy`](super::Stream::yield_when_heavy)): a terminal's screens, a page.
 pub(super) const LIGHT_BURST: u64 = 1 << 20;
 /// And steadily, in bytes a second (1 Mbit/s).
 const LIGHT_RATE: u64 = 125_000;

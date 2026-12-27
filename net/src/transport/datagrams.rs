@@ -18,7 +18,7 @@ fn routes<T>(f: impl FnOnce(&mut Routes) -> T) -> T {
     f(r.get_or_insert_with(Routes::default))
 }
 
-/// A stream's datagrams (see [`Stream::datagrams`]): each carries the
+/// A stream's datagrams (see [`Stream::datagrams`](super::Stream::datagrams)): each carries the
 /// stream's ID first (8 bytes, big-endian), since several streams share a
 /// connection.
 pub struct Datagrams {

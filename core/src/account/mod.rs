@@ -309,7 +309,7 @@ impl Node {
     }
 
     /// Starts signing in to `server`. The sign-in URL arrives as
-    /// [`Status::SignIn`] (and a [`UiEvent::OpenUrl`]).
+    /// [`Status::SignIn`] (and a [`UiEvent::OpenUrl`](crate::node::UiEvent::OpenUrl)).
     pub fn sign_in(self: &Arc<Self>, server: &str) -> Result<()> {
         self.sign_in_with(server, None)
     }

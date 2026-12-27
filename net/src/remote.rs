@@ -10,7 +10,7 @@
 //! iroh authenticates peers by Ed25519 key only. The device's certificate
 //! carries the same key (see `identity`), so right after connecting both
 //! sides exchange certificates and check them against the authenticated
-//! key; the resulting [`Stream`] has the same device ID as a LAN one.
+//! key; the resulting [`Stream`](crate::transport::Stream) has the same device ID as a LAN one.
 //!
 //! An endpoint with a local path ([`RemoteConfig::local`]) also reaches
 //! devices on the local network through its own socket (see
