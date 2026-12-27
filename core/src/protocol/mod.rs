@@ -3,7 +3,7 @@
 //!
 //! Each TCP connection carries exactly one operation: the client sends a
 //! [`Msg::Request`], the server answers, and for transfers both sides then
-//! run the sync exchange in `sync.rs`.
+//! run the sync exchange in `sync/`.
 
 pub use remotesync_coord::version::{Version, Window};
 

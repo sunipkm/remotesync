@@ -15,7 +15,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 | `remotesync-noq-proto`, `remotesync-noq`, `remotesync-iroh-relay` | `noq-proto/`, `noq/`, `iroh-relay/` | A copy of noq-proto 1.7.0 with RemoteSync's changes to congestion control, send buffers and the order of paths (`noq-proto/README.md`), and copies of noq 1.7.0 and iroh-relay 1.7.0, unchanged, that depend on it; published under their own names. They are outside the workspace. |
 | `remotesync-net`     | `net/`       | Transport: device identity, the iroh endpoint every connection goes through (its local path, punched paths and the relay), TCP/TLS where UDP is blocked, and NAT traversal (`punch`). Every connection yields one `Stream` type, which reports its path.      |
 | `remotesync-coord`   | `coord/`     | Coordination protocol: wire types shared by server and client, device ID checks, capabilities, and the client that maintains a session with the server. Contains no application logic.                                                                        |
-| `remotesync-core`    | `core/`      | Application engine, including `account.rs` (sign-in, devices and collaborators from the server).                                                                                                                                                              |
+| `remotesync-core`    | `core/`      | Application engine, including `account/` (sign-in, devices and collaborators from the server).                                                                                                                                                                |
 | `remotesync-input`   | `input/`     | Platform keyboard and mouse input.                                                                                                                                                                                                                            |
 | `remotesync-desktop` | `desktop/`   | Input sharing and the Windows console agent, installed into the engine by the desktop app.                                                                                                                                                                    |
 | `remotesync-server`  | `server/`    | Coordination server (accounts through GitHub OAuth, devices, presence, introductions, collaborations, enrollment keys) and the embedded relay. One binary, for Linux x86-64 and aarch64.                                                                      |
@@ -43,7 +43,7 @@ A self-hosted coordination server, NAT traversal and a relay allow devices to co
 ## Paths, in Order
 
 Every connection to another device is one iroh connection, which moves between paths while it runs: a transfer, a remote desktop session or a tunnel continues across a change of path.
-Its paths, in the order the path selector prefers them (`Order` in `net/src/remote.rs`):
+Its paths, in the order the path selector prefers them (`Order` in `net/src/remote/paths.rs`):
 
 1. **Local**: the local path of RemoteSync's own (see [Local Path](#local-path)), to the device's addresses on this network.
 2. **Internet**: a punched path of our own (see [Punched Paths](#punched-paths)), or iroh's direct, hole-punched path; the faster of them when there are several.
@@ -51,7 +51,7 @@ Its paths, in the order the path selector prefers them (`Order` in `net/src/remo
 
 Round-trip times are compared only within a class: a momentary delay on the local network never moves traffic onto the internet, and the relay, which every device shares, carries traffic only when nothing else answers.
 
-**TCP+TLS** (`net/src/transport.rs`) remains apart from the iroh connection, for networks that block UDP: it is tried last, to the device's addresses on this network, and carries one operation.
+**TCP+TLS** (`net/src/transport/tcp.rs`) remains apart from the iroh connection, for networks that block UDP: it is tried last, to the device's addresses on this network, and carries one operation.
 
 **Layers.**
 Services ask for a stream to a device and use it, whatever its path.

@@ -1,4 +1,4 @@
-/** Splits text into plain runs and http(s) URLs (same rules as core/src/chat.rs). */
+/** Splits text into plain runs and http(s) URLs (same rules as core/src/chat/links.rs). */
 export function splitLinks(text: string): { link: boolean; text: string }[] {
   const out: { link: boolean; text: string }[] = [];
   let rest = text;

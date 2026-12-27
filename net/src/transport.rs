@@ -7,7 +7,7 @@
 //! is not known yet (iroh needs it to connect): a device reached at an
 //! address typed in, or pairing. Both carry the same TLS 1.3 identity and
 //! the same framed protocol; an operation runs over one bidirectional
-//! stream either way, so everything above this module (`sync.rs`, `node/`)
+//! stream either way, so everything above this module (`sync/`, `node/`)
 //! is transport-agnostic.
 
 mod class;

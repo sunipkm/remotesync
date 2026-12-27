@@ -6,10 +6,10 @@ It defines how protocol versions are numbered, negotiated and protected by tests
 RemoteSync uses two protocols.
 Each carries a `MAJOR.MINOR` version, independent of the release versions of the apps and the server.
 
-| Protocol         | Between                                                                                    | Encoding                                                       | Defined in                          | Current |
-| ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------- | ------- |
-| Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol.rs` (`PROTOCOL`) | 1.1     |
-| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto/` (`PROTOCOL`)     | 1.8     |
+| Protocol         | Between                                                                                    | Encoding                                                       | Defined in                              | Current |
+| ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | --------------------------------------- | ------- |
+| Device-to-device | Two devices (local QUIC or TCP, or iroh direct or relay)                                   | [postcard](https://postcard.jamesmunns.com/wire-format) frames | `core/src/protocol/mod.rs` (`PROTOCOL`) | 1.1     |
+| Device-to-server | A device and the coordination server ([WebSocket](https://www.rfc-editor.org/rfc/rfc6455)) | JSON                                                           | `coord/src/proto/` (`PROTOCOL`)         | 1.8     |
 
 The version type and the negotiation rule are defined in `coord/src/version.rs`.
 

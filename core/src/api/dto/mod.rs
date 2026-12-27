@@ -126,7 +126,7 @@ pub struct PeerDto {
     pub key: Option<String>,
     /// What it may do with files: "both" | "sender" | "receiver".
     pub role: &'static str,
-    /// A managed device's capabilities, checked (see `config.rs`).
+    /// A managed device's capabilities, checked (see `config/access.rs`).
     pub caps: Option<remotesync_coord::caps::Caps>,
     /// This device may change them: one of the sponsor's user devices
     /// (signed in through GitHub, no capabilities of its own).
