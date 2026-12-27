@@ -8,9 +8,9 @@
 //! own, fed and read through channels.
 
 use std::mem::ManuallyDrop;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -60,7 +60,7 @@ pub struct Encoded {
 }
 
 enum Cmd {
-    Frame(Vec<u8>),
+    Frame(Arc<Vec<u8>>),
     Keyframe,
     /// A new target bitrate, in kbit/s.
     Bitrate(u32),
@@ -69,6 +69,8 @@ enum Cmd {
 /// A running encoder (its thread).
 pub struct Encoder {
     cmds: SyncSender<Cmd>,
+    /// The picture handed over last (see [`Encoder::again`]).
+    last: Mutex<Option<Arc<Vec<u8>>>>,
     out: Mutex<Receiver<Result<Encoded>>>,
     /// The encoder's kind and name, for the log.
     pub name: String,
@@ -102,6 +104,7 @@ impl Encoder {
         let name = started.recv().context("the encoder stopped")??;
         Ok(Encoder {
             cmds,
+            last: Mutex::new(None),
             out: Mutex::new(out),
             name,
         })
@@ -109,6 +112,20 @@ impl Encoder {
 
     /// Hands over one BGRx picture (dropped if the encoder is behind).
     pub fn push(&self, bgrx: Vec<u8>) -> Result<()> {
+        let picture = Arc::new(bgrx);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture.clone());
+        self.encode(picture)
+    }
+
+    /// Hands over the last picture again (nothing changed since, and the
+    /// viewer needs a frame).
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub fn again(&self) -> Result<()> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        last.map_or(Ok(()), |p| self.encode(p))
+    }
+
+    fn encode(&self, bgrx: Arc<Vec<u8>>) -> Result<()> {
         match self.cmds.try_send(Cmd::Frame(bgrx)) {
             Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
             Err(TrySendError::Disconnected(_)) => bail!("the encoder stopped"),
@@ -837,7 +854,7 @@ impl Mft {
         };
         // Asynchronous: the encoder's events say when.
         let mut wanted = 0u32;
-        let mut waiting: Option<Vec<u8>> = None;
+        let mut waiting: Option<Arc<Vec<u8>>> = None;
         let started = std::time::Instant::now();
         let (mut asked, mut ready, mut given) = (0u32, 0u32, 0u32);
         // Any other event (an error's), for the failure's message.

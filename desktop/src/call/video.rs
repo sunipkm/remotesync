@@ -9,13 +9,14 @@
 //! B access units, the parameter sets before each keyframe) until its
 //! camera is turned off ([`ToReceiver::End`]) or the call ends. The
 //! receiver asks for a keyframe when it starts or loses its decoder
-//! ([`ToSender::Keyframe`]). Older devices answer that the service is
+//! ([`ToSender::Keyframe`]), and acknowledges the frames, from which the
+//! sender learns what the connection carries ([`Pacer`]). Older devices answer that the service is
 //! unknown: they show no video, and the call goes on.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use remotesync_core::node::{Node, UiEvent};
@@ -24,7 +25,9 @@ use remotesync_core::service::{Flow, ServiceConn, Who};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
-use crate::remote::wire::{frame, read};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::remote::pace::{Pacer, Pass};
+use crate::remote::wire::{frame, read, read_older};
 
 /// The video service.
 pub const SERVICE: &str = "remotesync.video/1";
@@ -44,15 +47,26 @@ const FPS: u32 = 30;
 const KBPS: u32 = 1_200;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const RELAY_KBPS: u32 = 500;
+/// The bitrate is not lowered below this for a slow connection.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const FLOOR_KBPS: u32 = 200;
 
 /// From the receiver to the sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToSender {
-    /// The stream was taken: frames may come.
-    Ready,
+    /// The stream was taken: frames may come. `acks`: this side
+    /// acknowledges frames to a sender that says [`ToReceiver::TakesAcks`]
+    /// (added later: absent, it reads as false, and an older sender ignores
+    /// it).
+    Ready {
+        acks: bool,
+    },
     /// The next frame should be a keyframe.
     Keyframe,
     End,
+    /// The frame captured at these `micros`, and each one before it,
+    /// arrived. Sent only after [`ToReceiver::TakesAcks`].
+    Received(u64),
 }
 
 /// From the sender to the receiver.
@@ -67,6 +81,9 @@ pub enum ToReceiver {
     },
     /// The camera was turned off.
     End,
+    /// The sender takes [`ToSender::Received`], and follows how the receiver
+    /// keeps up. Sent only to a receiver that offered it in its Ready.
+    TakesAcks,
 }
 
 /// One frame for the call's window: this side's own (its preview) or the
@@ -216,13 +233,19 @@ fn send(
     log::info!("video: the camera gives {}x{}", size.0, size.1);
     // The preview runs while the other side is reached.
     let link: Arc<Mutex<Option<Arc<Link>>>> = Arc::new(Mutex::new(None));
-    let wanted = |link: &Link| if link.relayed() { RELAY_KBPS } else { KBPS };
+    let limit = |link: &Link| if link.relayed() { RELAY_KBPS } else { KBPS };
+    let pacer = Arc::new(Mutex::new(Pacer::new("video", KBPS, FLOOR_KBPS)));
+    fn locked(p: &Mutex<Pacer>) -> std::sync::MutexGuard<'_, Pacer> {
+        p.lock().unwrap_or_else(|e| e.into_inner())
+    }
     let start_encoder =
         |input: (u32, u32),
          kbps: u32|
          -> Result<(Arc<Encoder>, Arc<AtomicBool>, std::thread::JoinHandle<()>)> {
             let encoder = Arc::new(Encoder::start(input, sent_size(input), FPS, kbps)?);
             let halt = Arc::new(AtomicBool::new(false));
+            locked(&pacer).restarted();
+            let (pacer, key) = (pacer.clone(), keyframe.clone());
             let (enc, own, all, to, sink) = (
                 encoder.clone(),
                 halt.clone(),
@@ -247,12 +270,27 @@ fn send(
                                 if let Some(link) = link
                                     && !all.load(Ordering::Relaxed)
                                 {
-                                    let sent = frame(&ToReceiver::Frame {
-                                        micros: f.micros,
-                                        keyframe: f.keyframe,
-                                        data: f.data,
-                                    })
-                                    .and_then(|bytes| Ok(link.send(&bytes)?));
+                                    let pass = {
+                                        let (mut pacer, now) = (locked(&pacer), Instant::now());
+                                        let pass = pacer.pass(f.keyframe, now);
+                                        if pass == Pass::Send {
+                                            pacer.sent(f.micros, f.data.len(), now);
+                                        }
+                                        pass
+                                    };
+                                    let sent = match pass {
+                                        Pass::Send => frame(&ToReceiver::Frame {
+                                            micros: f.micros,
+                                            keyframe: f.keyframe,
+                                            data: f.data,
+                                        })
+                                        .and_then(|bytes| Ok(link.send(&bytes)?)),
+                                        Pass::Drop => Ok(()),
+                                        Pass::DropAndAsk => {
+                                            key.store(true, Ordering::Relaxed);
+                                            Ok(())
+                                        }
+                                    };
                                     if let Err(e) = sent {
                                         log::info!("video: {e:#}");
                                         all.store(true, Ordering::Relaxed);
@@ -274,7 +312,8 @@ fn send(
     let mut input = size;
     encoder.push(first)?;
     // The stream, on a thread of its own (opening it may take a while).
-    let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<(Arc<Link>, LinkReader)>>();
+    let (opened_tx, opened_rx) =
+        std::sync::mpsc::channel::<Result<(Arc<Link>, LinkReader, bool)>>();
     {
         let (home, peer) = (home.to_path_buf(), peer.to_string());
         std::thread::Builder::new()
@@ -290,15 +329,24 @@ fn send(
         }
         if !reached {
             match opened_rx.try_recv() {
-                Ok(Ok((l, mut reader))) => {
+                Ok(Ok((l, mut reader, acks))) => {
                     reached = true;
-                    kbps = wanted(&l);
+                    kbps = locked(&pacer).kbps(limit(&l), Instant::now());
                     log::info!("video: sending at {kbps} kbit/s");
                     if let Err(e) = encoder.set_kbps(kbps) {
                         log::info!("video: the bitrate: {e:#}");
                     }
+                    if acks {
+                        if let Err(e) =
+                            frame(&ToReceiver::TakesAcks).and_then(|bytes| Ok(l.send(&bytes)?))
+                        {
+                            break Err(e);
+                        }
+                        locked(&pacer).acknowledged();
+                    }
                     // The receiver's requests, until it ends.
                     let (all, key) = (stop.clone(), keyframe.clone());
+                    let pacer = pacer.clone();
                     std::thread::Builder::new()
                         .name("call-video-read".into())
                         .spawn(move || {
@@ -306,7 +354,10 @@ fn send(
                                 match msg {
                                     ToSender::Keyframe => key.store(true, Ordering::Relaxed),
                                     ToSender::End => break,
-                                    ToSender::Ready => {}
+                                    ToSender::Received(micros) => {
+                                        locked(&pacer).received(micros, Instant::now());
+                                    }
+                                    ToSender::Ready { .. } => {}
                                 }
                             }
                             all.store(true, Ordering::Relaxed);
@@ -319,10 +370,10 @@ fn send(
             }
         }
         if let Some(l) = link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            let now = wanted(&l);
+            let now = locked(&pacer).kbps(limit(&l), Instant::now());
             if now != kbps {
                 kbps = now;
-                log::info!("video: at {kbps} kbit/s (the path changed)");
+                log::info!("video: at {kbps} kbit/s");
                 if let Err(e) = encoder.set_kbps(kbps) {
                     log::info!("video: the bitrate: {e:#}");
                 }
@@ -378,8 +429,9 @@ fn send(
     bail!("Video calls are not yet supported on this system")
 }
 
-/// The stream to `peer`, once the other side took it, and its reader.
-fn open(home: &Path, peer: &str) -> Result<(Arc<Link>, LinkReader)> {
+/// The stream to `peer`, once the other side took it, its reader, and
+/// whether the other side acknowledges frames.
+fn open(home: &Path, peer: &str) -> Result<(Arc<Link>, LinkReader, bool)> {
     let link = Arc::new(Link::open(home, peer, SERVICE).map_err(|e| {
         if format!("{e:#}").contains("No service") {
             anyhow!("The other device requires a newer RemoteSync to show video")
@@ -393,10 +445,10 @@ fn open(home: &Path, peer: &str) -> Result<(Arc<Link>, LinkReader)> {
     std::thread::Builder::new()
         .name("call-video-ready".into())
         .spawn(move || {
-            let _ = tx.send(read::<ToSender>(&mut reader).map(|m| (m, reader)));
+            let _ = tx.send(read_older::<ToSender>(&mut reader).map(|m| (m, reader)));
         })?;
     match rx.recv_timeout(WAIT_FOR_RECEIVER + Duration::from_secs(5)) {
-        Ok(Ok((ToSender::Ready, reader))) => Ok((link, reader)),
+        Ok(Ok((ToSender::Ready { acks }, reader))) => Ok((link, reader, acks)),
         _ => {
             link.close();
             bail!("The other device does not show video")
@@ -434,23 +486,31 @@ pub fn receive(
     ended: Box<dyn FnOnce() + Send>,
 ) -> Result<Receiving> {
     let link = Arc::new(Link::take(home, id).context("the video")?);
-    link.send(&frame(&ToSender::Ready)?)?;
+    link.send(&frame(&ToSender::Ready { acks: true })?)?;
     let mut reader = link.reader();
+    let back = link.clone();
     std::thread::Builder::new()
         .name("call-video-receive".into())
         .spawn(move || {
+            let mut acks = false;
             while let Ok(msg) = read::<ToReceiver>(&mut reader) {
                 match msg {
                     ToReceiver::Frame {
                         micros,
                         keyframe,
                         data,
-                    } => sink(VideoFrame {
-                        own: false,
-                        micros,
-                        keyframe,
-                        data,
-                    }),
+                    } => {
+                        sink(VideoFrame {
+                            own: false,
+                            micros,
+                            keyframe,
+                            data,
+                        });
+                        if acks && let Ok(bytes) = frame(&ToSender::Received(micros)) {
+                            let _ = back.send(&bytes);
+                        }
+                    }
+                    ToReceiver::TakesAcks => acks = true,
                     ToReceiver::End => break,
                 }
             }
@@ -465,7 +525,12 @@ mod tests {
 
     #[test]
     fn messages_round_trip() {
-        for m in [ToSender::Ready, ToSender::Keyframe, ToSender::End] {
+        for m in [
+            ToSender::Ready { acks: true },
+            ToSender::Keyframe,
+            ToSender::End,
+            ToSender::Received(33_333),
+        ] {
             let back: ToSender = read(&mut frame(&m).unwrap().as_slice()).unwrap();
             assert_eq!(back, m);
         }
@@ -476,6 +541,23 @@ mod tests {
         };
         let back: ToReceiver = read(&mut frame(&f).unwrap().as_slice()).unwrap();
         assert_eq!(back, f);
+    }
+
+    /// Calls between versions from before and after acknowledgements.
+    #[test]
+    fn a_ready_with_and_without_acknowledgements_is_understood() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum Before {
+            Ready,
+            Keyframe,
+            End,
+        }
+        let old = frame(&Before::Ready).unwrap();
+        let read_old: ToSender = read_older(&mut old.as_slice()).unwrap();
+        assert_eq!(read_old, ToSender::Ready { acks: false });
+        let new = frame(&ToSender::Ready { acks: true }).unwrap();
+        let by_old: Before = read(&mut new.as_slice()).unwrap();
+        assert_eq!(by_old, Before::Ready);
     }
 
     /// The test camera's pictures, encoded as a call sends them, written to

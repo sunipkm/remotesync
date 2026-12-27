@@ -64,6 +64,8 @@ pub struct Encoder {
     out: *mut Out,
     encoded: Mutex<Receiver<Result<Encoded>>>,
     want_keyframe: AtomicBool,
+    /// The picture handed over last (see [`Encoder::again`]).
+    last: Mutex<Option<Picture>>,
     started: Instant,
     /// The encoder, for the log.
     pub name: &'static str,
@@ -110,6 +112,7 @@ impl Encoder {
             out,
             encoded: Mutex::new(encoded),
             want_keyframe: AtomicBool::new(true),
+            last: Mutex::new(None),
             started: Instant::now(),
             name: "VideoToolbox",
         };
@@ -167,6 +170,19 @@ impl Encoder {
 
     /// Hands over one picture.
     pub fn push(&self, picture: Picture) -> Result<()> {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture.clone());
+        self.encode(&picture)
+    }
+
+    /// Hands over the last picture again (nothing changed since, and the
+    /// viewer needs a frame).
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub fn again(&self) -> Result<()> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        last.map_or(Ok(()), |p| self.encode(&p))
+    }
+
+    fn encode(&self, picture: &Picture) -> Result<()> {
         let key = self.want_keyframe.swap(false, Ordering::Relaxed);
         let micros = i64::try_from(self.started.elapsed().as_micros())?;
         // SAFETY: a captured picture, which the session keeps as long as it

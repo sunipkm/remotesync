@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use remotesync_core::node::{Node, UiEvent};
@@ -27,6 +29,8 @@ use tokio::io::AsyncReadExt;
 use crate::remote::capture::Picture;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::remote::encode::Encoder;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::remote::pace::{Pacer, Pass};
 use crate::remote::wire::ToViewer as ToViewerMsg;
 use crate::remote::wire::{Codec, Hello, ToHost};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -50,6 +54,9 @@ const KBPS: u32 = 2_500;
 /// proposal's decision): less sharp, and slower to settle after a change.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const RELAY_KBPS: u32 = 500;
+/// The bitrate is not lowered below this for a slow connection.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const FLOOR_KBPS: u32 = 300;
 
 /// Takes shares on `node`: from the other device of a call only, parked
 /// for the user's app.
@@ -364,8 +371,13 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>, controls: &Arc<Control
     // The viewer's messages: its hello first, then requests for control and
     // its input, until it ends.
     let (hello_tx, hello_rx) = mpsc::channel::<Hello>();
+    let pace = Arc::new(Pace {
+        pacer: Mutex::new(Pacer::new("share", KBPS, FLOOR_KBPS)),
+        keyframe: AtomicBool::new(false),
+    });
     {
         let (mut reader, halt, c) = (link.reader(), stop.clone(), controls.clone());
+        let pace = pace.clone();
         std::thread::Builder::new()
             .name("call-share-read".into())
             .spawn(move || {
@@ -374,6 +386,10 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>, controls: &Arc<Control
                     while let Ok(msg) = read::<ToHost>(&mut reader) {
                         match msg {
                             ToHost::End => break,
+                            ToHost::Received(micros) => {
+                                pace.pacer().received(micros, Instant::now());
+                            }
+                            ToHost::Keyframe => pace.keyframe.store(true, Ordering::Relaxed),
                             ToHost::RequestControl => {
                                 let screen =
                                     c.screen.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -420,7 +436,10 @@ fn share(home: &Path, peer: &str, stop: &Arc<AtomicBool>, controls: &Arc<Control
         link.close();
         bail!("The other device does not decode H.264");
     }
-    let sent = send_pictures(&link, source.as_mut(), stop, controls);
+    if hello.acks {
+        pace.pacer().acknowledged();
+    }
+    let sent = send_pictures(&link, source.as_mut(), stop, controls, &pace, hello.acks);
     log::info!(
         "share: sending ended ({})",
         match &sent {
@@ -452,6 +471,21 @@ fn sent_size(size: (u32, u32)) -> (u32, u32) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+/// How the share is sent as its viewer keeps up.
+struct Pace {
+    pacer: Mutex<Pacer>,
+    /// A keyframe is needed: the viewer asked, or frames were dropped.
+    keyframe: AtomicBool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+impl Pace {
+    fn pacer(&self) -> std::sync::MutexGuard<'_, Pacer> {
+        self.pacer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// An encoder and the thread that sends its frames, until stopped.
 struct Encoding {
     encoder: Arc<Encoder>,
@@ -467,11 +501,14 @@ impl Encoding {
         input: (u32, u32),
         kbps: u32,
         stop: &Arc<AtomicBool>,
+        pace: &Arc<Pace>,
     ) -> Result<Encoding> {
         let output = sent_size(input);
         let encoder = Arc::new(Encoder::start(input, output, FPS, kbps)?);
         let halt = Arc::new(AtomicBool::new(false));
         let (enc, link, own, all) = (encoder.clone(), link.clone(), halt.clone(), stop.clone());
+        let pace = pace.clone();
+        pace.pacer().restarted();
         let thread = std::thread::Builder::new()
             .name("call-share-send".into())
             .spawn(move || {
@@ -483,12 +520,27 @@ impl Encoding {
                 while !own.load(Ordering::Relaxed) {
                     let frame_sent = match enc.next(Duration::from_millis(100)) {
                         Ok(Some(f)) if sending && !all.load(Ordering::Relaxed) => {
-                            frame(&ToViewer::Frame {
-                                micros: f.micros,
-                                keyframe: f.keyframe,
-                                data: f.data,
-                            })
-                            .and_then(|bytes| Ok(link.send(&bytes)?))
+                            let pass = {
+                                let (mut pacer, now) = (pace.pacer(), Instant::now());
+                                let pass = pacer.pass(f.keyframe, now);
+                                if pass == Pass::Send {
+                                    pacer.sent(f.micros, f.data.len(), now);
+                                }
+                                pass
+                            };
+                            match pass {
+                                Pass::Send => frame(&ToViewer::Frame {
+                                    micros: f.micros,
+                                    keyframe: f.keyframe,
+                                    data: f.data,
+                                })
+                                .and_then(|bytes| Ok(link.send(&bytes)?)),
+                                Pass::Drop => Ok(()),
+                                Pass::DropAndAsk => {
+                                    pace.keyframe.store(true, Ordering::Relaxed);
+                                    Ok(())
+                                }
+                            }
                         }
                         Ok(_) => Ok(()),
                         Err(e) => Err(e),
@@ -524,6 +576,8 @@ fn send_pictures(
     source: &mut dyn source::Source,
     stop: &Arc<AtomicBool>,
     controls: &Arc<Controls>,
+    pace: &Arc<Pace>,
+    acks: bool,
 ) -> Result<()> {
     let first = loop {
         if stop.load(Ordering::Relaxed) || source.finished() {
@@ -549,7 +603,7 @@ fn send_pictures(
             primary: true,
         }],
         live: false,
-        acks: false,
+        acks,
     })?)?;
     let screen = controls
         .screen
@@ -558,11 +612,15 @@ fn send_pictures(
         .is_some();
     link.send(&frame(&ToViewer::Controllable(screen))?)?;
     // Through the relay, at its bitrate; at the full one again once the path
-    // is direct (the link hears its path as it is read).
-    let wanted = |link: &Link| if link.relayed() { RELAY_KBPS } else { KBPS };
+    // is direct (the link hears its path as it is read). Lower while the
+    // viewer does not keep up.
+    let wanted = |link: &Link| {
+        let limit = if link.relayed() { RELAY_KBPS } else { KBPS };
+        pace.pacer().kbps(limit, Instant::now())
+    };
     let mut kbps = wanted(link);
     log::info!("share: at {kbps} kbit/s");
-    let mut encoding = Encoding::start(link, size, kbps, stop)?;
+    let mut encoding = Encoding::start(link, size, kbps, stop, pace)?;
     encoding.encoder.push(picture)?;
     while !stop.load(Ordering::Relaxed) && !source.finished() {
         // Both Shift keys at once take control back (the sharer's own
@@ -574,19 +632,28 @@ fn send_pictures(
         let now = wanted(link);
         if now != kbps {
             kbps = now;
-            log::info!("share: at {kbps} kbit/s (the path changed)");
+            log::info!("share: at {kbps} kbit/s");
             if let Err(e) = encoding.encoder.set_kbps(kbps) {
                 log::info!("share: the bitrate: {e:#}");
             }
         }
+        let asked = pace.keyframe.swap(false, Ordering::Relaxed);
+        if asked {
+            encoding.encoder.keyframe();
+        }
         let Some((picture, size)) = source.next(Duration::from_millis(200))? else {
+            // Nothing changed on the screen: the viewer still needs the
+            // picture it asked for, or whose frame was dropped.
+            if asked || pace.pacer().owes_picture() {
+                encoding.encoder.again()?;
+            }
             continue;
         };
         if size != encoding.input {
             encoding.finish();
             let (width, height) = sent_size(size);
             link.send(&frame(&ToViewer::Resized { width, height })?)?;
-            encoding = Encoding::start(link, size, kbps, stop)?;
+            encoding = Encoding::start(link, size, kbps, stop, pace)?;
         }
         encoding.encoder.push(picture)?;
     }

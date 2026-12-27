@@ -221,6 +221,12 @@ pub enum ToHost {
 /// A message from the host, read blocking. A `Granted` from a host from
 /// before `live` or `acks` ends without them: they read as false.
 pub fn read_viewer(r: &mut impl std::io::Read) -> anyhow::Result<ToViewer> {
+    read_older(r)
+}
+
+/// As [`read`], of a message that an older version may send without the
+/// fields added at its end since: they read as zero.
+pub fn read_older<T: for<'a> Deserialize<'a>>(r: &mut impl std::io::Read) -> anyhow::Result<T> {
     let mut prefix = [0u8; 4];
     r.read_exact(&mut prefix)?;
     let mut body = vec![0u8; length(prefix)?];

@@ -24,6 +24,7 @@ mod capture_kms;
 pub(crate) mod encode;
 pub(crate) mod host;
 mod lock;
+pub(crate) mod pace;
 #[cfg(windows)]
 #[path = "sas_win.rs"]
 mod sas;

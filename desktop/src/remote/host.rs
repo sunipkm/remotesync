@@ -16,7 +16,6 @@
 //! it is: frames are dropped while it is ([`CatchUp`]), whatever the cause
 //! (a slow path, a viewer napped by macOS).
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -31,9 +30,13 @@ use tokio::sync::mpsc;
 use super::capture::Capture;
 use super::encode::{Encoded, Encoder};
 use super::lock::LockOnEnd;
+use super::pace::{Acks, Adapt, BEHIND, CatchUp, Pass};
 use super::timing::{Dropped, Timing};
 use super::wire::{self, Codec, Hello, ToHost, ToViewer};
 use super::{Handover, Rect, fit};
+
+/// kbit/s: below, a remote desktop is barely readable.
+const FLOOR_KBPS: u32 = 1_000;
 
 /// Encoded frames waiting for the connection, at most.
 const QUEUE: usize = 4;
@@ -50,7 +53,7 @@ struct Refresh {
 
 impl Refresh {
     /// Between two requests: longer than an encoder takes to answer one.
-    const AGAIN: Duration = Duration::from_millis(250);
+    const AGAIN: Duration = super::pace::ASK_AGAIN;
 
     fn need(&mut self) {
         self.needed = true;
@@ -72,217 +75,6 @@ impl Refresh {
             self.asked = Some(now);
         }
         ask
-    }
-}
-
-/// How much later than the path's own delay (and the frame's own time to
-/// send) the oldest frame not yet acknowledged may be, before the viewer
-/// counts as behind.
-const BEHIND: Duration = Duration::from_millis(300);
-
-/// How long each of the two spans lasts over which the shortest
-/// acknowledgement is kept (the path's own delay, which a new path
-/// changes).
-const DELAY_SPAN: Duration = Duration::from_secs(10);
-
-/// Frames waiting for acknowledgement, at most (beyond, the oldest are
-/// forgotten: a viewer that stopped acknowledging).
-const WAITING_MAX: usize = 10_000;
-
-/// The frames sent and not yet acknowledged by the viewer, and the path's
-/// own delay, learnt from the acknowledgements.
-#[derive(Default)]
-struct Acks {
-    /// Each frame's capture time (its `micros`), when it was sent, and its
-    /// size in bytes.
-    waiting: VecDeque<(u64, Instant, usize)>,
-    /// The shortest time from sending to acknowledgement, in this span and
-    /// the one before.
-    shortest: Option<Duration>,
-    shortest_before: Option<Duration>,
-    span_since: Option<Instant>,
-    /// The longest time from sending to acknowledgement since the last
-    /// report.
-    longest: Duration,
-}
-
-impl Acks {
-    fn sent(&mut self, micros: u64, bytes: usize, now: Instant) {
-        if self.waiting.len() >= WAITING_MAX {
-            self.waiting.pop_front();
-        }
-        self.waiting.push_back((micros, now, bytes));
-    }
-
-    /// The viewer took the frame captured at `micros`, and those before.
-    fn received(&mut self, micros: u64, now: Instant) {
-        while let Some(&(m, at, _)) = self.waiting.front() {
-            if m > micros {
-                break;
-            }
-            self.waiting.pop_front();
-            if m == micros {
-                self.delay(now.saturating_duration_since(at), now);
-            }
-        }
-    }
-
-    fn delay(&mut self, took: Duration, now: Instant) {
-        if self
-            .span_since
-            .is_none_or(|t| now.saturating_duration_since(t) >= DELAY_SPAN)
-        {
-            self.shortest_before = self.shortest.take();
-            self.span_since = Some(now);
-        }
-        self.shortest = Some(self.shortest.map_or(took, |s| s.min(took)));
-        self.longest = self.longest.max(took);
-    }
-
-    /// For the log: the longest acknowledgement since the last report, and
-    /// the path's own delay.
-    fn report(&mut self) -> String {
-        let longest = std::mem::take(&mut self.longest);
-        format!(
-            "acknowledged within {} ms (the path {} ms)",
-            longest.as_millis(),
-            self.path_delay().as_millis()
-        )
-    }
-
-    /// The path's own delay: the shortest acknowledgement of the last
-    /// spans.
-    fn path_delay(&self) -> Duration {
-        match (self.shortest, self.shortest_before) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) | (None, Some(a)) => a,
-            (None, None) => Duration::ZERO,
-        }
-    }
-
-    /// Whether the viewer is behind: the oldest frame not acknowledged has
-    /// waited longer than the path's delay, its own time to send at `kbps`,
-    /// and `margin` ([`BEHIND`] to fall behind; a third of it, while
-    /// behind, to catch up: otherwise the viewer would fall behind again at
-    /// the next frame, the one after catching up being a keyframe).
-    fn behind(&self, now: Instant, kbps: u32, margin: Duration) -> bool {
-        let Some(&(_, at, bytes)) = self.waiting.front() else {
-            return false;
-        };
-        let sending =
-            Duration::from_micros((bytes as u64).saturating_mul(8000) / u64::from(kbps.max(1)));
-        now.saturating_duration_since(at) > self.path_delay() + sending + margin
-    }
-}
-
-/// What to do with a frame, as the viewer keeps up or not.
-#[derive(Debug, PartialEq, Eq)]
-enum Pass {
-    Send,
-    Drop,
-    /// Drop it, and ask the encoder for a keyframe.
-    DropAndAsk,
-}
-
-/// Frames held back while the viewer is behind, then a keyframe to start
-/// again from.
-#[derive(Default)]
-struct CatchUp {
-    /// Frames were dropped: none is sent until a keyframe.
-    need_keyframe: bool,
-    asked: Option<Instant>,
-    /// Since when the viewer has been behind, while it is.
-    behind_since: Option<Instant>,
-}
-
-impl CatchUp {
-    fn pass(&mut self, keyframe: bool, behind: bool, now: Instant) -> Pass {
-        if behind {
-            self.behind_since.get_or_insert(now);
-            self.need_keyframe = true;
-            return Pass::Drop;
-        }
-        self.behind_since = None;
-        if !self.need_keyframe {
-            return Pass::Send;
-        }
-        if keyframe {
-            self.need_keyframe = false;
-            self.asked = None;
-            return Pass::Send;
-        }
-        if self
-            .asked
-            .is_none_or(|t| now.saturating_duration_since(t) >= Refresh::AGAIN)
-        {
-            self.asked = Some(now);
-            return Pass::DropAndAsk;
-        }
-        Pass::Drop
-    }
-}
-
-/// The encoder's bitrate as the viewer keeps up: lowered by 30 % each time
-/// it falls behind (to [`Adapt::FLOOR`] at least), raised by 10 % after
-/// each [`Adapt::RAISE_AFTER`] in which it kept up, and never above the
-/// bitrate the viewer asked for.
-struct Adapt {
-    requested: u32,
-    current: u32,
-    changed: Option<Instant>,
-}
-
-impl Adapt {
-    /// kbit/s: below, a remote desktop is barely readable.
-    const FLOOR: u32 = 1_000;
-    const RAISE_AFTER: Duration = Duration::from_secs(10);
-    /// The least time between two cuts: falling behind again at once is
-    /// the same congestion, not more of it.
-    const CUT_EVERY: Duration = Duration::from_secs(2);
-
-    fn new(kbps: u32) -> Adapt {
-        Adapt {
-            requested: kbps,
-            current: kbps,
-            changed: None,
-        }
-    }
-
-    /// The viewer asked for `kbps` (the session menu).
-    fn asked(&mut self, kbps: u32) {
-        *self = Adapt::new(kbps);
-    }
-
-    /// The viewer fell behind: the lower bitrate, if it changes (at most
-    /// once every [`Adapt::CUT_EVERY`]).
-    fn fell_behind(&mut self, now: Instant) -> Option<u32> {
-        if self
-            .changed
-            .is_some_and(|t| now.saturating_duration_since(t) < Self::CUT_EVERY)
-            && self.current < self.requested
-        {
-            return None;
-        }
-        let next = (self.current / 10 * 7).max(Self::FLOOR.min(self.requested));
-        (next < self.current).then(|| {
-            self.current = next;
-            self.changed = Some(now);
-            next
-        })
-    }
-
-    /// The viewer keeps up: the higher bitrate, when it is time for one.
-    fn keeping_up(&mut self, now: Instant) -> Option<u32> {
-        let due = self
-            .changed
-            .is_some_and(|t| now.saturating_duration_since(t) >= Self::RAISE_AFTER);
-        (due && self.current < self.requested).then(|| {
-            self.current = (self.current / 10 * 11)
-                .max(self.current + 100)
-                .min(self.requested);
-            self.changed = Some(now);
-            self.current
-        })
     }
 }
 
@@ -766,7 +558,7 @@ async fn session(
         let mut catch_up = CatchUp::default();
         // The encoder's bitrate, following whether the viewer keeps up
         // (where it acknowledges frames).
-        let mut adapt = Adapt::new(limits.3);
+        let mut adapt = Adapt::new(limits.3, FLOOR_KBPS);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             // The sound's codec the route calls for, when it changed.
@@ -819,7 +611,7 @@ async fn session(
                                 } else {
                                     BEHIND
                                 };
-                                let behind = acks.locked().behind(started, limits.3, margin);
+                                let behind = acks.locked().behind(started, margin);
                                 let pass = catch_up.pass(keyframe, behind, started);
                                 match (was_behind, catch_up.behind_since) {
                                     (None, Some(_)) => {
@@ -854,7 +646,7 @@ async fn session(
                                     put(&mut wr, &msg).await?;
                                     let now = Instant::now();
                                     if hello.acks {
-                                        acks.locked().sent(micros, bytes, now);
+                                        acks.locked().sent(micros, bytes, limits.3, now);
                                     }
                                     timing.frame(now, keyframe, bytes, now - started);
                                 }
@@ -1699,78 +1491,6 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_viewer_is_behind_when_its_acknowledgements_lag() {
-        let t0 = Instant::now();
-        let ms = |n: u64| t0 + Duration::from_millis(n);
-        let mut acks = Acks::default();
-        // 20 ms to acknowledge: the path's delay.
-        acks.sent(0, 10_000, t0);
-        acks.received(0, ms(20));
-        assert_eq!(acks.path_delay(), Duration::from_millis(20));
-        assert!(!acks.behind(ms(20), 20_000, BEHIND));
-        // A frame waiting 200 ms is not behind; 400 ms is.
-        acks.sent(33_333, 10_000, ms(33));
-        assert!(!acks.behind(ms(233), 20_000, BEHIND));
-        assert!(acks.behind(ms(400), 20_000, BEHIND));
-        // A keyframe of 750 KB takes 300 ms to send at 20 Mbit/s: allowed.
-        let mut acks = Acks::default();
-        acks.sent(0, 750_000, t0);
-        assert!(!acks.behind(ms(550), 20_000, BEHIND));
-        assert!(acks.behind(ms(650), 20_000, BEHIND));
-        // Acknowledging a later frame clears those before it.
-        acks.sent(33_333, 1_000, ms(33));
-        acks.sent(66_666, 1_000, ms(66));
-        acks.received(66_666, ms(700));
-        assert!(acks.waiting.is_empty());
-        assert!(!acks.behind(ms(5_000), 20_000, BEHIND));
-        assert!(acks.report().starts_with("acknowledged within 634 ms"));
-    }
-
-    #[test]
-    fn the_bitrate_follows_whether_the_viewer_keeps_up() {
-        let t0 = Instant::now();
-        let s = |n: u64| t0 + Duration::from_secs(n);
-        let mut a = Adapt::new(20_000);
-        // Nothing to raise before it fell behind.
-        assert_eq!(a.keeping_up(s(60)), None);
-        assert_eq!(a.fell_behind(s(0)), Some(14_000));
-        // Falling behind again at once: no further cut.
-        assert_eq!(a.fell_behind(s(1)), None);
-        assert_eq!(a.fell_behind(s(2)), Some(9_800));
-        // Raised only after 10 s of keeping up, and not past the request.
-        assert_eq!(a.keeping_up(s(5)), None);
-        assert_eq!(a.keeping_up(s(12)), Some(10_780));
-        for i in 2..40 {
-            a.keeping_up(s(12 + 10 * i));
-        }
-        assert_eq!(a.current, 20_000);
-        // Never below the floor; the menu's choice starts over.
-        for i in 0..20 {
-            a.fell_behind(s(1_000 + 2 * i));
-        }
-        assert_eq!(a.current, Adapt::FLOOR);
-        a.asked(5_000);
-        assert_eq!((a.current, a.requested), (5_000, 5_000));
-    }
-
-    #[test]
-    fn frames_are_dropped_until_a_keyframe_after_falling_behind() {
-        let t0 = Instant::now();
-        let ms = |n: u64| t0 + Duration::from_millis(n);
-        let mut c = CatchUp::default();
-        assert_eq!(c.pass(false, false, t0), Pass::Send);
-        assert_eq!(c.pass(true, true, ms(10)), Pass::Drop);
-        assert_eq!(c.pass(false, true, ms(20)), Pass::Drop);
-        // Caught up: a keyframe is asked for, again only after a while.
-        assert_eq!(c.pass(false, false, ms(30)), Pass::DropAndAsk);
-        assert_eq!(c.pass(false, false, ms(60)), Pass::Drop);
-        assert_eq!(c.pass(false, false, ms(300)), Pass::DropAndAsk);
-        assert_eq!(c.pass(true, false, ms(310)), Pass::Send);
-        assert_eq!(c.pass(false, false, ms(320)), Pass::Send);
-        assert!(c.behind_since.is_none());
-    }
 
     /// KMS capture into the encoder, as root (`sudo` the test binary, with
     /// `REMOTESYNC_CAPTURE=kms`): a second of the screen, scaled to 1280

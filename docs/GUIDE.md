@@ -278,6 +278,8 @@ Voice and video calls connect two people who can message each other, from device
 - *Start Video* sends the camera's picture to the other device, which shows it in its call window; a small preview of your own picture appears in the corner.
   *Stop Video* turns the camera off.
   The picture is H.264 at up to 1280×720 and 30 frames per second, at about 1.2 Mbit/s, or 500 kbit/s through the relay.
+  When the connection is slower than that, the bitrate is lowered, to 200 kbit/s at the lowest, and raised again step by step once the connection allows it; the sound's bitrate does not change.
+  This requires both devices to run a RemoteSync version that supports it.
   The camera is the system's default: on Linux, the first camera GStreamer lists, preferring PipeWire's; on macOS, the default camera, which macOS asks permission for the first time; on Windows, the first camera Media Foundation lists.
   A device with an older RemoteSync shows no video, and the call goes on.
 - The sound is Opus at 32 kbit/s, sent as datagrams where the connection carries them, so that a lost packet is skipped rather than waited for, and on the connection's stream over the TCP fallback.
@@ -300,6 +302,7 @@ Voice and video calls connect two people who can message each other, from device
   A shared window cannot be controlled.
   The picture is H.264 at up to 1920×1080 and 30 frames per second, at about 2.5 Mbit/s.
   Through the relay, which other devices share, the picture is limited to 500 kbit/s, and returns to the full bitrate when a direct path is found.
+  A slow connection lowers the bitrate as for video, to 300 kbit/s at the lowest.
   On Windows, the system's capture picker (Windows.Graphics.Capture) chooses a window or a monitor, and Windows draws a border around what is shared.
   The other device must run a RemoteSync version that supports sharing.
 - `remotesync call <device>…` calls from a terminal, ringing each device named, and `remotesync call answer <id>` or `remotesync call decline <id>` answers the call that the notification names.

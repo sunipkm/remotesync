@@ -72,6 +72,8 @@ pub struct Encoder {
     /// For pictures drawn on the GPU (KMS capture): the encoder's own NV12
     /// frames, as DMA-BUFs in the layout it takes (see [`Encoder::start_gpu`]).
     pub gpu: Option<GpuFrames>,
+    /// The picture handed over last (see [`Encoder::again`]).
+    last: std::sync::Mutex<Option<gst::Buffer>>,
 }
 
 /// The VA encoder's frames, for the GPU to draw into.
@@ -217,6 +219,7 @@ impl Encoder {
             sink,
             name,
             gpu: None,
+            last: Default::default(),
         })
     }
 
@@ -296,6 +299,7 @@ impl Encoder {
             sink,
             name,
             gpu: Some(GpuFrames { pool, modifier }),
+            last: Default::default(),
         })
     }
 
@@ -315,21 +319,35 @@ impl Encoder {
 
     /// Hands over one BGRx picture.
     pub fn push(&self, bgrx: Vec<u8>) -> Result<()> {
-        self.src
-            .push_buffer(gst::Buffer::from_mut_slice(bgrx))
-            .map_err(|e| anyhow!("encoder: {e:?}"))?;
-        Ok(())
+        let picture = gst::Buffer::from_slice(bgrx);
+        // A copy shares the pixels, and has a time of its own.
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture.copy());
+        self.push_frame(picture)
     }
 
-    /// Changes the target bitrate while it runs (kbit/s).
-    pub fn set_kbps(&self, kbps: u32) -> Result<()> {
-        let element = self
-            .pipeline
+    /// Hands over the last picture again (nothing changed since, and the
+    /// viewer needs a frame).
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub fn again(&self) -> Result<()> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        match last.as_ref().map(|p| p.copy()) {
+            Some(p) => self.push_frame(p),
+            None => Ok(()),
+        }
+    }
+
+    fn element(&self) -> Result<gst::Element> {
+        self.pipeline
             .iterate_elements()
             .into_iter()
             .flatten()
             .find(|e| e.factory().is_some_and(|f| f.name() == self.name))
-            .context("no encoder in the pipeline")?;
+            .context("no encoder in the pipeline")
+    }
+
+    /// Changes the target bitrate while it runs (kbit/s).
+    pub fn set_kbps(&self, kbps: u32) -> Result<()> {
+        let element = self.element()?;
         // OpenH264 counts bits; the others kilobits.
         let value = if self.name == "openh264enc" {
             kbps.saturating_mul(1000)
@@ -357,6 +375,16 @@ impl Encoder {
             .all_headers(true)
             .build();
         let _ = self.src.send_event(event);
+        // VA-API's encoder (GStreamer 1.24) takes only the first request
+        // since its settings were set, and starts again with a keyframe
+        // when they are, also to what they were.
+        if self.name.starts_with("va")
+            && let Ok(element) = self.element()
+        {
+            use gst::glib::prelude::*;
+            let bitrate = element.property_value("bitrate");
+            element.set_property_from_value("bitrate", &bitrate);
+        }
     }
 
     /// The next encoded frame, waiting at most `wait`; an error once the
@@ -393,6 +421,44 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A keyframe comes for each request, also after the bitrate changed.
+    /// Needs GStreamer with an H.264 encoder.
+    #[test]
+    #[ignore]
+    fn every_request_gives_a_keyframe_at_once() {
+        let enc = Encoder::start((640, 360), (640, 360), 30, 1200).unwrap();
+        let mut came = Vec::new();
+        for i in 0..100usize {
+            if i == 40 {
+                enc.set_kbps(840).unwrap();
+            }
+            if [20, 60, 80].contains(&i) {
+                enc.keyframe();
+            }
+            enc.push(vec![i as u8; 640 * 360 * 4]).unwrap();
+            std::thread::sleep(Duration::from_millis(33));
+            while let Some(f) = enc.next(Duration::ZERO).unwrap() {
+                if f.keyframe {
+                    came.push(i);
+                }
+            }
+        }
+        for asked in [20, 60, 80] {
+            assert!(
+                came.iter().any(|c| (asked..asked + 8).contains(c)),
+                "{}: asked at {asked}, keyframes at {came:?}",
+                enc.name
+            );
+        }
+        println!("{}: keyframes at {came:?}", enc.name);
+        // A screen that stands still: the last picture, as a keyframe.
+        while enc.next(Duration::from_millis(300)).unwrap().is_some() {}
+        enc.keyframe();
+        enc.again().unwrap();
+        let f = enc.next(Duration::from_secs(1)).unwrap();
+        assert!(f.is_some_and(|f| f.keyframe), "{}", enc.name);
+    }
 
     /// Needs GStreamer with an H.264 encoder.
     #[test]
