@@ -3,7 +3,13 @@
 //! the account (iroh).
 
 // Test code: unwrap, expect and panic say what failed.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use remotesync_core::Locked;
 use std::sync::Arc;

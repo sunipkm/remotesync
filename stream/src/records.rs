@@ -61,7 +61,7 @@ pub fn write_frame(w: &mut impl Write, data: &[u8]) -> Result<()> {
     w.write_all(&frame.to_le_bytes())?;
     w.write_all(&len.to_le_bytes())?;
     w.write_all(data)?;
-    w.write_all(&PAD[..pad as usize])?;
+    w.write_all(PAD.get(..pad as usize).unwrap_or_default())?;
     Ok(())
 }
 

@@ -134,8 +134,9 @@ async fn send_full<S: AsyncWrite + Unpin>(
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
-        write_msg(stream, &Msg::Data(buf[..n].to_vec())).await?;
+        let data = buf.get(..n).unwrap_or_default();
+        hasher.update(data);
+        write_msg(stream, &Msg::Data(data.to_vec())).await?;
         sent += n as u64;
         prog.done_bytes.fetch_add(n as u64, Ordering::Relaxed);
     }
@@ -251,7 +252,7 @@ pub(super) async fn send_blocks<S: AsyncWrite + Unpin>(
         if n == 0 {
             break;
         }
-        let block = &buf[..n];
+        let block = buf.get(..n).unwrap_or_default();
         hasher.update(block);
         let same = hashes
             .get(i)
@@ -294,8 +295,8 @@ pub(super) async fn send_blocks<S: AsyncWrite + Unpin>(
 
 async fn read_full<R: AsyncRead + Unpin>(r: &mut R, buf: &mut [u8]) -> Result<usize> {
     let mut filled = 0;
-    while filled < buf.len() {
-        let n = r.read(&mut buf[filled..]).await?;
+    while let Some(rest) = buf.get_mut(filled..).filter(|b| !b.is_empty()) {
+        let n = r.read(rest).await?;
         if n == 0 {
             break;
         }

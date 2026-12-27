@@ -80,14 +80,12 @@ fn runs_scripts(shell: &Path) -> bool {
 
 /// `text` without our block (and the blank line before it).
 fn without_block(text: &str) -> String {
-    let Some(start) = text.find(BEGIN) else {
+    let Some((head, block)) = text.split_once(BEGIN) else {
         return text.to_string();
     };
-    let end = text[start..]
-        .find(END)
-        .map_or(text.len(), |i| start + i + END.len());
-    let head = text[..start].trim_end_matches(['\r', '\n']);
-    let tail = text[end..].trim_start_matches(['\r', '\n']);
+    let tail = block.split_once(END).map_or("", |(_, after)| after);
+    let head = head.trim_end_matches(['\r', '\n']);
+    let tail = tail.trim_start_matches(['\r', '\n']);
     match (head.is_empty(), tail.is_empty()) {
         (true, _) => tail.to_string(),
         (false, true) => format!("{head}\r\n"),

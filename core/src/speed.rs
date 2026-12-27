@@ -287,7 +287,7 @@ impl Node {
             let mut left = bytes;
             while left > 0 {
                 let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-                s.write_all(&chunk[..n]).await?;
+                s.write_all(chunk.get(..n).unwrap_or_default()).await?;
                 left -= n as u64;
                 run.add(n as u64);
             }
@@ -317,7 +317,7 @@ impl Node {
                 let want = buf
                     .len()
                     .min(usize::try_from(bytes - n).unwrap_or(usize::MAX));
-                let got = s.read(&mut buf[..want]).await?;
+                let got = s.read(buf.get_mut(..want).unwrap_or_default()).await?;
                 if got == 0 {
                     bail!("the download stopped after {n} bytes");
                 }
@@ -354,12 +354,16 @@ pub fn progress_line(p: &Progress) -> String {
         .unwrap_or_default();
     match p.step {
         "latency" => format!("Latency  {}/{}{lat}", p.done, p.total),
-        step => format!(
-            "{}{}  {pct:5.1}%  {:.0} Mbit/s{lat}",
-            step[..1].to_uppercase(),
-            &step[1..],
-            p.mbps
-        ),
+        step => {
+            let mut rest = step.chars();
+            let first = rest.next().map(|c| c.to_ascii_uppercase());
+            format!(
+                "{}{}  {pct:5.1}%  {:.0} Mbit/s{lat}",
+                first.map(String::from).unwrap_or_default(),
+                rest.as_str(),
+                p.mbps
+            )
+        }
     }
 }
 

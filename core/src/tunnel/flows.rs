@@ -76,7 +76,7 @@ pub(super) async fn udp_flow(stream: Stream, socket: UdpSocket) {
             },
             n = socket.recv(&mut buf) => match n {
                 Ok(n) => {
-                    if write_datagram(&mut wr, &buf[..n]).await.is_err() {
+                    if write_datagram(&mut wr, buf.get(..n).unwrap_or_default()).await.is_err() {
                         break;
                     }
                 }
@@ -102,7 +102,7 @@ where
         let Ok((n, from)) = socket.recv_from(&mut buf).await else {
             continue;
         };
-        let d = buf[..n].to_vec();
+        let d = buf.get(..n).unwrap_or_default().to_vec();
         if let Some(tx) = flows.get(&from) {
             match tx.try_send(d) {
                 Ok(()) => continue,

@@ -8,7 +8,13 @@
 
 #![cfg(target_os = "linux")]
 // Test code: unwrap, expect and panic say what failed.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 mod account;
 mod displays;

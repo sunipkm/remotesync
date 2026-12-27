@@ -54,7 +54,8 @@ struct Held {
 impl X11Desktop {
     pub fn open(display: Option<&str>) -> Result<X11Desktop> {
         let (conn, screen) = x11rb::connect(display).context("connecting to the X server")?;
-        let root = conn.setup().roots[screen].root;
+        let screens = &conn.setup().roots;
+        let root = screens.get(screen).context("no such X screen")?.root;
         conn.xtest_get_version(2, 2)?
             .reply()
             .context("the X server has no XTEST extension")?;
@@ -307,7 +308,8 @@ fn capture_loop(
     ready: &std::sync::mpsc::Sender<Result<()>>,
 ) -> Result<()> {
     let (conn, screen) = x11rb::connect(display).context("connecting to the X server")?;
-    let s = &conn.setup().roots[screen];
+    let screens = &conn.setup().roots;
+    let s = screens.get(screen).context("no such X screen")?;
     let (root, cx, cy) = (
         s.root,
         (s.width_in_pixels / 2) as i16,

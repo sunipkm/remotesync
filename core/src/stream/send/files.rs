@@ -364,7 +364,7 @@ async fn send_file(s: &mut Stream, f: &Waiting, offset: u64, pace: &mut Pace) ->
         if n == 0 {
             break;
         }
-        s.write_all(&buf[..n]).await?;
+        s.write_all(buf.get(..n).unwrap_or_default()).await?;
         sent += n as u64;
         pace.after(n as u64).await;
     }

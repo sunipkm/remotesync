@@ -188,22 +188,23 @@ pub fn parse_rules(
     lan: bool,
     resolve: impl Fn(&str) -> Result<String>,
 ) -> Result<Vec<Rule>> {
-    if args.is_empty() || !args.len().is_multiple_of(3) {
+    let (given, rest) = args.as_chunks::<3>();
+    if given.is_empty() || !rest.is_empty() {
         bail!(
             "no rule given: for example, `dragonfly:5432 to here:5432` or `here:3000 to dragonfly:3000`"
         );
     }
     let mut rules = Vec::new();
-    for w in args.chunks(3) {
-        if w[1] != "to" {
-            bail!("expected `to` between {:?} and {:?}", w[0], w[2]);
+    for [from, to, dest] in given {
+        if to != "to" {
+            bail!("expected `to` between {from:?} and {dest:?}");
         }
-        let (fd, fp) = parse_end(&w[0])?;
-        let (td, tp) = parse_end(&w[2])?;
+        let (fd, fp) = parse_end(from)?;
+        let (td, tp) = parse_end(dest)?;
         match (&fd, &td) {
-            (None, None) => bail!("{} to {}: one end must be another device", w[0], w[2]),
+            (None, None) => bail!("{from} to {dest}: one end must be another device"),
             (Some(_), Some(_)) => {
-                bail!("{} to {}: one end must be here", w[0], w[2])
+                bail!("{from} to {dest}: one end must be here")
             }
             _ => {}
         }
@@ -219,7 +220,7 @@ pub fn parse_rules(
             },
             udp,
             lan,
-            text: format!("{} to {}", w[0], w[2]),
+            text: format!("{from} to {dest}"),
         });
     }
     Ok(rules)

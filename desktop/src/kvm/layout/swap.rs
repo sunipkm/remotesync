@@ -226,8 +226,8 @@ impl Kvm {
                 let screens = view(&l, self.node.id(), &known, own);
                 let km = &mut cfg.keyboard_mouse;
                 let at = km.desks.iter().position(|d| d.id == l.desk);
-                if let Some(i) = at
-                    && !newer((l.version, &l.by), (km.desks[i].version, &km.desks[i].by))
+                if let Some(d) = at.and_then(|i| km.desks.get(i))
+                    && !newer((l.version, &l.by), (d.version, &d.by))
                 {
                     continue;
                 }
@@ -237,7 +237,9 @@ impl Kvm {
                     }
                     (None, None) => continue,
                     (Some(i), Some(screens)) => {
-                        let d = &mut km.desks[i];
+                        let Some(d) = km.desks.get_mut(i) else {
+                            continue;
+                        };
                         d.screens = screens;
                         d.version = l.version;
                         d.by = l.by.clone();

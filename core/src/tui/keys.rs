@@ -304,8 +304,8 @@ impl Ui {
                 if paths.is_empty() {
                     return Vec::new();
                 }
-                let what = if paths.len() == 1 {
-                    paths[0].rsplit('/').next().unwrap_or_default().to_string()
+                let what = if let [path] = paths.as_slice() {
+                    path.rsplit('/').next().unwrap_or_default().to_string()
                 } else {
                     format!("{} items", paths.len())
                 };
@@ -501,5 +501,5 @@ pub(super) fn local_path(typed: &str) -> String {
 
 fn next_tab(t: Tab, by: usize) -> Tab {
     let i = TABS.iter().position(|(x, _)| *x == t).unwrap_or(0);
-    TABS[(i + by) % TABS.len()].0
+    TABS.get((i + by) % TABS.len()).map_or(t, |(x, _)| *x)
 }

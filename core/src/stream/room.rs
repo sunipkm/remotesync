@@ -184,7 +184,7 @@ impl Node {
             // Bounded, so a file system that never frees up can't hold
             // this forever; the next round goes on.
             for _ in 0..10_000 {
-                let Some(free) = free_space(&group[0].folder) else {
+                let Some(free) = group.first().and_then(|c| free_space(&c.folder)) else {
                     break;
                 };
                 let mut freed = false;

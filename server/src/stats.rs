@@ -324,8 +324,8 @@ pub fn system(database: &std::path::Path) -> System {
         ..Default::default()
     };
     if let Ok(l) = std::fs::read_to_string("/proc/loadavg") {
-        for (i, v) in l.split_whitespace().take(3).enumerate() {
-            s.load[i] = v.parse().unwrap_or(0.0);
+        for (load, v) in s.load.iter_mut().zip(l.split_whitespace()) {
+            *load = v.parse().unwrap_or(0.0);
         }
     }
     let kb = |text: &str, key: &str| {
@@ -378,7 +378,7 @@ pub fn bytes(n: u64) -> String {
     if u == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", UNITS[u])
+        format!("{v:.1} {}", UNITS.get(u).unwrap_or(&""))
     }
 }
 

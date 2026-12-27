@@ -91,7 +91,8 @@ pub fn parse_key(s: &str) -> Result<[u8; 32]> {
     }
     let mut out = [0u8; 32];
     for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).context("key is not hexadecimal")?;
+        let digits = s.get(2 * i..2 * i + 2).unwrap_or_default();
+        *o = u8::from_str_radix(digits, 16).context("key is not hexadecimal")?;
     }
     Ok(out)
 }

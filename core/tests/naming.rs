@@ -2,7 +2,13 @@
 //! renames it by asking it; the account server follows.
 //!
 //! `cargo test -p remotesync-core --test naming`
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use std::sync::Arc;
 use std::time::Duration;

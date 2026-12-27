@@ -85,7 +85,7 @@ impl Db {
             // The names sort by time.
             old.sort();
             let excess = old.len().saturating_sub(keep.max(1));
-            for n in &old[..excess] {
+            for n in old.iter().take(excess) {
                 if std::fs::remove_file(dir.join(n)).is_ok() {
                     pruned += 1;
                 }

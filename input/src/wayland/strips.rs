@@ -420,7 +420,9 @@ impl State {
             self.shared.st().activation = None;
             return;
         };
-        let s = &self.strips[i];
+        let Some(s) = self.strips.get(i) else {
+            return;
+        };
         self.lock =
             Some(constraints.lock_pointer(&s.surface, pointer, None, Lifetime::Oneshot, qh, ()));
         pointer.set_cursor(self.enter_serial, None, 0, 0);
@@ -475,7 +477,9 @@ impl State {
         if self.claimed {
             return;
         }
-        let r = self.strips[i].rect;
+        let Some(r) = self.strips.get(i).map(|s| s.rect) else {
+            return;
+        };
         let at = r.clamp(r.x + x.floor() as i32, r.y + y.floor() as i32);
         let mut st = self.shared.st();
         match &mut st.activation {

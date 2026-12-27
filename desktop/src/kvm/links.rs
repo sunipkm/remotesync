@@ -62,10 +62,8 @@ impl Kvm {
             let mut cfg = self.node.config.locked();
             let mut changed = false;
             for desk in &mut cfg.keyboard_mouse.desks {
-                let Some(i) = desk.screens.iter().position(|s| s.device == device) else {
-                    continue;
-                };
-                if desk.screens[i].displays == displays {
+                let on = desk.screens.iter().find(|s| s.device == device);
+                if on.is_none_or(|s| s.displays == displays) {
                     continue;
                 }
                 // Everything else in the desk, placed.
@@ -79,7 +77,9 @@ impl Kvm {
                             .flat_map(|s| s.displays.iter().map(|d| d.at((s.x, s.y)))),
                     )
                     .collect();
-                let s = &mut desk.screens[i];
+                let Some(s) = desk.screens.iter_mut().find(|s| s.device == device) else {
+                    continue;
+                };
                 let (dx, dy) = keep_touching((s.x, s.y), &s.displays, &displays, &others);
                 s.x += dx;
                 s.y += dy;

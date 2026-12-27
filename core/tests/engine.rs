@@ -2,7 +2,13 @@
 //! daemon: commands, their errors, and the update stream.
 //!
 //! `cargo test -p remotesync-core --test engine`
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use std::sync::mpsc;
 use std::time::Duration;

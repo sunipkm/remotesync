@@ -346,11 +346,12 @@ impl Node {
             let mut buf = vec![0; 1 << 20];
             let mut at = 0;
             while at < offset {
-                let n = file.read_at(&mut buf[..(offset - at).min(1 << 20) as usize], at)?;
+                let most = (offset - at).min(1 << 20) as usize;
+                let n = file.read_at(buf.get_mut(..most).unwrap_or_default(), at)?;
                 if n == 0 {
                     bail!("the partial file is shorter than its offset");
                 }
-                h.update(&buf[..n]);
+                h.update(buf.get(..n).unwrap_or_default());
                 at += n as u64;
             }
             Ok((file, h))
@@ -361,7 +362,8 @@ impl Node {
         let mut left = offer.size - offset;
         let mut buf = vec![0; 1 << 20];
         while left > 0 {
-            let n = s.read(&mut buf[..left.min(1 << 20) as usize]).await?;
+            let most = left.min(1 << 20) as usize;
+            let n = s.read(buf.get_mut(..most).unwrap_or_default()).await?;
             if n == 0 {
                 bail!(
                     "connection lost after {} of {} bytes",
@@ -369,8 +371,9 @@ impl Node {
                     offer.size
                 );
             }
-            file.write_all(&buf[..n]).await?;
-            hasher.update(&buf[..n]);
+            let data = buf.get(..n).unwrap_or_default();
+            file.write_all(data).await?;
+            hasher.update(data);
             left -= n as u64;
         }
         file.flush().await?;

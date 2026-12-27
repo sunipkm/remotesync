@@ -7,7 +7,13 @@
 //! that this also runs as a host device's unit does, in place of its
 //! program.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::Arc;

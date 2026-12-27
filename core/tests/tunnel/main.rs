@@ -2,7 +2,13 @@
 //! (and relay), real TCP and UDP services on localhost.
 //!
 //! `cargo test -p remotesync-core --test tunnel`
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 mod support;
 

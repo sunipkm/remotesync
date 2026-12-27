@@ -129,8 +129,8 @@ pub(crate) fn account_name(sid: &str) -> Result<String> {
     }
     Ok(format!(
         r"{}\{}",
-        String::from_utf16_lossy(&domain[..domain_len as usize]),
-        String::from_utf16_lossy(&name[..name_len as usize])
+        String::from_utf16_lossy(domain.get(..domain_len as usize).unwrap_or_default()),
+        String::from_utf16_lossy(name.get(..name_len as usize).unwrap_or_default())
     ))
 }
 

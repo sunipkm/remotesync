@@ -114,8 +114,10 @@ impl Device {
             name: [0; 80],
             ff_effects_max: 0,
         };
-        let n = name.len().min(79);
-        s.name[..n].copy_from_slice(&name.as_bytes()[..n]);
+        // (The last byte stays 0.)
+        for (to, from) in s.name.iter_mut().take(79).zip(name.as_bytes()) {
+            *to = *from;
+        }
         ioctl_ptr::<UI_DEV_SETUP, _>(&f, s)?;
         // SAFETY: the request takes no argument.
         if let Err(e) = unsafe { rustix::ioctl::ioctl(&f, NoArg::<UI_DEV_CREATE>::new()) } {

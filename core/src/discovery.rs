@@ -92,10 +92,16 @@ pub fn refresh(node: &Arc<Node>) {
     }
 }
 
+/// The start of this device's ID, as its mDNS names carry it.
+fn id_prefix(node: &Node) -> &str {
+    let id = node.id();
+    id.get(..12).unwrap_or(id)
+}
+
 fn instance_name(node: &Node) -> String {
     // The instance name must be unique on the network; the ID prefix makes
     // it so even when two machines share a hostname.
-    format!("{} {}", node.name(), &node.id()[..12])
+    format!("{} {}", node.name(), id_prefix(node))
 }
 
 fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
@@ -103,7 +109,7 @@ fn advertise(node: &Node, daemon: &ServiceDaemon, port: u16) -> Result<()> {
     // (mDNSResponder, Avahi) owns `<hostname>.local.`, and publishing
     // address records under it from a second responder conflicts with
     // the system's, for every peer on the network.
-    let host = format!("remotesync-{}.local.", &node.id()[..12]);
+    let host = format!("remotesync-{}.local.", id_prefix(node));
     // The port is the listening one: TCP, and over UDP the local path of
     // the iroh endpoint.
     let props = [
@@ -136,7 +142,7 @@ pub fn readvertise(node: &Arc<Node>, old_name: &str) {
     };
     let guard = node.mdns.locked();
     let Some(daemon) = guard.as_ref() else { return };
-    let old = format!("{} {}.{SERVICE_TYPE}", old_name, &node.id()[..12]);
+    let old = format!("{old_name} {}.{SERVICE_TYPE}", id_prefix(node));
     let _ = daemon.unregister(&escape_dots(&old));
     if let Err(e) = advertise(node, daemon, port) {
         log::warn!("mDNS re-advertise failed: {e}");

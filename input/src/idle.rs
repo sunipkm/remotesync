@@ -143,10 +143,12 @@ mod imp {
     }
 
     fn x11() -> anyhow::Result<()> {
+        use anyhow::Context as _;
         use x11rb::connection::Connection as _;
         use x11rb::protocol::screensaver::ConnectionExt as _;
         let (conn, screen) = x11rb::connect(None)?;
-        let root = conn.setup().roots[screen].root;
+        let screens = &conn.setup().roots;
+        let root = screens.get(screen).context("no such X screen")?.root;
         conn.screensaver_query_info(root)?.reply()?;
         log::info!("idle: X11 screensaver extension");
         loop {

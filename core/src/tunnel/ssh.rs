@@ -37,16 +37,16 @@ impl Node {
         if print {
             return Ok(text);
         }
-        Ok(if hosts.is_empty() {
-            "No devices. Run the command again after your other devices have signed in.".into()
-        } else {
-            format!(
-                "Wrote {} and included it from {}.\nYour devices: {}\nTo connect, run: ssh {}",
+        Ok(match hosts.first() {
+            None => {
+                "No devices. Run the command again after your other devices have signed in.".into()
+            }
+            Some(first) => format!(
+                "Wrote {} and included it from {}.\nYour devices: {}\nTo connect, run: ssh {first}",
                 file.display(),
                 config.display(),
-                hosts.join(", "),
-                hosts[0]
-            )
+                hosts.join(", ")
+            ),
         })
     }
 

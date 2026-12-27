@@ -374,7 +374,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
                 height,
             } => {
                 layer.ack_configure(serial);
-                let r = state.strips[i].rect;
+                let Some(r) = state.strips.get(i).map(|s| s.rect) else {
+                    return;
+                };
                 let w = if width > 0 { width as i32 } else { r.width };
                 let h = if height > 0 { height as i32 } else { r.height };
                 state.fill(i, w, h, qh);

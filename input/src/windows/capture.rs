@@ -65,7 +65,7 @@ pub(super) fn foreground() -> String {
             let mut buf = [0u16; 512];
             let mut len = buf.len() as u32;
             if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
-                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                let path = String::from_utf16_lossy(buf.get(..len as usize).unwrap_or_default());
                 name = format!("{} ({name})", path.rsplit('\\').next().unwrap_or(&path));
             }
             CloseHandle(h);

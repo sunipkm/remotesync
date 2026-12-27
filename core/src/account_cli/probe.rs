@@ -61,7 +61,7 @@ pub(crate) async fn probe(node: &Arc<Node>, query: &str, mb: u64) -> Result<()> 
     let mut per_path: std::collections::BTreeMap<String, (u64, f64)> = Default::default();
     while sent < total {
         let n = chunk.len().min((total - sent) as usize);
-        s.write_all(&chunk[..n]).await?;
+        s.write_all(chunk.get(..n).unwrap_or_default()).await?;
         sent += n as u64;
         tick_bytes += n as u64;
         let dt = tick.elapsed().as_secs_f64();

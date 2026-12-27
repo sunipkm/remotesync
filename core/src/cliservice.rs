@@ -63,19 +63,18 @@ mod imp {
     /// Runs `args` as root: directly when root, else through sudo (which
     /// may ask for the password).
     fn as_root(args: &[&str]) -> Result<()> {
+        let (program, rest) = args.split_first().context("no command to run")?;
         let root = rustix::process::geteuid().is_root();
         let mut cmd = if root {
-            let mut c = Command::new(args[0]);
-            c.args(&args[1..]);
+            let mut c = Command::new(program);
+            c.args(rest);
             c
         } else {
             let mut c = Command::new("sudo");
             c.args(args);
             c
         };
-        let status = cmd
-            .status()
-            .with_context(|| format!("running {}", args[0]))?;
+        let status = cmd.status().with_context(|| format!("running {program}"))?;
         if !status.success() {
             bail!("{} failed ({status})", args.join(" "));
         }

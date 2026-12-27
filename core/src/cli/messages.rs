@@ -98,7 +98,7 @@ pub(super) fn history(node: &Node, device: &str, limit: usize) -> Result<()> {
             chat::Status::Declined => "  [declined]".into(),
             chat::Status::Offered => format!(
                 "  [offered: remotesync accept-file {device} {}]",
-                &m.id[..8.min(m.id.len())]
+                m.id.get(..8).unwrap_or(&m.id)
             ),
             _ => String::new(),
         };

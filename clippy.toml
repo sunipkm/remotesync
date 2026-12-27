@@ -1,4 +1,5 @@
-# Tests may unwrap, expect and panic (Cargo.toml [workspace.lints.clippy]).
+# Tests may unwrap, expect, panic and index (Cargo.toml [workspace.lints.clippy]).
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

@@ -209,8 +209,8 @@ mod windows_icons {
         for png in pngs {
             // IHDR width and height, big-endian, at 16 and 20.
             let dim = |at: usize| -> Res<u32> {
-                let b = png.get(at..at + 4).ok_or("not a PNG")?;
-                Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+                let b = png.get(at..).and_then(|b| b.first_chunk::<4>());
+                Ok(u32::from_be_bytes(*b.ok_or("not a PNG")?))
             };
             let (w, h) = (dim(16)?, dim(20)?);
             // 256 is stored as 0.
@@ -271,7 +271,8 @@ mod windows_icons {
         };
         use windows::core::{HSTRING, Interface, PCWSTR};
         let wide = |b: &[u16]| {
-            String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
+            let text: Vec<u16> = b.iter().copied().take_while(|&c| c != 0).collect();
+            String::from_utf16_lossy(&text)
         };
         let same = |a: &str, b: &Path| a.eq_ignore_ascii_case(&b.to_string_lossy());
         unsafe {

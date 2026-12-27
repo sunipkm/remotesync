@@ -19,7 +19,9 @@ pub fn scramble(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 4);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(body);
-    mask(&nonce, &mut out[4..]);
+    if let Some(body) = out.get_mut(4..) {
+        mask(&nonce, body);
+    }
     out
 }
 
@@ -28,10 +30,10 @@ pub fn unscramble(buf: &mut [u8]) -> Option<usize> {
     if buf.len() < 5 {
         return None;
     }
-    let nonce: [u8; 4] = buf[..4].try_into().ok()?;
+    let nonce = *buf.first_chunk::<4>()?;
     buf.copy_within(4.., 0);
     let len = buf.len() - 4;
-    mask(&nonce, &mut buf[..len]);
+    mask(&nonce, buf.get_mut(..len)?);
     Some(len)
 }
 
@@ -52,7 +54,8 @@ pub(super) fn control(kind: u8, payload: &[u8]) -> Vec<u8> {
 /// A control message: its kind and payload, if `body` is one.
 pub(super) fn parse_control(body: &[u8]) -> Option<(u8, &[u8])> {
     let rest = body.strip_prefix(MAGIC)?;
-    Some((*rest.first()?, &rest[1..]))
+    let (kind, payload) = rest.split_first()?;
+    Some((*kind, payload))
 }
 
 pub(super) fn encode_addr(a: SocketAddr) -> Vec<u8> {
@@ -72,9 +75,14 @@ pub(super) fn encode_addr(a: SocketAddr) -> Vec<u8> {
 }
 
 pub(super) fn decode_addr(b: &[u8]) -> Option<SocketAddr> {
-    let (ip, rest): (IpAddr, &[u8]) = match *b.first()? {
-        4 => (<[u8; 4]>::try_from(b.get(1..5)?).ok()?.into(), &b[5..]),
-        6 => (<[u8; 16]>::try_from(b.get(1..17)?).ok()?.into(), &b[17..]),
+    let (kind, b) = b.split_first()?;
+    let (ip, rest): (IpAddr, &[u8]) = match *kind {
+        4 => b
+            .split_first_chunk::<4>()
+            .map(|(ip, r)| ((*ip).into(), r))?,
+        6 => b
+            .split_first_chunk::<16>()
+            .map(|(ip, r)| ((*ip).into(), r))?,
         _ => return None,
     };
     let port = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);

@@ -9,30 +9,22 @@ pub fn split_links(text: &str) -> Vec<(bool, &str)> {
         .filter_map(|p| rest.find(p))
         .min()
     {
-        if start > 0 {
-            out.push((false, &rest[..start]));
+        let (before, tail) = rest.split_at_checked(start).unwrap_or((rest, ""));
+        if !before.is_empty() {
+            out.push((false, before));
         }
-        let tail = &rest[start..];
-        let mut end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
-            .unwrap_or(tail.len());
+        let url = tail
+            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+            .next()
+            .unwrap_or_default();
         // Trailing punctuation is almost never part of the URL.
-        while end > 0
-            && matches!(
-                tail.as_bytes()[end - 1],
-                b'.' | b',' | b')' | b'!' | b'?' | b';' | b':' | b'\''
-            )
-        {
-            end -= 1;
-        }
+        let url = url.trim_end_matches(['.', ',', ')', '!', '?', ';', ':', '\'']);
         let scheme_len = if tail.starts_with("https://") { 8 } else { 7 };
-        if end <= scheme_len {
-            out.push((false, &tail[..scheme_len]));
-            rest = &tail[scheme_len..];
-            continue;
-        }
-        out.push((true, &tail[..end]));
-        rest = &tail[end..];
+        let link = url.len() > scheme_len;
+        let len = if link { url.len() } else { scheme_len };
+        let (part, after) = tail.split_at_checked(len).unwrap_or((tail, ""));
+        out.push((link, part));
+        rest = after;
     }
     if !rest.is_empty() {
         out.push((false, rest));

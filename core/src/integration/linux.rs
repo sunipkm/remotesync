@@ -60,9 +60,12 @@ pub fn install(exe: &Path) -> Result<String> {
         sh_quote(&exe_s)
     );
     let f = files()?;
-    write_exec(&f[0], &script)?; // Nautilus
+    let [nautilus, nemo, kde, ..] = f.as_slice() else {
+        anyhow::bail!("no file managers to integrate with");
+    };
+    write_exec(nautilus, &script)?;
     write_exec(
-        &f[1],
+        nemo,
         &format!(
             "[Nemo Action]\nName={MENU_LABEL}\nComment=Send to another device\nExec={} send %F\nIcon-Name={}\nSelection=notnone\nExtensions=any;\n",
             desktop_quote(&exe_s),
@@ -70,7 +73,7 @@ pub fn install(exe: &Path) -> Result<String> {
         ),
     )?;
     write_exec(
-        &f[2],
+        kde,
         &format!(
             "[Desktop Entry]\nType=Service\nMimeType=all/all;\nActions=sendWithRemoteSync\nX-KDE-Priority=TopLevel\n\n[Desktop Action sendWithRemoteSync]\nName={MENU_LABEL}\nIcon={}\nExec={} send %F\n",
             APP_ID,
@@ -93,5 +96,5 @@ pub fn uninstall() -> Result<String> {
 }
 
 pub fn is_installed() -> bool {
-    files().is_ok_and(|f| f[0].exists())
+    files().is_ok_and(|f| f.first().is_some_and(|p| p.exists()))
 }

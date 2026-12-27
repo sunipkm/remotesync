@@ -4,7 +4,13 @@
 //!
 //! `cargo test -p remotesync-net --test punch -- --nocapture` shows times.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};

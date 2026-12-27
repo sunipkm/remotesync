@@ -422,12 +422,12 @@ pub fn decode_records(mut b: &[u8]) -> std::io::Result<Vec<(i64, Vec<u8>)>> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed records");
     let mut out = Vec::new();
     while !b.is_empty() {
-        let head = b.get(..12).ok_or_else(bad)?;
-        let time = i64::from_le_bytes(head[..8].try_into().map_err(|_| bad())?);
-        let len = u32::from_le_bytes(head[8..12].try_into().map_err(|_| bad())?) as usize;
-        let data = b.get(12..12 + len).ok_or_else(bad)?;
-        out.push((time, data.to_vec()));
-        b = &b[12 + len..];
+        let (time, rest) = b.split_first_chunk::<8>().ok_or_else(bad)?;
+        let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(bad)?;
+        let len = u32::from_le_bytes(*len) as usize;
+        let (data, rest) = rest.split_at_checked(len).ok_or_else(bad)?;
+        out.push((i64::from_le_bytes(*time), data.to_vec()));
+        b = rest;
     }
     Ok(out)
 }

@@ -384,8 +384,11 @@ fn log(f: &mut Frame, ui: &Ui, main: Rect) {
     let s = &ui.snap;
     let h = main.height.saturating_sub(1) as usize;
     let end = s.log.len().saturating_sub(ui.scroll);
-    let lines: Vec<Line> = s.log[end.saturating_sub(h)..end]
+    let lines: Vec<Line> = s
+        .log
         .iter()
+        .take(end)
+        .skip(end.saturating_sub(h))
         .map(|l| {
             let color = match l.level.as_str() {
                 "ERROR" => Color::Red,
@@ -453,8 +456,10 @@ fn charts(f: &mut Frame, v: &View, charts: Rect) {
         let mut out = vec![0u64; crate::stats::RECENT_HOURS];
         for h in &v.recent {
             let back = now - h.hour;
-            if (0..crate::stats::RECENT_HOURS as i64).contains(&back) {
-                out[crate::stats::RECENT_HOURS - 1 - back as usize] = f(h);
+            if let Ok(back) = usize::try_from(back)
+                && let Some(o) = out.iter_mut().rev().nth(back)
+            {
+                *o = f(h);
             }
         }
         out

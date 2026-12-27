@@ -48,7 +48,7 @@ pub(in crate::stream) fn decode_records(mut buf: &[u8], numbered: bool) -> Resul
             0
         };
         let time_ms = i64::from_le_bytes(take(&mut buf, 8)?.try_into().unwrap_or_default());
-        let clock = clock_of(take(&mut buf, 1)?[0]);
+        let clock = clock_of(take(&mut buf, 1)?.first().copied().unwrap_or_default());
         let len = u32::from_le_bytes(take(&mut buf, 4)?.try_into().unwrap_or_default()) as usize;
         anyhow::ensure!(
             len <= crate::stream::records::RECORD_MAX,

@@ -168,7 +168,9 @@ fn cp_args(paths: &[String], mirror: bool, ignored: bool) -> Result<Vec<String>>
                     "the source or the destination must be a device: DEVICE:PATH (for example, laptop:Home/notes.txt)"
                 );
             }
-            let host = remotes[0].0;
+            let Some(&(host, _)) = remotes.first() else {
+                bail!("nothing to copy");
+            };
             if remotes.iter().any(|(h, _)| *h != host) {
                 bail!("copy from one device at a time");
             }
@@ -338,8 +340,7 @@ const SSH_VALUE_FLAGS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// ssh allows), after checking none of them replaces RemoteSync's way there.
 fn ssh_destination(args: &[String]) -> Result<usize> {
     let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
+    while let Some(a) = args.get(i) {
         if a == "--" {
             return if i + 1 < args.len() {
                 Ok(i + 1)
@@ -354,7 +355,7 @@ fn ssh_destination(args: &[String]) -> Result<usize> {
             if !SSH_VALUE_FLAGS.contains(c) {
                 continue;
             }
-            let attached = &flags[j + c.len_utf8()..];
+            let attached = flags.get(j + c.len_utf8()..).unwrap_or_default();
             let value = if attached.is_empty() {
                 i += 1;
                 args.get(i).map(String::as_str).unwrap_or_default()
@@ -514,10 +515,13 @@ fn ssh(args: Vec<OsString>) -> Result<i32> {
         })
         .collect::<Result<_>>()?;
     let at = ssh_destination(&args)?;
-    let (user, device) = split_dest(&args[at]);
+    let dest = args
+        .get_mut(at)
+        .ok_or_else(|| anyhow::anyhow!("no device given for ssh"))?;
+    let (user, device) = split_dest(dest);
     // ssh sees DEVICE.rs.internal: the user's own config for the bare
     // name (another machine called that) doesn't apply.
-    args[at] = ssh_target(user.as_deref(), &device);
+    *dest = ssh_target(user.as_deref(), &device);
     let program = find_ssh()?;
     let exe = crate::fsutil::current_exe()?;
     let mut cmd = std::process::Command::new(program);

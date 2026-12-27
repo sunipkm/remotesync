@@ -322,11 +322,15 @@ async fn send_needs<W: AsyncWrite + Unpin>(
         let msg = match need {
             Need::Full => Msg::NeedFull { idx },
             Need::Delta | Need::Blocks => {
-                let path = bases[&idx].clone();
-                let size = entries[idx as usize].size;
-                tokio::task::spawn_blocking(move || need_msg(idx, need, &path, size))
-                    .await?
-                    .unwrap_or(Msg::NeedFull { idx })
+                match (bases.get(&idx).cloned(), entries.get(idx as usize)) {
+                    (Some(path), Some(e)) => {
+                        let size = e.size;
+                        tokio::task::spawn_blocking(move || need_msg(idx, need, &path, size))
+                            .await?
+                            .unwrap_or(Msg::NeedFull { idx })
+                    }
+                    _ => Msg::NeedFull { idx },
+                }
             }
         };
         write_msg(&mut wr, &msg).await?;
@@ -377,7 +381,7 @@ pub(super) fn need_msg(idx: u32, need: Need, path: &Path, _new_size: u64) -> Res
                 if n == 0 {
                     break;
                 }
-                hashes.push(*blake3::hash(&buf[..n]).as_bytes());
+                hashes.push(*blake3::hash(buf.get(..n).unwrap_or_default()).as_bytes());
                 if n < buf.len() {
                     break;
                 }
@@ -393,8 +397,8 @@ pub(super) fn need_msg(idx: u32, need: Need, path: &Path, _new_size: u64) -> Res
 
 fn read_full_sync(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;
-    while filled < buf.len() {
-        let n = f.read(&mut buf[filled..])?;
+    while let Some(rest) = buf.get_mut(filled..).filter(|b| !b.is_empty()) {
+        let n = f.read(rest)?;
         if n == 0 {
             break;
         }

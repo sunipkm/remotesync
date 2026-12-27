@@ -9,7 +9,13 @@
 // A host device's build has no calls.
 #![cfg(all(target_os = "linux", feature = "viewer"))]
 // Test code: unwrap, expect and panic say what failed.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice
+)]
 
 use std::collections::HashMap;
 use std::path::Path;

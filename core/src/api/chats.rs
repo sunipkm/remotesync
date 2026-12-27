@@ -51,9 +51,9 @@ pub(super) fn chat_messages(node: &Arc<Node>, peer: String) -> Res<Vec<MessageDt
             let p = progress.get(&progress_key(&device, &m.id));
             let dto = dto::message(m, p.map(|p| p.as_ref()), &device);
             if m.outgoing {
-                if let Some(&i) = outgoing.get(&m.id) {
-                    if rank(dto.status) > rank(out[i].status) {
-                        out[i] = dto;
+                if let Some(shown) = outgoing.get(&m.id).and_then(|&i| out.get_mut(i)) {
+                    if rank(dto.status) > rank(shown.status) {
+                        *shown = dto;
                     }
                     continue;
                 }

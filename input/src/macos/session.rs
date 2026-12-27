@@ -89,8 +89,7 @@ pub(super) fn note_secure_input() {
                 .ok()
                 .and_then(|o| {
                     let text = String::from_utf8_lossy(&o.stdout).into_owned();
-                    let at = text.find("kCGSSessionSecureInputPID\"=")?;
-                    let rest = &text[at + "kCGSSessionSecureInputPID\"=".len()..];
+                    let (_, rest) = text.split_once("kCGSSessionSecureInputPID\"=")?;
                     let pid: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                     let name = std::process::Command::new("/bin/ps")
                         .args(["-o", "comm=", "-p", &pid])

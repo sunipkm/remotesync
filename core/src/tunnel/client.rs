@@ -68,7 +68,7 @@ pub fn tunnel(home: &Path, device: &str, port: u16) -> Result<bool> {
             loop {
                 match stdin.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        if write_chunk(&mut c, &buf[..n]).is_err() {
+                        if write_chunk(&mut c, buf.get(..n).unwrap_or_default()).is_err() {
                             return;
                         }
                     }

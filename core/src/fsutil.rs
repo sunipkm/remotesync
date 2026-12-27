@@ -475,7 +475,7 @@ pub fn human_bytes(n: u64) -> String {
     if u == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", UNITS[u])
+        format!("{v:.1} {}", UNITS.get(u).unwrap_or(&""))
     }
 }
 
@@ -499,10 +499,11 @@ pub fn unique_child(dir: &Path, name: &str) -> String {
     if !dir.join(name).exists() {
         return name.to_string();
     }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
+    let (stem, ext) = name
+        .rfind('.')
+        .filter(|&i| i > 0)
+        .and_then(|i| name.split_at_checked(i))
+        .unwrap_or((name, ""));
     let mut n = 2u64;
     loop {
         let candidate = format!("{stem} ({n}){ext}");

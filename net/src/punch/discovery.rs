@@ -27,10 +27,10 @@ pub async fn serve_whoami(sock: UdpSocket) -> Result<()> {
         if n < 64 {
             continue;
         }
-        let Some(len) = unscramble(&mut buf[..n]) else {
+        let Some(len) = buf.get_mut(..n).and_then(unscramble) else {
             continue;
         };
-        if let Some((WHOAMI, payload)) = parse_control(&buf[..len])
+        if let Some((WHOAMI, payload)) = parse_control(buf.get(..len).unwrap_or_default())
             && let Some(txid) = payload.get(..8)
         {
             let mut p = txid.to_vec();
@@ -60,12 +60,13 @@ pub async fn whoami(sock: &UdpSocket, server: SocketAddr) -> Result<SocketAddr> 
             if from != server {
                 continue;
             }
-            let Some(len) = unscramble(&mut buf[..n]) else {
+            let Some(len) = buf.get_mut(..n).and_then(unscramble) else {
                 continue;
             };
-            if let Some((YOU_ARE, p)) = parse_control(&buf[..len])
-                && p.get(..8) == Some(&txid[..])
-                && let Some(a) = decode_addr(&p[8..])
+            if let Some((YOU_ARE, p)) = parse_control(buf.get(..len).unwrap_or_default())
+                && let Some((id, addr)) = p.split_at_checked(8)
+                && id == txid.as_slice()
+                && let Some(a) = decode_addr(addr)
             {
                 return Ok(a);
             }
