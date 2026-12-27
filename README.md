@@ -34,11 +34,13 @@ Server setup is described in [docs/SERVER.md](docs/SERVER.md) for system adminis
 | macOS (Apple silicon) | `RemoteSync_<version>_aarch64.dmg`                                                                     |
 | Linux                 | `RemoteSync_<version>_amd64.deb`, `RemoteSync-<version>-1.x86_64.rpm`                                  |
 | Linux, headless       | `remotesync-cli_<version>_amd64.deb`, `remotesync-cli_<version>_arm64.deb` (Debian 12+, Ubuntu 22.04+) |
+| Linux, host device    | `remotesync-host_<version>_amd64.deb` (Debian 12+, Ubuntu 22.04+)                                      |
 | Server                | `remotesync-server_<version>_amd64.deb`, `remotesync-server_<version>_arm64.deb`                       |
 
 Packages are published on the [releases page](https://github.com/sunipkm/remotesync/releases).
 The desktop app supports self-update.
-The app and `remotesync-cli` packages are mutually exclusive: the app includes the command-line interface.
+The app, `remotesync-cli` and `remotesync-host` packages are mutually exclusive: each includes the command-line interface.
+A [host device](docs/GUIDE.md#host-devices) is a computer without the app whose screen your devices view and control.
 
 ## Getting Started
 

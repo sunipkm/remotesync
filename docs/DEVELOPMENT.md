@@ -73,12 +73,15 @@ Earlier outputs in `dist/` are removed unless `--keep-old` is given.
 | ------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `scripts/build-linux.sh [--cli-only] [--deps] [--install]`    | The app as `.deb` and `.rpm`, and the `remotesync-cli` binary             |
 | `scripts/build-cli.sh [--arch aarch64\|x86_64]`               | `remotesync-cli` as a `.deb`                                              |
+| `scripts/build-host.sh`                                       | `remotesync-host` as a `.deb`, for this computer's architecture           |
 | `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb]` | The server as a `.deb` and a binary                                       |
 | `scripts/build-macos.sh [--install]`                          | An Apple-silicon DMG, the update archive, and the `remotesync-cli` binary |
 | `scripts\build-windows.ps1 [-Install]`                        | The NSIS installer and `remotesync-cli.exe`                               |
 
 The command-line and server packages are built with `cross` (Docker or Podman) in an image with glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later.
 They require `cargo-deb`.
+`scripts/build-host.sh` requires `cargo-deb` and builds against this computer's GStreamer, so the package requires the same or a later release of the distribution.
+CI builds it on Ubuntu 22.04.
 
 CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the Actions tab.
 It runs fmt, clippy and the build scripts on each platform.
@@ -121,10 +124,10 @@ The build fails unless the app in the DMG is fully sealed, signed by the configu
 
 The applications and the server are versioned and released independently:
 
-| Tag             | Releases                                                                 | Tag pattern                           |
-| --------------- | ------------------------------------------------------------------------ | ------------------------------------- |
-| `v0.2.0`        | Applications, `remotesync-cli` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
-| `server-v0.2.0` | `remotesync-server`                                                      | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
+| Tag             | Releases                                                                                       | Tag pattern                           |
+| --------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `v0.2.0`        | Applications, `remotesync-cli` and `remotesync-host` packages, and library crates on crates.io | `vX.Y.Z`, `vX.Y.Z-preN`               |
+| `server-v0.2.0` | `remotesync-server`                                                                            | `server-vX.Y.Z`, `server-vX.Y.Z-preN` |
 
 Any application is compatible with any server of the same protocol major version.
 Both are released together only for breaking changes.

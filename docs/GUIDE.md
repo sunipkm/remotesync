@@ -154,16 +154,17 @@ A device enrolled with an enrollment key is a managed device.
 Its capabilities define the operations other devices may perform on it.
 They are set when the key is created and may later be changed by the account that created the key (the sponsor), by an Owner of the server, or by the device's manager.
 
-| Capability      | Permits                                                         |
-| --------------- | --------------------------------------------------------------- |
-| Receive         | Receiving files                                                 |
-| Send            | Sending files                                                   |
-| Browse          | Listing and reading shared folders                              |
-| Listening Ports | Connections to the listed ports on the device                   |
-| Incoming Ports  | Opening the listed ports on the device, forwarded to the caller |
-| SSH Out         | SSH from the device to the listed devices                       |
-| Stream In       | Streams from other devices into the device's repository         |
-| Manage          | Enrolling and configuring a fleet of devices                    |
+| Capability      | Permits                                                            |
+| --------------- | ------------------------------------------------------------------ |
+| Receive         | Receiving files                                                    |
+| Send            | Sending files                                                      |
+| Browse          | Listing and reading shared folders                                 |
+| Listening Ports | Connections to the listed ports on the device                      |
+| Incoming Ports  | Opening the listed ports on the device, forwarded to the caller    |
+| SSH Out         | SSH from the device to the listed devices                          |
+| Stream In       | Streams from other devices into the device's repository            |
+| Remote Desktop  | Viewing the screen of a host device, or viewing and controlling it |
+| Manage          | Enrolling and configuring a fleet of devices                       |
 
 **Accept** determines which callers receive which capabilities: *None*, *Any* (all of the sponsor's user devices) or a *Selection* of people and devices, each with a separate subset.
 **SSH In** lists the collaborators permitted to connect over SSH.
@@ -178,6 +179,26 @@ The sponsor is always permitted.
   It sets their capabilities, renames and removes them, within limits that keep the fleet to itself.
 
 The complete definition, including the Services, Topics and Commands capabilities, is in [CAPABILITIES.md](CAPABILITIES.md).
+
+### Host Devices
+
+A host device is a managed device that other devices view and control through [remote desktop](#remote-desktop), with no app on it, such as a media server with a monitor.
+It shows the computer's own screen: the login screen, or the session of whoever is logged in.
+The `remotesync-host` package provides it, for Debian 12 and later and Ubuntu 22.04 and later on x86-64.
+It replaces the app and `remotesync-cli` on that computer.
+
+```sh
+sudo apt install ./remotesync-host_<version>_amd64.deb
+sudo remotesync host login https://sync.example.org --key rsk_…   # key from Devices → Add a Managed Device
+sudo remotesync host status
+```
+
+- The package starts the device at boot, and runs it as a system user of its own.
+  `sudo remotesync host <command>` runs any RemoteSync command as that device.
+- The sponsor's user devices control the screen, whichever capabilities the key gives.
+  Other callers require the Remote Desktop capability, through **Accept**.
+- The user at the screen is notified when a session starts and ends.
+- The screen locks when the last session that controlled it ends.
 
 ### Service Accounts
 
@@ -478,7 +499,7 @@ The window opens at once, with a spinner and the title ending in *Connecting…*
 If the session cannot start, the window closes and a message gives the reason.
 `remotesync view <device>` opens it from a terminal, and `--view-only` sends no input.
 
-- Remote desktop is supported only between devices of the same account.
+- Remote desktop is supported only between devices of the same account, except on a [host device](#host-devices), which may also admit others.
 - The screen is sent at its full resolution, encoded as H.264 by the computer's graphics hardware where it is available.
 - Each of the computer's monitors opens in a window of its own.
 - A window whose connection is lost keeps its last picture and connects again, for up to 3 minutes: across a login at the login screen, RemoteSync starting again on the computer, a restart of the computer, or a change of network.

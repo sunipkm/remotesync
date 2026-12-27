@@ -272,6 +272,48 @@ jobs:
           path: dist/remotesync-cli_*.deb*
           if-no-files-found: error
 
+  # remotesync-host as a .deb for Linux x86-64: built on the oldest Ubuntu
+  # it is for, against that release's GStreamer, so one package runs on
+  # Debian 12 and Ubuntu 22.04 and later. Released with the apps.
+  host:
+    if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        # All history and tags: the version is derived from them
+        # (build-support/commit.rs).
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      # As the build job's, without the app's (WebKitGTK, GTK, the tray).
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      # The build job lints and tests the whole workspace, where the desktop
+      # crate has its viewer: here it is without, as in this package.
+      - name: Clippy
+        run: cargo clippy --locked -p remotesync-desktop -p remotesync-host --no-default-features --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p remotesync-desktop --no-default-features
+      - name: Build
+        run: scripts/build-host.sh --skip-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotesync-host-deb-x86_64
+          path: dist/remotesync-host_*.deb*
+          if-no-files-found: error
+
   # Publishes a tag's builds as a GitHub release, with the signed update
   # files the app installs itself (see docs/DEVELOPMENT.md, "Releases and updates").
   # Only after checking that the tag is signed by the release GPG key and
@@ -279,7 +321,7 @@ jobs:
   # of the "release" environment, which admits only v* tags: a branch or
   # pull request can't reach it.
   release:
-    needs: [build, cli]
+    needs: [build, cli, host]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release

@@ -88,7 +88,7 @@ cli_uninstall() {
 }
 
 cli_install() {
-  [ -x /usr/bin/remotesync ] && die "RemoteSync is installed on this system from a package (the app or remotesync-cli): update it with the package manager"
+  [ -x /usr/bin/remotesync ] && die "RemoteSync is installed on this system from a package (the app, remotesync-cli or remotesync-host): update it with the package manager"
   case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=aarch64 ;;
