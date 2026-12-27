@@ -319,7 +319,7 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
-    rt.block_on(session(
+    let done = rt.block_on(session(
         tokio::io::stdin(),
         tokio::io::stdout(),
         peer,
@@ -338,7 +338,37 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
             announce,
         },
         || None,
-    ))
+    ));
+    #[cfg(target_os = "linux")]
+    end_within(END_WAIT)?;
+    drop(rt);
+    if !super::pipeline::wait_stopped(END_WAIT) {
+        log::warn!("desktop: capture and encoding have not stopped");
+    }
+    done
+}
+
+/// How long this process has to end after its session: closing an encoder
+/// takes well under a second.
+#[cfg(any(windows, target_os = "linux"))]
+const END_WAIT: Duration = Duration::from_secs(10);
+
+/// Ends this process after `limit`, whatever still runs in it then (a
+/// graphics driver that does not let go of its encoder, say): each session
+/// has a process of its own, which would otherwise stay and hold the GPU's
+/// memory.
+#[cfg(target_os = "linux")]
+pub(super) fn end_within(limit: Duration) -> Result<()> {
+    std::thread::Builder::new()
+        .name("desktop-end".into())
+        .spawn(move || {
+            std::thread::sleep(limit);
+            log::warn!("desktop: the session's process did not end by itself: ending it");
+            // SAFETY: ends the process at once, without the exit handlers
+            // (which may be what hangs). Nothing is left to be written.
+            unsafe { libc::_exit(1) }
+        })?;
+    Ok(())
 }
 
 /// This process is the console agent (it switches the virtual display on

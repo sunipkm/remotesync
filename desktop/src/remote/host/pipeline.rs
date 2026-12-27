@@ -1,8 +1,8 @@
 //! Capture and encoding, on threads of their own, and the short queue of
 //! encoded frames from them to the session.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -55,6 +55,56 @@ impl Refresh {
         }
         ask
     }
+}
+
+/// The capture and encoding threads that run now, of every [`Pipeline`]. The
+/// last of a pipeline's threads closes its encoder, some time after the
+/// session has ended.
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static STOPPED: Condvar = Condvar::new();
+
+/// One of [`RUNNING`], until dropped.
+struct Running;
+
+impl Running {
+    fn new() -> Running {
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut n = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        *n = n.saturating_sub(1);
+        STOPPED.notify_all();
+    }
+}
+
+/// `work` on a thread that counts as running until `work` has dropped
+/// everything it was given (the encoder among it).
+fn on_thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    let running = Running::new();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _running = running;
+            work();
+        })?;
+    Ok(())
+}
+
+/// Waits until every pipeline's threads have ended and their encoders are
+/// closed: false if they have not within `limit`. A process that exits
+/// before that may never end: NVIDIA's library, closing the encoder on one
+/// thread and running its exit handler on another, waits for itself.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn wait_stopped(limit: Duration) -> bool {
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (running, _) = STOPPED
+        .wait_timeout_while(running, limit, |n| *n > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    *running == 0
 }
 
 /// Capture and encoding, on threads of their own, until stopped.
@@ -126,32 +176,30 @@ impl Pipeline {
         let (opened, report) = std::sync::mpsc::channel::<Result<Opened>>();
         let (give, encoder_for) = std::sync::mpsc::channel::<Arc<Encoder>>();
         let halt = stop.clone();
-        std::thread::Builder::new()
-            .name("desktop-capture".into())
-            .spawn(move || {
-                let capture = match Capture::open(monitor, fps) {
-                    Ok(c) => {
-                        let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
-                        c
-                    }
-                    Err(e) => {
-                        let _ = opened.send(Err(e));
-                        return;
-                    }
-                };
-                let Ok(enc) = encoder_for.recv() else { return };
-                let (rect, monitor) = (capture.rect(), capture.monitor());
-                let mut done = push_pictures(capture, &enc, &halt, fps);
-                while let Err(e) = &done
-                    && e.is::<Handover>()
-                {
-                    done = hand_over(monitor, rect, &enc, &halt, fps);
+        on_thread("desktop-capture", move || {
+            let capture = match Capture::open(monitor, fps) {
+                Ok(c) => {
+                    let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
+                    c
                 }
-                if let Err(e) = done {
-                    log::warn!("desktop: capture: {e:#}");
+                Err(e) => {
+                    let _ = opened.send(Err(e));
+                    return;
                 }
-                halt.store(true, Ordering::Relaxed);
-            })?;
+            };
+            let Ok(enc) = encoder_for.recv() else { return };
+            let (rect, monitor) = (capture.rect(), capture.monitor());
+            let mut done = push_pictures(capture, &enc, &halt, fps);
+            while let Err(e) = &done
+                && e.is::<Handover>()
+            {
+                done = hand_over(monitor, rect, &enc, &halt, fps);
+            }
+            if let Err(e) = done {
+                log::warn!("desktop: capture: {e:#}");
+            }
+            halt.store(true, Ordering::Relaxed);
+        })?;
         let (rect, input, monitor, monitors) = report.recv().context("capture stopped")??;
         let size = fit(input.0, input.1, max_width, max_height);
         let encoder = match Encoder::start(input, size, fps, kbps) {
@@ -195,43 +243,41 @@ impl Pipeline {
         let halt = stop.clone();
         // The size it draws at, once the monitor's is known.
         let (sized, size_for) = std::sync::mpsc::channel::<(u32, u32)>();
-        std::thread::Builder::new()
-            .name("desktop-capture".into())
-            .spawn(move || {
-                let mut capture = match capture_kms::Capture::open(monitor) {
-                    Ok(c) => {
-                        let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
-                        c
-                    }
-                    Err(e) => {
-                        let _ = opened.send(Err(e));
-                        return;
-                    }
-                };
-                let Ok(out) = size_for.recv() else { return };
-                capture.set_output(out);
-                let Ok(enc) = encoder_for.recv() else { return };
-                let every = Duration::from_secs(1) / fps;
-                let mut next = Instant::now();
-                let done = loop {
-                    if halt.load(Ordering::Relaxed) {
-                        break Ok(());
-                    }
-                    if let Err(e) = capture.frame_into(&enc) {
-                        break Err(e);
-                    }
-                    next += every;
-                    let now = Instant::now();
-                    match next.checked_duration_since(now) {
-                        Some(wait) => std::thread::sleep(wait),
-                        None => next = now,
-                    }
-                };
-                if let Err(e) = done {
-                    log::warn!("desktop: capture: {e:#}");
+        on_thread("desktop-capture", move || {
+            let mut capture = match capture_kms::Capture::open(monitor) {
+                Ok(c) => {
+                    let _ = opened.send(Ok((c.rect(), c.size(), c.monitor(), c.monitors())));
+                    c
                 }
-                halt.store(true, Ordering::Relaxed);
-            })?;
+                Err(e) => {
+                    let _ = opened.send(Err(e));
+                    return;
+                }
+            };
+            let Ok(out) = size_for.recv() else { return };
+            capture.set_output(out);
+            let Ok(enc) = encoder_for.recv() else { return };
+            let every = Duration::from_secs(1) / fps;
+            let mut next = Instant::now();
+            let done = loop {
+                if halt.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
+                if let Err(e) = capture.frame_into(&enc) {
+                    break Err(e);
+                }
+                next += every;
+                let now = Instant::now();
+                match next.checked_duration_since(now) {
+                    Some(wait) => std::thread::sleep(wait),
+                    None => next = now,
+                }
+            };
+            if let Err(e) = done {
+                log::warn!("desktop: capture: {e:#}");
+            }
+            halt.store(true, Ordering::Relaxed);
+        })?;
         let (rect, input, monitor, monitors) = report.recv().context("capture stopped")??;
         let size = fit(input.0, input.1, max_width, max_height);
         let _ = sized.send(size);
@@ -350,51 +396,49 @@ fn run_encoder(
     let (enc, halt) = (encoder, stop);
     let dropped = Arc::new(Dropped::default());
     let lost = dropped.clone();
-    std::thread::Builder::new()
-        .name("desktop-encode".into())
-        .spawn(move || {
-            let mut dropping = false;
-            let mut refresh = Refresh::default();
-            while !halt.load(Ordering::Relaxed) {
-                if want_keyframe.swap(false, Ordering::Relaxed) {
-                    refresh.need();
-                }
-                // Half the queue: what waits is nearly out.
-                if refresh.ask(tx.capacity() >= tx.max_capacity() / 2, Instant::now()) {
-                    enc.keyframe();
-                }
-                let frame = match enc.next(Duration::from_millis(100)) {
-                    Ok(Some(f)) => f,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        log::warn!("desktop: {e:#}");
-                        halt.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                };
-                if dropping && !frame.keyframe {
-                    lost.one();
-                    continue;
-                }
-                let keyframe = frame.keyframe;
-                match tx.try_send(frame) {
-                    Ok(()) => {
-                        dropping = false;
-                        if keyframe {
-                            refresh.sent();
-                        }
-                    }
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        lost.one();
-                        refresh.need();
-                        dropping = true;
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => break,
-                }
+    on_thread("desktop-encode", move || {
+        let mut dropping = false;
+        let mut refresh = Refresh::default();
+        while !halt.load(Ordering::Relaxed) {
+            if want_keyframe.swap(false, Ordering::Relaxed) {
+                refresh.need();
             }
-            // The receiver ends with the session.
-            drop(tx);
-        })?;
+            // Half the queue: what waits is nearly out.
+            if refresh.ask(tx.capacity() >= tx.max_capacity() / 2, Instant::now()) {
+                enc.keyframe();
+            }
+            let frame = match enc.next(Duration::from_millis(100)) {
+                Ok(Some(f)) => f,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("desktop: {e:#}");
+                    halt.store(true, Ordering::Relaxed);
+                    break;
+                }
+            };
+            if dropping && !frame.keyframe {
+                lost.one();
+                continue;
+            }
+            let keyframe = frame.keyframe;
+            match tx.try_send(frame) {
+                Ok(()) => {
+                    dropping = false;
+                    if keyframe {
+                        refresh.sent();
+                    }
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    lost.one();
+                    refresh.need();
+                    dropping = true;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => break,
+            }
+        }
+        // The receiver ends with the session.
+        drop(tx);
+    })?;
 
     Ok(dropped)
 }
@@ -402,6 +446,54 @@ fn run_encoder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread counts until what it was given is dropped.
+    #[test]
+    fn a_thread_runs_until_its_encoder_is_closed() {
+        struct Slow(Arc<AtomicBool>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(200));
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let slow = Slow(closed.clone());
+        on_thread("test", move || {
+            let _ = &slow;
+        })
+        .unwrap();
+        assert!(!wait_stopped(Duration::from_millis(20)));
+        assert!(wait_stopped(Duration::from_secs(10)));
+        assert!(closed.load(Ordering::Relaxed));
+    }
+
+    /// The process ends after a session, also with NVIDIA's encoder. Run it
+    /// by itself: it exits the process. `REMOTESYNC_TEST_HANG=1` exits
+    /// without the wait, for [`super::super::agent`]'s time limit to end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "exits the process; needs an H.264 encoder"]
+    fn the_process_ends_after_a_session() {
+        let size = (1920, 1080);
+        let encoder = Arc::new(Encoder::start(size, size, 30, 10_000).unwrap());
+        println!("{}", encoder.name);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = mpsc::channel(8);
+        run_encoder(encoder.clone(), stop.clone(), tx, Arc::default()).unwrap();
+        for _ in 0..30 {
+            encoder.push(vec![90; 1920 * 1080 * 4]).unwrap();
+            std::thread::sleep(Duration::from_millis(33));
+            while rx.try_recv().is_ok() {}
+        }
+        drop(encoder);
+        stop.store(true, Ordering::Relaxed);
+        super::super::agent::end_within(Duration::from_secs(3)).unwrap();
+        if std::env::var_os("REMOTESYNC_TEST_HANG").is_none() {
+            assert!(wait_stopped(Duration::from_secs(10)));
+        }
+        std::process::exit(0);
+    }
 
     /// KMS capture into the encoder, as root (`sudo` the test binary, with
     /// `REMOTESYNC_CAPTURE=kms`): a second of the screen, scaled to 1280
