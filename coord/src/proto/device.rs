@@ -81,7 +81,7 @@ pub struct DeviceInfo {
     pub platform: String,
     /// A headless device (`remotesync-cli`), not an app (protocol
     /// 1.2): what other devices may do there by default differs (see
-    /// `tunnel.rs`).
+    /// `core/src/tunnel/`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub cli: bool,
     /// A host device (protocol 1.8): a managed device whose screen others

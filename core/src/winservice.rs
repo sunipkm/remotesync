@@ -138,7 +138,7 @@ pub fn in_session_zero() -> bool {
 /// `remotesync service …`.
 pub fn command(cmd: ServiceCmd) -> Result<()> {
     match cmd {
-        // Handled in `cli.rs` (see `cliservice.rs`).
+        // Handled in `cli/` (see `cliservice.rs`).
         ServiceCmd::On | ServiceCmd::Off | ServiceCmd::Status => Ok(()),
         ServiceCmd::Run => {
             service_dispatcher::start(SERVICE, ffi_service_main)

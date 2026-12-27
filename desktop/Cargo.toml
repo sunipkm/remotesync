@@ -20,7 +20,7 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
 
-# Remote desktop's viewer (remote/viewer.rs): a window of its own.
+# Remote desktop's viewer (remote/viewer/): a window of its own.
 winit = { version = "0.30", optional = true }
 # The viewer's session menu (remote/menu.rs).
 muda = { version = "0.22", default-features = false, optional = true }
@@ -43,9 +43,9 @@ gstreamer-allocators = "0.25"
 # remotesync-user-notify.
 notify-rust = "4.11.6"
 # A call's share: the ScreenCast portal's picker and PipeWire stream
-# (call/share.rs).
+# (call/share/).
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"], optional = true }
-# The screen through KMS where X11 can't capture it (remote/capture_kms.rs):
+# The screen through KMS where X11 can't capture it (remote/capture_kms/):
 # DRM, and EGL/GLES loaded at run time.
 drm = "0.14"
 khronos-egl = { version = "6", features = ["dynamic"] }
@@ -64,9 +64,9 @@ muda = { version = "0.22", default-features = false, features = ["gtk3"], option
 [target.'cfg(windows)'.dependencies]
 # Remote desktop's host on Windows: the screen through DXGI Desktop
 # Duplication (remote/capture_win.rs), H.264 from Media Foundation
-# (remote/encode_win.rs), sound through WASAPI loopback (remote/audio_win.rs),
+# (remote/encode_win/), sound through WASAPI loopback (remote/audio_win.rs),
 # and the virtual display's device (remote/vdisplay_win.rs); a call's share
-# through Windows.Graphics.Capture and its picker (call/share.rs).
+# through Windows.Graphics.Capture and its picker (call/share/).
 windows = { version = "0.62", features = [
   "Foundation",
   "Graphics_Capture",
@@ -102,7 +102,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
-# Its viewer's window (remote/screen_win.rs), drawn from memory where the GPU
+# Its viewer's window (remote/screen_win/), drawn from memory where the GPU
 # doesn't decode, and its error dialog.
 raw-window-handle = { version = "0.6", optional = true }
 softbuffer = { version = "0.4", optional = true }

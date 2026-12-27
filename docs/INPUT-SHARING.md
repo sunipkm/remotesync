@@ -207,7 +207,7 @@ Any other message sends the pending motion first, so the order of events is pres
 
 ## Testing
 
-`desktop/tests/kvm.rs` runs two devices against a server in one process, each on a separate Xvfb display, and verifies that the pointer crosses to the other device and back:
+`desktop/tests/kvm/` runs two devices against a server in one process, each on a separate Xvfb display, and verifies that the pointer crosses to the other device and back:
 
 ```sh
 cargo test -p remotesync-desktop --test kvm -- --ignored
