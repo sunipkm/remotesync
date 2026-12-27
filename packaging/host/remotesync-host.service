@@ -16,6 +16,9 @@ Environment=REMOTESYNC_HOME=/var/lib/remotesync-host
 Environment=HOME=/var/lib/remotesync-host
 StateDirectory=remotesync-host
 StateDirectoryMode=0700
+# Where received files go; `remotesync host downloads` changes it.
+Environment=REMOTESYNC_DOWNLOADS=/srv/remotesync
+ReadWritePaths=-/srv/remotesync
 WorkingDirectory=/var/lib/remotesync-host
 ExecStart=/usr/bin/remotesync daemon
 Restart=on-failure

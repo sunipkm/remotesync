@@ -125,8 +125,16 @@ It shows the physical console: the login screen, or whichever session is on the 
   It sends the notification from a process of that session's user, with that user's session bus, because a session bus admits only its own user.
   The login screen shows no notification.
 - **Locking**: when the last session that controlled the screen ends, the host node asks the helper to lock the session on the display, which it does through logind, as the app does with *Lock on Disconnect*: at once when the viewer closes its window, and 30 seconds after a lost connection unless a viewer controls the screen again.
+- **Received files** (`core/src/received.rs`, `host/src/downloads.rs`) go to the folder that the unit's environment names, `/srv/remotesync` unless `sudo remotesync host downloads` sets another.
+  The command writes the unit's drop-in `remotesync-host.service.d/downloads.conf`, which names the folder, the owner and the mount point of the folder's drive, and permits the node to write to that folder.
+  The node reaches the folder through the folder's group, or through an access control entry where the group does not suffice or amounts to an administrator, such as `docker`.
+  Of `/home`, the node sees the chosen folder only.
+- **Handing over**: after a complete transfer, the node gives the files to the owner, for which the drop-in grants it `CAP_CHOWN`.
+  It opens each entry from its folder without following links, and changes only what it owns.
+  Without an owner, it makes the files readable by every user.
+  A transfer that did not complete is not handed over, so that it can resume.
 - Removing the package disables both units and removes the helper's setting.
-  Purging it removes `/var/lib/remotesync-host`.
+  Purging it removes `/var/lib/remotesync-host` and the drop-in, and `/srv/remotesync` if it is empty.
 
 ### Windows
 

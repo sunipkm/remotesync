@@ -39,7 +39,7 @@ priority = "optional"
 # dpkg-shlibdeps; EGL is loaded at run time.
 # plugins-bad: h264parse, which every encoder's pipeline ends in, and the
 # VA-API and NVENC encoders; plugins-ugly: x264, where neither is.
-depends = "$auto, adduser, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, libegl1, libdrm2"
+depends = "$auto, acl, adduser, ca-certificates, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, libegl1, libdrm2"
 recommends = "gstreamer1.0-plugins-ugly, gstreamer1.0-plugins-good"
 conflicts = "remote-sync, remotesync-cli"
 replaces = "remote-sync, remotesync-cli"

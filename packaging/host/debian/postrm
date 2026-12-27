@@ -4,5 +4,9 @@ set -e
 #DEBHELPER#
 if [ "$1" = purge ]; then
   rm -rf /var/lib/remotesync-host
+  # Received files stay.
+  rm -f /etc/systemd/system/remotesync-host.service.d/downloads.conf
+  rmdir /etc/systemd/system/remotesync-host.service.d 2>/dev/null || true
+  rmdir /srv/remotesync 2>/dev/null || true
 fi
 exit 0

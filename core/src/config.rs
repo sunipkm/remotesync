@@ -369,6 +369,17 @@ pub fn home_dir() -> PathBuf {
 
 impl Config {
     pub fn load(home: &Path) -> Result<Config> {
+        #[allow(unused_mut)]
+        let mut cfg = Self::read(home)?;
+        // A host device's unit says where received files go.
+        #[cfg(target_os = "linux")]
+        if let Some(place) = crate::received::place() {
+            cfg.download_dir = place.folder;
+        }
+        Ok(cfg)
+    }
+
+    fn read(home: &Path) -> Result<Config> {
         let path = home.join(CONFIG_FILE);
         match std::fs::read_to_string(&path) {
             Ok(text) => {

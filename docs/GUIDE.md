@@ -200,6 +200,24 @@ sudo remotesync host status
 - The user at the screen is notified when a session starts and ends.
 - The screen locks when the last session that controlled it ends.
 
+**Received Files.**
+Files sent to a host device go to `/srv/remotesync`, where every user of that computer may read them.
+Another folder, and the user the files belong to, are set on the host device:
+
+```sh
+sudo remotesync host downloads /media/films/Downloads --owner alice
+sudo remotesync host downloads             # shows the folder and the owner
+sudo remotesync host downloads --default   # back to /srv/remotesync
+```
+
+- The folder must exist.
+  Folders of the system, such as `/etc`, are rejected.
+- Without `--owner`, the files belong to the owner of the folder.
+- On a drive that gives every file the same owner, such as most NTFS and FAT drives, the files have the owner that the drive gives them.
+- While the drive that holds the folder is not mounted, transfers are declined.
+- The command restarts the device, which ends its open connections.
+- Files received earlier are not moved.
+
 ### Service Accounts
 
 Machines that belong to no single person may belong to a service account, created by the server administrator.

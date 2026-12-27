@@ -13,6 +13,10 @@ if [ "$1" = configure ]; then
       --gecos "RemoteSync host device" remotesync >/dev/null
   fi
   uid=$(id -u remotesync)
+  # Received files, unless `remotesync host downloads` names another folder.
+  if [ ! -e /srv/remotesync ]; then
+    install -d -o remotesync -g remotesync -m 755 /srv/remotesync
+  fi
   mkdir -p /etc/remotesync
   cat > /etc/remotesync/login-screen.toml <<CONF
 # Set by the remotesync-host package: this host device's RemoteSync

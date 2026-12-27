@@ -10,6 +10,9 @@
 //! home: `sudo remotesync host login <server> --key rsk_…` enrolls the
 //! device.
 
+#[cfg(target_os = "linux")]
+mod downloads;
+
 /// The system user a host device's node runs as.
 #[cfg(target_os = "linux")]
 const USER: &str = "remotesync";
@@ -43,11 +46,18 @@ fn as_host() -> Option<i32> {
         eprintln!(
             "usage: sudo remotesync host <command>\n\
              Runs a RemoteSync command as this host device: for example\n\
-             `sudo remotesync host login <server> --key rsk_…`, or `sudo remotesync host status`."
+             `sudo remotesync host login <server> --key rsk_…`, or `sudo remotesync host status`.\n\
+             `sudo remotesync host downloads <folder>` sets where received files go."
         );
         return Some(2);
     }
-    Some(match run_as_host(rest) {
+    let done = match rest.split_first() {
+        Some((first, args)) if first == "downloads" => {
+            as_root().and_then(|()| downloads::run(args)).map(|()| 0)
+        }
+        _ => run_as_host(rest),
+    };
+    Some(match done {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -57,12 +67,18 @@ fn as_host() -> Option<i32> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_as_host(rest: &[std::ffi::OsString]) -> anyhow::Result<i32> {
-    use anyhow::{Context, bail};
-    use std::os::unix::process::CommandExt;
+fn as_root() -> anyhow::Result<()> {
     if !rustix::process::geteuid().is_root() {
-        bail!("run it as root: sudo remotesync host …");
+        anyhow::bail!("run it as root: sudo remotesync host …");
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_as_host(rest: &[std::ffi::OsString]) -> anyhow::Result<i32> {
+    use anyhow::Context;
+    use std::os::unix::process::CommandExt;
+    as_root()?;
     let (uid, gid) = account(USER)
         .with_context(|| format!("no user {USER}: the remotesync-host package creates it"))?;
     // The standard library drops root's supplementary groups with the user

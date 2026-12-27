@@ -39,6 +39,8 @@ pub mod power;
 pub mod proof;
 pub mod protocol;
 pub mod punched;
+#[cfg(target_os = "linux")]
+pub mod received;
 pub mod rss;
 pub mod service;
 #[cfg(any(windows, test))]

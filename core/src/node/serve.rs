@@ -633,6 +633,15 @@ impl Node {
                 }
             }
         };
+        // A host device's folder for received files, if they go there.
+        #[cfg(target_os = "linux")]
+        let place = crate::received::place().filter(|p| p.folder == dest);
+        #[cfg(target_os = "linux")]
+        if let Some(Err(e)) = place.as_ref().map(|p| p.check()) {
+            log::warn!("{e}");
+            reject(&mut tls, &e.to_string()).await?;
+            return Ok(Some(tls));
+        }
         // Only the user's own devices ever get to delete anything.
         let delete = own && offer.delete && !rename_roots;
         let previous = previous.filter(|_| previous_dest.as_ref() == Some(&dest));
@@ -677,6 +686,18 @@ impl Node {
             )
             .await;
             tls.finish().await;
+            #[cfg(target_os = "linux")]
+            if let (Ok(_), Some(place)) = (&res, place) {
+                let names: Vec<String> = {
+                    let journal = journal.locked();
+                    let name = |i: &String| journal.roots.get(i).unwrap_or(i).clone();
+                    offer.items.iter().map(name).collect()
+                };
+                let given = tokio::task::spawn_blocking(move || place.hand_over(&names)).await;
+                if let Ok(Err(e)) = given {
+                    log::warn!("handing received files over to their owner: {e:#}");
+                }
+            }
             // Where the first item landed (`Photos (2)` if it was renamed).
             if let Some(first) = offer.items.first() {
                 let name = journal.locked().roots.get(first).cloned();
