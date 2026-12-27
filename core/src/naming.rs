@@ -120,7 +120,10 @@ impl Node {
                         "{current} requires an update of RemoteSync to be renamed from this device"
                     )
                 }
-                _ => anyhow!("{current} is not online. Rename it when it is online."),
+                _ => {
+                    log::info!("renaming {current}: {e:#}");
+                    anyhow!("{current} is not online. Rename it when it is online.")
+                }
             })?;
         write_text(&mut s, name).await?;
         match s.read_u8().await? {

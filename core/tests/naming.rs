@@ -271,6 +271,17 @@ async fn fleet() {
             .is_some_and(|m| m.manager.is_some())
     })
     .await;
+    // It takes a rename from a device it lists, by its account key.
+    let (nid, manager) = (
+        nas.id().to_string(),
+        camera.account.locked().me.as_ref().unwrap().manager.clone(),
+    );
+    until("the camera lists its manager", || {
+        let cfg = camera.config.locked();
+        cfg.relation(&nid) == Some(Relation::Device)
+            && cfg.peer(&nid).and_then(|p| p.key.clone()) == manager
+    })
+    .await;
     let key_of = |id: &str| {
         nas.config
             .locked()
