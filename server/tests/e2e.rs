@@ -44,6 +44,9 @@ async fn server_with(
     admin_socket: Option<std::path::PathBuf>,
     github: Option<config::GitHub>,
 ) -> (remotesync_server::Running, String) {
+    // Before the first client, whichever test runs first.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let api = free_port();
     let public = format!("http://127.0.0.1:{api}");
     let cfg = config::Config {

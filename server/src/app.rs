@@ -602,6 +602,28 @@ impl App {
                 away,
             },
         );
+        // Removed, revoked or banned while it connected: `kick` finds only
+        // the devices above, and the session went before it looked.
+        // A ban counts by itself: the sign-in may have ended after it.
+        let banned = self.db.is_banned(account).unwrap_or(true);
+        if banned || !matches!(self.db.session(&token), Ok(Some(_))) {
+            self.conns.locked().remove(&conn_id);
+            let reason = if banned {
+                "Account banned"
+            } else if self.db.device(&key)?.is_none() {
+                "This device was removed from the account."
+            } else {
+                "The access of this device was revoked. Sign in again."
+            };
+            send(
+                ws,
+                &ServerMsg::Denied {
+                    reason: reason.into(),
+                },
+            )
+            .await?;
+            return Ok(());
+        }
         log::info!(
             "online: {name} ({}) of @{}",
             crate::short(&key, 8),
@@ -1785,8 +1807,14 @@ impl App {
                 Ok(format!("Deleted @{login}"))
             }
             Request::Ban { account } => {
-                let login = self.delete_account_now(account, "Account banned")?;
+                let login = self
+                    .db
+                    .account(account)?
+                    .ok_or_else(|| anyhow!("no such account"))?
+                    .login;
+                // First, so that it cannot sign in again in between.
                 self.db.ban(account, &login)?;
+                self.delete_account_now(account, "Account banned")?;
                 log::info!("admin: banned @{login} ({account})");
                 Ok(format!(
                     "Banned @{login}. The account's devices are removed, and the account cannot sign in again"
