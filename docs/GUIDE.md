@@ -434,7 +434,8 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   When a device of another desk connects, that desk is used.
   When the computer has been on another network for one minute, with none of the devices it disconnected from reachable, the disconnection ends, and returning to the desk connects to it.
   *Use* connects to a desk again, also when it is chosen on another of the desk's devices.
-  The other devices continue to use the desk, and a pointer moved from them to the disconnected computer returns.
+  The other devices of the desk disconnect in the same way, and *Use* on any of them connects all of them again.
+  A device with a version of RemoteSync from before this behavior remains connected.
 - The arrangement shows each display at its physical size, independent of its resolution and scaling.
   If a display of a computer does not report its size, that computer's displays are sized by their scaling.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while this desk is in use*).
@@ -468,6 +469,8 @@ If the session cannot start, the window closes and a message gives the reason.
   A session the computer ends (Remote Desktop switched off, the relay's limit) closes the window.
   Closing a window ends that monitor's session; the others continue.
 - Your devices control the computer being viewed: the keyboard and mouse are passed to it.
+- In control, the window shows the computer's pointer, which is part of the picture, and hides the viewing device's own pointer over the picture.
+  The viewing device's pointer shows while the session connects again, and when the picture does not follow it for half a second.
 - The computer's sound plays on the viewing device, and the computer's own speakers are muted until the session ends.
   On Linux, muting requires PipeWire.
 - A session through the relay ends after 5 minutes in total, as the relay is shared and slow.
@@ -488,17 +491,18 @@ If the session cannot start, the window closes and a message gives the reason.
 **The session menu.**
 The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> on a Mac and <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> elsewhere, opens the session menu:
 
-| Item              | Effect                                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------- |
-| Send Ctrl+Alt+Del | On Windows, the secure attention sequence, which shows the lock screen's options; on Linux, the three keys |
-| Bitrate           | Changes the video bitrate of the running sessions at once                                                  |
-| Sound             | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
-| Statistics        | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
-| Fullscreen        | Fills the screen with the window                                                                           |
-| Monitors          | Brings another monitor's window to the front                                                               |
-| Release All Keys  | Lets go of every key and button held on the computer                                                       |
-| Hide Button       | Hides the button; the shortcut still opens the menu                                                        |
-| Disconnect        | Closes every window of the session                                                                         |
+| Item               | Effect                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Send Ctrl+Alt+Del  | On Windows, the secure attention sequence, which shows the lock screen's options; on Linux, the three keys |
+| Bitrate            | Changes the video bitrate of the running sessions at once                                                  |
+| Sound              | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
+| Statistics         | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
+| Fullscreen         | Fills the screen with the window                                                                           |
+| Monitors           | Brings another monitor's window to the front                                                               |
+| Release All Keys   | Lets go of every key and button held on the computer                                                       |
+| Show Local Pointer | Shows the viewing device's own pointer over the picture as well                                            |
+| Hide Button        | Hides the button; the shortcut still opens the menu                                                        |
+| Disconnect         | Closes every window of the session                                                                         |
 
 - *Send Ctrl+Alt+Del* appears for Windows and Linux computers, and requires control.
   On Windows, it requires *Keep running when logged out*: only the console agent of RemoteSync's service, which runs as SYSTEM, may send the sequence, and it allows services to do so through the `SoftwareSASGeneration` policy the first time.

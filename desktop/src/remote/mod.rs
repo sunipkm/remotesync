@@ -45,6 +45,8 @@ mod menu;
 #[cfg_attr(windows, path = "playback_win.rs")]
 mod playback;
 #[cfg(feature = "viewer")]
+mod pointer;
+#[cfg(feature = "viewer")]
 #[cfg_attr(target_os = "linux", path = "screen_linux.rs")]
 #[cfg_attr(target_os = "macos", path = "screen_mac.rs")]
 #[cfg_attr(windows, path = "screen_win.rs")]

@@ -16,6 +16,7 @@ use winit::keyboard::PhysicalKey;
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::window::{Window, WindowId};
 
+use super::pointer::LocalPointer;
 use super::screen::Screen;
 use super::timing::Timing;
 use super::wire::{self, Hello, ToHost, ToViewer};
@@ -227,6 +228,7 @@ pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
         sounds: hello.audio.clone(),
         show_stats: false,
         button_shown: true,
+        pointer_shown: false,
         modifiers: winit::keyboard::ModifiersState::empty(),
         monitor_names: Vec::new(),
     };
@@ -340,6 +342,9 @@ struct App {
     sounds: Vec<wire::AudioCodec>,
     show_stats: bool,
     button_shown: bool,
+    /// This device's own pointer shows over the picture (else only the
+    /// host's, which is in it).
+    pointer_shown: bool,
     /// The keyboard's modifiers, for the menu's shortcut.
     modifiers: winit::keyboard::ModifiersState,
     /// The monitors, as the menu lists them.
@@ -411,6 +416,9 @@ struct View {
     /// The session button (dropped before the window).
     button: Option<super::menu::Button>,
     stats: Stats,
+    /// This device's pointer in the window, and whether it is hidden.
+    local: LocalPointer,
+    hidden: bool,
     /// The picture's size, in pixels.
     size: (u32, u32),
     input: bool,
@@ -662,6 +670,51 @@ impl View {
         self.wait_for_keyframe = shown == Shown::NeedsKeyframe;
         if self.wait_for_keyframe {
             self.tell(&ToHost::Keyframe);
+        } else {
+            self.local.picture();
+        }
+    }
+
+    /// Hides this device's pointer, or shows it.
+    fn hide_pointer(&mut self, hide: bool) {
+        if let Some(w) = self.window.as_ref().filter(|_| self.hidden != hide) {
+            w.set_cursor_visible(!hide);
+            self.hidden = hide;
+        }
+    }
+
+    /// Hides this device's pointer while the host's, in the picture, stands
+    /// in for it, unless it is to be `shown`. Returns when to look again.
+    fn update_pointer(&mut self, shown: bool, now: Instant) -> Option<Instant> {
+        let stands_in = !shown
+            && self.input
+            && !self.reconnecting
+            && self.window.as_ref().is_some_and(|w| w.has_focus());
+        self.hide_pointer(stands_in && self.local.hidden(now));
+        self.local.shows_at().filter(|_| self.hidden)
+    }
+
+    /// This device's pointer moved in the window, or left it.
+    fn track_pointer(&mut self, event: &WindowEvent, button_shown: bool) {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(window) = &self.window else { return };
+                let button = self
+                    .button
+                    .as_ref()
+                    .filter(|_| button_shown)
+                    .map(|_| super::menu::button_rect(window));
+                let size = window.inner_size();
+                self.local.moved(
+                    (position.x, position.y),
+                    (size.width, size.height),
+                    self.size,
+                    button,
+                    Instant::now(),
+                );
+            }
+            WindowEvent::CursorLeft { .. } => self.local.left(),
+            _ => {}
         }
     }
 
@@ -794,6 +847,8 @@ impl App {
                 platform: g.platform,
                 button: None,
                 stats: Stats::default(),
+                local: LocalPointer::default(),
+                hidden: false,
                 size: g.size,
                 input: g.input,
                 asked_control: hello.control,
@@ -835,6 +890,11 @@ impl App {
     /// Opens the session menu in view `n`'s window, at `at` (logical
     /// pixels from its top left), and does what was chosen.
     fn open_menu(&mut self, event_loop: &ActiveEventLoop, n: usize, at: (f64, f64)) {
+        // The menu needs the pointer, and opens over the picture.
+        if let Some(v) = self.views.get_mut(n) {
+            v.local.left();
+            v.hide_pointer(false);
+        }
         let Some(view) = self.views.get(n) else {
             return;
         };
@@ -860,6 +920,7 @@ impl App {
             },
             current: view.monitor,
             button: self.button_shown,
+            pointer: self.pointer_shown,
             control: view.controllable.then_some(view.input),
         };
         let chosen = match super::menu::show(&window, at, &state) {
@@ -942,6 +1003,8 @@ impl App {
                     v.retitle();
                 }
             }
+            // Applied before the loop waits again (`about_to_wait`).
+            Choice::Pointer(on) => self.pointer_shown = on,
             Choice::Button(on) => {
                 self.button_shown = on;
                 for v in &self.views {
@@ -1128,7 +1191,10 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         // two.
         let mut counting = false;
         let now = Instant::now();
+        let mut wake: Option<Instant> = None;
         for view in self.views.iter_mut() {
+            let look = view.update_pointer(self.pointer_shown, now);
+            wake = [wake, look].into_iter().flatten().min();
             if view.stats.on && view.open {
                 view.stats.tick(now);
                 if view.live && view.stats.next_ping.is_none_or(|t| t <= now) {
@@ -1152,11 +1218,14 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             ));
             return;
         }
-        event_loop.set_control_flow(if counting {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1))
-        } else {
-            ControlFlow::Wait
-        });
+        let count = counting.then(|| Instant::now() + Duration::from_secs(1));
+        event_loop.set_control_flow(
+            [wake, count]
+                .into_iter()
+                .flatten()
+                .min()
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1240,6 +1309,7 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             }
             _ => {}
         }
+        view.track_pointer(&event, self.button_shown);
         view.input_event(event);
     }
 }
@@ -1311,10 +1381,21 @@ mod tests {
             .unwrap();
     }
 
+    /// Whether the pointer on the display shows nothing.
+    #[cfg(target_os = "linux")]
+    fn pointer_is_hidden() -> bool {
+        use x11rb::protocol::xfixes::ConnectionExt as _;
+        let (conn, _) = x11rb::connect(None).unwrap();
+        conn.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+        let image = conn.xfixes_get_cursor_image().unwrap().reply().unwrap();
+        image.cursor_image.iter().all(|px| px >> 24 == 0)
+    }
+
     /// On an Xvfb of its own: a host's pictures appear in the window, in
     /// their colour and shape, the window goes on with a new connection
-    /// when one is lost, the pointer and keys go back, and the reason the
-    /// host gives for ending is returned.
+    /// when one is lost, the pointer and keys go back, this device's pointer
+    /// is hidden while pictures arrive, and the reason the host gives for
+    /// ending is returned.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs Xvfb and GStreamer; run it alone (it sets DISPLAY)"]
@@ -1443,6 +1524,17 @@ mod tests {
                         desk.warp(60 + 225, 60 + 253).unwrap();
                         focus_under_pointer();
                     }
+                    65 => assert!(pointer_is_hidden(), "the picture has the host's"),
+                    75 => {
+                        // The frames sent so far are shown first.
+                        std::thread::sleep(Duration::from_millis(200));
+                        desk.warp(60 + 325, 60 + 253).unwrap();
+                        std::thread::sleep(Duration::from_millis(200));
+                        assert!(pointer_is_hidden(), "a picture may still come");
+                        std::thread::sleep(Duration::from_millis(600));
+                        assert!(!pointer_is_hidden(), "the picture stands still");
+                    }
+                    80 => assert!(pointer_is_hidden(), "pictures come again"),
                     70 => {
                         for down in [true, false] {
                             let button = remotesync_input::Button::Left;

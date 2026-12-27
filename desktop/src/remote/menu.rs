@@ -28,6 +28,8 @@ pub struct State {
     pub current: usize,
     /// The session button is shown.
     pub button: bool,
+    /// This device's own pointer shows over the picture.
+    pub pointer: bool,
     /// A call's share whose screen may be controlled: whether this viewer
     /// controls it (None: not such a share).
     pub control: Option<bool>,
@@ -44,6 +46,7 @@ pub enum Choice {
     Monitor(usize),
     ReleaseKeys,
     Button(bool),
+    Pointer(bool),
     Disconnect,
     RequestControl,
     ReleaseControl,
@@ -60,6 +63,7 @@ impl Choice {
             Choice::Monitor(n) => format!("monitor:{n}"),
             Choice::ReleaseKeys => "release".into(),
             Choice::Button(on) => format!("button:{on}"),
+            Choice::Pointer(on) => format!("pointer:{on}"),
             Choice::Disconnect => "disconnect".into(),
             Choice::RequestControl => "request-control".into(),
             Choice::ReleaseControl => "release-control".into(),
@@ -78,6 +82,7 @@ impl Choice {
             "monitor" => Choice::Monitor(arg.parse().ok()?),
             "release" => Choice::ReleaseKeys,
             "button" => Choice::Button(on),
+            "pointer" => Choice::Pointer(on),
             "disconnect" => Choice::Disconnect,
             "request-control" => Choice::RequestControl,
             "release-control" => Choice::ReleaseControl,
@@ -140,6 +145,12 @@ fn build(s: &State) -> Result<Menu> {
         menu.append(&monitors)?;
     }
     menu.append(&item(Choice::ReleaseKeys, "Release All Keys", s.input))?;
+    menu.append(&check(
+        Choice::Pointer(!s.pointer),
+        "Show Local Pointer",
+        s.input,
+        s.pointer,
+    ))?;
     menu.append(&item(
         Choice::Button(!s.button),
         if s.button {
@@ -231,6 +242,7 @@ mod tests {
             Choice::Monitor(2),
             Choice::ReleaseKeys,
             Choice::Button(false),
+            Choice::Pointer(true),
             Choice::Disconnect,
         ] {
             assert_eq!(Choice::from_id(&c.id()), Some(c));
@@ -247,6 +259,15 @@ const BUTTON: (f64, f64) = (44.0, 18.0);
 pub fn below_button(window: &Window) -> (f64, f64) {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
     ((size.width - BUTTON.0) / 2.0, BUTTON.1 + 2.0)
+}
+
+/// Where the session button is in `window`, in its pixels (x, y, width,
+/// height).
+pub fn button_rect(window: &Window) -> (f64, f64, f64, f64) {
+    let scale = window.scale_factor();
+    let (w, h) = (BUTTON.0 * scale, BUTTON.1 * scale);
+    let width = f64::from(window.inner_size().width);
+    ((width - w) / 2.0, 0.0, w, h)
 }
 
 /// The session button, at the top of the window's middle: a click opens the
