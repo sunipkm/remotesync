@@ -6,7 +6,9 @@
 #
 # macOS (Apple silicon): the app into /Applications. Linux (x86-64): the
 # .deb with apt, or the .rpm with dnf or zypper. After that the app keeps
-# itself up to date (Settings -> Updates).
+# itself up to date (Settings -> Updates). With pacman (Arch Linux and its
+# derivatives): the .deb, repackaged for pacman with makepkg; run this script
+# again to update.
 #
 # A Linux computer with no desktop: the command line only, running from
 # boot as a systemd service for the user who ran this (no package, no GUI
@@ -163,6 +165,59 @@ fetch() {
   get "$base/download/$1" "$2" || die "could not download the file: see $base"
 }
 
+# With pacman: the .deb, repackaged with Arch's names for the libraries it
+# requires (a PKGBUILD written here), built with makepkg as this user and
+# installed with pacman, which then tracks it. The .deb's maintainer scripts
+# become the package's install hooks.
+pacman_install() {
+  [ "$(id -u)" != 0 ] || die "on a system with pacman, run this script as a regular user (it requests sudo when required): makepkg does not build as root"
+  command -v bsdtar >/dev/null 2>&1 || as_root pacman -S --needed --noconfirm libarchive
+  command -v fakeroot >/dev/null 2>&1 || as_root pacman -S --needed --noconfirm fakeroot
+  build="$tmp/build"
+  mkdir "$build"
+  fetch deb "$build/remotesync.deb"
+  control_file() {
+    bsdtar -xOf "$build/remotesync.deb" 'control.tar.*' | bsdtar -xOf - "./$1"
+  }
+  version=$(control_file control | sed -n 's/^Version: //p' | tr -- '-' '_')
+  [ -n "$version" ] || die "the download is not a RemoteSync .deb"
+  {
+    printf 'post_install() {\nsh -s <<'"'"'REMOTESYNC_POSTINST'"'"'\n'
+    control_file postinst
+    printf 'REMOTESYNC_POSTINST\n}\n\npost_upgrade() {\n  post_install\n}\n\n'
+    printf 'pre_remove() {\nsh -s -- remove <<'"'"'REMOTESYNC_PRERM'"'"'\n'
+    control_file prerm
+    printf 'REMOTESYNC_PRERM\n}\n'
+  } > "$build/remotesync.install"
+  cat > "$build/PKGBUILD" <<PKGBUILD
+pkgname=remotesync
+pkgver=$version
+pkgrel=1
+pkgdesc='File transfer, folder synchronization, chat and remote access between your devices'
+arch=(x86_64)
+url='$base'
+license=(MIT)
+depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator gstreamer gst-plugins-base gst-plugins-base-libs gst-plugins-bad)
+optdepends=('gst-plugins-good: more audio and video formats' 'gst-plugins-ugly: more audio and video formats' 'libpulse: sound in remote desktop sessions')
+options=(!strip !debug)
+install=remotesync.install
+source=(remotesync.deb)
+noextract=(remotesync.deb)
+sha256sums=(SKIP)
+
+package() {
+  bsdtar -xOf remotesync.deb 'data.tar.*' | bsdtar -xf - -C "\$pkgdir"
+  # Arch's zsh reads completions from site-functions.
+  if [ -d "\$pkgdir/usr/share/zsh/vendor-completions" ]; then
+    mkdir -p "\$pkgdir/usr/share/zsh/site-functions"
+    mv "\$pkgdir"/usr/share/zsh/vendor-completions/* "\$pkgdir/usr/share/zsh/site-functions/"
+    rmdir "\$pkgdir/usr/share/zsh/vendor-completions"
+  fi
+}
+PKGBUILD
+  (cd "$build" && makepkg --syncdeps --install --noconfirm) || die "the package was not built or installed (see above)"
+}
+
 if $cli; then
   [ "$(uname -s)" = Linux ] || die "--cli is supported only on Linux: on this system, install the app"
   if $uninstall; then cli_uninstall; else cli_install; fi
@@ -203,8 +258,10 @@ Linux)
   elif command -v zypper >/dev/null 2>&1; then
     fetch rpm "$tmp/remotesync.rpm"
     as_root zypper --non-interactive install --allow-unsigned-rpm "$tmp/remotesync.rpm"
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman_install
   else
-    die "apt, dnf or zypper is required: download a package from $base"
+    die "apt, dnf, zypper or pacman is required: download a package from $base"
   fi
   say "Installed. Open RemoteSync from your applications menu."
   ;;
