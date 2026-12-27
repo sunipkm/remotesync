@@ -14,8 +14,9 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, EventMask, GrabMode, GrabStatus,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, ConnectionExt as _, Cursor,
+    EventMask, GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    Pixmap, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -313,64 +314,9 @@ fn capture_loop(
         (s.height_in_pixels / 2) as i16,
     );
 
-    // A held key repeats as presses alone (no fake releases), so repeats
-    // can be told apart and dropped: the other side repeats on its own.
-    if conn
-        .xkb_use_extension(1, 0)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|r| r.supported)
-    {
-        let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
-        let _ = conn
-            .xkb_per_client_flags(
-                xkb::ID::USE_CORE_KBD.into(),
-                flag,
-                flag,
-                xkb::BoolCtrl::from(0u32),
-                xkb::BoolCtrl::from(0u32),
-                xkb::BoolCtrl::from(0u32),
-            )
-            .map(|c| c.reply());
-    }
-
-    // An invisible cursor: a 1×1 empty bitmap as both shape and mask.
-    let pixmap = conn.generate_id()?;
-    conn.create_pixmap(1, pixmap, root, 1, 1)?;
-    let cursor = conn.generate_id()?;
-    conn.create_cursor(cursor, pixmap, pixmap, 0, 0, 0, 0, 0, 0, 0, 0)?;
-
-    // Another client (a menu, a drag) may hold a grab for a moment.
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        let mask = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
-        let p = conn
-            .grab_pointer(
-                false,
-                root,
-                mask,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-                NONE,
-                cursor,
-                CURRENT_TIME,
-            )?
-            .reply()?;
-        if p.status == GrabStatus::SUCCESS {
-            let k = conn
-                .grab_keyboard(false, root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
-                .reply()?;
-            if k.status == GrabStatus::SUCCESS {
-                break;
-            }
-            conn.ungrab_pointer(CURRENT_TIME)?;
-        }
-        if Instant::now() > deadline {
-            conn.flush()?;
-            bail!("another program holds the keyboard or mouse");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    report_repeats_as_presses(&conn);
+    let (pixmap, cursor) = invisible_cursor(&conn, root)?;
+    grab(&conn, root, cursor)?;
     conn.warp_pointer(NONE, root, 0, 0, 0, 0, cx, cy)?;
     conn.flush()?;
     let _ = ready.send(Ok(()));
@@ -388,35 +334,7 @@ fn capture_loop(
                         dy += (e.root_y - cy) as i32;
                     }
                 }
-                XEvent::ButtonPress(e) | XEvent::ButtonRelease(e) => {
-                    let down = e.response_type & 0x7f == BUTTON_PRESS_EVENT;
-                    let button = match e.detail {
-                        1 => Some(Button::Left),
-                        2 => Some(Button::Middle),
-                        3 => Some(Button::Right),
-                        8 => Some(Button::Back),
-                        9 => Some(Button::Forward),
-                        _ => None,
-                    };
-                    if let Some(button) = button {
-                        sink(Event::Button { button, down });
-                    } else if down {
-                        let (wx, wy) = match e.detail {
-                            4 => (0, NOTCH),
-                            5 => (0, -NOTCH),
-                            6 => (-NOTCH, 0),
-                            7 => (NOTCH, 0),
-                            _ => (0, 0),
-                        };
-                        if (wx, wy) != (0, 0) {
-                            sink(Event::Wheel {
-                                dx: wx,
-                                dy: wy,
-                                trackpad: false,
-                            });
-                        }
-                    }
-                }
+                XEvent::ButtonPress(e) | XEvent::ButtonRelease(e) => on_button(&e, &mut *sink),
                 XEvent::KeyPress(e) | XEvent::KeyRelease(e) => {
                     let down = e.response_type & 0x7f == KEY_PRESS_EVENT;
                     let Some(usage) = (e.detail as u16)
@@ -451,6 +369,106 @@ fn capture_loop(
     conn.free_pixmap(pixmap)?;
     conn.flush()?;
     Ok(())
+}
+
+/// Asks for a held key's repeats as presses alone.
+fn report_repeats_as_presses(conn: &RustConnection) {
+    // A held key repeats as presses alone (no fake releases), so repeats
+    // can be told apart and dropped: the other side repeats on its own.
+    if conn
+        .xkb_use_extension(1, 0)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.supported)
+    {
+        let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let _ = conn
+            .xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                flag,
+                flag,
+                xkb::BoolCtrl::from(0u32),
+                xkb::BoolCtrl::from(0u32),
+                xkb::BoolCtrl::from(0u32),
+            )
+            .map(|c| c.reply());
+    }
+}
+
+/// A cursor that shows nothing, with the bitmap it is made of.
+fn invisible_cursor(conn: &RustConnection, root: Window) -> Result<(Pixmap, Cursor)> {
+    // An invisible cursor: a 1×1 empty bitmap as both shape and mask.
+    let pixmap = conn.generate_id()?;
+    conn.create_pixmap(1, pixmap, root, 1, 1)?;
+    let cursor = conn.generate_id()?;
+    conn.create_cursor(cursor, pixmap, pixmap, 0, 0, 0, 0, 0, 0, 0, 0)?;
+    Ok((pixmap, cursor))
+}
+
+/// Grabs the pointer (showing `cursor`) and the keyboard.
+fn grab(conn: &RustConnection, root: Window, cursor: Cursor) -> Result<()> {
+    // Another client (a menu, a drag) may hold a grab for a moment.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let mask = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
+        let p = conn
+            .grab_pointer(
+                false,
+                root,
+                mask,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                NONE,
+                cursor,
+                CURRENT_TIME,
+            )?
+            .reply()?;
+        if p.status == GrabStatus::SUCCESS {
+            let k = conn
+                .grab_keyboard(false, root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
+                .reply()?;
+            if k.status == GrabStatus::SUCCESS {
+                return Ok(());
+            }
+            conn.ungrab_pointer(CURRENT_TIME)?;
+        }
+        if Instant::now() > deadline {
+            conn.flush()?;
+            bail!("another program holds the keyboard or mouse");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A button, or a wheel's notch (the wheel is buttons 4 to 7).
+fn on_button(e: &ButtonPressEvent, sink: &mut dyn FnMut(Event)) {
+    let down = e.response_type & 0x7f == BUTTON_PRESS_EVENT;
+    let button = match e.detail {
+        1 => Some(Button::Left),
+        2 => Some(Button::Middle),
+        3 => Some(Button::Right),
+        8 => Some(Button::Back),
+        9 => Some(Button::Forward),
+        _ => None,
+    };
+    if let Some(button) = button {
+        sink(Event::Button { button, down });
+    } else if down {
+        let (wx, wy) = match e.detail {
+            4 => (0, NOTCH),
+            5 => (0, -NOTCH),
+            6 => (-NOTCH, 0),
+            7 => (NOTCH, 0),
+            _ => (0, 0),
+        };
+        if (wx, wy) != (0, 0) {
+            sink(Event::Wheel {
+                dx: wx,
+                dy: wy,
+                trackpad: false,
+            });
+        }
+    }
 }
 
 #[cfg(test)]
