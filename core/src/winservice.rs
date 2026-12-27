@@ -28,6 +28,8 @@
 //!   At the sign-in screen, with nobody signed in, the node of the
 //!   administrator who turned that on receives it ([`crate::signin`]).
 //!   The service holds no network connection; the agent listens to nothing.
+//! - **A host device** ([`host`], the program `remotesync-host`): the
+//!   service runs the computer's own node, for no user.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -79,6 +81,8 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{LoadUserProfileW, PROFILEINFOW, UnloadUserProfile};
+
+pub mod host;
 
 use crate::Locked;
 use crate::cli::ServiceCmd;
@@ -536,7 +540,13 @@ pub(crate) fn own_sid() -> Result<String> {
 pub fn own_pipe_security() -> Result<SecurityDescriptor> {
     // Owned by this user (clients check: see [`owned_by_me`]).
     let me = own_sid()?;
-    let sddl = format!("O:{me}D:P(A;;GA;;;SY)(A;;GA;;;{me})");
+    // A host device's node has administrators' commands, not a user's.
+    let admins = if host::is() && me == host::SID {
+        "(A;;GA;;;BA)"
+    } else {
+        ""
+    };
+    let sddl = format!("O:{me}D:P(A;;GA;;;SY)(A;;GA;;;{me}){admins}");
     let sddl = widestring::U16CString::from_str(sddl)?;
     Ok(SecurityDescriptor::deserialize(&sddl)?)
 }
@@ -579,7 +589,7 @@ pub fn owned_by_me(handle: std::os::windows::io::RawHandle) -> bool {
         None
     };
     unsafe { LocalFree(sd.cast()) };
-    sid.is_some_and(|sid| own_sid().is_ok_and(|me| me == sid))
+    sid.is_some_and(|sid| own_sid().is_ok_and(|me| me == sid) || host::owns_pipe(&sid))
 }
 
 /// A connection on the pipe: a request from a user's app or installer
@@ -662,6 +672,8 @@ fn relay(conn: DuplexPipeStream<pipe_mode::Bytes>) -> Result<()> {
     // Whose session is on the screen: this node's user's, or nobody's (the
     // sign-in screen), which one administrator's node receives.
     let refused = |s: Option<&Screen>| match s {
+        // A host device shows whatever is on the screen.
+        Some(_) if host::is() => None,
         Some(s) => {
             crate::signin::shown_to(s.user.as_deref(), &user, crate::signin::owner().as_deref())
                 .err()
@@ -856,6 +868,7 @@ fn enrolled_sids() -> Vec<String> {
         .flatten()
         .filter(|e| e.path().is_dir())
         .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|sid| !host::is() || sid == host::SID)
         .collect()
 }
 
@@ -922,24 +935,40 @@ fn start_node(sid: &str) -> Result<Node> {
     let home = home.trim();
     let cert = record(sid, remotesync_net::identity::CERT_FILE)?;
     let key = record(sid, remotesync_net::identity::KEY_FILE)?;
-    let token = s4u_logon(user)?;
+    let hosts = host::is() && sid == host::SID;
+    let token = if hosts {
+        host::token()?
+    } else {
+        s4u_logon(user)?
+    };
     if token_user(token.0)? != sid {
         bail!("{user} is no longer the account enrolled as {sid}");
     }
-    let profile = load_profile(&token, user)?;
+    // LocalService's profile is always loaded.
+    let profile = if hosts {
+        std::ptr::null_mut()
+    } else {
+        load_profile(&token, user)?
+    };
+    let unload = || {
+        if !profile.is_null() {
+            unsafe { UnloadUserProfile(token.0, profile) };
+        }
+    };
     let _one = SPAWNING.locked();
     unsafe {
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
         if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
-            UnloadUserProfile(token.0, profile);
-            bail!("cannot make {user}'s environment ({})", GetLastError());
+            let error = GetLastError();
+            unload();
+            bail!("cannot make {user}'s environment ({error})");
         }
         let started = spawn_protected(&token, sid, home, env);
         DestroyEnvironmentBlock(env);
         let (process, pid, stdin) = match started {
             Ok(v) => v,
             Err(e) => {
-                UnloadUserProfile(token.0, profile);
+                unload();
                 return Err(e);
             }
         };
@@ -1237,6 +1266,9 @@ fn enroll_user(conn: &DuplexPipeStream<pipe_mode::Bytes>, sid: &str, home: &Path
     if !system_wide() {
         bail!("RemoteSync is not installed for everyone on this computer");
     }
+    if host::is() {
+        bail!("this computer is a host device, whose service runs no user's RemoteSync");
+    }
     if !home.is_absolute() {
         bail!("not a folder: {}", home.display());
     }
@@ -1371,23 +1403,36 @@ pub(crate) fn account_name(sid: &str) -> Result<String> {
 
 /// `dir` and the service's folders above it, made with [`DATA_SDDL`].
 fn make_private_dir(dir: &Path) -> Result<()> {
+    private_dir(dir, DATA_SDDL)
+}
+
+/// `dir` made with the permissions `sddl`, and the service's folders above
+/// it with [`DATA_SDDL`].
+fn private_dir(dir: &Path, sddl: &str) -> Result<()> {
+    for d in [data_dir(), users_dir()] {
+        if d != dir {
+            make_dir(&d, DATA_SDDL)?;
+        }
+    }
+    make_dir(dir, sddl)
+}
+
+fn make_dir(d: &Path, sddl: &str) -> Result<()> {
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-    let sd = Sd::new(DATA_SDDL)?;
+    if d.is_dir() {
+        return Ok(());
+    }
+    let sd = Sd::new(sddl)?;
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: sd.0,
         bInheritHandle: 0,
     };
-    for d in [data_dir(), users_dir(), dir.to_path_buf()] {
-        if d.is_dir() {
-            continue;
-        }
-        let w = widestring::U16CString::from_os_str(d.as_os_str())?;
-        if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 && !d.is_dir() {
-            bail!("cannot make {} ({})", d.display(), unsafe {
-                GetLastError()
-            });
-        }
+    let w = widestring::U16CString::from_os_str(d.as_os_str())?;
+    if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 && !d.is_dir() {
+        bail!("cannot make {} ({})", d.display(), unsafe {
+            GetLastError()
+        });
     }
     Ok(())
 }
@@ -1553,6 +1598,9 @@ fn install() -> Result<()> {
         let _ = std::fs::remove_file(dir.join("version"));
         let _ = std::fs::remove_dir_all(dir.join("users"));
     }
+    if host::is() {
+        host::create()?;
+    }
     let manager = manager()?;
     let existing = manager.open_service(SERVICE, ACCESS).ok();
     if let Some(s) = &existing {
@@ -1577,10 +1625,12 @@ fn install() -> Result<()> {
         }
         None => {
             let s = manager.create_service(&info, ACCESS)?;
-            s.set_description(
+            s.set_description(if host::is() {
+                "Lets authorized devices view and control this computer through RemoteSync."
+            } else {
                 "Runs RemoteSync for users who keep it running when logged out, and gives \
-                 it the keyboard and mouse of the user on the screen.",
-            )?;
+                 it the keyboard and mouse of the user on the screen."
+            })?;
             s
         }
     };
@@ -1603,7 +1653,11 @@ fn uninstall() -> Result<()> {
         stop(&s);
         s.delete()?;
     }
-    give_back_all();
+    if host::is() {
+        host::remove();
+    } else {
+        give_back_all();
+    }
     let _ = firewall(false);
     let _ = crate::signin::forget();
     let _ = std::fs::remove_dir_all(users_dir());

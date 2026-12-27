@@ -6847,6 +6847,7 @@ name = "remotesync-host"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "libc",
  "remotesync-core",
  "remotesync-desktop",

@@ -196,6 +196,29 @@ It shows the physical console: the login screen, or whichever session is on the 
   When the installer runs the previous installation's uninstaller, it marks the run as an update (`REMOTESYNC_REINSTALL`), and the uninstaller keeps the service, its enrolled users and the start at login.
 - Without the service, input cannot reach administrator windows.
 
+### Host Devices (Windows)
+
+`core/src/winservice/host.rs`, `host/src/windows.rs`, `desktop/src/console/notice.rs` and `packaging/windows/host.nsi`.
+
+The service of a host device runs one node, which belongs to the computer, and no user's.
+
+- **The installer** (`scripts/build-host.ps1`) installs the program as `remotesync.exe` in `Program Files\RemoteSync Host`, the virtual display driver, and the `RemoteSync` service, and adds the folder to the system's `PATH`.
+  It is rejected while the app is installed, and the app's installer is rejected while RemoteSync Host is installed.
+- **The node** runs as `LocalService`, with a token whose privileges are removed, except for traversing folders.
+  Its RemoteSync home is `ProgramData\RemoteSync\host`, for SYSTEM, administrators and that account.
+- **The device's key** is created by the installation, and held by the service under `ProgramData\RemoteSync\users\S-1-5-19`, as an enrolled user's key is.
+  It is given to the node as the node starts.
+- **Commands**: `remotesync host <command>` requires an elevated administrator.
+  The node's control pipe admits SYSTEM, administrators and `LocalService`.
+- **Access to the console**: the service gives the node the console agent for whichever session is on the console, the login screen included.
+  *Type at the login screen* does not apply to a host device: an administrator installed it for that purpose.
+- **Notifications**: the console agent, which runs as SYSTEM, starts the program as the user on the console to show the notification.
+  The login screen shows none.
+- **Received files** go to the folder in the registry value `HostDownloads` under `HKEY_LOCAL_MACHINE\SOFTWARE\RemoteSync`, which only administrators change, or to `C:\Users\Public\Downloads\RemoteSync`.
+  `remotesync host downloads` gives `LocalService` the right to modify the folder, and withdraws it from the previous one.
+- Uninstalling removes the service, the device's key and its home.
+  Received files remain.
+
 ## Front Ends
 
 - **The app is a client of its user's node.**

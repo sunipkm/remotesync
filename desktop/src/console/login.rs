@@ -379,11 +379,7 @@ pub fn run_login_helper() -> Result<()> {
 /// notification in their session, sent as them; none at the login screen,
 /// which has nowhere to show one.
 pub fn announce(peer: &str, controls: Option<bool>) {
-    let body = match controls {
-        Some(true) => format!("{peer} is controlling this computer."),
-        Some(false) => format!("{peer} is viewing this screen."),
-        None => format!("{peer} ended the remote desktop session."),
-    };
+    let body = super::announcement(peer, controls);
     match notify_active_user("Remote Desktop", &body) {
         Ok(()) => log::info!("login screen: told the session on the display: {body}"),
         Err(e) => log::info!("login screen: no notification ({e:#}): {body}"),

@@ -184,8 +184,10 @@ The complete definition, including the Services, Topics and Commands capabilitie
 
 A host device is a managed device that other devices view and control through [remote desktop](#remote-desktop), with no app on it, such as a media server with a monitor.
 It shows the computer's own screen: the login screen, or the session of whoever is logged in.
-The `remotesync-host` package provides it, for Debian 12 and later and Ubuntu 22.04 and later on x86-64.
+RemoteSync Host provides it, for Debian 12 and later, Ubuntu 22.04 and later, and Windows 10 and later, on x86-64.
 It replaces the app and `remotesync-cli` on that computer.
+
+On Linux, install the `remotesync-host` package, and enroll the device:
 
 ```sh
 sudo apt install ./remotesync-host_<version>_amd64.deb
@@ -193,14 +195,22 @@ sudo remotesync host login https://sync.example.org --key rsk_…   # key from D
 sudo remotesync host status
 ```
 
-- The package starts the device at boot, and runs it as a system user of its own.
-  `sudo remotesync host <command>` runs any RemoteSync command as that device.
+On Windows, uninstall the RemoteSync app if it is installed, and run the installer from `RemoteSync-Host_<version>_x64-setup.zip`.
+Then open a terminal as administrator, and enroll the device:
+
+```powershell
+remotesync host login https://sync.example.org --key rsk_…   # key from Devices → Add a Managed Device
+remotesync host status
+```
+
+- The device starts at boot, and runs under a system account with limited rights.
+  `remotesync host <command>`, run as an administrator, runs any RemoteSync command as that device.
 - The sponsor's user devices control the screen, whichever capabilities the key gives.
   Other callers require the Remote Desktop capability, through **Accept**.
 - The user at the screen is notified when a session starts and ends.
 - The screen locks when the last session that controlled it ends.
 
-**Received Files.**
+**Received Files on Linux.**
 Files sent to a host device go to `/srv/remotesync`, where every user of that computer may read them.
 Another folder, and the user the files belong to, are set on the host device:
 
@@ -217,6 +227,22 @@ sudo remotesync host downloads --default   # back to /srv/remotesync
 - While the drive that holds the folder is not mounted, transfers are declined.
 - The command restarts the device, which ends its open connections.
 - Files received earlier are not moved.
+
+**Received Files on Windows.**
+Files sent to a host device go to `C:\Users\Public\Downloads\RemoteSync`.
+Another folder is set in a terminal opened as administrator:
+
+```powershell
+remotesync host downloads D:\Films
+remotesync host downloads             # shows the folder
+remotesync host downloads --default   # back to the public folder
+```
+
+- The folder must exist on a drive of this computer.
+  System folders, such as `C:\Windows`, are rejected.
+- Received files inherit the permissions of the folder.
+- The host device may read and change every file in the folder.
+- The command restarts the device, which ends its open connections.
 
 ### Service Accounts
 

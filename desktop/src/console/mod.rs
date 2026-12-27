@@ -11,7 +11,23 @@ pub use login::{
     LOOK_COMMAND, NOTIFY_COMMAND, SCREEN_COMMAND, announce, run_login_helper, show_notification,
 };
 
+#[cfg(windows)]
+mod notice;
+#[cfg(windows)]
+pub use notice::{NOTIFY_COMMAND, announce, show_notification};
+
 pub use agent::*;
+
+/// What a host device tells the user at the computer: the viewer `peer`
+/// started a session (`Some(controls)`) or ended it (`None`).
+#[cfg(any(windows, target_os = "linux"))]
+fn announcement(peer: &str, controls: Option<bool>) -> String {
+    match controls {
+        Some(true) => format!("{peer} is controlling this computer."),
+        Some(false) => format!("{peer} is viewing this screen."),
+        None => format!("{peer} ended the remote desktop session."),
+    }
+}
 
 use remotesync_input::{Access, Bounds, Event, Exit, Measured};
 use serde::{Deserialize, Serialize};

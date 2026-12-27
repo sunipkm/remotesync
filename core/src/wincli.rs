@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, RegType};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, RegType};
 
 const BEGIN: &str = "# >>> RemoteSync: rss completions >>>";
 const END: &str = "# <<< RemoteSync: rss completions <<<";
@@ -196,6 +196,36 @@ fn set_user_path(env: &RegKey, parts: &[String], expand: bool) -> Result<()> {
             2000,
             std::ptr::null_mut(),
         );
+    }
+    Ok(())
+}
+
+/// Puts `dir` on every user's PATH, or takes it off (as an administrator:
+/// a host device's installer). Nothing is written unless the PATH was
+/// read: it is the system's.
+pub(crate) fn machine_path(dir: &Path, on: bool) -> Result<()> {
+    let env = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            KEY_READ | KEY_WRITE,
+        )
+        .context("opening the system's environment settings")?;
+    env.get_raw_value("Path")
+        .context("reading the system's PATH")?;
+    let (parts, expand) = user_path(&env);
+    let mut new: Vec<String> = parts
+        .iter()
+        .filter(|p| !same_dir(p, dir))
+        .cloned()
+        .collect();
+    if on {
+        if new.len() != parts.len() {
+            return Ok(());
+        }
+        new.push(dir.display().to_string());
+    }
+    if new.len() != parts.len() {
+        set_user_path(&env, &new, expand)?;
     }
     Ok(())
 }

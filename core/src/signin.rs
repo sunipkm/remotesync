@@ -29,7 +29,7 @@ pub fn shown_to(
 }
 
 #[cfg(windows)]
-pub use imp::{forget, off, on, owner, state, status};
+pub use imp::{elevated, forget, off, on, owner, state, status};
 
 #[cfg(windows)]
 mod imp {
@@ -74,7 +74,7 @@ mod imp {
     }
 
     /// Whether this process may act as an administrator now.
-    fn elevated() -> bool {
+    pub fn elevated() -> bool {
         let mut sid = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
         let mut len = std::mem::size_of_val(&sid) as u32;
         let mut member = 0;

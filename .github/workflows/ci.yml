@@ -11,7 +11,8 @@ name: ci
 #     Linux aarch64 and x86-64: remotesync-cli as a .deb (Debian 12/13,
 #                    Ubuntu 22.04 and later)
 #     macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
-#     Windows        the NSIS installer (zipped, and bare), and remotesync-cli
+#     Windows        the NSIS installer (zipped, and bare), remotesync-cli,
+#                    and the host device's installer (zipped)
 #     then a GitHub release with the latest.json the app's updater reads,
 #     and the crates on crates.io
 #   server-v<version>  remotesync-server only
@@ -193,6 +194,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      # Its tests: the host job's. NSIS: Tauri's bundler downloaded it above.
+      - name: Build the host device's installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-host.ps1 -SkipTests
 
       - uses: actions/upload-artifact@v4
         with:

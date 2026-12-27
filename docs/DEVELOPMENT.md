@@ -74,12 +74,14 @@ Earlier outputs in `dist/` are removed unless `--keep-old` is given.
 | `scripts/build-linux.sh [--cli-only] [--deps] [--install]`    | The app as `.deb` and `.rpm`, and the `remotesync-cli` binary             |
 | `scripts/build-cli.sh [--arch aarch64\|x86_64]`               | `remotesync-cli` as a `.deb`                                              |
 | `scripts/build-host.sh`                                       | `remotesync-host` as a `.deb`, for this computer's architecture           |
+| `scripts\build-host.ps1`                                      | RemoteSync Host as an NSIS installer for Windows, zipped                  |
 | `scripts/build-server.sh [--arch aarch64\|x86_64] [--no-deb]` | The server as a `.deb` and a binary                                       |
 | `scripts/build-macos.sh [--install]`                          | An Apple-silicon DMG, the update archive, and the `remotesync-cli` binary |
 | `scripts\build-windows.ps1 [-Install]`                        | The NSIS installer and `remotesync-cli.exe`                               |
 
 The command-line and server packages are built with `cross` (Docker or Podman) in an image with glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later.
 They require `cargo-deb`.
+`scripts\build-host.ps1` requires NSIS, which `scripts\build-windows.ps1` downloads.
 `scripts/build-host.sh` requires `cargo-deb` and builds against this computer's GStreamer, so the package requires the same or a later release of the distribution.
 CI builds it on Ubuntu 22.04.
 

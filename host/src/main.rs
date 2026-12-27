@@ -9,9 +9,14 @@
 //! `remotesync host <command>` runs any command as that user, with that
 //! home: `sudo remotesync host login <server> --key rsk_…` enrolls the
 //! device.
+//!
+//! On Windows, the RemoteSync service runs the node, and the commands
+//! require an administrator (see `windows.rs`).
 
 #[cfg(target_os = "linux")]
 mod downloads;
+#[cfg(windows)]
+mod windows;
 
 /// The system user a host device's node runs as.
 #[cfg(target_os = "linux")]
@@ -21,7 +26,11 @@ const USER: &str = "remotesync";
 const HOME: &str = "/var/lib/remotesync-host";
 
 fn main() {
-    #[cfg(target_os = "linux")]
+    // Before anything asks whether this is a host device.
+    remotesync_desktop::install_host();
+    #[cfg(windows)]
+    windows::prepare();
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(code) = as_host() {
         std::process::exit(code);
     }
@@ -29,13 +38,12 @@ fn main() {
     if let Some(code) = remotesync_desktop::remote::main_if_view() {
         std::process::exit(code);
     }
-    remotesync_desktop::install_host();
     remotesync_core::cli::main_terminal(env!("REMOTESYNC_BUILD"));
 }
 
 /// `remotesync host <command>`: the command, as the host device's user and
 /// with its home (as root). The exit code if this was one, None otherwise.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn as_host() -> Option<i32> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.get(1).and_then(|a| a.to_str()) != Some("host") {
@@ -43,14 +51,18 @@ fn as_host() -> Option<i32> {
     }
     let rest = args.get(2..).unwrap_or_default();
     if rest.is_empty() {
+        let sudo = if cfg!(windows) { "" } else { "sudo " };
         eprintln!(
-            "usage: sudo remotesync host <command>\n\
+            "usage: {sudo}remotesync host <command>\n\
              Runs a RemoteSync command as this host device: for example\n\
-             `sudo remotesync host login <server> --key rsk_…`, or `sudo remotesync host status`.\n\
-             `sudo remotesync host downloads <folder>` sets the folder for received files."
+             `{sudo}remotesync host login <server> --key rsk_…`, or `{sudo}remotesync host status`.\n\
+             `{sudo}remotesync host downloads <folder>` sets the folder for received files."
         );
         return Some(2);
     }
+    #[cfg(windows)]
+    let done = windows::run(rest);
+    #[cfg(target_os = "linux")]
     let done = match rest.split_first() {
         Some((first, args)) if first == "downloads" => {
             as_root().and_then(|()| downloads::run(args)).map(|()| 0)

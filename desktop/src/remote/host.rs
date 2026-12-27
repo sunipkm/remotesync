@@ -1094,7 +1094,8 @@ pub fn serve_on_stdio(peer: String, sound: bool) -> Result<()> {
         .filter(|o| o.host)
         .map(|_| Arc::new(crate::console::announce) as Announce);
     #[cfg(windows)]
-    let announce: Option<Announce> = None;
+    let announce: Option<Announce> = remotesync_core::winservice::host::is()
+        .then(|| Arc::new(crate::console::announce) as Announce);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

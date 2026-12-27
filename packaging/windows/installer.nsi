@@ -381,6 +381,15 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
 
+    ; RemoteSync: not beside RemoteSync Host (host.nsi): both would claim
+    ; the service and the screen.
+    ReadRegStr $0 HKLM "${WINDOWSUNINSTKEY}\RemoteSync Host" "DisplayName"
+    ${If} $0 != ""
+      MessageBox MB_OK|MB_ICONSTOP "RemoteSync Host is installed on this computer. The app replaces it: uninstall RemoteSync Host first." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+
     ; RemoteSync: an uninstaller this installer runs (over an earlier
     ; installation, the reinstall page) inherits this: it is an update, and
     ; keeps the service, its users and the start at login (see hooks.nsh).

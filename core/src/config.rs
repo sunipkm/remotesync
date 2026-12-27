@@ -319,6 +319,13 @@ impl Default for Config {
     fn default() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let download_dir = dirs::download_dir().unwrap_or_else(|| home.join("Downloads"));
+        // A host device's account on Windows is shared with services of the
+        // system's: its profile is not RemoteSync's to share.
+        #[cfg(windows)]
+        let shares = !crate::winservice::host::is();
+        #[cfg(not(windows))]
+        let shares = true;
+        let home = shares.then_some(home);
         Config {
             name: default_device_name(),
             port: DEFAULT_PORT,
@@ -328,11 +335,14 @@ impl Default for Config {
             chat_keep_days: 0,
             transport: Default::default(),
             respect_gitignore: true,
-            shares: vec![Share {
-                name: "Home".into(),
-                path: home,
-                writable: true,
-            }],
+            shares: home
+                .map(|path| Share {
+                    name: "Home".into(),
+                    path,
+                    writable: true,
+                })
+                .into_iter()
+                .collect(),
             peers: Vec::new(),
             people: Vec::new(),
             account: None,
@@ -375,6 +385,10 @@ impl Config {
         #[cfg(target_os = "linux")]
         if let Some(place) = crate::received::place() {
             cfg.download_dir = place.folder;
+        }
+        #[cfg(windows)]
+        if crate::winservice::host::is() {
+            cfg.download_dir = crate::winservice::host::downloads();
         }
         Ok(cfg)
     }

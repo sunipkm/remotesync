@@ -190,7 +190,7 @@ pub fn main_if_view() -> Option<i32> {
     }
     // A host device's announcement, as the user on the display (see
     // `console::announce`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if args
         .get(1..3)
         .is_some_and(|a| a == crate::console::NOTIFY_COMMAND)
