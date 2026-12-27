@@ -83,7 +83,7 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
 - **The owner's Wayland session.**
   X11 cannot capture a Wayland desktop, so the owner's node, running in a Wayland session, also requests its screen from the helper.
   The helper shows it, through KMS and with input through its virtual devices, while that session is the active one on `seat0`.
-- **KMS capture** (`desktop/src/remote/capture_kms.rs`).
+- **KMS capture** (`desktop/src/remote/capture_kms/`).
   The process reads the monitor's scanout framebuffer from DRM, which requires root, and exports its planes as DMA-BUFs.
   It imports them through EGL (Mesa's surfaceless platform) with their layout (format modifier), including the compressed layouts of AMD (DCC) and Intel (CCS), which GStreamer's own import does not handle.
   It draws the picture, scaled to the session's size, with the cursor plane over it, straight into the VA-API encoder's own NV12 frames, so nothing passes through the CPU.
