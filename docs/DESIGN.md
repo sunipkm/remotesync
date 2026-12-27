@@ -149,6 +149,9 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
   A stream starts as Bulk, above QUIC's default priority of 0.
   The device that opens a stream sets the class from its request when it sends the request (`protocol::write_request`), and the device that accepts it sets the same class when it reads the request.
   A service's class follows from its name, whatever its version (`service::class_of`).
+  A tunnel is Interactive while it is light, and Bulk while it carries a lot, so that a large copy over SSH gives way to typing, instrument streams and other sessions, and is not held to the 1 MB that an Interactive stream may have unacknowledged.
+  Each device decides for what it sends: the tunnel may send 1 MB at once and 1 Mbit/s steadily, and returns to Interactive after about 4 s of near silence (`Stream::yield_when_heavy`).
+  An SSH connection that several sessions share is one tunnel.
 - **Congestion control by traffic class** (`net/src/classes.rs`), through RemoteSync's fork of noq-proto ([noq-proto/README.md](../noq-proto/README.md)), which gives the controller each packet's priority and lets it admit packets by priority.
   The controller is noq's Cubic, with room in its window for each class.
   - Real-time and Interactive go first within the window: Instrument and Bulk leave room in it for what they send, and the streams' priorities send them first.

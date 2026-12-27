@@ -1121,6 +1121,7 @@ fn iroh_stream(
     Stream {
         alpn: conn.alpn().to_vec(),
         peer_key: Some(*conn.remote_id().as_bytes()),
+        meter: None,
         inner: Inner::Iroh {
             send,
             recv,
@@ -1449,6 +1450,27 @@ mod tests {
             server.await.unwrap(),
             (Class::Bulk.priority(), Class::Interactive.priority())
         );
+    }
+
+    /// A tunnel's stream drops to bulk as it sends a lot, by itself.
+    #[tokio::test]
+    async fn a_heavy_tunnel_yields() {
+        use crate::transport::Class;
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (_, ra) = endpoint(dirs[0].path(), Arc::new(|_| true)).await;
+        let (b, rb) = endpoint(dirs[1].path(), Arc::new(|_| true)).await;
+        ra.add_peer(&rb.addr()).unwrap();
+        sink(rb);
+        let mut s = ra.connect(&b.public_key()).await.unwrap();
+        let priority = |s: &Stream| match &s.inner {
+            Inner::Iroh { send, .. } => send.priority().unwrap(),
+            Inner::Tcp(_) => panic!("not on iroh"),
+        };
+        s.yield_when_heavy();
+        s.write_all(b"ls").await.unwrap();
+        assert_eq!(priority(&s), Class::Interactive.priority());
+        s.write_all(&vec![0; 3 << 20]).await.unwrap();
+        assert_eq!(priority(&s), Class::Bulk.priority());
     }
 
     /// Sends `byte` on a new operation to `key` and returns the answer and

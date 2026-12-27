@@ -125,7 +125,7 @@ impl Node {
         let mut req = match first {
             Some(Msg::Request(r)) => {
                 // What this device sends back goes in the request's class.
-                stream.set_class(r.class());
+                crate::protocol::classify(&mut stream, &r);
                 r
             }
             Some(other) => bail!("expected a request, got {other:?}"),

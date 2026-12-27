@@ -167,10 +167,20 @@ impl Request {
     }
 }
 
+/// Puts `s` in the traffic class of `req`, on either device. A tunnel is
+/// interactive while it is light, and bulk while it carries a lot (a large
+/// copy over SSH).
+pub fn classify(s: &mut crate::transport::Stream, req: &Request) {
+    match req {
+        Request::Service { name } if name == crate::tunnel::SERVICE => s.yield_when_heavy(),
+        _ => s.set_class(req.class()),
+    }
+}
+
 /// Opens an operation on `s`: puts the stream in the request's traffic
 /// class, then sends the request.
 pub async fn write_request(s: &mut crate::transport::Stream, req: Request) -> Result<()> {
-    s.set_class(req.class());
+    classify(s, &req);
     write_msg(s, &Msg::Request(req)).await
 }
 

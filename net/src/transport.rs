@@ -15,7 +15,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -290,9 +290,63 @@ impl Class {
     }
 }
 
+/// What an interactive stream may send at once and stay interactive (see
+/// [`Stream::yield_when_heavy`]): a terminal's screens, a page.
+const LIGHT_BURST: u64 = 1 << 20;
+/// And steadily, in bytes a second (1 Mbit/s).
+const LIGHT_RATE: u64 = 125_000;
+
+/// Tells an interactive stream (typing) from one that carries bulk data (a
+/// file copied over SSH) by what it sends: an allowance of [`LIGHT_BURST`]
+/// that refills at [`LIGHT_RATE`]. Used up, the stream is heavy, until half
+/// of it is back (some 4 s of near silence).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Meter {
+    left: u64,
+    at: Instant,
+    heavy: bool,
+}
+
+impl Meter {
+    fn new(now: Instant) -> Meter {
+        Meter {
+            left: LIGHT_BURST,
+            at: now,
+            heavy: false,
+        }
+    }
+
+    /// `bytes` were sent: the class the stream changes to, if it does.
+    fn sent(&mut self, bytes: u64, now: Instant) -> Option<Class> {
+        let ms = now.saturating_duration_since(self.at).as_millis();
+        let back = u64::try_from(ms)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(LIGHT_RATE)
+            / 1000;
+        // (Kept until it makes a byte: many small writes in a row.)
+        if back > 0 {
+            self.left = self.left.saturating_add(back).min(LIGHT_BURST);
+            self.at = now;
+        }
+        let light_again = self.heavy && self.left >= LIGHT_BURST / 2;
+        self.left = self.left.saturating_sub(bytes);
+        if !self.heavy && self.left == 0 {
+            self.heavy = true;
+            Some(Class::Bulk)
+        } else if light_again && self.left > 0 {
+            self.heavy = false;
+            Some(Class::Interactive)
+        } else {
+            None
+        }
+    }
+}
+
 /// One authenticated, bidirectional byte stream to a peer.
 pub struct Stream {
     pub(crate) inner: Inner,
+    /// Of a stream that yields when heavy.
+    pub(crate) meter: Option<Meter>,
     pub peer_id: String,
     pub peer_addr: SocketAddr,
     /// The other device's Ed25519 key (its iroh endpoint ID), if its
@@ -318,6 +372,19 @@ impl Stream {
     /// Puts the stream in `class` (see [`Class`]). On TCP, which carries one
     /// stream a connection, it changes nothing.
     pub fn set_class(&mut self, class: Class) {
+        self.meter = None;
+        self.prioritize(class);
+    }
+
+    /// Interactive, and bulk while it sends a lot ([`Meter`]): a tunnel, which
+    /// may carry a terminal or a large copy. Each device tells by what it
+    /// sends itself.
+    pub fn yield_when_heavy(&mut self) {
+        self.meter = Some(Meter::new(Instant::now()));
+        self.prioritize(Class::Interactive);
+    }
+
+    fn prioritize(&self, class: Class) {
         if let Inner::Iroh { send, .. } = &self.inner {
             // (A stream already closed has nothing left to send.)
             let _ = send.set_priority(class.priority());
@@ -443,12 +510,21 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match &mut self.get_mut().inner {
+        let this = self.get_mut();
+        let r = match &mut this.inner {
             Inner::Tcp(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
             Inner::Iroh { send, .. } => {
                 Pin::new(send).poll_write(cx, buf).map_err(io::Error::other)
             }
+        };
+        if let Poll::Ready(Ok(n)) = &r
+            && let Some(m) = &mut this.meter
+            && let Some(class) = m.sent(*n as u64, Instant::now())
+        {
+            log::debug!("a tunnel to {}: {class:?} now", this.peer_id);
+            this.prioritize(class);
         }
+        r
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -548,6 +624,7 @@ impl Transports {
         Ok(Stream {
             alpn: tls.get_ref().1.alpn_protocol().unwrap_or_default().to_vec(),
             inner: Inner::Tcp(Box::new(tls.into())),
+            meter: None,
             peer_id,
             peer_key,
             peer_addr: addr,
@@ -593,6 +670,7 @@ pub async fn accept_tcp(
     Ok(Stream {
         alpn: tls.get_ref().1.alpn_protocol().unwrap_or_default().to_vec(),
         inner: Inner::Tcp(Box::new(tls.into())),
+        meter: None,
         peer_id,
         peer_key,
         peer_addr: addr,
@@ -617,6 +695,34 @@ mod tests {
 
     /// TCP+TLS authenticates both sides with their device certificates:
     /// each sees the other's device ID and key.
+    #[test]
+    fn a_tunnel_is_bulk_only_while_it_sends_a_lot() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // Typing and its answers, for an hour: never.
+        let mut m = Meter::new(t0);
+        assert!((0..36_000).all(|i| m.sent(2_000, at(i * 100)).is_none()));
+        // A screenful of 1 MB less a little: neither.
+        let mut m = Meter::new(t0);
+        assert_eq!(m.sent(LIGHT_BURST - 1, t0), None);
+        // A copy at 5 Mbit/s: bulk within seconds, once, while it runs.
+        let mut m = Meter::new(t0);
+        let changes: Vec<(u64, Class)> = (0..6_000)
+            .filter_map(|i| m.sent(6_250, at(i * 10)).map(|c| (i * 10, c)))
+            .collect();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(changes[0].0 < 3_000 && changes[0].1 == Class::Bulk);
+        // Done: typing 2 s later is still bulk, 5 s later interactive.
+        assert_eq!(m.sent(100, at(62_000)), None);
+        assert_eq!(m.sent(100, at(65_000)), Some(Class::Interactive));
+        // Small writes in quick succession still get their allowance back.
+        let mut m = Meter::new(t0);
+        m.sent(LIGHT_BURST, t0);
+        let back = (1..50_000)
+            .find(|i| m.sent(1, t0 + Duration::from_micros(i * 100)) == Some(Class::Interactive));
+        assert!(back.is_some_and(|i| i > 40_000), "{back:?}");
+    }
+
     #[tokio::test]
     async fn tcp_authenticates_both_ways() {
         let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
