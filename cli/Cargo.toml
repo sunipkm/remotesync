@@ -29,7 +29,7 @@ maintainer = "Sunip K. Mukherjee"
 section = "net"
 priority = "optional"
 # Explicit (the binary is cross-compiled; see Cross.toml for the glibc).
-depends = "libc6 (>= 2.31), libgcc-s1"
+depends = "libc6 (>= 2.31), libgcc-s1, ca-certificates"
 conflicts = "remote-sync"
 replaces = "remote-sync"
 extended-description = """\
