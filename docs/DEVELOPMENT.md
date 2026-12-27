@@ -85,9 +85,10 @@ They require `cargo-deb`.
 `scripts/build-host.sh` requires `cargo-deb` and builds against this computer's GStreamer, so the package requires the same or a later release of the distribution.
 CI builds it on Ubuntu 22.04.
 
-CI (`.github/workflows/ci.yml`) runs only for release tags or when started manually from the Actions tab.
+CI (`.github/workflows/ci.yml`) runs only for server release tags or when started manually from the Actions tab.
 It runs fmt, clippy and the build scripts on each platform.
-It builds with the Rust release in its `RUST_VERSION`, so that lints added by a new Rust release do not fail a release tag.
+It builds with the Rust release in its `RUST_VERSION`, so that lints added by a new Rust release do not fail a release.
+Releases of the applications are built with the same Rust release.
 To move to a newer release, run `cargo +<release> clippy --workspace --all-targets -- -D warnings` on Linux, macOS and Windows, then raise `RUST_VERSION`.
 
 ## macOS Code Signing
@@ -157,10 +158,10 @@ Every update file is signed with the project's updater key and bound to its vers
 Unsigned files are rejected.
 Pre-releases and server releases are never marked as GitHub's latest release, so they are not offered to applications.
 
-**Release jobs** run only for signed tags.
-They:
+**Releases** are made only from signed tags.
+The steps are:
 
-1. Verify the tag's GPG signature (`scripts/verify-tag.sh`) against a key stored in the `release` environment.
+1. Verify the tag's GPG signature (in CI, `scripts/verify-tag.sh`, against a key stored in the `release` environment).
 2. Verify that HEAD is exactly at the tag, and stamp its version into the source (`scripts/version.py --release`).
 3. Sign the update files and generate `latest.json` (`scripts/release-updates.sh`), or for the server, `server.json` (`scripts/release-server.sh`).
 4. For application tags, publish the library crates (the forks `remotesync-noq-proto`, `remotesync-noq`, `remotesync-iroh-relay`, `remotesync-iroh` and `remotesync-user-notify` when their versions are not yet on crates.io, `remotesync-net`, `remotesync-coord`, `remotesync-stream`, `remotesync-core`, `remotesync-input` and `remotesync-desktop`) to crates.io (`scripts/publish-crates.py`; rerunning completes a partial publish).
@@ -182,18 +183,20 @@ If it is compromised, a release signed with a new key must be installed manually
 
 ### Release Procedure
 
-Push a signed tag.
-The version is the tag's, and no file changes:
+The applications are built on the maintainer's computers, by the build scripts above, from the commit of the signed tag.
+The update files are signed there, and the release is published with the GitHub command line (`gh release create`).
+Pushing a `v*` tag starts no CI job; starting the workflow manually on the tag makes the same release in CI.
+
+The server is released by CI.
+Push a signed tag:
 
 ```sh
-git tag -s v0.2.0 -m "RemoteSync 0.2.0" -m "Release notes."
-git push origin v0.2.0
-
 git tag -s server-v0.2.0 -m "RemoteSync server 0.2.0" -m "Release notes."
 git push origin server-v0.2.0
 ```
 
+The version is the tag's, and no file changes.
 The tag message becomes the release notes, displayed in the app beside *Update and Restart* and by `remotesync-server update`.
 
 Releases built in CI depend on the integrity of GitHub's runners and the build dependencies.
-Signing locally (downloading the outputs, running `scripts/release-updates.sh` with the key file and uploading the results) removes the dependency on the runners.
+Releases built locally depend on the build dependencies and the maintainer's computers.

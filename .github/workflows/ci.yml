@@ -1,8 +1,10 @@
 name: ci
 
-# Runs only when a release tag is pushed (or by hand from the Actions tab),
-# never on ordinary pushes: day-to-day builds are done locally with the
-# same scripts this workflow calls (scripts/build-*.sh / .ps1).
+# Runs only when a server release tag is pushed, or by hand from the Actions
+# tab, never on ordinary pushes: day-to-day builds and the apps' releases are
+# made locally with the same scripts this workflow calls
+# (scripts/build-*.sh / .ps1). Started by hand on a v* tag, it makes the
+# apps' release.
 #
 # The apps and the server are released separately, each with its own
 # version (see docs/DEVELOPMENT.md, "Releases and updates"):
@@ -20,16 +22,14 @@ name: ci
 #     (never "latest": that's the apps') with the server.json that
 #     `remotesync-server update` reads
 # A breaking change (a new protocol major) gets both tags.
-# By hand (workflow_dispatch), everything is built and nothing released.
+# By hand on a branch, everything is built and nothing released.
 
 on:
   push:
     tags:
-      # Releases and pre-releases only: vX.Y.Z, vX.Y.Z-preN (and the same
-      # with server-). Other tags (a dev build's, say) start nothing; the
+      # Releases and pre-releases only: server-vX.Y.Z, server-vX.Y.Z-preN.
+      # Other tags (a dev build's, say) start nothing; the
       # release jobs check again.
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-pre[0-9]+"
       - "server-v[0-9]+.[0-9]+.[0-9]+"
       - "server-v[0-9]+.[0-9]+.[0-9]+-pre[0-9]+"
   workflow_dispatch:
