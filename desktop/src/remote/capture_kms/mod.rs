@@ -23,7 +23,6 @@ use glow::HasContext;
 use khronos_egl as egl;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 
 use cards::{Card, Head, any_card, first_card, heads};
@@ -86,12 +85,7 @@ impl Capture {
     /// Monitor `index` (as [`Capture::monitors`] lists them), or the first.
     pub fn open(index: Option<usize>) -> Result<Capture> {
         let path = first_card()?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        let card = Card(file);
+        let card = Card::open(&path).with_context(|| format!("opening {}", path.display()))?;
         card.set_client_capability(drm::ClientCapability::UniversalPlanes, true)
             .context("DRM universal planes")?;
         // The planes' positions (the cursor's) are atomic properties, shown

@@ -229,6 +229,22 @@ const fn iowr(nr: u64, size: usize) -> u64 {
 const DRM_IOCTL_MODE_GETRESOURCES: Opcode = iowr(0xA0, std::mem::size_of::<CardRes>()) as Opcode;
 const DRM_IOCTL_MODE_GETCRTC: Opcode = iowr(0xA1, std::mem::size_of::<Crtc>()) as Opcode;
 
+/// `_IO('d', 0x1f)`.
+const DRM_IOCTL_DROP_MASTER: Opcode = (b'd' as Opcode) << 8 | 0x1f;
+
+/// Opens a card only to look at it. The kernel makes whoever opens one that
+/// nobody controls (between a desktop and the login screen) its master, and
+/// the next desktop could not use it: let go at once.
+fn open_card(path: &std::path::Path) -> std::io::Result<File> {
+    let card = File::open(path)?;
+    // SAFETY: the request takes no argument. (An error: it wasn't the
+    // master.)
+    let _ = unsafe {
+        rustix::ioctl::ioctl(&card, rustix::ioctl::NoArg::<DRM_IOCTL_DROP_MASTER>::new())
+    };
+    Ok(card)
+}
+
 fn ioctl<const REQ: Opcode, T>(f: &File, v: &mut T) -> Result<()> {
     // SAFETY: the request reads and writes a T.
     if let Err(e) = unsafe { rustix::ioctl::ioctl(f, Updater::<REQ, T>::new(v)) } {
@@ -374,7 +390,7 @@ pub fn drm_display() -> Result<Bounds> {
         if !is_card {
             continue;
         }
-        let Ok(card) = File::open(&path) else {
+        let Ok(card) = open_card(&path) else {
             continue;
         };
         if let Ok(c) = crtcs(&card) {
