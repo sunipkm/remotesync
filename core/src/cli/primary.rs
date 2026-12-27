@@ -71,6 +71,7 @@ pub(super) fn run_primary(
     crate::fsutil::raise_open_files();
     let rt = runtime()?;
     let node = Node::new(home, rt.handle().clone())?;
+    let _waits = node.waits.end_on_drop();
     if let Some(port) = port {
         // Persisted, so CLI commands sharing this home (which announce the
         // port when pairing) and later launches agree on it.
@@ -106,7 +107,7 @@ pub(super) fn run_primary(
 /// until it does.
 fn wait_for_hand_over(home: &std::path::Path, mut claim: ipc::Claim) -> ipc::Claim {
     let mut said = false;
-    let mut asked = std::time::Instant::now() - Duration::from_secs(60);
+    let mut asked: Option<std::time::Instant> = None;
     while matches!(claim, ipc::Claim::Secondary)
         && crate::api::client::running(home).as_deref() == Some("app")
     {
@@ -114,8 +115,8 @@ fn wait_for_hand_over(home: &std::path::Path, mut claim: ipc::Claim) -> ipc::Cla
             log::info!("the app is running RemoteSync: waiting for it to hand over");
         }
         // Ask it to (now and then, in case it was busy starting).
-        if asked.elapsed() >= Duration::from_secs(30) {
-            asked = std::time::Instant::now();
+        if asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            asked = Some(std::time::Instant::now());
             let _ = ipc::request(home, &ipc::IpcRequest::HandOver);
         }
         std::thread::sleep(Duration::from_secs(2));

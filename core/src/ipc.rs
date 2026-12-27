@@ -134,7 +134,7 @@ fn socket_name(home: &Path) -> io::Result<Name<'static>> {
     {
         use interprocess::local_socket::GenericNamespaced;
         let tag = blake3::hash(home.to_string_lossy().as_bytes()).to_hex();
-        format!("remotesync-{}.sock", &tag[..16])
+        format!("remotesync-{}.sock", tag.get(..16).unwrap_or(&tag))
             .to_ns_name::<GenericNamespaced>()
             .map(|n| n.into_owned())
     }
@@ -415,7 +415,10 @@ fn run_engine(
     proofs: &crate::proof::Proofs,
 ) {
     let r = match crate::proof::check(&crate::proof::from_json(&args), proofs) {
-        Ok(()) => node.rt.block_on(crate::api::call(node, cmd, args)),
+        Ok(()) => node
+            .waits
+            .block_on(crate::api::call(node, cmd, args))
+            .unwrap_or_else(|| Err(crate::cli::ENDED.into())),
         Err(e) => Err(e.to_string()),
     };
     let resp = match r {

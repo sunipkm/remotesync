@@ -6,12 +6,12 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::Rule;
-use crate::node::Node;
+use crate::node::{Node, Waits};
 use remotesync_net::transport::Stream;
 
 pub fn write_chunk(w: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
@@ -151,7 +151,7 @@ impl Write for Io<'_> {
 /// The running instance's side of `remotesync tunnel`: opens the tunnel,
 /// answers, then relays chunks until either side ends.
 pub fn serve_tunnel(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, port: u16) {
-    let rt = node.rt.clone();
+    let waits = node.waits.clone();
     let answer = |ok: bool, msg: String| {
         let line = serde_json::to_string(&crate::ipc::IpcResponse { ok, message: msg })
             .unwrap_or_default();
@@ -162,7 +162,8 @@ pub fn serve_tunnel(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, port: 
         let _ = answer(false, format!("no device matches {device:?}"));
         return;
     };
-    let stream = match rt.block_on(node.tunnel_to(&device, port)) {
+    let opened = waits.block_on(node.tunnel_to(&device, port));
+    let stream = match opened.unwrap_or_else(|| Err(anyhow!(crate::cli::ENDED))) {
         Ok(s) => s,
         Err(e) => {
             let _ = answer(false, format!("{e:#}"));
@@ -172,19 +173,22 @@ pub fn serve_tunnel(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, port: 
     if answer(true, "ok".into()).is_err() {
         return;
     }
-    pipe(&rt, conn, stream);
+    pipe(&waits, conn, stream);
 }
 
+/// Why a relay ended, when this program does.
+const ENDED: &str = "RemoteSync ended";
+
 /// Relays chunks between `conn` and `stream` until either side ends.
-pub fn pipe(rt: &tokio::runtime::Handle, conn: Arc<dyn Conn>, stream: Stream) {
-    let _ = pipe_with(rt, conn, stream, None, false);
+pub fn pipe(waits: &Waits, conn: Arc<dyn Conn>, stream: Stream) {
+    let _ = pipe_with(waits, conn, stream, None, false);
 }
 
 /// [`pipe`], with the stream's datagrams too (as datagram chunks), and,
 /// with `routes`, its path: whether it goes through the relay, at the
 /// start and whenever that changes (as route chunks).
 pub fn pipe_with(
-    rt: &tokio::runtime::Handle,
+    waits: &Waits,
     conn: Arc<dyn Conn>,
     stream: Stream,
     datagrams: Option<remotesync_net::transport::Datagrams>,
@@ -197,14 +201,16 @@ pub fn pipe_with(
     let (mut rd, mut wr) = tokio::io::split(stream);
     let up = {
         let conn = conn.clone();
-        let rt = rt.clone();
+        let waits = waits.clone();
         std::thread::spawn(move || {
             let mut c = Io(&*conn);
             let why = loop {
                 match read_frame(&mut c) {
                     Ok(Frame::Bytes(d)) if !d.is_empty() => {
-                        if let Err(e) = rt.block_on(wr.write_all(&d)) {
-                            break format!("sending to the device failed ({e})");
+                        match waits.block_on(wr.write_all(&d)) {
+                            Some(Ok(())) => {}
+                            Some(Err(e)) => break format!("sending to the device failed ({e})"),
+                            None => break ENDED.to_string(),
                         }
                     }
                     Ok(Frame::Datagram(d)) => {
@@ -218,7 +224,7 @@ pub fn pipe_with(
                     Err(e) => break format!("the program disconnected ({e})"),
                 }
             };
-            let _ = rt.block_on(wr.shutdown());
+            let _ = waits.block_on(wr.shutdown());
             why
         })
     };
@@ -237,7 +243,7 @@ pub fn pipe_with(
         path = None;
     }
     let down = loop {
-        let got = rt.block_on(async {
+        let got = waits.block_on(async {
             tokio::select! {
                 r = rd.read(&mut buf) => Got::Read(r),
                 d = async {
@@ -254,6 +260,9 @@ pub fn pipe_with(
                 } => Got::Route(p),
             }
         });
+        let Some(got) = got else {
+            break ENDED.to_string();
+        };
         match got {
             Got::Read(Ok(n)) if n > 0 => {
                 if write_chunk(&mut c, buf.get(..n).unwrap_or_default()).is_err() {
@@ -335,10 +344,10 @@ pub fn serve_forward(node: Arc<Node>, conn: Arc<dyn Conn>, rules: Vec<Rule>) {
     drop(tx);
     let writer = {
         let conn = conn.clone();
-        let rt = rt.clone();
+        let waits = node.waits.clone();
         std::thread::spawn(move || {
             let mut c = Io(&*conn);
-            while let Some(line) = rt.block_on(rx.recv()) {
+            while let Some(line) = waits.block_on(rx.recv()).flatten() {
                 if write_chunk(&mut c, line.as_bytes()).is_err() {
                     break;
                 }

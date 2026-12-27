@@ -34,7 +34,8 @@ pub(crate) fn account_devices() -> Result<Vec<(String, String, String)>> {
     if let Ok(state) =
         crate::api::client::Remote::new(&home).call("get_state", serde_json::json!({}))
     {
-        return Ok(from_list(&state["account"]["devices"]));
+        let devices = state.pointer("/account/devices");
+        return Ok(from_list(devices.unwrap_or(&serde_json::Value::Null)));
     }
     let rt = runtime()?;
     let node = Node::new(home, rt.handle().clone())?;
@@ -333,15 +334,19 @@ pub(crate) fn serve_cli(
         })
     }));
     let r = node
-        .rt
+        .waits
         .block_on(crate::term::scope(caller, one_shot_inner(&node, cmd)));
     match r {
-        Ok(()) => {
+        None => fail(format!("error: {ENDED}\n"), 1),
+        Some(Ok(())) => {
             send(&crate::term::CliLine::Exit(0));
         }
-        Err(e) => fail(format!("error: {e:#}\n"), 1),
+        Some(Err(e)) => fail(format!("error: {e:#}\n"), 1),
     }
 }
+
+/// What a command hears if RemoteSync ends while it runs.
+pub(crate) const ENDED: &str = "RemoteSync stopped before the command completed";
 
 /// Runs `cmd` on `node`: this process's, or the running RemoteSync's.
 async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {

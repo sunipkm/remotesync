@@ -414,8 +414,9 @@ pub(in crate::node) async fn send_blob(
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
-        write_msg(s, &Msg::Data(buf[..n].to_vec())).await?;
+        let data = buf.get(..n).unwrap_or_default();
+        hasher.update(data);
+        write_msg(s, &Msg::Data(data.to_vec())).await?;
         prog.done_bytes.fetch_add(n as u64, Ordering::Relaxed);
     }
     write_msg(

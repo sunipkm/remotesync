@@ -40,10 +40,11 @@ pub fn serve(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, service: Stri
         answer(false, format!("no device matches {device:?}"));
         return;
     };
-    let rt = node.rt.clone();
-    match rt.block_on(node.open_service(&id, &service, Flow::Any)) {
+    let waits = node.waits.clone();
+    let opened = waits.block_on(node.open_service(&id, &service, Flow::Any));
+    match opened.unwrap_or_else(|| Err(anyhow::anyhow!(crate::cli::ENDED))) {
         Ok(stream) => {
-            let datagrams = stream.datagrams(&rt);
+            let datagrams = stream.datagrams(waits.handle());
             answer(
                 true,
                 (if datagrams.is_some() {
@@ -60,7 +61,7 @@ pub fn serve(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, service: Stri
                 p.next
             });
             // Its program hears whether it goes through the relay.
-            let ended = pipe_with(&rt, conn, stream, datagrams, true);
+            let ended = pipe_with(&waits, conn, stream, datagrams, true);
             parked(|p| p.opened.remove(&opened));
             log::info!("service {service} on {device}: ended ({ended})");
         }
@@ -180,7 +181,7 @@ pub fn serve_parked(node: Arc<Node>, conn: Arc<dyn Conn>, id: u64) {
         ),
     );
     log::info!("{kind} {id}: taken, relaying");
-    let ended = pipe_with(&node.rt, conn, stream, datagrams, false);
+    let ended = pipe_with(&node.waits, conn, stream, datagrams, false);
     log::info!("{kind} {id}: ended ({ended})");
     parked(|p| p.running.remove(&id));
 }

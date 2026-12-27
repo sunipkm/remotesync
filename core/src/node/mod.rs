@@ -16,6 +16,7 @@ mod failure;
 mod messaging;
 mod serve;
 mod transfer;
+mod waits;
 
 pub use failure::describe_failure;
 pub use messaging::progress_key;
@@ -38,6 +39,7 @@ use crate::transport::Transports;
 use crate::{Locked, chat, identity, sync, transport};
 use connect::*;
 use messaging::*;
+pub use waits::Waits;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG: usize = 200;
@@ -286,6 +288,8 @@ pub struct Node {
     pub ui_events: Mutex<Vec<UiEvent>>,
     pub listen_port: Mutex<Option<u16>>,
     pub rt: tokio::runtime::Handle,
+    /// For threads outside the runtime that wait for work on it.
+    pub waits: Waits,
     pub mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
     notifier: Hook<()>,
     prompt_hook: Hook<Arc<Prompt>>,
@@ -386,6 +390,7 @@ impl Node {
             log: Default::default(),
             ui_events: Default::default(),
             listen_port: Default::default(),
+            waits: Waits::new(rt.clone()),
             rt,
             mdns: Default::default(),
             notifier: Default::default(),

@@ -35,7 +35,7 @@ pub(super) async fn fill(stream: &mut Stream, bytes: u64) -> Result<()> {
     let mut left = bytes;
     while left > 0 {
         let n = chunk.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-        stream.write_all(&chunk[..n]).await?;
+        stream.write_all(chunk.get(..n).unwrap_or_default()).await?;
         left -= n as u64;
     }
     stream.flush().await?;

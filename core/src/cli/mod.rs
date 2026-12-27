@@ -25,7 +25,7 @@ pub use args::{LoginScreenCmd, ServiceCmd};
 pub use logging::{LOG_FILE, log_to};
 use logging::{Tee, open_log_file};
 use one_shot::run_one_shot;
-pub(crate) use one_shot::{account_devices, serve_cli};
+pub(crate) use one_shot::{ENDED, account_devices, serve_cli};
 pub use primary::RESTART_ENV;
 use primary::{AS_SERVICE, read_identity, run_primary};
 

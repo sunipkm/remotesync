@@ -276,11 +276,10 @@ impl Node {
         let manifest =
             tokio::task::spawn_blocking(move || fsutil::build_manifest(&sources, gitignore))
                 .await??;
-        if !manifest.skipped.is_empty() {
+        if let Some(first) = manifest.skipped.first() {
             self.log(format!(
-                "Skipping {} symlinks and special files (for example, {})",
-                manifest.skipped.len(),
-                manifest.skipped[0]
+                "Skipping {} symlinks and special files (for example, {first})",
+                manifest.skipped.len()
             ));
         }
         t.set(TransferState::Waiting("Connecting…".into()));
