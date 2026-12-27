@@ -279,177 +279,180 @@ pub fn serve(listener: Listener, node: Arc<Node>, hub: Option<Arc<crate::api::ev
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
-                if !from_me(&conn) {
-                    continue;
-                }
-                let mut reader = BufReader::new(conn);
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
-                    continue;
-                }
-                let resp = match serde_json::from_str::<IpcRequest>(&line) {
-                    // Long-lived: on a thread of their own, the connection
-                    // theirs (the command sends nothing more until answered).
-                    Ok(IpcRequest::Tunnel { device, port }) => {
-                        let node = node.clone();
-                        let conn = reader.into_inner();
-                        let _ = std::thread::Builder::new().name("ipc-tunnel".into()).spawn(
-                            move || {
-                                crate::tunnel::relay::serve_tunnel(
-                                    node,
-                                    Arc::new(conn),
-                                    device,
-                                    port,
-                                )
-                            },
-                        );
-                        continue;
-                    }
-                    Ok(IpcRequest::Service { device, service }) => {
-                        let node = node.clone();
-                        let conn = reader.into_inner();
-                        let _ = std::thread::Builder::new()
-                            .name("ipc-service".into())
-                            .spawn(move || {
-                                crate::service::relay::serve(node, Arc::new(conn), device, service)
-                            });
-                        continue;
-                    }
-                    Ok(IpcRequest::Take { id }) => {
-                        let node = node.clone();
-                        let conn = reader.into_inner();
-                        let _ =
-                            std::thread::Builder::new()
-                                .name("ipc-take".into())
-                                .spawn(move || {
-                                    crate::service::relay::serve_parked(node, Arc::new(conn), id)
-                                });
-                        continue;
-                    }
-                    Ok(IpcRequest::Forward { rules }) => {
-                        let node = node.clone();
-                        let conn = reader.into_inner();
-                        let _ = std::thread::Builder::new()
-                            .name("ipc-forward".into())
-                            .spawn(move || {
-                                crate::tunnel::relay::serve_forward(node, Arc::new(conn), rules)
-                            });
-                        continue;
-                    }
-                    // A command may take a while (reaching a device): on
-                    // its own thread, so others aren't held up.
-                    Ok(IpcRequest::Engine {
-                        name: cmd,
-                        args,
-                        proofs,
-                    }) => {
-                        let node = node.clone();
-                        let mut conn = reader.into_inner();
-                        let _ = std::thread::Builder::new().name("ipc-engine".into()).spawn(
-                            move || {
-                                let r = match crate::proof::check(
-                                    &crate::proof::from_json(&args),
-                                    &proofs,
-                                ) {
-                                    Ok(()) => node.rt.block_on(crate::api::call(&node, &cmd, args)),
-                                    Err(e) => Err(e.to_string()),
-                                };
-                                let resp = match r {
-                                    Ok(value) => EngineResponse {
-                                        ok: true,
-                                        message: String::new(),
-                                        value,
-                                    },
-                                    Err(message) => EngineResponse {
-                                        ok: false,
-                                        message,
-                                        value: serde_json::Value::Null,
-                                    },
-                                };
-                                let mut out = serde_json::to_string(&resp).unwrap_or_default();
-                                out.push('\n');
-                                let _ = conn.write_all(out.as_bytes());
-                            },
-                        );
-                        continue;
-                    }
-                    Ok(IpcRequest::Subscribe) if hub.is_some() => {
-                        let Some(hub) = hub.clone() else { continue };
-                        let mut conn = reader.into_inner();
-                        let _ = std::thread::Builder::new()
-                            .name("ipc-subscriber".into())
-                            .spawn(move || {
-                                let updates = hub.subscribe();
-                                let mut out = serde_json::to_string(&IpcResponse {
-                                    ok: true,
-                                    message: "ok".into(),
-                                })
-                                .unwrap_or_default();
-                                out.push('\n');
-                                if conn.write_all(out.as_bytes()).is_err() {
-                                    return;
-                                }
-                                for u in updates {
-                                    let mut line = serde_json::to_string(&u).unwrap_or_default();
-                                    line.push('\n');
-                                    if conn.write_all(line.as_bytes()).is_err() {
-                                        return; // the front end went away
-                                    }
-                                }
-                            });
-                        continue;
-                    }
-                    Ok(IpcRequest::Cli { args, cwd, proofs }) => {
-                        let node = node.clone();
-                        let conn = reader.into_inner();
-                        let _ = std::thread::Builder::new()
-                            .name("ipc-cli".into())
-                            .spawn(move || crate::cli::serve_cli(node, conn, args, cwd, proofs));
-                        continue;
-                    }
-                    Ok(IpcRequest::Quit) if hub.is_some() => {
-                        let resp = IpcResponse {
-                            ok: true,
-                            message: "quitting".into(),
-                        };
-                        let mut out = serde_json::to_string(&resp).unwrap_or_default();
-                        out.push('\n');
-                        let _ = reader.get_mut().write_all(out.as_bytes());
-                        log::info!("quitting: the program is being replaced");
-                        crate::discovery::shutdown(&node);
-                        // Not a clean exit: the service starts it again.
-                        std::process::exit(3);
-                    }
-                    Ok(IpcRequest::HandOver) if hub.is_none() => {
-                        node.push_ui_event(UiEvent::HandOver);
-                        IpcResponse {
-                            ok: true,
-                            message: "ok".into(),
-                        }
-                    }
-                    Ok(IpcRequest::Build) => IpcResponse {
-                        ok: true,
-                        message: crate::cli::version_line().into(),
-                    },
-                    Ok(IpcRequest::Hello) => IpcResponse {
-                        ok: true,
-                        message: if hub.is_some() { "daemon" } else { "app" }.into(),
-                    },
-                    Ok(req) => handle(&node, req),
-                    Err(e) => IpcResponse {
-                        ok: false,
-                        message: format!("bad request: {e}"),
-                    },
-                };
-                let mut out = serde_json::to_string(&resp).unwrap_or_default();
-                out.push('\n');
-                let _ = reader.get_mut().write_all(out.as_bytes());
+                answer(conn, &node, hub.as_ref());
             }
         });
     // Without it a second launch can't hand over to this one; the app
     // still works.
     if let Err(e) = started {
         log::warn!("single-instance socket unavailable: could not start its thread: {e}");
+    }
+}
+
+/// Reads the request on `conn` and answers it, on a thread of its own where
+/// that may take a while. `hub`: see [`serve`].
+fn answer(conn: Stream, node: &Arc<Node>, hub: Option<&Arc<crate::api::events::Hub>>) {
+    if !from_me(&conn) {
+        return;
+    }
+    let mut reader = BufReader::new(conn);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let resp = match serde_json::from_str::<IpcRequest>(&line) {
+        // Long-lived: on a thread of their own, the connection
+        // theirs (the command sends nothing more until answered).
+        Ok(IpcRequest::Tunnel { device, port }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-tunnel", move || {
+                crate::tunnel::relay::serve_tunnel(node, Arc::new(conn), device, port)
+            });
+            return;
+        }
+        Ok(IpcRequest::Service { device, service }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-service", move || {
+                crate::service::relay::serve(node, Arc::new(conn), device, service)
+            });
+            return;
+        }
+        Ok(IpcRequest::Take { id }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-take", move || {
+                crate::service::relay::serve_parked(node, Arc::new(conn), id)
+            });
+            return;
+        }
+        Ok(IpcRequest::Forward { rules }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-forward", move || {
+                crate::tunnel::relay::serve_forward(node, Arc::new(conn), rules)
+            });
+            return;
+        }
+        // A command may take a while (reaching a device): on
+        // its own thread, so others aren't held up.
+        Ok(IpcRequest::Engine {
+            name: cmd,
+            args,
+            proofs,
+        }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-engine", move || {
+                run_engine(&node, conn, &cmd, args, &proofs)
+            });
+            return;
+        }
+        Ok(IpcRequest::Subscribe) if hub.is_some() => {
+            let Some(hub) = hub.cloned() else { return };
+            let conn = reader.into_inner();
+            on_thread("ipc-subscriber", move || follow(&hub, conn));
+            return;
+        }
+        Ok(IpcRequest::Cli { args, cwd, proofs }) => {
+            let node = node.clone();
+            let conn = reader.into_inner();
+            on_thread("ipc-cli", move || {
+                crate::cli::serve_cli(node, conn, args, cwd, proofs)
+            });
+            return;
+        }
+        Ok(IpcRequest::Quit) if hub.is_some() => {
+            let resp = IpcResponse {
+                ok: true,
+                message: "quitting".into(),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap_or_default();
+            out.push('\n');
+            let _ = reader.get_mut().write_all(out.as_bytes());
+            log::info!("quitting: the program is being replaced");
+            crate::discovery::shutdown(node);
+            // Not a clean exit: the service starts it again.
+            std::process::exit(3);
+        }
+        Ok(IpcRequest::HandOver) if hub.is_none() => {
+            node.push_ui_event(UiEvent::HandOver);
+            IpcResponse {
+                ok: true,
+                message: "ok".into(),
+            }
+        }
+        Ok(IpcRequest::Build) => IpcResponse {
+            ok: true,
+            message: crate::cli::version_line().into(),
+        },
+        Ok(IpcRequest::Hello) => IpcResponse {
+            ok: true,
+            message: if hub.is_some() { "daemon" } else { "app" }.into(),
+        },
+        Ok(req) => handle(node, req),
+        Err(e) => IpcResponse {
+            ok: false,
+            message: format!("bad request: {e}"),
+        },
+    };
+    let mut out = serde_json::to_string(&resp).unwrap_or_default();
+    out.push('\n');
+    let _ = reader.get_mut().write_all(out.as_bytes());
+}
+
+fn on_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+}
+
+/// Runs a front end's command, and answers with its value.
+fn run_engine(
+    node: &Arc<Node>,
+    mut conn: Stream,
+    cmd: &str,
+    args: serde_json::Value,
+    proofs: &crate::proof::Proofs,
+) {
+    let r = match crate::proof::check(&crate::proof::from_json(&args), proofs) {
+        Ok(()) => node.rt.block_on(crate::api::call(node, cmd, args)),
+        Err(e) => Err(e.to_string()),
+    };
+    let resp = match r {
+        Ok(value) => EngineResponse {
+            ok: true,
+            message: String::new(),
+            value,
+        },
+        Err(message) => EngineResponse {
+            ok: false,
+            message,
+            value: serde_json::Value::Null,
+        },
+    };
+    let mut out = serde_json::to_string(&resp).unwrap_or_default();
+    out.push('\n');
+    let _ = conn.write_all(out.as_bytes());
+}
+
+/// Sends the front end on `conn` each update until it goes away.
+fn follow(hub: &crate::api::events::Hub, mut conn: Stream) {
+    let updates = hub.subscribe();
+    let mut out = serde_json::to_string(&IpcResponse {
+        ok: true,
+        message: "ok".into(),
+    })
+    .unwrap_or_default();
+    out.push('\n');
+    if conn.write_all(out.as_bytes()).is_err() {
+        return;
+    }
+    for u in updates {
+        let mut line = serde_json::to_string(&u).unwrap_or_default();
+        line.push('\n');
+        if conn.write_all(line.as_bytes()).is_err() {
+            return; // the front end went away
+        }
     }
 }
 
