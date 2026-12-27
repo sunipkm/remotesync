@@ -103,6 +103,23 @@ pub fn dock_icon() {
     unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
 }
 
+/// The window's size while connecting, until the picture's is known.
+const SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
+
+/// Whether a window of `size` is no longer as [`Connecting::open`] made it:
+/// the user maximized, tiled or resized it (or the window manager did).
+/// Rounding to pixels is no change.
+fn changed(size: LogicalSize<f64>) -> bool {
+    (size.width - SIZE.width).abs() > 2.0 || (size.height - SIZE.height).abs() > 2.0
+}
+
+/// Whether the window that opened while connecting keeps its size when the
+/// picture arrives.
+pub fn keeps_size(window: &Window) -> bool {
+    super::viewer::fills_screen(window)
+        || changed(window.inner_size().to_logical(window.scale_factor()))
+}
+
 pub struct Connecting {
     window: Arc<Window>,
     spinner: Option<Spinner>,
@@ -114,7 +131,7 @@ impl Connecting {
         let attrs = with_app_icon(
             Window::default_attributes()
                 .with_title(format!("{title} — Connecting…"))
-                .with_inner_size(LogicalSize::new(960.0, 600.0))
+                .with_inner_size(SIZE)
                 .with_position(LogicalPosition::new(60.0, 60.0)),
         );
         let window = Arc::new(event_loop.create_window(attrs)?);
@@ -303,7 +320,17 @@ mod drawn {
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
-    use super::read_png;
+    use super::{SIZE, changed, read_png};
+    use winit::dpi::LogicalSize;
+
+    #[test]
+    fn a_window_resized_while_connecting_is_told_from_one_that_was_not() {
+        assert!(!changed(SIZE));
+        // 960 at a scale of 1.35, in whole pixels.
+        assert!(!changed(LogicalSize::new(1295.0 / 1.35, 810.0 / 1.35)));
+        assert!(changed(LogicalSize::new(1728.0, 1084.0)), "maximized");
+        assert!(changed(LogicalSize::new(960.0, 1084.0)), "tiled");
+    }
 
     #[test]
     fn an_icon_is_read_with_and_without_alpha() {

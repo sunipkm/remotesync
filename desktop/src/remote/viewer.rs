@@ -509,10 +509,9 @@ impl View {
         }
     }
 
-    /// Opens the window, the `n`th, set off from the ones before it.
     /// Opens the window, the `n`th, set off from the ones before it; or
     /// takes `adopt` over (the window it opened in while connecting), sized
-    /// for the picture.
+    /// for the picture unless the user gave it a size meanwhile.
     fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -522,7 +521,9 @@ impl View {
         let size = fit_window(event_loop.primary_monitor(), self.size);
         let window = match adopt {
             Some(w) => {
-                let _ = w.request_inner_size(size);
+                if !super::connecting::keeps_size(&w) {
+                    let _ = w.request_inner_size(size);
+                }
                 w
             }
             None => {
@@ -632,7 +633,7 @@ impl View {
                 s.picture(self.size);
             }
             if let Some(w) = &self.window {
-                let _ = w.request_inner_size(fit_window(w.current_monitor(), self.size));
+                fit_to(w, self.size);
             }
         }
         self.retitle();
@@ -1184,7 +1185,7 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                     s.picture(view.size);
                 }
                 if let Some(w) = &view.window {
-                    let _ = w.request_inner_size(fit_window(w.current_monitor(), view.size));
+                    fit_to(w, view.size);
                 }
             }
             Incoming::Route(left) => {
@@ -1343,6 +1344,20 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         }
         view.track_pointer(&event, self.button_shown);
         view.input_event(event);
+    }
+}
+
+/// Whether the window is maximized or fills the screen.
+pub fn fills_screen(window: &Window) -> bool {
+    window.fullscreen().is_some() || window.is_maximized()
+}
+
+/// Sizes the window for a picture of a new `size`. One that fills the screen
+/// stays as it is: macOS would shrink its content, and Windows end its
+/// maximized state.
+fn fit_to(window: &Window, size: (u32, u32)) {
+    if !fills_screen(window) {
+        let _ = window.request_inner_size(fit_window(window.current_monitor(), size));
     }
 }
 
