@@ -28,15 +28,15 @@ Server setup is described in [docs/SERVER.md](docs/SERVER.md) for system adminis
 
 ## Installation
 
-| Platform              | Package                                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------------ |
-| Windows               | `RemoteSync_<version>_x64-setup.exe` (for everyone on the computer, or the current user only)          |
-| macOS (Apple silicon) | `RemoteSync_<version>_aarch64.dmg`                                                                     |
-| Linux                 | `RemoteSync_<version>_amd64.deb`, `RemoteSync-<version>-1.x86_64.rpm`                                  |
-| Linux, headless       | `remotesync-cli_<version>_amd64.deb`, `remotesync-cli_<version>_arm64.deb` (Debian 12+, Ubuntu 22.04+) |
-| Linux, host device    | `remotesync-host_<version>_amd64.deb` (Debian 12+, Ubuntu 22.04+)                                      |
-| Windows, host device  | `RemoteSync-Host_<version>_x64-setup.zip` (Windows 10+)                                                |
-| Server                | `remotesync-server_<version>_amd64.deb`, `remotesync-server_<version>_arm64.deb`                       |
+| Platform                          | Package                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Windows                           | `RemoteSync_<version>_x64-setup.exe` (for everyone on the computer, or the current user only)          |
+| macOS 15 or later (Apple silicon) | `RemoteSync_<version>_aarch64.dmg`                                                                     |
+| Linux                             | `RemoteSync_<version>_amd64.deb`, `RemoteSync-<version>-1.x86_64.rpm`                                  |
+| Linux, headless                   | `remotesync-cli_<version>_amd64.deb`, `remotesync-cli_<version>_arm64.deb` (Debian 12+, Ubuntu 22.04+) |
+| Linux, host device                | `remotesync-host_<version>_amd64.deb` (Debian 12+, Ubuntu 22.04+)                                      |
+| Windows, host device              | `RemoteSync-Host_<version>_x64-setup.zip` (Windows 10+)                                                |
+| Server                            | `remotesync-server_<version>_amd64.deb`, `remotesync-server_<version>_arm64.deb`                       |
 
 Packages are published on the [releases page](https://github.com/sunipkm/remotesync/releases).
 The desktop app supports self-update.

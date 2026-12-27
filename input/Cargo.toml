@@ -50,7 +50,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# new_scroll_event needs "highsierra" (macOS 10.13; the app needs 11).
+# new_scroll_event needs "highsierra".
 core-graphics = { version = "0.25", features = ["highsierra"] }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"

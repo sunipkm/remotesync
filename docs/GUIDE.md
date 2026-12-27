@@ -369,7 +369,7 @@ Voice and video calls connect two people who can message each other, from device
 - *Share Screen*, in the call window, shares a monitor or a single window with the other device.
   The system's picker chooses what is shared.
   On Linux, this is the desktop's screen-sharing dialog (the ScreenCast portal), on X11 and Wayland alike.
-  On macOS, sharing requires macOS 14 or later, and uses the system's content-sharing picker, which chooses a window, an application or a display.
+  On macOS, this is the system's content-sharing picker, which chooses a window, an application or a display.
   While sharing, a small window stays on top of the others with the share's time and *Stop Sharing*, so that sharing can be stopped while the app's window is hidden or covered.
   On macOS and Windows, that window is kept out of the shared picture; on Linux, a shared monitor shows it.
   The other device opens the shared picture in a viewer window, without control, which closes when sharing stops or the call ends.
@@ -603,7 +603,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Frame Rate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
 - On Linux under Wayland, the window has no button, and the shortcut opens the menu.
 
-Windows computers, Macs with macOS 15 or later and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS 15 or later.
+Windows computers, Macs and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS.
 A Linux computer running Wayland shares its screen through the login-screen helper, which requires *Type at the login screen*, enabled by an administrator whose RemoteSync runs from boot, and shows only that administrator's own session.
 On Windows, the screen is encoded by the graphics hardware's H.264 encoder, or by the encoder built into Windows where there is none.
 With *Keep running when logged out*, the console agent of RemoteSync's service captures the screen, so a session also shows the lock screen and UAC prompts, and accepts input there.

@@ -152,7 +152,7 @@ impl Source for Picker {
     }
 }
 
-/// The system's picker (macOS 14 and later), then a stream of what
+/// The system's picker, then a stream of what
 /// was picked. The picker stays active while sharing, and is
 /// deactivated when the share ends.
 pub fn pick() -> Result<Box<dyn Source>> {

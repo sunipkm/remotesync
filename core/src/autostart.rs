@@ -1,12 +1,12 @@
 //! Starting RemoteSync when the user logs in, in the background (tray only,
 //! no window: `remotesync --background`).
 //!
-//! - **macOS 13+**: the app itself, registered with
+//! - **macOS**: the app itself, registered with
 //!   `SMAppService.mainApp`, so it's listed under System Settings →
 //!   General → Login Items → Open at Login with its name and icon. macOS
 //!   starts it without arguments; the launch event says it's a login item
-//!   (see [`launched_at_login`]). Older macOS, and runs from outside an
-//!   app bundle: a standalone LaunchAgent in `~/Library/LaunchAgents`.
+//!   (see [`launched_at_login`]). Runs from outside an app bundle: a
+//!   standalone LaunchAgent in `~/Library/LaunchAgents`.
 //! - **Windows**: the per-user `Run` registry key.
 //! - **Linux**: an XDG autostart entry, `~/.config/autostart/remotesync.desktop`.
 //!
@@ -136,17 +136,16 @@ pub fn launched_at_login() -> bool {
     false
 }
 
-/// The app's own login item (macOS 13+).
+/// The app's own login item.
 #[cfg(target_os = "macos")]
 mod mainapp {
     use anyhow::{Result, anyhow};
     use objc2::rc::Retained;
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-    /// The service, when this macOS has `SMAppService` and RemoteSync runs
-    /// from an app bundle (a login item must be an app).
+    /// The service, when RemoteSync runs from an app bundle
+    /// (a login item must be an app).
     pub fn service() -> Option<Retained<SMAppService>> {
-        objc2::runtime::AnyClass::get(c"SMAppService")?;
         let exe = crate::fsutil::current_exe().ok()?;
         // …/RemoteSync.app/Contents/MacOS/remotesync
         let bundle = exe.parent()?.parent()?.parent()?;
