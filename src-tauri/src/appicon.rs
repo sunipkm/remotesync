@@ -6,7 +6,8 @@
 //!   shortcut, not the window's: the shortcuts (Start menu, desktop, taskbar
 //!   pins) are pointed at an `.ico` in the accent, the way Chrome gives each
 //!   profile its own taskbar icon;
-//! - the macOS Dock icon, while the app runs.
+//! - the macOS Dock icon, while the app runs;
+//! - the remote desktop viewer's icon, as a file: it is a process of its own.
 //!
 //! The menu bar icon on macOS is a template image macOS tints itself.
 
@@ -24,6 +25,13 @@ pub fn set(
     window: Vec<u8>,
     app_icon: Vec<Vec<u8>>,
 ) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    let viewer = app_icon.first().map(Vec::as_slice).unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    let viewer = window.as_slice();
+    if let Err(e) = leave_for_viewer(viewer) {
+        log::warn!("the viewer's icon: {e}");
+    }
     #[cfg(not(target_os = "macos"))]
     {
         use tauri::Manager;
@@ -47,6 +55,18 @@ pub fn set(
     #[cfg(target_os = "macos")]
     let _ = (accent, tray, window);
     Ok(())
+}
+
+/// Leaves the icon where the viewer takes it from; an empty one removes it.
+fn leave_for_viewer(png: &[u8]) -> std::io::Result<()> {
+    let file = remotesync_desktop::remote::icon_file(&remotesync_core::config::home_dir());
+    if !png.is_empty() {
+        return std::fs::write(file, png);
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The accent's Dock image, set last: macOS puts back the bundle's icon

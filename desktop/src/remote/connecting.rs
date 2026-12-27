@@ -13,11 +13,24 @@ use winit::window::{Window, WindowAttributes, WindowId};
 /// How often the spinner moves (where it is drawn here: Linux, Windows).
 pub const FRAME: Duration = Duration::from_millis(80);
 
-/// The program's icon on a viewer window, in its title bar and the taskbar
-/// (Windows: from the program's resources, where the app's build puts it
-/// as resource 32512; winit otherwise gives the system's generic icon).
-/// Elsewhere the system takes it from the app.
+/// The app's icon on a viewer window, in its title bar and the taskbar: in
+/// the app's accent ([`super::icon_file`]); without it, on Windows the
+/// icon in the program's resources, where the app's build puts it as
+/// resource 32512 (winit otherwise gives the system's generic icon).
+/// On macOS, windows have none: see [`dock_icon`].
 pub fn with_app_icon(attrs: WindowAttributes) -> WindowAttributes {
+    #[cfg(not(target_os = "macos"))]
+    match accent_icon() {
+        Ok(icon) => {
+            #[cfg(windows)]
+            let attrs = {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attrs.with_taskbar_icon(Some(icon.clone()))
+            };
+            return attrs.with_window_icon(Some(icon));
+        }
+        Err(e) => log::debug!("viewer: no icon in the accent: {e:#}"),
+    }
     #[cfg(windows)]
     {
         use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
@@ -33,6 +46,61 @@ pub fn with_app_icon(attrs: WindowAttributes) -> WindowAttributes {
     }
     #[cfg(not(windows))]
     attrs
+}
+
+/// The app's icon as the app left it.
+#[cfg(not(target_os = "macos"))]
+fn accent_icon() -> Result<winit::window::Icon> {
+    let file = std::fs::File::open(super::icon_file(&remotesync_core::config::home_dir()))?;
+    let (rgba, width, height) = read_png(std::io::BufReader::new(file))?;
+    Ok(winit::window::Icon::from_rgba(rgba, width, height)?)
+}
+
+/// A PNG's pixels as RGBA, its width and height.
+#[cfg(not(target_os = "macos"))]
+fn read_png(from: impl std::io::BufRead + std::io::Seek) -> Result<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(from);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let Some(size) = reader.output_buffer_size() else {
+        anyhow::bail!("too large");
+    };
+    let mut pixels = vec![0; size];
+    let info = reader.next_frame(&mut pixels)?;
+    pixels.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => pixels,
+        // Opaque: a browser may leave the alpha out.
+        png::ColorType::Rgb => pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| p.iter().copied().chain([255]))
+            .collect(),
+        other => anyhow::bail!("not in colour ({other:?})"),
+    };
+    Ok((rgba, info.width, info.height))
+}
+
+/// The viewer's Dock icon in the app's accent: the viewer is a process of
+/// its own, which has the installed icon otherwise.
+#[cfg(target_os = "macos")]
+pub fn dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    // None for the default accent.
+    let Ok(png) = std::fs::read(super::icon_file(&remotesync_core::config::home_dir())) else {
+        return;
+    };
+    let (Some(mtm), Some(image)) = (
+        MainThreadMarker::new(),
+        NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png)),
+    ) else {
+        return;
+    };
+    // SAFETY: on the main thread, with an image.
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
 }
 
 pub struct Connecting {
@@ -230,5 +298,28 @@ mod drawn {
             }
             let _ = buf.present();
         }
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::read_png;
+
+    #[test]
+    fn an_icon_is_read_with_and_without_alpha() {
+        for (color, pixel, want) in [
+            (png::ColorType::Rgba, vec![1, 2, 3, 4], [1, 2, 3, 4]),
+            (png::ColorType::Rgb, vec![1, 2, 3], [1, 2, 3, 255]),
+        ] {
+            let mut file = Vec::new();
+            let mut encoder = png::Encoder::new(&mut file, 2, 1);
+            encoder.set_color(color);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixel.repeat(2)).unwrap();
+            writer.finish().unwrap();
+            let (rgba, w, h) = read_png(std::io::Cursor::new(file)).unwrap();
+            assert_eq!((rgba, w, h), (want.repeat(2), 2, 1));
+        }
+        assert!(read_png(std::io::Cursor::new(b"not a PNG".to_vec())).is_err());
     }
 }

@@ -53,6 +53,8 @@ glow = "0.17"
 # Its viewer's pictures, decoded by GStreamer, into the window
 # (remote/screen_linux.rs).
 softbuffer = { version = "0.4", optional = true }
+# The viewer's icon in the app's accent (remote/connecting.rs).
+png = { version = "0.18", optional = true }
 # The viewer's error dialog (the backend the app's dialogs use).
 rfd = { version = "0.18", default-features = false, features = ["gtk3"], optional = true }
 # The session menu's GTK (remote/menu.rs), as muda's.
@@ -102,6 +104,8 @@ windows = { version = "0.62", features = [
 # doesn't decode, and its error dialog.
 raw-window-handle = { version = "0.6", optional = true }
 softbuffer = { version = "0.4", optional = true }
+# The viewer's icon in the app's accent (remote/connecting.rs).
+png = { version = "0.18", optional = true }
 rfd = { version = "0.18", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -110,8 +114,8 @@ rfd = { version = "0.18", default-features = false, optional = true }
 # call's camera through AVCaptureSession (call/camera.rs).
 raw-window-handle = { version = "0.6", optional = true }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSArray", "NSBundle", "NSError", "NSDictionary", "NSValue"] }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSScreen", "NSButton", "NSControl", "NSProgressIndicator"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSGeometry", "NSArray", "NSBundle", "NSError", "NSDictionary", "NSValue"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSView", "NSResponder", "NSRunningApplication", "NSScreen", "NSButton", "NSControl", "NSProgressIndicator", "NSImage"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "AVQueuedSampleBufferRendering", "AVAnimation", "AVCaptureSession", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureVideoDataOutput", "AVCaptureSessionPreset", "AVMediaFormat", "objc2-quartz-core", "objc2-core-media", "objc2-core-video"] }
 objc2-core-media = "0.3"
 objc2-core-foundation = "0.3"
@@ -141,6 +145,7 @@ viewer = [
   "dep:unsafe-libopus",
   "dep:ashpd",
   "dep:softbuffer",
+  "dep:png",
   "dep:rfd",
   "dep:gtk",
   "dep:raw-window-handle",

@@ -1043,6 +1043,9 @@ fn is_menu_shortcut(event: &winit::event::KeyEvent, mods: winit::keyboard::Modif
 
 impl ApplicationHandler<(usize, Incoming)> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Once the app is in the Dock, which gives it the bundle's icon.
+        #[cfg(target_os = "macos")]
+        super::connecting::dock_icon();
         if let Some(p) = &self.pending
             && self.connecting.is_none()
         {

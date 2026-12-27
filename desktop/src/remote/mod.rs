@@ -205,6 +205,12 @@ pub fn main_if_view() -> Option<i32> {
     }
 }
 
+/// Where the app leaves its icon in the chosen accent (a PNG), for the
+/// viewer, a process of its own. Absent, the installed icon is used.
+pub fn icon_file(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("viewer-icon.png")
+}
+
 /// `remotesync view …`: the viewer's window, or a diagnosis.
 #[cfg(feature = "viewer")]
 fn view_command(args: &[String]) -> i32 {
