@@ -482,6 +482,42 @@ async fn a_connection_over_a_punched_path() {
     s.finish().await;
 }
 
+/// iroh learns the relay together with a punched path, even before the
+/// account server lists the other device: a connection formed over that path
+/// has the relay to fall back to.
+#[tokio::test]
+async fn a_punched_path_comes_with_the_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::load_or_create(dir.path()).unwrap();
+    let cfg = RemoteConfig {
+        loopback: true,
+        alpns: vec![b"test/1".to_vec()],
+        punched: true,
+        ..Default::default()
+    };
+    let r = Remote::bind(&id, cfg, Arc::new(|_| true)).await.unwrap();
+    *r.relay.locked() = Some("https://relay.example.org".parse().unwrap());
+    let other = Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+    let sock = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let to = sock.local_addr().unwrap();
+    r.add_punched(&other.public_key(), sock, to).unwrap();
+    let id = super::addr::endpoint_id(&other.public_key()).unwrap();
+    let t = Instant::now();
+    loop {
+        let info = r.ep.remote_info(id).await;
+        let known: Vec<TransportAddr> = info
+            .iter()
+            .flat_map(|i| i.addrs().map(|a| a.addr().clone()))
+            .collect();
+        if known.iter().any(|a| matches!(a, TransportAddr::Custom(_))) {
+            assert!(known.iter().any(TransportAddr::is_relay), "{known:?}");
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "{known:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Two devices share one connection: an operation from the device that
 /// accepted a connection goes on it too, and the device that opened it
 /// serves it.

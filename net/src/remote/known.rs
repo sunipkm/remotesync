@@ -151,7 +151,8 @@ impl Remote {
         };
         let id = endpoint_id(key)?;
         p.add(sock, to);
-        {
+        let relay = self.relay.locked().clone();
+        let mut addr = {
             let mut peers = self.peers.locked();
             let known = peers.entry(*key).or_default();
             // One punched path per device: a newer punch replaces the
@@ -160,8 +161,15 @@ impl Remote {
                 p.remove(before);
             }
             known.punched = Some(to);
-            self.lookup
-                .set_endpoint_info(merged(id, known, self.relay.locked().clone())?);
+            let addr = merged(id, known, relay.clone())?;
+            self.lookup.set_endpoint_info(addr.clone());
+            addr
+        };
+        // With the relay, which every device attaches to, listed yet or not: a
+        // connection that forms over the punched path before iroh has looked
+        // the rest up would have nothing to fall back to.
+        if addr.relay_urls().next().is_none() {
+            addr.addrs.extend(relay.map(TransportAddr::Relay));
         }
         let ours = self.pool.locked().contains_key(key);
         let theirs = self.accepted.locked().contains_key(key);
@@ -174,7 +182,6 @@ impl Remote {
             }
         );
         let ep = self.ep.clone();
-        let addr = EndpointAddr::from_parts(id, [TransportAddr::Custom(punched::addr(to))]);
         self.rt.spawn(async move {
             let _ = tokio::time::timeout(CONNECT_TIMEOUT, ep.add_remote_addrs(addr)).await;
         });
