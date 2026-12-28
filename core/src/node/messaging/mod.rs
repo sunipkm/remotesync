@@ -209,6 +209,9 @@ impl Node {
     /// `peer` showed up: delivers what was waiting for it, and read
     /// receipts it hasn't had; at most every 25 seconds.
     pub fn chat_retry_failed(self: &Arc<Self>, peer: &str) {
+        if self.leaves_chats.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let (waiting, receipts) = {
             let mut store = self.chat.locked();
             (store.waiting(peer), store.receipts_due(peer))

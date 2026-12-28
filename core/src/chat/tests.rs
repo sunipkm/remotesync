@@ -70,8 +70,12 @@ fn history_held_by_another_process_is_read_later() {
     assert!(s.add("peer", m("b")).is_err());
     assert!(s.delete_chat("peer").is_err(), "not known to be empty");
     assert!(!s.open_again(), "still held");
+    assert!(s.is_held_elsewhere());
     drop(before);
 
+    // Read by something else first: it is still told.
+    assert_eq!(s.messages("peer").len(), 1);
+    assert!(!s.is_held_elsewhere());
     assert!(s.open_again());
     assert!(!s.open_again(), "told once");
     assert_eq!(s.messages("peer").len(), 1);

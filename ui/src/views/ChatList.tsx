@@ -2,7 +2,7 @@
 // latest message. Snapped narrow, only the pictures show.
 
 import { useState } from "react";
-import { ArrowsDownUpIcon, BellSlashIcon, MagnifyingGlassIcon, PushPinIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowsDownUpIcon, BellSlashIcon, ChatCircleIcon, MagnifyingGlassIcon, PushPinIcon, UserPlusIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Shell } from "../App";
 import { AdminBadge, isAdmin } from "../components/AdminBadge";
@@ -48,6 +48,18 @@ function when(ts: number): string {
   if (d.toDateString() === now.toDateString()) return time(ts);
   if (now.getTime() - ts < 6 * 86400e3) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** In place of the chats while another process has the chat history. */
+export function ChatsUnavailable() {
+  return (
+    <div className="placeholder">
+      <div className="big"><ChatCircleIcon size={30} /></div>
+      <h3>Chats Not Available</h3>
+      <div>Another RemoteSync process on this device is using the chat history.</div>
+      <div>The chats will be shown when that process ends. No messages were deleted.</div>
+    </div>
+  );
 }
 
 export function useConvoOrder(shell: Shell) {
@@ -171,7 +183,7 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
             {found.length === 0 && <div className="empty">No results for “{q.trim()}”.</div>}
             {found.map(row)}
           </>
-        ) : all.length === 0 ? (
+        ) : snap.chatsUnavailable ? <ChatsUnavailable /> : !all.some((c) => c.key !== mine) ? (
           <div className="placeholder">
             <div className="big"><UserPlusIcon size={30} /></div>
             <h3>No Chats</h3>
@@ -184,6 +196,14 @@ export function ChatList({ shell, current, narrow }: { shell: Shell; current: st
             {pins.map(row)}
             {rest.length > 0 && <div className="sect">Chats</div>}
             {rest.map(row)}
+            {pins.length + rest.length === 0 && (
+              <div className="placeholder">
+                <div className="big"><ChatCircleIcon size={30} /></div>
+                <h3>No Chats</h3>
+                <div>Choose a collaborator to start a chat.</div>
+                <button className="btn primary" onClick={() => shell.go("people")}>Show People</button>
+              </div>
+            )}
           </>
         )}
       </div>

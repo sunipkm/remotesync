@@ -344,7 +344,7 @@ impl Node {
     /// have their own setting).
     pub(super) fn chat_apply_retention(&self) {
         let days = self.config.locked().chat_keep_days;
-        if days == 0 {
+        if days == 0 || self.leaves_chats.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         {

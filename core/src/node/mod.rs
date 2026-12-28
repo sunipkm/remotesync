@@ -299,6 +299,10 @@ pub struct Node {
     pub(crate) transports: Transports,
     next_id: AtomicU64,
     pub chat: Mutex<chat::Store>,
+    /// A command that has no part in chats (`tunnel`, `forward`, …): it
+    /// leaves them to the running RemoteSync. One process at a time can have
+    /// the history open, and such a command may run for hours.
+    pub(crate) leaves_chats: std::sync::atomic::AtomicBool,
     /// Live progress of attachment transfers, by `progress_key`.
     pub chat_progress: Mutex<std::collections::HashMap<String, Arc<Progress>>>,
     /// When failed chat messages to a device were last retried.
@@ -381,6 +385,7 @@ impl Node {
             conn_tests: Default::default(),
             transports,
             chat: Mutex::new(chat::Store::new(&home)),
+            leaves_chats: Default::default(),
             chat_progress: Default::default(),
             chat_retry: Default::default(),
             home,

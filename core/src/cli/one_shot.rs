@@ -170,6 +170,19 @@ pub(super) fn collaborator(node: &Node, login: &str) -> Result<u64> {
 
 async fn one_shot(node: Arc<Node>, cmd: Cmd) -> Result<()> {
     stdin_prompts(&node);
+    // Before discovery starts, which delivers waiting messages to the
+    // devices it finds.
+    node.leaves_chats.store(
+        !matches!(
+            cmd,
+            Cmd::Msg { .. }
+                | Cmd::History { .. }
+                | Cmd::Sync
+                | Cmd::AcceptFile { .. }
+                | Cmd::DeclineFile { .. }
+        ),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let needs_discovery = matches!(
         cmd,
         Cmd::Devices { .. }

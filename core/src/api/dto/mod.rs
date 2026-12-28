@@ -50,6 +50,8 @@ pub struct Snapshot {
     pub transfers: Vec<TransferDto>,
     pub prompts: Vec<PromptDto>,
     pub chats: Vec<ChatSummary>,
+    /// The chat history cannot be read now: another RemoteSync process has it.
+    pub chats_unavailable: bool,
     /// This account ("My devices") and each collaborator, with their
     /// devices (one conversation each).
     pub people: Vec<PersonDto>,
@@ -160,6 +162,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
     let transfers = transfers(node);
     let prompts = prompts(node);
     let chats = chats(node, &cfg);
+    let chats_unavailable = node.chat.locked().is_held_elsewhere();
 
     Snapshot {
         me: Me {
@@ -176,6 +179,7 @@ pub fn snapshot(node: &Node) -> Snapshot {
         transfers,
         prompts,
         chats,
+        chats_unavailable,
         people: people(node, &cfg),
         log: node.log.locked().iter().rev().cloned().collect(),
         integration_installed: crate::integration::is_installed(),

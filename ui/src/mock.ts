@@ -113,7 +113,9 @@ function snapshot(): Snapshot {
     ],
     transfers,
     prompts,
-    chats: [
+    // `?chats=none`: no messages yet; `?chats=held`: another process has them.
+    chatsUnavailable: params.get("chats") === "held",
+    chats: params.get("chats") ? [] : [
       { peer: BRAVO, unread: params.get("view") === "chat" || !messages[BRAVO].length ? 0 : 2,
         last: messages[BRAVO].length ? { preview: "Sending the report now — let me know…", ts: now - 60e3, outgoing: true } : null },
       { peer: ATLAS, unread: 0, last: null },

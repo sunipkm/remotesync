@@ -18,7 +18,7 @@ import { isMuted, summary, type Convo } from "../lib/convos";
 import { bytes, day, plural, rate, time } from "../lib/format";
 import { splitLinks } from "../lib/links";
 import { PRESENCE, devicePresence, personStatus } from "../lib/presence";
-import { ConvoMark } from "./ChatList";
+import { ChatsUnavailable, ConvoMark } from "./ChatList";
 
 export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; convo: Convo; own: boolean; infoOpen: boolean }) {
   const { snap } = shell;
@@ -218,13 +218,13 @@ export function Conversation({ shell, convo, own, infoOpen }: { shell: Shell; co
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
       >
         {loadError && <div className="empty danger" style={{ alignSelf: "center", marginTop: 20 }}>Could not load messages: {loadError}</div>}
-        {!loadError && messages.length === 0 && (
+        {!loadError && messages.length === 0 && (snap.chatsUnavailable ? <ChatsUnavailable /> : (
           <div className="placeholder">
             <div className="big"><PaperPlaneTiltIcon size={28} /></div>
             <h3>No messages yet</h3>
             {own && <div>Notes, links and files sent here are synchronized across your user devices.</div>}
           </div>
-        )}
+        ))}
         {messages.map((m, i) => {
           const d = day(m.ts);
           const sep = d !== lastDay;

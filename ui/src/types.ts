@@ -12,6 +12,9 @@ export interface Snapshot {
   transfers: Transfer[];
   prompts: Prompt[];
   chats: ChatSummary[];
+  /** The chat history cannot be read now: another RemoteSync process has it
+   *  (absent from an older daemon). */
+  chatsUnavailable?: boolean;
   /** This account ("My devices") and each collaborator, with their devices. */
   people: Person[];
   log: string[];

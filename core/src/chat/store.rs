@@ -53,7 +53,8 @@ pub struct Store {
     /// running app.
     db: Option<redb::Database>,
     convos: HashMap<String, Vec<Message>>,
-    /// The database could not be opened when it was last wanted: another
+    /// The database could not be opened when it was wanted, and that it is
+    /// open now has not been told yet (see [`Store::open_again`]): another
     /// RemoteSync still has it, as while one version replaces another.
     held_elsewhere: bool,
     /// What a conversation that could not be read shows meanwhile: nothing.
@@ -105,7 +106,7 @@ impl Store {
             {
                 log::warn!("chat history: {e:#}");
             }
-            self.held_elsewhere = opened.is_err();
+            self.held_elsewhere |= opened.is_err();
             self.db = Some(opened?);
         }
         self.db
@@ -116,7 +117,17 @@ impl Store {
     /// Tries again to open a database that could not be opened. Returns
     /// whether it is open now, so that the conversations can be shown.
     pub fn open_again(&mut self) -> bool {
-        self.held_elsewhere && self.db().is_ok()
+        let open = self.held_elsewhere && self.db().is_ok();
+        if open {
+            self.held_elsewhere = false;
+        }
+        open
+    }
+
+    /// Whether the conversations cannot be read now, as another process has
+    /// the database.
+    pub fn is_held_elsewhere(&self) -> bool {
+        self.held_elsewhere && self.db.is_none()
     }
 
     /// One conversation, oldest first, from the database.
