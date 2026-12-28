@@ -26,6 +26,12 @@ pub struct PeerAddr {
 }
 
 impl PeerAddr {
+    /// Its IP addresses, in order: they change with its network, its ports
+    /// more often.
+    pub fn ips(&self) -> std::collections::BTreeSet<std::net::IpAddr> {
+        self.direct.iter().map(SocketAddr::ip).collect()
+    }
+
     pub fn key_bytes(&self) -> Result<[u8; 32]> {
         parse_key(&self.key)
     }

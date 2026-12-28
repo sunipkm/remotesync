@@ -28,6 +28,8 @@ tokio-websockets = { version = "0.13.3", features = ["client", "ring", "rustls-w
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
+# A server that goes silent (src/client.rs).
+tokio-websockets = { version = "0.13.3", features = ["server"] }
 ed25519-dalek = "3"
 tempfile = "3.27.0"
 

@@ -19,7 +19,11 @@ impl Node {
     /// Gives the endpoint the account's relay once signed in, and keeps the
     /// server told where this device can be reached.
     pub(super) async fn ensure_remote(self: &Arc<Self>, info: &ServerInfo) -> Result<()> {
-        if self.account.locked().remote.is_some() {
+        let held = self.account.locked().remote.clone();
+        if let Some(remote) = held {
+            // Signed in again: attempts that failed while the server didn't
+            // pass their offers on may work now.
+            remote.punch_reset();
             return Ok(());
         }
         let remote = self.bind_endpoint().await?;
@@ -31,10 +35,11 @@ impl Node {
             }
             None => remote.clear_relay().await,
         }
-        let signed_in = {
+        let endpoint = {
             let mut st = self.account.locked();
             st.remote = Some(remote.clone());
-            st.signed_in
+            st.endpoints += 1;
+            st.endpoints
         };
         self.local_paths();
 
@@ -52,8 +57,18 @@ impl Node {
             if !remote.online(Duration::from_secs(10)).await {
                 log::info!("relay not reachable yet; direct connections only for now");
             }
+            let mut at = remote.addr().ips();
             loop {
-                if node.publish_presence(remote.addr()).is_err() {
+                let addr = remote.addr();
+                let now = addr.ips();
+                if now != at {
+                    // Another network (not only another port): attempts that
+                    // failed on the one before may work on this one.
+                    log::info!("this device's addresses changed: {} now", now.len());
+                    at = now;
+                    remote.punch_reset();
+                }
+                if node.publish_presence(addr).is_err() {
                     return;
                 }
                 tokio::select! {
@@ -68,9 +83,11 @@ impl Node {
                     // Re-announce now and then (the server forgets on reconnect).
                     _ = tokio::time::sleep(Duration::from_secs(300)) => {}
                 }
-                // Signed out, or signed in again (another loop for that).
+                // Signed out, perhaps in again since (another loop for that).
+                // Not when only the connection to the server is a new one:
+                // the endpoint, and this loop with it, outlasts those.
                 let st = node.account.locked();
-                if st.remote.is_none() || st.signed_in != signed_in {
+                if st.remote.is_none() || st.endpoints != endpoint {
                     return;
                 }
             }

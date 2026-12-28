@@ -172,6 +172,12 @@ pub struct Client {
 /// [`Client::check_connection`]) before the connection counts as dead.
 const CHECK_WAIT: Duration = Duration::from_secs(5);
 
+/// How often the server is pinged.
+const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 25_000 });
+
+/// A server silent for this long (it answers pings) is a dead connection.
+const SILENT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 75_000 });
+
 impl Client {
     /// Starts the connection task. Must be called within a Tokio runtime
     /// (inside one, or after `Handle::enter`).
@@ -188,7 +194,7 @@ impl Client {
     /// change, when the connection may be dead without either side knowing:
     /// without an answer within [`CHECK_WAIT`], the client connects again
     /// right away (otherwise it would notice only when the server has been
-    /// silent for 75 s).
+    /// silent for [`SILENT`]).
     pub fn check_connection(&self) {
         self.check.notify_one();
     }
@@ -292,7 +298,7 @@ async fn session(
             send(&mut ws, p).await?;
         }
 
-        let mut ping = tokio::time::interval(Duration::from_secs(25));
+        let mut ping = tokio::time::interval(PING);
         ping.tick().await;
         let mut certs = Certs::default();
         // A check in progress: when it started (see `Client::check_connection`).
@@ -332,6 +338,11 @@ async fn session(
                     }
                 }
                 _ = ping.tick() => {
+                    // Looked at here: the wait in `recv` starts over with
+                    // every turn of this loop.
+                    if heard.elapsed() >= SILENT {
+                        bail!("the server stopped answering");
+                    }
                     ws.send(Message::ping(Vec::<u8>::new())).await?;
                 }
                 _ = check.notified(), if checking.is_none() => {
@@ -462,14 +473,14 @@ async fn send(ws: &mut Ws, msg: &ClientMsg) -> Result<()> {
 }
 
 /// The next server message; `None` when the server closed the socket.
-/// Pings and pongs are handled by the library; anything silent for
-/// 75 s counts as a dead connection. `heard` is set to the time of every
+/// Pings and pongs are handled by the library; a server silent for
+/// [`SILENT`] counts as a dead connection. `heard` is set to the time of every
 /// frame received, pongs included.
 async fn recv(ws: &mut Ws, heard: &mut std::time::Instant) -> Result<Option<ServerMsg>> {
     loop {
-        let next = tokio::time::timeout(Duration::from_secs(75), ws.next())
+        let next = tokio::time::timeout(SILENT, ws.next())
             .await
-            .map_err(|_| anyhow!("server stopped answering"))?;
+            .map_err(|_| anyhow!("the server stopped answering"))?;
         let Some(msg) = next else { return Ok(None) };
         let msg = msg?;
         *heard = std::time::Instant::now();
@@ -491,6 +502,64 @@ mod tests {
 
     use super::*;
     use ed25519_dalek::Signer;
+
+    /// A connection that dies without a word, as with the network it ran on,
+    /// is noticed by the server's silence, however often this device pings.
+    #[tokio::test]
+    async fn a_silent_server_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = Arc::new(Identity::load_or_create(dir.path()).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let (_, mut ws) = tokio_websockets::ServerBuilder::new()
+                    .accept(tcp)
+                    .await
+                    .unwrap();
+                let info =
+                    serde_json::from_str(r#"{"protocol":"1.3","protocol_min_major":1}"#).unwrap();
+                let msg = ServerMsg::Challenge {
+                    nonce: "00".into(),
+                    info,
+                    server_proof: None,
+                };
+                ws.send(Message::text(serde_json::to_string(&msg).unwrap()))
+                    .await
+                    .unwrap();
+                // Open, and never looked at again: no answer to any ping.
+                held.push(ws);
+            }
+        });
+        let cfg = Config {
+            server: format!("http://{at}"),
+            name: "a".into(),
+            platform: "test".into(),
+            cli: true,
+            host: false,
+            asleep: Arc::default(),
+            away: Arc::default(),
+            session: None,
+            enroll_key: None,
+            login_with: None,
+            server_key: None,
+            tls: None,
+        };
+        let (client, mut events) = Client::spawn(cfg, identity);
+        let error = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(Event::Disconnected { error }) = events.recv().await {
+                    return error;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(error, "the server stopped answering");
+        client.stop();
+    }
 
     #[test]
     fn a_proof_holds_for_its_own_connection_only() {

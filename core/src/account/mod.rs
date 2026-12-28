@@ -103,6 +103,9 @@ pub struct State {
     pub status: Status,
     /// Counts the sign-ins to the account server (each connection).
     pub signed_in: u64,
+    /// Counts the endpoints given the account's relay (`remote`): one lasts
+    /// until this device signs out, over any number of connections.
+    endpoints: u64,
     /// This connection to the server has had this device's presence: the
     /// server introduces devices only once it knows where this one is.
     presence_sent: bool,

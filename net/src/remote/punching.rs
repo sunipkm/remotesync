@@ -149,8 +149,9 @@ impl Remote {
         self.punching.signal.locked().clone()
     }
 
-    /// Signed in again: attempts that failed before may work now.
-    pub(super) fn punch_reset(&self) {
+    /// Signed in again, or on another network: attempts that failed before
+    /// may work now.
+    pub fn punch_reset(&self) {
         self.punching.failed.locked().clear();
     }
 
