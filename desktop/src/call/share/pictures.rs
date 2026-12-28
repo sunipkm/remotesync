@@ -164,6 +164,7 @@ pub(super) fn send_pictures(
         live: false,
         acks,
         fps_most: 0,
+        clipboard: false,
     })?)?;
     let screen = controls
         .screen

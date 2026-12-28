@@ -7,6 +7,7 @@
 //!   view <device>`, which the app starts). It reaches the device through
 //!   the running app or daemon (`remotesync_core::service::relay`).
 
+mod clipboard;
 mod commands;
 mod picture;
 pub mod wire;

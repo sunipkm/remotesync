@@ -79,15 +79,19 @@ pub struct Hello {
     /// a host that says it takes them (`acks` in [`ToViewer::Granted`]).
     /// (Added later: see [`hello`].)
     pub acks: bool,
+    /// It shares the clipboard's text ([`ToHost::Clipboard`],
+    /// [`ToViewer::Clipboard`]), if it controls the host. (Added later: see
+    /// [`hello`].)
+    pub clipboard: bool,
 }
 
 /// The most frames a second a host sends, whatever the viewer asks for.
 pub const FPS_MOST: u32 = 120;
 
 /// Fields added at the end of a message since the first version, at most
-/// (`audio_kbps` and `acks` in [`Hello`]; `live`, `acks` and `fps_most` in
-/// [`ToViewer::Granted`]).
-const ADDED: usize = 3;
+/// (`audio_kbps`, `acks` and `clipboard` in [`Hello`]; `live`, `acks`,
+/// `fps_most` and `clipboard` in [`ToViewer::Granted`]).
+const ADDED: usize = 4;
 
 /// `body` as a `T`, with as many fields added at its end as it lacks, each
 /// zero: false, 0. (A side from before them ignores what follows the
@@ -107,7 +111,8 @@ fn decode<T: for<'a> Deserialize<'a>>(mut body: Vec<u8>) -> anyhow::Result<T> {
 }
 
 /// The viewer's [`Hello`], read from an async stream. One from before
-/// `audio_kbps` or `acks` ends without them: they read as 0 and false.
+/// `audio_kbps`, `acks` or `clipboard` ends without them: they read as 0 and
+/// false.
 pub async fn hello(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> anyhow::Result<Hello> {
     decode(body(r).await?)
 }
@@ -141,6 +146,10 @@ pub enum ToViewer {
         /// must not be sent one (it sends what the [`Hello`] asks for, up
         /// to 60).
         fps_most: u32,
+        /// The host shares the clipboard's text with this viewer, which may
+        /// send [`ToHost::Clipboard`] and [`ToHost::ShareClipboard`]. Added
+        /// later, as `live`.
+        clipboard: bool,
     },
     /// No session: why, for the user.
     Refused(String),
@@ -179,6 +188,9 @@ pub enum ToViewer {
     /// From a call's share: the viewer controls the shared screen from now
     /// on (granted), or no longer (taken back, or ended).
     Control(bool),
+    /// Text copied on the host, to a viewer whose [`Hello`] shares the
+    /// clipboard.
+    Clipboard(String),
 }
 
 /// From the viewer.
@@ -228,6 +240,11 @@ pub enum ToHost {
     /// To a host that says it takes it (`fps_most`): frames per second from
     /// here on, at most.
     FrameRate(u32),
+    /// To a host that shares the clipboard (`clipboard`): text copied on
+    /// the viewer's computer.
+    Clipboard(String),
+    /// To such a host: sharing on or off (off, the host sends nothing).
+    ShareClipboard(bool),
 }
 
 /// A message from the host, read blocking. A `Granted` from a host from
@@ -310,6 +327,7 @@ mod tests {
             monitor: Some(1),
             audio_kbps: 256,
             acks: true,
+            clipboard: true,
         };
         let back: Hello = read(&mut frame(&hello).unwrap().as_slice()).unwrap();
         assert_eq!(back, hello);
@@ -415,13 +433,14 @@ mod tests {
             live: true,
             acks: true,
             fps_most: 120,
+            clipboard: true,
         };
         let sent = frame(&now).unwrap();
         assert_eq!(read::<Before>(&mut sent.as_slice()).unwrap(), before);
         assert_eq!(read_viewer(&mut sent.as_slice()).unwrap(), now);
-        // One from before `fps_most` alone.
+        // One from before `fps_most` and `clipboard`.
         let mut sent = sent;
-        sent.pop();
+        sent.truncate(sent.len() - 2);
         let len = u32::try_from(sent.len() - 4).unwrap();
         sent.splice(..4, len.to_be_bytes());
         assert!(matches!(
@@ -430,6 +449,7 @@ mod tests {
                 live: true,
                 acks: true,
                 fps_most: 0,
+                clipboard: false,
                 ..
             }
         ));
@@ -450,10 +470,12 @@ mod tests {
             monitor: Some(1),
             audio_kbps: 256,
             acks: true,
+            clipboard: true,
         };
         let mut sent = frame(&now).unwrap();
-        // Without its last byte (`acks`), as a viewer from before sends it.
-        sent.pop();
+        // Without its last bytes (`acks` and `clipboard`), as a viewer from
+        // before sends it.
+        sent.truncate(sent.len() - 2);
         let len = u32::try_from(sent.len() - 4).unwrap();
         sent.splice(..4, len.to_be_bytes());
         let before = hello(&mut sent.as_slice()).await.unwrap();
@@ -461,12 +483,16 @@ mod tests {
             before,
             Hello {
                 acks: false,
+                clipboard: false,
                 ..now.clone()
             }
         );
         let r = ToHost::Received(1_234_567);
         let back: ToHost = read(&mut frame(&r).unwrap().as_slice()).unwrap();
         assert_eq!(back, r);
+        let c = ToHost::Clipboard("two\nlines".into());
+        let back: ToHost = read(&mut frame(&c).unwrap().as_slice()).unwrap();
+        assert_eq!(back, c);
     }
 
     #[test]

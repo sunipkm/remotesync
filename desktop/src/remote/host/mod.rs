@@ -18,6 +18,7 @@
 //! napped by macOS).
 
 mod agent;
+mod clipboard;
 mod input;
 mod pipeline;
 mod relay_clock;
@@ -48,6 +49,8 @@ use agent::ask_display;
 pub use agent::serve_on_stdio;
 #[cfg(any(windows, target_os = "linux"))]
 use agent::{ask_agent, through_agent};
+#[cfg(target_os = "linux")]
+pub use clipboard::run as share_user_clipboard;
 #[cfg(feature = "viewer")]
 pub(crate) use input::apply;
 use session::session;
@@ -65,7 +68,7 @@ struct Policy {
     /// so: the viewer connects again (the login screen's, when someone
     /// logs in: their session follows, once RemoteSync started for it).
     quietly: bool,
-    /// The computer's sound, which goes along.
+    /// The computer's sound, which goes along, and its clipboard.
     sound: SoundOf,
     /// None in the console agent: its node locks.
     lock: Option<Arc<LockOnEnd>>,
@@ -77,7 +80,7 @@ struct Policy {
     announce: Option<Announce>,
 }
 
-/// Whose sound goes along with a session.
+/// Whose sound and clipboard go along with a session.
 #[derive(Clone, Copy)]
 enum SoundOf {
     /// This process's user's.

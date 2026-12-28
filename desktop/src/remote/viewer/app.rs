@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use super::session::{CONNECTING, Granted, Incoming, Pending, read_frames};
 use super::stats::Stats;
 use super::view::View;
 use super::window::fit_to;
+use crate::remote::clipboard::{self, Order};
 use crate::remote::pointer::LocalPointer;
 use crate::remote::timing::Timing;
 use crate::remote::wire::{self, Hello, ToHost};
@@ -35,6 +36,10 @@ pub(super) struct App {
     /// The frame rate asked for.
     pub(super) fps: u32,
     pub(super) sound_on: bool,
+    /// This computer's clipboard, watched on a thread while the host shares
+    /// its own; and the session menu's switch.
+    pub(super) clipboard: Option<std::sync::mpsc::Sender<Order>>,
+    pub(super) clipboard_on: bool,
     /// The sound's codecs asked for (the first session's).
     pub(super) sounds: Vec<wire::AudioCodec>,
     pub(super) show_stats: bool,
@@ -91,6 +96,7 @@ impl App {
                 } else {
                     Vec::new()
                 },
+                clipboard: hello.clipboard && n == 0,
                 ..hello.clone()
             };
             let name = monitors
@@ -107,6 +113,7 @@ impl App {
                 live: g.live,
                 acks: g.acks,
                 fps_most: g.fps_most,
+                clipboard: g.clipboard,
                 platform: g.platform,
                 button: None,
                 stats: Stats::default(),
@@ -134,6 +141,7 @@ impl App {
                 proxy: proxy.clone(),
             });
         }
+        self.watch_clipboard(&proxy);
         let mut adopt = self.connecting.take().map(|c| c.into_window());
         for (n, view) in self.views.iter_mut().enumerate() {
             if let Err(e) = view.open_window(event_loop, n, adopt.take()) {
@@ -141,7 +149,41 @@ impl App {
                 view.close();
             }
         }
+        self.look_at_clipboard();
         self.exit_if_done(event_loop);
+    }
+
+    /// Starts watching this computer's clipboard, if the first session
+    /// shares it.
+    fn watch_clipboard(&mut self, proxy: &EventLoopProxy<(usize, Incoming)>) {
+        if !self.views.first().is_some_and(|v| v.clipboard) || self.clipboard.is_some() {
+            return;
+        }
+        let (to, orders) = std::sync::mpsc::channel();
+        let proxy = proxy.clone();
+        let send = move |text| proxy.send_event((0, Incoming::Copied(text))).is_ok();
+        let watching = std::thread::Builder::new()
+            .name("viewer-clipboard".into())
+            .spawn(move || clipboard::watch(clipboard::System, false, &orders, send));
+        match watching {
+            Ok(_) => self.clipboard = Some(to),
+            Err(e) => log::warn!("viewer: the clipboard is not shared: {e}"),
+        }
+    }
+
+    fn order(&self, order: Order) {
+        if let Some(to) = &self.clipboard {
+            let _ = to.send(order);
+        }
+    }
+
+    /// While one of the windows has the keyboard: text copied since goes to
+    /// the host.
+    fn look_at_clipboard(&self) {
+        let focused = |v: &View| v.window.as_ref().is_some_and(|w| w.has_focus());
+        if self.views.iter().any(focused) {
+            self.order(Order::Look);
+        }
     }
 
     /// Ends the viewer once no session runs.
@@ -195,6 +237,11 @@ impl App {
                 .first()
                 .filter(|_| !self.sounds.is_empty())
                 .map(|_| self.sound_on),
+            clipboard: self
+                .views
+                .first()
+                .is_some_and(|v| v.clipboard && v.open)
+                .then_some(self.clipboard_on),
             stats: self.show_stats,
             fullscreen: window.fullscreen().is_some(),
             monitors: if self.views.len() > 1 {
@@ -251,6 +298,14 @@ impl App {
                     v.again.audio = if on { self.sounds.clone() } else { Vec::new() };
                     v.tell(&ToHost::Sound(on));
                 }
+            }
+            Choice::Clipboard(on) => {
+                self.clipboard_on = on;
+                self.order(Order::Share(on));
+                if let Some(v) = self.views.first().filter(|v| v.clipboard) {
+                    v.tell(&ToHost::ShareClipboard(on));
+                }
+                self.look_at_clipboard();
             }
             Choice::Stats(on) => {
                 self.show_stats = on;
@@ -434,6 +489,13 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 view.requested = false;
                 view.retitle();
             }
+            Incoming::Clipboard(text) => self.order(Order::Bring(text)),
+            // (Lost meanwhile: the next session gets it, see `Again`.)
+            Incoming::Copied(text) => {
+                if view.open && view.clipboard && !view.reconnecting {
+                    view.tell(&ToHost::Clipboard(text));
+                }
+            }
             Incoming::OpenMenu => {
                 if let Some(w) = view.window.clone() {
                     let at = menu::below_button(&w);
@@ -467,12 +529,23 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                 }
             }
             Incoming::Again(g) => {
-                if view.open
-                    && let Err(e) = view.resume(n, *g)
-                {
+                if !view.open {
+                    return;
+                }
+                if let Err(e) = view.resume(n, *g) {
                     self.ended = Some(format!("{e:#}"));
                     view.close();
                     self.exit_if_done(event_loop);
+                    return;
+                }
+                if n == 0 && view.clipboard {
+                    if !self.clipboard_on {
+                        view.tell(&ToHost::ShareClipboard(false));
+                    }
+                    let proxy = view.proxy.clone();
+                    self.watch_clipboard(&proxy);
+                    self.order(Order::Forget);
+                    self.look_at_clipboard();
                 }
             }
             Incoming::Ended(why) => {
@@ -608,7 +681,11 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             }
             _ => {}
         }
+        let focused = matches!(event, WindowEvent::Focused(true));
         view.track_pointer(&event, self.button_shown);
         view.input_event(event);
+        if focused {
+            self.order(Order::Look);
+        }
     }
 }

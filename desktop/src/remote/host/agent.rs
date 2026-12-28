@@ -420,6 +420,7 @@ mod tests {
             monitor: None,
             audio_kbps: 128,
             acks: false,
+            clipboard: false,
         };
         to.write_all(&wire::frame(&hello).unwrap()).unwrap();
         let secs = std::env::var("REMOTESYNC_TEST_SECONDS").map_or(8, |s| s.parse().unwrap());

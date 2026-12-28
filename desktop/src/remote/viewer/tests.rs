@@ -125,7 +125,10 @@ fn a_session_is_shown_and_controlled() {
         monitor: None,
         audio_kbps: 0,
         acks: false,
+        clipboard: true,
     };
+    // (This process's clipboard is the test display's.)
+    remotesync_input::set_clipboard_text("copied here");
     let host = std::thread::spawn(move || {
         use std::io::Write;
         let granted = ToViewer::Granted {
@@ -139,6 +142,7 @@ fn a_session_is_shown_and_controlled() {
             live: true,
             acks: false,
             fps_most: 0,
+            clipboard: true,
         };
         let mut first = Some(first_writer);
         let write = |w: &mut std::io::PipeWriter, m: &ToViewer| {
@@ -187,7 +191,20 @@ fn a_session_is_shown_and_controlled() {
                     std::thread::sleep(Duration::from_millis(600));
                     assert!(!pointer_is_hidden(), "the picture stands still");
                 }
-                80 => assert!(pointer_is_hidden(), "pictures come again"),
+                80 => {
+                    assert!(pointer_is_hidden(), "pictures come again");
+                    let text = ToViewer::Clipboard("copied there".into());
+                    write(&mut writer, &text);
+                }
+                89 => {
+                    let sent = std::time::Instant::now();
+                    let text = || remotesync_input::clipboard_text().unwrap_or_default();
+                    while text() != "copied there" {
+                        assert!(sent.elapsed() < Duration::from_secs(5), "{}", text());
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    println!("on the clipboard after {:?} more", sent.elapsed());
+                }
                 70 => {
                     for down in [true, false] {
                         let button = remotesync_input::Button::Left;
@@ -222,6 +239,11 @@ fn a_session_is_shown_and_controlled() {
     println!("{said:?}");
     assert!(said.iter().any(|m| matches!(m, ToHost::Pointer { x, y }
         if (x - 0.25).abs() < 0.01 && (y - 0.5).abs() < 0.01)));
+    let copied: Vec<_> = said
+        .iter()
+        .filter(|m| matches!(m, ToHost::Clipboard(_)))
+        .collect();
+    assert_eq!(copied, [&ToHost::Clipboard("copied here".into())], "once");
     for down in [true, false] {
         let button = remotesync_input::Button::Left;
         assert!(

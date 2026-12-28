@@ -560,6 +560,13 @@ If the session cannot start, the window closes and a message gives the reason.
   A Windows computer without a sound output has no sound to send; the sound starts when an output is connected.
   A login screen has no sound.
   On a computer with the package for host devices, the sound is that of the user who is logged in at the display.
+- In control, the clipboard is shared: text copied on either computer can be pasted on the other.
+  Text copied on the viewing device is sent when a window of the session receives the keyboard.
+  Text of up to 1 MB is sent; images and files are not.
+  Text that was on the controlled computer's clipboard before the session is not sent.
+  While the controlled computer shows a lock or login screen, its clipboard is neither read nor changed; text sent meanwhile is placed on it afterwards.
+  A session opened with `--view-only` does not share the clipboard.
+  Both computers require a version of RemoteSync that supports it.
 - A Linux computer whose monitor sleeps, or that has none, shows a stand-in display of 1920×1080 at its login screen, until a monitor wakes or is connected.
   The administrator's own X11 desktop does so as well.
   Both require *Type at the login screen*, or the package for host devices.
@@ -587,6 +594,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 | Bitrate            | Changes the video bitrate of the running sessions at once                                                  |
 | Frame Rate         | Changes the most frames per second of the running sessions: 30, 60 or 120                                  |
 | Sound              | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
+| Share Clipboard    | Stops sharing the clipboard in both directions; on again, text copied from then on is shared               |
 | Statistics         | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
 | Fullscreen         | Fills the screen with the window                                                                           |
 | Monitors           | Brings another monitor's window to the front                                                               |
@@ -601,7 +609,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 - The frame rate chosen also applies until the window closes; *Settings → Remote Desktop → Frame Rate* remains the starting value.
   The picture pauses briefly while the computer starts its encoder again.
   A higher frame rate divides the same bitrate among more frames, and requires a screen, a graphics card and a connection that keep up.
-- The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Frame Rate*, *Sound* and *Send Ctrl+Alt+Del* are unavailable.
+- The menu's requests require the computer being viewed to run this version of RemoteSync or later; for an older one, *Bitrate*, *Frame Rate*, *Sound*, *Share Clipboard* and *Send Ctrl+Alt+Del* are unavailable.
 - On Linux under Wayland, the window has no button, and the shortcut opens the menu.
 
 Windows computers, Macs and Linux computers share their screen, and the viewer runs on Windows, Linux (X11 and Wayland) and macOS.

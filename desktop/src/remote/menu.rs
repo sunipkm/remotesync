@@ -1,5 +1,5 @@
 //! The viewer's session menu (as in Parsec's): Ctrl+Alt+Del, the bitrate,
-//! the frame rate, sound, statistics, fullscreen, the monitors, letting go of keys, and
+//! the frame rate, sound, the clipboard, statistics, fullscreen, the monitors, letting go of keys, and
 //! disconnecting. A native menu (muda), shown where the session button or
 //! the shortcut asks for it.
 
@@ -27,6 +27,8 @@ pub struct State {
     pub fps_most: u32,
     /// None: no sound in this session.
     pub sound: Option<bool>,
+    /// The clipboard is shared (None: this session cannot).
+    pub clipboard: Option<bool>,
     pub stats: bool,
     pub fullscreen: bool,
     /// The host's monitors, as their windows are named; which is this one.
@@ -48,6 +50,7 @@ pub enum Choice {
     Bitrate(u32),
     FrameRate(u32),
     Sound(bool),
+    Clipboard(bool),
     Stats(bool),
     Fullscreen(bool),
     Monitor(usize),
@@ -66,6 +69,7 @@ impl Choice {
             Choice::Bitrate(k) => format!("kbps:{k}"),
             Choice::FrameRate(f) => format!("fps:{f}"),
             Choice::Sound(on) => format!("sound:{on}"),
+            Choice::Clipboard(on) => format!("clipboard:{on}"),
             Choice::Stats(on) => format!("stats:{on}"),
             Choice::Fullscreen(on) => format!("fullscreen:{on}"),
             Choice::Monitor(n) => format!("monitor:{n}"),
@@ -86,6 +90,7 @@ impl Choice {
             "kbps" => Choice::Bitrate(arg.parse().ok()?),
             "fps" => Choice::FrameRate(arg.parse().ok()?),
             "sound" => Choice::Sound(on),
+            "clipboard" => Choice::Clipboard(on),
             "stats" => Choice::Stats(on),
             "fullscreen" => Choice::Fullscreen(on),
             "monitor" => Choice::Monitor(arg.parse().ok()?),
@@ -148,6 +153,16 @@ fn build(s: &State) -> Result<Menu> {
     menu.append(&rate)?;
     if let Some(on) = s.sound {
         menu.append(&check(Choice::Sound(!on), "Sound", s.live, on))?;
+    }
+    // (A call's share has none.)
+    if s.control.is_none() {
+        let on = s.clipboard == Some(true);
+        menu.append(&check(
+            Choice::Clipboard(!on),
+            "Share Clipboard",
+            s.clipboard.is_some(),
+            on,
+        ))?;
     }
     menu.append(&check(Choice::Stats(!s.stats), "Statistics", true, s.stats))?;
     menu.append(&check(
@@ -257,6 +272,7 @@ mod tests {
             Choice::Bitrate(15_000),
             Choice::FrameRate(120),
             Choice::Sound(false),
+            Choice::Clipboard(false),
             Choice::Stats(true),
             Choice::Fullscreen(true),
             Choice::Monitor(2),

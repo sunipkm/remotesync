@@ -11,6 +11,26 @@ use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::CFString;
 use core_foundation_sys::dictionary::CFDictionaryRef;
 
+/// Whether the login session's screen is locked.
+pub fn screen_is_locked() -> bool {
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+    // SAFETY: a dictionary this owns (+1), or null outside a graphical
+    // session.
+    let session = unsafe {
+        let d = CGSessionCopyCurrentDictionary();
+        if d.is_null() {
+            return false;
+        }
+        CFDictionary::<CFString, core_foundation::base::CFType>::wrap_under_create_rule(d)
+    };
+    session
+        .find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+        .and_then(|v| v.downcast::<CFBoolean>())
+        .is_some_and(bool::from)
+}
+
 /// Locks the screen. macOS has no public call for it: this is the login
 /// framework's, which the Apple menu's Lock Screen uses (looked up when
 /// needed, so that a macOS without it only fails here).
@@ -18,24 +38,8 @@ pub fn lock_screen() -> Result<()> {
     unsafe extern "C" {
         fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut c_void;
         fn dlsym(library: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
-        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     }
     const RTLD_LAZY: i32 = 1;
-    let locked = || {
-        // SAFETY: a dictionary this owns (+1), or null outside a graphical
-        // session.
-        let session = unsafe {
-            let d = CGSessionCopyCurrentDictionary();
-            if d.is_null() {
-                return false;
-            }
-            CFDictionary::<CFString, core_foundation::base::CFType>::wrap_under_create_rule(d)
-        };
-        session
-            .find(CFString::from_static_string("CGSSessionScreenIsLocked"))
-            .and_then(|v| v.downcast::<CFBoolean>())
-            .is_some_and(bool::from)
-    };
     // SAFETY: a system library that stays loaded; the function takes nothing
     // and returns a status.
     let status = unsafe {
@@ -55,7 +59,7 @@ pub fn lock_screen() -> Result<()> {
     };
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until {
-        if locked() {
+        if screen_is_locked() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));

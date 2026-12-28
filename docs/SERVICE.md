@@ -83,6 +83,10 @@ On Windows, the service holds the device keys of enrolled users at rest, and han
   Its files are in `/run/remotesync/sound-<user ID>`.
   The sound starts when a user logs in and stops when they log out.
   A failed start is repeated up to five times, and the reason is in the helper's log.
+- **Clipboard of the session on the display** (`desktop/src/remote/host/clipboard.rs`).
+  Another process of that user (`remotesync login-screen clipboard`) reads and writes the clipboard, in the same circumstances and only for a session that controls the computer.
+  It takes the variables of the user's desktop (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`) from the user's service manager.
+  On GNOME under Wayland, it uses the clipboard through Xwayland, which requires no permission.
 - **A display for a sleeping monitor** (`input/src/standin.rs`).
   Many monitors leave their port as they sleep: DRM shows no monitor, the desktop draws nothing, and a key press wakes nothing.
   Before a session starts, the node asks the helper for a display.

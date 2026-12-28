@@ -35,6 +35,10 @@ pub const NOTIFY_COMMAND: [&str; 2] = ["login-screen", "notify"];
 /// display, run as that session's user (see `remote::host::sound_user`).
 pub const SOUND_COMMAND: [&str; 2] = ["login-screen", "sound"];
 
+/// A session's command that shares the clipboard of the session on the
+/// display, run as that session's user (see `remote::host::clipboard`).
+pub const CLIPBOARD_COMMAND: [&str; 2] = ["login-screen", "clipboard"];
+
 /// How often a connection checks that the login screen is still there.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// The helper's command that has `$DISPLAY`'s X server look at its outputs

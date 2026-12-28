@@ -111,5 +111,6 @@ pub fn viewer_hello() -> Hello {
         monitor: None,
         audio_kbps: 0,
         acks: true,
+        clipboard: false,
     }
 }

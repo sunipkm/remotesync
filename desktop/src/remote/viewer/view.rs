@@ -32,6 +32,8 @@ pub(super) struct View {
     pub(super) acks: bool,
     /// The host takes another frame rate, up to this (0: none).
     pub(super) fps_most: u32,
+    /// The host shares the clipboard with this session.
+    pub(super) clipboard: bool,
     pub(super) platform: String,
     /// The session button (dropped before the window).
     pub(super) button: Option<menu::Button>,
@@ -237,6 +239,7 @@ impl View {
         self.live = g.live;
         self.acks = g.acks;
         self.fps_most = g.fps_most;
+        self.clipboard = g.clipboard;
         self.wait_for_keyframe = false;
         if g.size != self.size {
             self.size = g.size;

@@ -95,7 +95,9 @@ pub(crate) fn apply(desktop: &dyn remotesync_input::Desktop, rect: Rect, msg: To
         | ToHost::RequestControl
         | ToHost::ReleaseControl
         | ToHost::Received(_)
-        | ToHost::FrameRate(_) => Ok(()),
+        | ToHost::FrameRate(_)
+        | ToHost::Clipboard(_)
+        | ToHost::ShareClipboard(_) => Ok(()),
     };
     if let Err(e) = done {
         // Once for each reason in a row: every event may fail.

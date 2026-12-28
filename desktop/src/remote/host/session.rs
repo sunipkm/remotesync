@@ -12,6 +12,7 @@ use remotesync_input::Desktop;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use super::clipboard::Clipboard;
 use super::input::{apply, open_input, secure_attention};
 use super::pipeline::Pipeline;
 use super::relay_clock::{RelayClock, RouteNews};
@@ -77,7 +78,9 @@ pub(super) async fn session(
     } else {
         None
     };
-    put(&mut wr, &granted(&pipeline, input.is_some())).await?;
+    // The clipboard goes with control only.
+    let clipboard = hello.clipboard && input.is_some();
+    put(&mut wr, &granted(&pipeline, input.is_some(), clipboard)).await?;
     let (width, height) = pipeline.size;
     log::info!(
         "desktop: {peer} is viewing this screen ({}, {width}×{height})",
@@ -119,6 +122,9 @@ pub(super) async fn session(
         controlling.as_ref(),
         &menu,
     );
+    // (Without a clipboard, its channel is closed.)
+    let (copies, copied) = mpsc::unbounded_channel();
+    let clipboard = clipboard.then(|| Clipboard::new(policy.sound, copies));
     let to_viewer = async {
         let sending = Sending {
             timing: Timing::new(Instant::now()),
@@ -133,6 +139,8 @@ pub(super) async fn session(
             frames,
             pipeline,
             sound: &mut sound,
+            clipboard,
+            copied,
             wr: &mut wr,
             shared: &shared,
             hello: &hello,
@@ -209,7 +217,7 @@ async fn viewer_input(peer: &str) -> Result<Option<Box<dyn Desktop>>> {
 }
 
 /// The answer to a viewer that may watch, and control if `input`.
-fn granted(pipeline: &Pipeline, input: bool) -> ToViewer {
+fn granted(pipeline: &Pipeline, input: bool, clipboard: bool) -> ToViewer {
     let (width, height) = pipeline.size;
     ToViewer::Granted {
         codec: Codec::H264,
@@ -222,6 +230,7 @@ fn granted(pipeline: &Pipeline, input: bool) -> ToViewer {
         live: true,
         acks: true,
         fps_most: wire::FPS_MOST,
+        clipboard,
     }
 }
 
@@ -231,6 +240,8 @@ enum Menu {
     FrameRate(u32),
     Sound(bool),
     Ping(u64),
+    Clipboard(String),
+    ShareClipboard(bool),
 }
 
 /// What both directions of a session use.
@@ -283,6 +294,12 @@ async fn take_messages(
             Ok(ToHost::Ping(id)) => {
                 let _ = menu.send(Menu::Ping(id));
             }
+            Ok(ToHost::Clipboard(text)) => {
+                let _ = menu.send(Menu::Clipboard(text));
+            }
+            Ok(ToHost::ShareClipboard(on)) => {
+                let _ = menu.send(Menu::ShareClipboard(on));
+            }
             Ok(ToHost::Received(micros)) => shared.acks.locked().received(micros, Instant::now()),
             Ok(ToHost::SecureAttention) => {
                 if input.is_none() {
@@ -331,6 +348,10 @@ struct Sending<'a, W, R> {
     pipeline: Pipeline,
     /// The session's: it goes after the input was released.
     sound: &'a mut Option<Sound>,
+    /// This computer's clipboard, if the session shares it, and the text
+    /// copied there.
+    clipboard: Option<Clipboard>,
+    copied: mpsc::UnboundedReceiver<String>,
     wr: &'a mut W,
     shared: &'a Shared<'a>,
     hello: &'a Hello,
@@ -370,6 +391,10 @@ where
                     }
                 } => {
                     put(self.wr, &ToViewer::Audio { micros, data }).await?;
+                    Next::Wait
+                }
+                Some(text) = self.copied.recv() => {
+                    put(self.wr, &ToViewer::Clipboard(text)).await?;
                     Next::Wait
                 }
                 Some(m) = asked_menu.recv() => self.menu(m).await?,
@@ -432,6 +457,16 @@ where
     /// The session menu's request.
     async fn menu(&mut self, asked: Menu) -> Result<Next> {
         match asked {
+            Menu::Clipboard(text) => {
+                if let Some(c) = &mut self.clipboard {
+                    c.bring(text);
+                }
+            }
+            Menu::ShareClipboard(on) => {
+                if let Some(c) = &mut self.clipboard {
+                    c.share(on);
+                }
+            }
             Menu::Ping(id) => put(self.wr, &ToViewer::Pong(id)).await?,
             Menu::Bitrate(kbps) => {
                 let kbps = kbps.clamp(500, 50_000);
@@ -556,6 +591,9 @@ where
                 put(self.wr, &ToViewer::Ended(self.policy.off.into())).await?;
             }
             return Ok(Next::End);
+        }
+        if let Some(c) = &mut self.clipboard {
+            c.every_second();
         }
         let mut next = Next::Wait;
         let relayed = self.shared.route.relayed();

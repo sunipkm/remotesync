@@ -63,6 +63,10 @@ pub(super) enum Incoming {
     Controllable(bool),
     /// A call's share: control granted, or taken back.
     Control(bool),
+    /// Text copied on the host.
+    Clipboard(String),
+    /// Text copied on this computer, for the host.
+    Copied(String),
     /// The session button was pressed (macOS: its target says so).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenMenu,
@@ -90,6 +94,8 @@ pub(super) struct Granted {
     pub(super) acks: bool,
     /// The host takes another frame rate, up to this (0: none).
     pub(super) fps_most: u32,
+    /// The host shares the clipboard.
+    pub(super) clipboard: bool,
     /// The host's system.
     pub(super) platform: String,
 }
@@ -109,6 +115,7 @@ pub(super) fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result
             live,
             acks,
             fps_most,
+            clipboard,
             platform,
             ..
         } => Ok(Granted {
@@ -122,6 +129,7 @@ pub(super) fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result
             // Only where this viewer said it sends them.
             acks: acks && hello.acks,
             fps_most,
+            clipboard,
             platform,
         }),
         ToViewer::Refused(why) | ToViewer::Ended(why) => Err(why),
@@ -132,6 +140,7 @@ pub(super) fn ask(conn: Connection, hello: &Hello) -> Result<std::result::Result
         | ToViewer::Audio { .. }
         | ToViewer::Controllable(_)
         | ToViewer::Control(_)
+        | ToViewer::Clipboard(_)
         | ToViewer::Pong(_) => Err("the remote computer sent an invalid answer".into()),
     })
 }
@@ -152,8 +161,9 @@ pub(super) fn sessions(hello: &Hello, connect: &Connect) -> Result<Vec<Granted>>
     for other in (0..monitors.len() as u32).filter(|&m| m != shown) {
         let more = Hello {
             monitor: Some(other),
-            // The sound comes with the first session.
+            // The sound and the clipboard come with the first session.
             audio: Vec::new(),
+            clipboard: false,
             ..hello.clone()
         };
         match connect().and_then(|c| granted(c, &more)) {
@@ -215,6 +225,7 @@ pub(super) fn read_frames(
             ToViewer::Pong(id) => Incoming::Pong(id),
             ToViewer::Controllable(c) => Incoming::Controllable(c),
             ToViewer::Control(on) => Incoming::Control(on),
+            ToViewer::Clipboard(text) => Incoming::Clipboard(text),
             ToViewer::Granted { .. } => continue,
         };
         let ended = matches!(event, Incoming::Ended(_));

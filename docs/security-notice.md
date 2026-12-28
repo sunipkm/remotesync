@@ -30,6 +30,7 @@ The sheet it opens has the same title.
 - With *Allow control from the account's devices* enabled, other devices in your account on the same local network can move the pointer, click and type on this computer.
   Collaborators' devices never receive input control.
 - When control passes between devices, the text on the clipboard is transferred to the device receiving control.
+  During a Remote Desktop session that controls a computer, text copied on either computer is transferred to the other.
 - SSH and tunnels are disabled until enabled under *Settings → Remote Access*.
 - All connections are end-to-end encrypted.
   Devices connect directly when possible.

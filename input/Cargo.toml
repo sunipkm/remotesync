@@ -18,7 +18,7 @@ arboard = { version = "3", default-features = false }
 # Wayland's clipboard directly (data control): a Wayland app's copy isn't
 # always on XWayland's (COSMIC hands it over only to a focused X window).
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-x11rb = { version = "0.14", features = ["xtest", "xkb", "randr", "screensaver"] }
+x11rb = { version = "0.14", features = ["xtest", "xkb", "randr", "screensaver", "xfixes"] }
 # Wayland: the remote desktop and input capture portals, libei, xdg-output.
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture", "remote_desktop", "screencast"] }
 reis = { version = "0.7", features = ["tokio"] }
@@ -36,6 +36,7 @@ rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
@@ -55,6 +56,9 @@ core-graphics = { version = "0.25", features = ["highsierra"] }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 foreign-types = "0.5"
+# The clipboard's change count.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
 [lints]
 workspace = true

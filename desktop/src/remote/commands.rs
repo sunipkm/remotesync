@@ -44,6 +44,14 @@ pub fn main_if_view() -> Option<i32> {
     {
         return Some(host::capture_user_sound(args.get(3..).unwrap_or_default()));
     }
+    // That session's clipboard, as the same user.
+    #[cfg(target_os = "linux")]
+    if args
+        .get(1..3)
+        .is_some_and(|a| a == crate::console::CLIPBOARD_COMMAND)
+    {
+        return Some(host::share_user_clipboard());
+    }
     // The login-screen helper has X look for a display (see
     // `console::login`).
     #[cfg(target_os = "linux")]
@@ -187,6 +195,7 @@ fn record_session(
         audio_kbps: 0,
         // It doesn't take the frames as they come.
         acks: false,
+        clipboard: false,
     };
     link.send(&wire::frame(&hello)?)?;
     let mut reader = link.reader();
@@ -329,6 +338,7 @@ fn run_viewer(
         monitor: None,
         audio_kbps: settings.audio_kbps,
         acks: true,
+        clipboard: true,
     };
     viewer::run(&format!("RemoteSync: {title}"), hello, connect)
 }

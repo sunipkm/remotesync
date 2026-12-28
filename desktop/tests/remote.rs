@@ -161,6 +161,9 @@ fn another_device_sees_the_screen_and_moves_the_pointer() {
     unsafe {
         std::env::set_var("DISPLAY", HOST_DISPLAY);
         std::env::set_var("XDG_SESSION_TYPE", "x11");
+        // The lock screen of whoever runs this does not count (the clipboard
+        // is not shared while it is shown).
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent");
     }
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -199,6 +202,7 @@ async fn run() {
         monitor: None,
         audio_kbps: 64,
         acks: false,
+        clipboard: true,
     };
     wr.write_all(&wire::frame(&hello).unwrap()).await.unwrap();
     let granted: wire::ToViewer = wire::read_async(&mut rd).await.unwrap();
@@ -211,6 +215,7 @@ async fn run() {
         monitors,
         live,
         fps_most,
+        clipboard,
         ..
     } = granted
     else {
@@ -218,6 +223,7 @@ async fn run() {
     };
     assert!(live, "the host takes the session menu's requests");
     assert_eq!(fps_most, 120, "and another frame rate");
+    assert!(clipboard, "and shares its clipboard");
     assert_eq!(
         (width, height),
         (1280, 800),
@@ -281,6 +287,7 @@ async fn run() {
 
     session_menu(&mut rd, &mut wr).await;
     frame_rates(&mut rd, &mut wr).await;
+    clipboard_text(&mut rd, &mut wr).await;
 
     // Ctrl+Alt+Del is three keys on Linux: down and up again.
     wr.write_all(&send(wire::ToHost::SecureAttention))
@@ -322,6 +329,43 @@ async fn run() {
 
 fn send(m: wire::ToHost) -> Vec<u8> {
     wire::frame(&m).unwrap()
+}
+
+/// Text goes both ways, and none comes while sharing is off. (The host is
+/// this process: its clipboard is the test display's.)
+async fn clipboard_text(mut rd: impl AsyncRead + Unpin, mut wr: impl AsyncWrite + Unpin) {
+    let brought = wire::ToHost::Clipboard("from the viewer\nin two lines".into());
+    wr.write_all(&send(brought)).await.unwrap();
+    until("the host has the text", || {
+        remotesync_input::clipboard_text().as_deref() == Some("from the viewer\nin two lines")
+    })
+    .await;
+    remotesync_input::set_clipboard_text("from the host");
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let wire::ToViewer::Clipboard(t) = wire::read_async(&mut rd).await.unwrap() {
+                    break t;
+                }
+            }
+        })
+        .await
+        .expect("text comes")
+    };
+    // (Not the viewer's own.)
+    assert_eq!(next().await, "from the host");
+    wr.write_all(&send(wire::ToHost::ShareClipboard(false)))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    remotesync_input::set_clipboard_text("kept");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    wr.write_all(&send(wire::ToHost::ShareClipboard(true)))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    remotesync_input::set_clipboard_text("sent again");
+    assert_eq!(next().await, "sent again");
 }
 
 /// The session menu: a ping is answered, the bitrate changes while the

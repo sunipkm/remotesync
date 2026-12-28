@@ -34,7 +34,7 @@ use capture::capture_loop;
 use session::note_secure_input;
 use settings::pref_int;
 
-pub use session::lock_screen;
+pub use session::{lock_screen, screen_is_locked};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {

@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod awake;
+mod clipboard;
 pub mod edid;
 pub mod idle;
 pub mod keymap;
@@ -35,6 +36,8 @@ mod wayland;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
+
+pub use clipboard::{clipboard_count, clipboard_text, desktop_is_shown, set_clipboard_text};
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -313,36 +316,6 @@ pub fn input_desktop_name() -> Option<String> {
 #[cfg(target_os = "linux")]
 pub fn open_x11(display: &str) -> anyhow::Result<Box<dyn Desktop>> {
     Ok(Box::new(x11::X11Desktop::open(Some(display))?))
-}
-
-/// The clipboard's text, if it holds text.
-pub fn clipboard_text() -> Option<String> {
-    with_clipboard(|c| c.get_text().ok()).flatten()
-}
-
-/// Puts `text` on the clipboard.
-pub fn set_clipboard_text(text: &str) {
-    with_clipboard(|c| {
-        if let Err(e) = c.set_text(text) {
-            log::warn!("clipboard: {e}");
-        }
-    });
-}
-
-/// One clipboard for the process: on X11 the clipboard's owner has to stay
-/// alive to hand its text to others.
-fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> T) -> Option<T> {
-    use std::sync::{Mutex, OnceLock};
-    static CLIPBOARD: OnceLock<Option<Mutex<arboard::Clipboard>>> = OnceLock::new();
-    let c = CLIPBOARD.get_or_init(|| match arboard::Clipboard::new() {
-        Ok(c) => Some(Mutex::new(c)),
-        Err(e) => {
-            log::warn!("clipboard unavailable: {e}");
-            None
-        }
-    });
-    let mut c = c.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
-    Some(f(&mut c))
 }
 
 #[cfg(test)]

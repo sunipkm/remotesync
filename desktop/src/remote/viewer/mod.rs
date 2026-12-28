@@ -92,6 +92,8 @@ pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
         kbps: hello.kbps,
         fps: hello.fps,
         sound_on: true,
+        clipboard: None,
+        clipboard_on: true,
         sounds: hello.audio.clone(),
         show_stats: false,
         button_shown: true,
