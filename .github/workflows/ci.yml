@@ -9,9 +9,10 @@ name: ci
 # The apps and the server are released separately, each with its own
 # version (see docs/DEVELOPMENT.md, "Releases and updates"):
 #   v<version>         the apps, remotesync-cli and the library crates
-#     Linux x86-64   the app as a .deb and an .rpm, and remotesync-cli
-#     Linux aarch64 and x86-64: remotesync-cli as a .deb (Debian 12/13,
-#                    Ubuntu 22.04 and later)
+#     Linux x86-64   the app as a .deb and an .rpm, remotesync-cli as a
+#                    binary and a .deb, and remotesync-host as a .deb
+#                    (Debian 12, Ubuntu 22.04 and later)
+#     Linux aarch64  remotesync-cli as a .deb, for the same systems
 #     macOS          an Apple-silicon DMG and .app.tar.gz, and remotesync-cli
 #     Windows        the NSIS installer (zipped, and bare), remotesync-cli,
 #                    and the host device's installer (zipped)
@@ -47,6 +48,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The oldest Ubuntu the packages are for: they are linked against
+          # its glibc and GStreamer.
           - os: ubuntu-22.04
             name: linux
           - os: macos-latest
@@ -97,6 +100,11 @@ jobs:
             librsvg2-dev libxdo-dev libssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deb
+
       # Clippy compiles the app crate, which embeds the built frontend.
       - run: npm ci && npm run build
       - name: Format check
@@ -115,6 +123,10 @@ jobs:
         run: ./scripts/fetch-display-driver.ps1
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The desktop crate without its viewer, as in the host device's package.
+      - name: Clippy (host device)
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p remotesync-desktop -p remotesync-host --no-default-features --all-targets -- -D warnings
       # No #[non_exhaustive]: it forces catch-all arms that hide new
       # variants (unwrap/expect/panic are clippy's, see Cargo.toml).
       - name: Rules
@@ -134,18 +146,7 @@ jobs:
       # not on the release tag.
       - name: Package the library crates
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # The forks from this repository: their new versions are published
-          # with the release, after this job.
-          patches=()
-          for fork in noq-proto noq iroh-relay iroh user-notify; do
-            patches+=(--config "patch.crates-io.remotesync-$fork.path=\"$PWD/$fork\"")
-          done
-          for fork in noq-proto noq iroh-relay iroh user-notify; do
-            cargo package --no-verify --manifest-path "$fork/Cargo.toml" --target-dir target "${patches[@]}"
-          done
-          cargo package --no-verify "${patches[@]}" -p remotesync-net -p remotesync-coord -p remotesync-input -p remotesync-stream -p remotesync-core -p remotesync-desktop
+        run: scripts/package-crates.sh
 
       # macOS signing. Without Apple secrets the app is ad-hoc signed
       # (tauri.conf.json `signingIdentity: "-"`): it opens after the user
@@ -186,7 +187,7 @@ jobs:
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
-        run: scripts/build-linux.sh
+        run: scripts/build-linux.sh --all
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: scripts/build-macos.sh
@@ -194,7 +195,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/build-windows.ps1
-      # Its tests: the host job's. NSIS: Tauri's bundler downloaded it above.
+      # Its tests: the Linux build's. NSIS: Tauri's bundler downloaded it above.
       - name: Build the host device's installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -233,10 +234,13 @@ jobs:
         with:
           tool: cross,cargo-deb
       # The server and what it builds on (not the app, which needs the
-      # frontend and WebKitGTK): fmt and clippy, as the app build does.
+      # frontend and WebKitGTK): fmt and clippy, as the app build does. Once:
+      # both architectures are linted on the same kind of runner.
       - name: Format check
+        if: matrix.arch == 'x86_64'
         run: cargo fmt --all -- --check
       - name: Clippy
+        if: matrix.arch == 'x86_64'
         run: cargo clippy -p remotesync-server -p remotesync-coord -p remotesync-net --all-targets -- -D warnings
       - name: Build
         run: scripts/build-server.sh --arch ${{ matrix.arch }}
@@ -246,15 +250,11 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # remotesync-cli as a .deb for Linux aarch64 and x86-64: built with cross
-  # in an old-glibc image (Cross.toml) like the server, so one package runs
-  # on Debian 12 and 13 and Ubuntu 22.04 and later. Released with the apps.
+  # remotesync-cli as a .deb for Linux aarch64: built with cross in an
+  # old-glibc image (Cross.toml) like the server. The x86-64 one comes with
+  # the app (build). Released with the apps.
   cli:
     if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [aarch64, x86_64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -271,53 +271,11 @@ jobs:
           tool: cross,cargo-deb
       # Tested and linted by the build job (the whole workspace).
       - name: Build
-        run: scripts/build-cli.sh --arch ${{ matrix.arch }} --skip-tests
+        run: scripts/build-cli.sh --arch aarch64 --skip-tests
       - uses: actions/upload-artifact@v4
         with:
-          name: remotesync-cli-deb-${{ matrix.arch }}
+          name: remotesync-cli-deb-aarch64
           path: dist/remotesync-cli_*.deb*
-          if-no-files-found: error
-
-  # remotesync-host as a .deb for Linux x86-64: built on the oldest Ubuntu
-  # it is for, against that release's GStreamer, so one package runs on
-  # Debian 12 and Ubuntu 22.04 and later. Released with the apps.
-  host:
-    if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
-    runs-on: ubuntu-22.04
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-        # All history and tags: the version is derived from them
-        # (build-support/commit.rs).
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deb
-      # As the build job's, without the app's (WebKitGTK, GTK, the tray).
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get remove -y libunwind-14-dev || true
-          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      # The build job lints and tests the whole workspace, where the desktop
-      # crate has its viewer: here it is without, as in this package.
-      - name: Clippy
-        run: cargo clippy --locked -p remotesync-desktop -p remotesync-host --no-default-features --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked -p remotesync-desktop --no-default-features
-      - name: Build
-        run: scripts/build-host.sh --skip-tests
-      - uses: actions/upload-artifact@v4
-        with:
-          name: remotesync-host-deb-x86_64
-          path: dist/remotesync-host_*.deb*
           if-no-files-found: error
 
   # Publishes a tag's builds as a GitHub release, with the signed update
@@ -327,7 +285,7 @@ jobs:
   # of the "release" environment, which admits only v* tags: a branch or
   # pull request can't reach it.
   release:
-    needs: [build, cli, host]
+    needs: [build, cli]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release

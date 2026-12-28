@@ -72,6 +72,7 @@ Earlier outputs in `dist/` are removed unless `--keep-old` is given.
 | Script                                                        | Output                                                                    |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `scripts/build-linux.sh [--cli-only] [--deps] [--install]`    | The app as `.deb` and `.rpm`, and the `remotesync-cli` binary             |
+| `scripts/build-linux.sh --all`                                | The same, and `remotesync-cli` and `remotesync-host` as `.deb`            |
 | `scripts/build-cli.sh [--arch aarch64\|x86_64]`               | `remotesync-cli` as a `.deb`                                              |
 | `scripts/build-host.sh`                                       | `remotesync-host` as a `.deb`, for this computer's architecture           |
 | `scripts\build-host.ps1`                                      | RemoteSync Host as an NSIS installer for Windows, zipped                  |
@@ -79,11 +80,12 @@ Earlier outputs in `dist/` are removed unless `--keep-old` is given.
 | `scripts/build-macos.sh [--install]`                          | An Apple-silicon DMG, the update archive, and the `remotesync-cli` binary |
 | `scripts\build-windows.ps1 [-Install]`                        | The NSIS installer and `remotesync-cli.exe`                               |
 
-The command-line and server packages are built with `cross` (Docker or Podman) in an image with glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later.
+`scripts/build-cli.sh` and `scripts/build-server.sh` build with `cross` (Docker or Podman) in an image with glibc 2.31, for compatibility with Debian 12 and later and Ubuntu 22.04 and later.
 They require `cargo-deb`.
+`scripts/build-linux.sh --all` packages the `remotesync-cli` binary that it has built, without `cross`.
+The packages of a release are built with it on Ubuntu 22.04, and the arm64 package of `remotesync-cli` with `scripts/build-cli.sh`.
 `scripts\build-host.ps1` requires NSIS, which `scripts\build-windows.ps1` downloads.
 `scripts/build-host.sh` requires `cargo-deb` and builds against this computer's GStreamer, so the package requires the same or a later release of the distribution.
-CI builds it on Ubuntu 22.04.
 
 CI (`.github/workflows/ci.yml`) runs only for server release tags or when started manually from the Actions tab.
 It runs fmt, clippy and the build scripts on each platform.

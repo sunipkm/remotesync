@@ -51,3 +51,10 @@ assets = [
     ["../target/gen-cli/completions/_rss", "usr/share/zsh/vendor-completions/", "644"],
     ["../target/gen-cli/completions/rss.fish", "usr/share/fish/vendor_completions.d/", "644"],
 ]
+
+# The same package around a binary linked on this machine instead of with
+# cross (build-cli.sh --built): the libraries, and the glibc, it needs are
+# read from it.
+[package.metadata.deb.variants.native]
+name = "remotesync-cli"
+depends = "$auto, ca-certificates"

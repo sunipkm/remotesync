@@ -8,6 +8,7 @@
 #   scripts/build-cli.sh --arch aarch64     # for arm64 (a Raspberry Pi, say)
 #   scripts/build-cli.sh --skip-tests
 #   scripts/build-cli.sh --keep-old         # keep earlier builds' packages in dist/
+#   scripts/build-cli.sh --built            # package target/release/remotesync-cli as it is
 #
 # Needs cargo-deb (cargo install cargo-deb), and `cross` (cargo install
 # cross; needs Docker or Podman), which builds in an image with an old glibc
@@ -18,13 +19,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 host=$(uname -m); [ "$host" = arm64 ] && host=aarch64
-arch=$host; tests=true; keep_old=false
+arch=$host; tests=true; keep_old=false; built=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch=${2:?--arch needs aarch64 or x86_64}; shift ;;
     --skip-tests) tests=false ;;
     --keep-old) keep_old=true ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    --built) built=true; tests=false ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -49,8 +51,14 @@ if $tests; then
   cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-core -p remotesync-cli
 fi
 
-step "Building remotesync-cli for $arch"
-if command -v cross >/dev/null; then
+if $built; then
+  [ "$host" = "$arch" ] && [ "$(uname -s)" = Linux ] ||
+    { echo "--built packages this machine's own build, not one for $arch" >&2; exit 2; }
+  bin=target/release/remotesync-cli
+  [ -x "$bin" ] || { echo "$bin not found: scripts/build-linux.sh builds it" >&2; exit 1; }
+  deb_target=(--variant native)
+elif command -v cross >/dev/null; then
+  step "Building remotesync-cli for $arch"
   # Its own target dir: objects built against this machine's glibc mustn't
   # be reused.
   cross build --release --locked -p remotesync-cli --target "$triple" --target-dir target/cross
@@ -58,15 +66,16 @@ if command -v cross >/dev/null; then
   deb_target=(--target "$triple")
   export CARGO_TARGET_DIR=target/cross   # where cargo-deb finds it
 elif [ "$host" = "$arch" ] && [ "$(uname -s)" = Linux ]; then
+  step "Building remotesync-cli for $arch"
   echo "(no cross: building natively; the binary needs this machine's glibc or newer)"
   cargo build --release --locked -p remotesync-cli
   bin=target/release/remotesync-cli
-  deb_target=()
+  deb_target=(--variant native)
 else
   echo "cross not found: cargo install cross (and have Docker or Podman running)" >&2; exit 1
 fi
 glibc=$(objdump -T "$bin" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true)
-echo "needs ${glibc:-glibc ?} (the .deb declares libc6 >= 2.31)"
+echo "needs ${glibc:-glibc ?}"
 
 step "Man pages and completions"
 # From the commands' definitions, by a binary that runs here, run as
