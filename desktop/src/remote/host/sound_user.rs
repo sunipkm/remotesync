@@ -7,7 +7,7 @@
 //! session's process stops without a word.
 
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +26,51 @@ pub(super) struct Line {
     _stdin: ChildStdin,
 }
 
+/// Where sound's processes keep what they muted (`StateDirectory=` in the
+/// helper's unit): it outlasts the helper and the computer's restarts, as
+/// the mute does.
+pub(super) fn state() -> PathBuf {
+    let kept = PathBuf::from("/var/lib/remotesync-login-screen");
+    if kept.is_dir() {
+        kept
+    } else {
+        PathBuf::from("/run/remotesync")
+    }
+}
+
+/// The directory in `home` for user `uid`'s sound.
+fn own_home(home: &Path, uid: u32) -> PathBuf {
+    home.join(format!("sound-{uid}"))
+}
+
+/// Unmutes the outputs that a session left muted, once the user they belong
+/// to is on the display: at a logout, their sound server ends before the
+/// session does. For the helper to call now and then.
+pub fn tend() {
+    let Some(uid) = remotesync_core::loginscreen::active_user() else {
+        return;
+    };
+    let own = own_home(&state(), uid);
+    if !mute::is_muted(&own) {
+        return;
+    }
+    // (While a session goes on, this does nothing.)
+    let done = command_as(uid).and_then(|mut c| {
+        Ok(c.args(SOUND_COMMAND)
+            .arg(RESTORE)
+            .arg(&own)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()?)
+    });
+    if let Err(e) = done {
+        log::debug!("desktop: unmuting the speakers: {e:#}");
+    }
+}
+
+/// [`SOUND_COMMAND`]'s word for unmuting: `restore <directory>`.
+const RESTORE: &str = "restore";
+
 /// Starts capturing user `uid`'s sound: its packets go to `tx`, which
 /// closes when it stops (why goes to the log). `home`: root's directory, in
 /// which the user's process gets one of its own.
@@ -37,7 +82,7 @@ pub(super) fn start(
     tx: mpsc::Sender<(u64, Vec<u8>)>,
 ) -> Result<Line> {
     use std::os::unix::fs::{DirBuilderExt as _, chown};
-    let own = home.join(format!("sound-{uid}"));
+    let own = own_home(home, uid);
     if !own.is_dir() {
         std::fs::DirBuilder::new().mode(0o700).create(&own)?;
     }
@@ -52,6 +97,10 @@ pub(super) fn start(
         .arg(kbps.to_string())
         .arg(&own)
         .env("HOME", &own)
+        // Named, the server is only connected to. Else the library first sees
+        // to it that its directory is private, which the unit's read-only
+        // view of it prevents.
+        .env("PULSE_SERVER", format!("unix:/run/user/{uid}/pulse/native"))
         .env("GST_REGISTRY", own.join("gstreamer-registry.bin"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -88,8 +137,15 @@ pub(super) fn start(
     Ok(Line { uid, _stdin: stdin })
 }
 
-/// [`SOUND_COMMAND`]: `<opus|pcm> <kbit/s> <directory>`. The exit code.
+/// [`SOUND_COMMAND`]: `<opus|pcm> <kbit/s> <directory>`, or [`RESTORE`]. The
+/// exit code.
 pub fn run(args: &[String]) -> i32 {
+    if let [word, home] = args
+        && word == RESTORE
+    {
+        remotesync_core::cli::log_to(Path::new(home), "sound.log");
+        return i32::from(mute::restore_shared(Path::new(home)).is_err());
+    }
     let (Some(codec), Some(kbps), Some(home)) = (args.first(), args.get(1), args.get(2)) else {
         return 2;
     };

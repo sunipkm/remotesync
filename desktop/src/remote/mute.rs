@@ -289,6 +289,25 @@ pub fn mute_shared(home: &Path) -> Result<SharedMute> {
     Ok(shared)
 }
 
+/// As [`restore_after_crash`], unless a session's process shares `home`
+/// now: that one unmutes.
+#[cfg(target_os = "linux")]
+pub fn restore_shared(home: &Path) -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let lock = std::fs::File::create(home.join("sound.lock"))?;
+    if flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok() {
+        restore_after_crash(home);
+    }
+    Ok(())
+}
+
+/// Whether outputs are muted for a session with this `home`, or still are
+/// after one.
+#[cfg(target_os = "linux")]
+pub fn is_muted(home: &Path) -> bool {
+    marker(home).exists()
+}
+
 #[cfg(target_os = "linux")]
 impl SharedMute {
     /// As [`follow`]. (Another session's process may have done it already.)

@@ -342,11 +342,16 @@ pub fn run_login_helper() -> Result<()> {
         });
     }
     // A stand-in display goes once a real monitor is seen, also one that an
-    // earlier run of this helper made.
+    // earlier run of this helper made; speakers that a session left muted are
+    // unmuted.
     std::thread::spawn(|| {
-        loop {
+        for n in (1..=10).cycle() {
             std::thread::sleep(TEND_EVERY);
             remotesync_input::standin::tend();
+            // (It may start a process.)
+            if n == 10 {
+                crate::remote::tend_sound();
+            }
         }
     });
     let failed: Arc<Mutex<Option<String>>> = Arc::default();

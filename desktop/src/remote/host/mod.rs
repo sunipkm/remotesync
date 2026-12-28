@@ -52,7 +52,7 @@ use agent::{ask_agent, through_agent};
 pub(crate) use input::apply;
 use session::session;
 #[cfg(target_os = "linux")]
-pub use sound_user::run as capture_user_sound;
+pub use sound_user::{run as capture_user_sound, tend as tend_sound};
 
 /// What a session needs to know of this device's settings.
 #[derive(Clone)]

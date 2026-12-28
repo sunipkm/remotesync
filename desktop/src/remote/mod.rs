@@ -70,6 +70,8 @@ use picture::annex_b;
 use picture::nv12_into;
 
 pub use commands::main_if_view;
+#[cfg(target_os = "linux")]
+pub(crate) use host::tend_sound;
 pub use picture::{Cursor, bgrx_to_nv12, draw_cursor, fit, nal_types};
 
 use std::sync::Arc;

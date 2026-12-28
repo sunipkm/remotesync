@@ -288,7 +288,7 @@ pub fn serve_on_stdio(peer: String) -> Result<()> {
     #[cfg(windows)]
     let home = remotesync_core::winservice::make_data_dir()?;
     #[cfg(target_os = "linux")]
-    let home = std::path::PathBuf::from("/run/remotesync");
+    let home = super::sound_user::state();
     #[cfg(target_os = "linux")]
     let _ = std::fs::create_dir_all(&home);
     #[cfg(windows)]
