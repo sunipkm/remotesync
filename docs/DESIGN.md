@@ -78,7 +78,7 @@ A connection is kept until it fails or is unused for 90 seconds (`POOL_IDLE`); o
 Each stream reports its path (`Stream::path`, a `PathWatch`): its kind (`Kind`: local, punched, direct, relay or TCP), where the other device is (local, internet or relay), and its address, now and as it changes.
 The transport pushes each change from iroh's path events; services that care wait for changes (the connection test) or read the current value (remote desktop for the relay's limit, keyboard and mouse sharing for local links, transfers and the device list for their labels).
 The path in use is recorded with every transfer, and the UI shows where the other device is.
-A connection that falls back from a direct path to the relay brings a punch attempt at once, and the relayed connection moves to the punched path in place if one forms.
+A connection that falls back from a direct path to the relay brings a punch attempt at once, even if the earlier punched path was heard from only a moment before, and the relayed connection moves to the punched path in place if one forms.
 
 Endpoints are built with iroh's `Builder::empty()`, the RemoteSync relay only, and an in-memory address lookup filled by the coordination client.
 No n0 DNS, pkarr or public relays are used.

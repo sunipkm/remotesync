@@ -212,6 +212,19 @@ impl Remote {
             .is_some_and(|to| p.has(to))
     }
 
+    /// The connection to the device with this key fell back to the relay
+    /// (`lost`), or runs over the punched path: whether that path still
+    /// counts as working (see [`punched::Punched::lose`]).
+    pub(super) fn punched_lost(&self, key: &[u8; 32], lost: bool) {
+        if let (Some(p), Some(to)) = (&self.punched, self.punched_to(key)) {
+            if lost {
+                p.lose(to);
+            } else {
+                p.regain(to);
+            }
+        }
+    }
+
     /// Whether a local address of the device with this key is known.
     pub fn has_local(&self, key: &[u8; 32]) -> bool {
         self.peers

@@ -80,7 +80,7 @@ impl Remote {
     }
 
     /// Logs the connection's path as it changes, from the path signal; and
-    /// tries a punched path when the connection falls back to the relay, and,
+    /// tries a new punched path when the connection falls back to the relay, and,
     /// on a connection this device opened (`ours`), again and again while it
     /// stays there. Ends with the connection.
     pub(super) fn watch_path(&self, conn: &Connection, key: [u8; 32], peer_id: String, ours: bool) {
@@ -102,6 +102,10 @@ impl Remote {
         let start = Instant::now();
         self.rt.spawn(async move {
             let mut reminded = start;
+            // The other device opened the connection, which fell back to the
+            // relay: this one tries a punched path too, once, unless the
+            // other has by the next reminder.
+            let mut help = false;
             loop {
                 let changed = tokio::select! {
                     p = watch.changed() => p,
@@ -121,17 +125,29 @@ impl Remote {
                                 start.elapsed().as_secs_f64()
                             );
                             if p.kind == Kind::Relay {
-                                me.punch_soon(&key, true);
+                                me.fell_back(&key);
+                                reminded = Instant::now();
+                                if ours {
+                                    me.punch_soon(&key);
+                                } else {
+                                    help = true;
+                                }
                             }
                         }
                         Some(_) => {}
                     }
+                    if p.kind == Kind::Punched {
+                        me.punched_lost(&key, false);
+                    }
                     last = Some(now);
                 }
-                if ours && last.as_deref() == Some("relay") && reminded.elapsed() >= RELAY_REMINDER
+                if (ours || help)
+                    && last.as_deref() == Some("relay")
+                    && reminded.elapsed() >= RELAY_REMINDER
                 {
                     reminded = Instant::now();
-                    me.punch_soon(&key, false);
+                    help = false;
+                    me.punch_soon(&key);
                 }
             }
         });

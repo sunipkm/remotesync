@@ -4,8 +4,12 @@
 //!
 //! An attempt is made when a device online through the account server, and
 //! not found on this network, is connected to; when a connection falls back
-//! from a direct path to the relay; and, while a connection this device
-//! opened stays on the relay, again and again within the back-off. After the
+//! from a direct path to the relay, the earlier punched path counting as lost
+//! (the device that opened the connection makes it at once; the other one a
+//! moment later, if the first has not succeeded, as two attempts at the same
+//! time could leave each device with a different path); and, while a
+//! connection this device opened stays on the relay, again and again within
+//! the back-off. After the
 //! n-th failed attempt in a row, the next waits [`FIRST_WAIT`] +
 //! [`GROWTH`] × (n − 1)^1.5, up to [`BACK_OFF`] (5, 7, 11, 15, 21, 27, 34,
 //! 42 s…, each at most about one and a half times the one before): soon at
@@ -319,13 +323,16 @@ impl Remote {
         Ok(())
     }
 
-    /// A connection to the device with this key fell back to the relay
-    /// (`fell_back`), or one this device opened still runs over it: a punched
-    /// path is tried, which the connection moves to if one forms.
-    pub(super) fn punch_soon(&self, key: &[u8; 32], fell_back: bool) {
-        if fell_back {
-            self.punching.failed.locked().remove(key);
-        }
+    /// A connection to the device with this key fell back to the relay: its
+    /// punched path is lost, and earlier failures no longer count.
+    pub(super) fn fell_back(&self, key: &[u8; 32]) {
+        self.punched_lost(key, true);
+        self.punching.failed.locked().remove(key);
+    }
+
+    /// A connection to the device with this key runs over the relay: a
+    /// punched path is tried, which the connection moves to if one forms.
+    pub(super) fn punch_soon(&self, key: &[u8; 32]) {
         let on_this_network = self
             .peers
             .locked()

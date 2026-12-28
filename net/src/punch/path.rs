@@ -6,7 +6,9 @@
 //! device's address. That address, as a custom address of iroh ([`addr`]),
 //! becomes a path of the connection to the device. A socket that hears
 //! nothing for [`SILENT`] is let go: its router has forgotten the mapping,
-//! and a new punch makes another.
+//! and a new punch makes another. One whose connection fell back to the
+//! relay is lost before that ([`Punched::lose`]): it stays, in case it
+//! answers again, until a new punch replaces it.
 
 use std::io;
 use std::net::SocketAddr;
@@ -55,12 +57,24 @@ struct Entry {
     added: Instant,
     /// When something last came from the other device, if anything has.
     heard: Option<Instant>,
+    /// The connection left it for the relay (see [`Punched::lose`]).
+    lost: bool,
 }
 
 impl Entry {
     /// Heard from lately, or added lately (waiting for its first packet).
     fn alive(&self) -> bool {
         self.heard.unwrap_or(self.added).elapsed() < SILENT
+    }
+
+    /// Whether it was added only now, its first packet perhaps on the way.
+    fn just_added(&self) -> bool {
+        self.added.elapsed() < FRESH
+    }
+
+    /// Heard from lately, and not lost since.
+    fn answers(&self) -> bool {
+        !self.lost && self.heard.is_some_and(|t| t.elapsed() < SILENT)
     }
 }
 
@@ -100,6 +114,7 @@ impl Punched {
                 to,
                 added: Instant::now(),
                 heard: None,
+                lost: false,
             });
             log::info!(
                 "punched path to {to}: socket added ({} held)",
@@ -117,23 +132,46 @@ impl Punched {
         self.inner.entries.locked().retain(|e| e.to != to);
     }
 
+    /// The connection over the socket to `to` fell back to the relay: the
+    /// path no longer counts as working, although something came from it
+    /// within [`SILENT`], and a new punch may replace it. One added only now
+    /// is spared, as its first packet may be on the way; this also keeps a
+    /// path that fails as soon as it forms from being punched over and over.
+    pub fn lose(&self, to: SocketAddr) {
+        for e in self.inner.entries.locked().iter_mut() {
+            if e.to == to && !e.just_added() {
+                e.lost = true;
+            }
+        }
+    }
+
+    /// The connection runs over the socket to `to` (again).
+    pub fn regain(&self, to: SocketAddr) {
+        for e in self.inner.entries.locked().iter_mut() {
+            if e.to == to {
+                e.lost = false;
+            }
+        }
+    }
+
     /// Whether a socket to `to` is held, and has heard from it lately (not
-    /// only been added).
+    /// only been added), without being lost since.
     pub fn has(&self, to: SocketAddr) -> bool {
         self.inner
             .entries
             .locked()
             .iter()
-            .any(|e| e.to == to && e.heard.is_some_and(|t| t.elapsed() < SILENT))
+            .any(|e| e.to == to && e.answers())
     }
 
     /// Whether a socket to `to` has heard from it lately, or was added only
     /// now (its first packet on the way): no new punch is needed.
     pub fn fresh(&self, to: SocketAddr) -> bool {
-        self.inner.entries.locked().iter().any(|e| {
-            e.to == to
-                && (e.heard.is_some_and(|t| t.elapsed() < SILENT) || e.added.elapsed() < FRESH)
-        })
+        self.inner
+            .entries
+            .locked()
+            .iter()
+            .any(|e| e.to == to && (e.answers() || e.just_added()))
     }
 
     /// The socket to `to`, if one is held.
@@ -271,5 +309,41 @@ impl CustomEndpoint for Punched {
             return Poll::Pending;
         }
         Poll::Ready(Ok(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path whose connection fell back to the relay makes room for a new
+    /// punch at once, though it was heard from only now, and is kept until
+    /// the new one replaces it; one added only now is spared.
+    #[tokio::test]
+    async fn a_lost_path_needs_a_new_punch() {
+        let p = Punched::default();
+        let sock = || async { Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()) };
+        let to: SocketAddr = "192.0.2.1:4000".parse().unwrap();
+        p.add(sock().await, to);
+        let heard = |ago: Duration| {
+            let mut entries = p.inner.entries.locked();
+            entries[0].added = Instant::now().checked_sub(ago).unwrap();
+            entries[0].heard = Some(Instant::now());
+        };
+        heard(Duration::ZERO);
+        p.lose(to);
+        assert!(p.has(to), "added only now");
+
+        heard(FRESH);
+        assert!(p.has(to) && p.fresh(to));
+        p.lose(to);
+        assert!(!p.has(to) && !p.fresh(to), "lost");
+        assert!(p.socket_to(to).is_some(), "kept meanwhile");
+        p.regain(to);
+        assert!(p.has(to), "in use again");
+
+        p.lose(to);
+        p.add(sock().await, to);
+        assert!(p.fresh(to), "replaced by a new punch");
     }
 }
