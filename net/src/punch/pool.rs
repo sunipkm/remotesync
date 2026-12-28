@@ -25,7 +25,12 @@ pub type Won = (Arc<UdpSocket>, SocketAddr);
 
 /// The shared sockets (clones share them too).
 #[derive(Clone, Default)]
-pub struct Pool(Arc<Mutex<State>>);
+pub struct Pool {
+    state: Arc<Mutex<State>>,
+    /// Held by the attempt that is trying ports of a device behind a hard
+    /// NAT: one at a time.
+    sweeping: Arc<tokio::sync::Mutex<()>>,
+}
 
 #[derive(Default)]
 struct State {
@@ -48,19 +53,19 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 impl Pool {
     /// Sockets open now.
     pub fn open(&self) -> usize {
-        lock(&self.0).open.len()
+        lock(&self.state).open.len()
     }
 
     /// Joins the attempt `session` to the pool, opening it for the first.
     /// The attempt has the sockets until the lease is dropped.
     pub(super) fn join(&self, session: u64) -> Result<Lease> {
         let (tx, won) = oneshot::channel();
-        let mut st = lock(&self.0);
+        let mut st = lock(&self.state);
         if st.waiting.contains_key(&session) {
             bail!("an attempt of that session is under way");
         }
         st.waiting.insert(session, tx);
-        fill(&self.0, &mut st);
+        fill(&self.state, &mut st);
         drop(st);
         Ok(Lease {
             pool: self.clone(),
@@ -70,7 +75,17 @@ impl Pool {
     }
 
     pub(super) fn sockets(&self) -> Vec<Arc<UdpSocket>> {
-        lock(&self.0).open.iter().map(|o| o.sock.clone()).collect()
+        lock(&self.state)
+            .open
+            .iter()
+            .map(|o| o.sock.clone())
+            .collect()
+    }
+
+    /// Waits for this attempt's turn to try ports, which lasts until the
+    /// guard is dropped.
+    pub(super) async fn sweeps(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.sweeping.lock().await
     }
 }
 
@@ -134,7 +149,7 @@ pub(super) struct Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut st = lock(&self.pool.0);
+        let mut st = lock(&self.pool.state);
         st.waiting.remove(&self.session);
         if st.waiting.is_empty() {
             for o in st.open.drain(..) {

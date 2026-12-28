@@ -17,8 +17,9 @@
 //!   once ([`punch`]): both straight at each other when both routers keep
 //!   their ports; when one changes them, the "birthday" way: that side
 //!   opens [`POOL`] sockets towards the other, shared by every attempt
-//!   under way ([`Pool`]), and the other tries the ports of its address,
-//!   each once and in random order, until one of them meets.
+//!   under way ([`Pool`]), and the other tries ports of its address, in
+//!   random order, until one of them meets: a limited number, for one device
+//!   at a time, as each takes an entry in this side's router.
 //! - The winning socket then becomes a path of the two devices' iroh
 //!   connection ([`path`]).
 
@@ -186,11 +187,21 @@ mod tests {
             hard: false,
             iroh: false,
         };
+        // One attempt in a hundred meets no socket among the ports it tries.
         let pool = Pool::default();
-        let (rh, re) = tokio::join!(
-            punch(hard, &pool, &oh, &oe, Duration::from_secs(10)),
-            punch(easy, &pool, &oe, &oh, Duration::from_secs(10))
-        );
+        let (hard, easy) = (hard.into_std().unwrap(), easy.into_std().unwrap());
+        let again = |s: &std::net::UdpSocket| UdpSocket::from_std(s.try_clone().unwrap()).unwrap();
+        let mut tries = 0;
+        let (rh, re) = loop {
+            let r = tokio::join!(
+                punch(again(&hard), &pool, &oh, &oe, Duration::from_secs(4)),
+                punch(again(&easy), &pool, &oe, &oh, Duration::from_secs(4))
+            );
+            tries += 1;
+            if (r.0.is_ok() && r.1.is_ok()) || tries == 3 {
+                break r;
+            }
+        };
         assert_eq!(pool.open(), 0, "closed with the last attempt");
         let (_, h_to) = rh.unwrap();
         assert_eq!(h_to, easy_at);

@@ -195,7 +195,7 @@ async fn run() {
     for round in 0..ROUNDS {
         let mut all = tokio::task::JoinSet::new();
         for (i, outside) in easy.drain(..).enumerate() {
-            let (pool, inside) = (pool.clone(), inside[i]);
+            let (pool, inside, at) = (pool.clone(), inside[i], at[i]);
             all.spawn(async move {
                 let session = (round * DEVICES + i) as u64;
                 let hard = Offer {
@@ -210,18 +210,33 @@ async fn run() {
                     hard: false,
                     iroh: false,
                 };
-                let own = UdpSocket::bind("127.0.0.1:0").await.unwrap();
                 // Either side may be the one that connects.
                 let out_connects = i % 2 == 0;
                 let unused = Pool::default();
                 let limit = Duration::from_secs(8);
                 let start = Instant::now();
-                let (h, e) = tokio::join!(
-                    punch(own, &pool, &hard, &theirs, limit),
-                    punch(outside, &unused, &theirs, &hard, limit),
-                );
+                // One attempt in a hundred meets no port among those it
+                // tries: made again, as RemoteSync does.
+                let mut outside = Some(outside);
+                let mut tries = 0;
+                let ((hs, to), (es, from)) = loop {
+                    let own = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                    let out = match outside.take() {
+                        Some(s) => s,
+                        None => UdpSocket::bind(at).await.unwrap(),
+                    };
+                    let (h, e) = tokio::join!(
+                        punch(own, &pool, &hard, &theirs, limit),
+                        punch(out, &unused, &theirs, &hard, limit),
+                    );
+                    tries += 1;
+                    match (h, e) {
+                        (Ok(h), Ok(e)) => break (h, e),
+                        (h, e) if tries == 3 => panic!("inside {h:?}, outside {e:?}"),
+                        _ => {}
+                    }
+                };
                 let took = start.elapsed();
-                let ((hs, to), (es, from)) = (h.expect("inside"), e.expect("outside"));
                 // Both took the same path: what the connecting side sends
                 // arrives, and so does the answer.
                 if out_connects {

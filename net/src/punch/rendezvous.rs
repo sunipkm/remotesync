@@ -19,6 +19,12 @@ const PORTS: std::ops::RangeInclusive<u16> = 1024..=65535;
 /// routers.
 const BURST: usize = 64;
 const BURST_EVERY: Duration = Duration::from_millis(21);
+/// The most ports one attempt tries: with [`super::POOL`] sockets open on
+/// the other side, 99 of 100 attempts meet one by then. Each port tried
+/// takes an entry in the router's table of connections, and a small router (a
+/// phone sharing its connection) whose table is full lets nothing new through,
+/// for any program.
+const TRIES: usize = 4500;
 /// How often each socket probes the other side's addresses.
 const STRAIGHT_EVERY: Duration = Duration::from_millis(150);
 /// The side that tried the ports has settled with the other once it heard
@@ -77,13 +83,16 @@ async fn next_probe(sock: &UdpSocket, session: u64) -> SocketAddr {
     }
 }
 
-/// Tries every port of `to` once, in random order.
-async fn sweep(sock: &UdpSocket, to: std::net::IpAddr, probe: &[u8]) {
+/// Tries [`TRIES`] ports of `to`, each once and in random order; one attempt
+/// of `pool` at a time.
+async fn sweep(pool: &Pool, sock: &UdpSocket, to: std::net::IpAddr, probe: &[u8]) {
     use rand::seq::SliceRandom;
     // Not before their sockets have opened their side.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut ports: Vec<u16> = PORTS.collect();
     ports.shuffle(&mut rand::rng());
+    ports.truncate(TRIES);
+    let _one = pool.sweeps().await;
     let mut tick = tokio::time::interval(BURST_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     for burst in ports.chunks(BURST) {
@@ -177,7 +186,7 @@ pub async fn punch(
     };
     let sweeping = async {
         if let (true, Some(public)) = (tries, theirs.addrs.first()) {
-            sweep(&own, public.ip(), &p).await;
+            sweep(pool, &own, public.ip(), &p).await;
         }
         std::future::pending::<()>().await;
     };
