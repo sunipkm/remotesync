@@ -125,7 +125,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The desktop crate without its viewer, as in the host device's package.
       - name: Clippy (host device)
-        if: runner.os == 'Linux'
+        if: runner.os != 'macOS'
         run: cargo clippy --locked -p remotesync-desktop -p remotesync-host --no-default-features --all-targets -- -D warnings
       # No #[non_exhaustive]: it forces catch-all arms that hide new
       # variants (unwrap/expect/panic are clippy's, see Cargo.toml).
@@ -195,11 +195,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/build-windows.ps1
-      # Its tests: the Linux build's. NSIS: Tauri's bundler downloaded it above.
+      # NSIS: Tauri's bundler downloaded it above.
       - name: Build the host device's installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/build-host.ps1 -SkipTests
+        run: ./scripts/build-host.ps1
 
       - uses: actions/upload-artifact@v4
         with:
