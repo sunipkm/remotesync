@@ -131,9 +131,12 @@ impl App {
         );
         // Removed, revoked or banned while it connected: `kick` finds only
         // the devices above, and the session went before it looked.
-        // A ban counts by itself: the sign-in may have ended after it.
+        // A ban counts by itself: the sign-in may have ended after it. It is
+        // looked up last: a ban is recorded before it ends the session, so
+        // a session that a ban ended is not taken for a removal.
+        let ended = !matches!(self.db.session(&token), Ok(Some(_)));
         let banned = self.db.is_banned(account).unwrap_or(true);
-        if banned || !matches!(self.db.session(&token), Ok(Some(_))) {
+        if banned || ended {
             self.conns.locked().remove(&conn_id);
             let reason = if banned {
                 "Account banned"
