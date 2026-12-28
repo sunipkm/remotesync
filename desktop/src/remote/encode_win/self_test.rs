@@ -29,8 +29,10 @@ fn identity(activate: &IMFActivate) -> String {
 }
 
 /// `remotesync encoder-test`: each kind of encoder (hardware, software) on
-/// five seconds of moving pictures, and what came out.
-pub fn self_test() -> String {
+/// five seconds of moving pictures, and what came out. With `rates`
+/// (`--bitrate`), also the bitrate at each frame rate, of the one that
+/// sessions use.
+pub fn self_test(rates: bool) -> String {
     // SAFETY: COM for this thread, for the encoders' listing.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut report = String::new();
@@ -110,6 +112,29 @@ pub fn self_test() -> String {
             // SAFETY: as above.
             unsafe { std::env::remove_var(k) };
         }
+    }
+    if rates {
+        report.push_str(&bitrates());
+    }
+    report
+}
+
+/// What the encoder that sessions use gives at 5 Mbit/s, at each frame rate.
+fn bitrates() -> String {
+    const KBPS: u32 = 5_000;
+    let size = (1280, 720);
+    let mut report = String::new();
+    for fps in [30, 60, 120] {
+        report.push_str(&match Encoder::start(size, size, fps, KBPS) {
+            Ok(enc) => {
+                let (kbps, came) = crate::remote::measure::bitrate(&enc, size, fps);
+                format!(
+                    "{KBPS} kbit/s at {fps} frames a second: {} gave {kbps} kbit/s ({came} frames a second)\n",
+                    enc.name
+                )
+            }
+            Err(e) => format!("{fps} frames a second: did not start: {e:#}\n"),
+        });
     }
     report
 }

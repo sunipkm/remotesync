@@ -27,6 +27,8 @@ mod capture_kms;
 pub(crate) mod encode;
 pub(crate) mod host;
 mod lock;
+#[cfg(any(windows, test))]
+mod measure;
 mod mute;
 pub(crate) mod pace;
 #[cfg(windows)]

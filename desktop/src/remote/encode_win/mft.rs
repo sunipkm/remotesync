@@ -110,24 +110,9 @@ impl Mft {
             } else {
                 None
             };
-            let out_type = MFCreateMediaType()?;
-            out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-            out_type.SetUINT32(&MF_MT_AVG_BITRATE, kbps.saturating_mul(1000))?;
-            out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
-            out_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
-            out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-            out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
-            transform.SetOutputType(0, &out_type, 0)?;
-            let in_type = MFCreateMediaType()?;
-            in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-            in_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
-            in_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
-            in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-            in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            transform.SetInputType(0, &in_type, 0)?;
+            // Before the media types: AMD's encoder, given these after them,
+            // divides the bitrate by 30 frames a second whatever the types
+            // say, and sends twice as much at 60.
             // `REMOTESYNC_ENCODER_HINTS=0`: none of the settings below
             // (for tests).
             let hints = std::env::var("REMOTESYNC_ENCODER_HINTS").map_or(true, |v| v != "0");
@@ -149,6 +134,24 @@ impl Mft {
                 set(CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 4));
                 set(CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
             }
+            let out_type = MFCreateMediaType()?;
+            out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            out_type.SetUINT32(&MF_MT_AVG_BITRATE, kbps.saturating_mul(1000))?;
+            out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
+            out_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+            out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+            out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            transform.SetOutputType(0, &out_type, 0)?;
+            let in_type = MFCreateMediaType()?;
+            in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            in_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
+            in_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+            in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+            in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            transform.SetInputType(0, &in_type, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             let mut m = Mft {

@@ -81,11 +81,13 @@ pub fn main_if_view() -> Option<i32> {
     if args.get(1).map(String::as_str) == Some("virtual-display") {
         return Some(virtual_display_command(args.get(2..).unwrap_or_default()));
     }
-    // A diagnosis: each H.264 encoder on synthetic pictures.
+    // A diagnosis: each H.264 encoder on synthetic pictures; with
+    // `--bitrate`, also whether the one sessions use holds its bitrate.
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some("encoder-test") {
         remotesync_core::cli::attach_console();
-        print!("{}", encode::self_test());
+        let rates = args.get(2).map(String::as_str) == Some("--bitrate");
+        print!("{}", encode::self_test(rates));
         return Some(0);
     }
     if args.get(1).map(String::as_str) != Some("view") {
