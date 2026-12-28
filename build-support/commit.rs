@@ -84,9 +84,15 @@ fn stamp_build(tag_prefix: &str) {
     println!("cargo:rustc-env=REMOTESYNC_BUILD={build}");
     // Again after a commit, a checkout, a new tag or a change to tracked
     // files.
-    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        for p in ["HEAD", "index", "refs/heads", "refs/tags", "packed-refs"] {
-            println!("cargo:rerun-if-changed={dir}/{p}");
+    for p in ["HEAD", "index", "refs/heads", "refs/tags", "packed-refs"] {
+        // Where git keeps it (a linked worktree has only some of its own).
+        // Cargo takes one that is missing as changed, at every build:
+        // packed-refs, until git packs the refs. That removes them from
+        // refs/, which is noticed there.
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", p])
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
         }
     }
 }
