@@ -1149,7 +1149,7 @@ impl Endpoint {
     }
 
     /// RemoteSync: tells the endpoint more addresses of a remote endpoint, without
-    /// connecting. A custom transport's address among them becomes a path of every
+    /// connecting. A custom transport's or a relay's address among them becomes a path of every
     /// connection already open to that endpoint, on the side that opened it.
     pub async fn add_remote_addrs(&self, endpoint_addr: EndpointAddr) {
         if self.is_closed() || endpoint_addr.id == self.id() {

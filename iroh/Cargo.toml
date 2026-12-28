@@ -9,7 +9,7 @@
 edition = "2024"
 rust-version = "1.91"
 name = "remotesync-iroh"
-version = "1.7.1"
+version = "1.7.2"
 authors = [
     "dignifiedquire <me@dignifiedquire.com>",
     "n0 team",

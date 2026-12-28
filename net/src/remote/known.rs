@@ -103,6 +103,7 @@ impl Remote {
         };
         self.punch_seen(key, at);
         self.open_now(id, added);
+        self.relay_too(key);
         Ok(())
     }
 
@@ -112,8 +113,29 @@ impl Remote {
         if self.local.is_none() || added.is_empty() {
             return;
         }
+        self.add_now(EndpointAddr::from_parts(id, added));
+    }
+
+    /// Gives the connection this device opened to the device with this key the
+    /// relay to fall back to, if it has none: it may have formed on the local
+    /// network before this device signed in, or before the account server
+    /// listed the other one. (iroh leaves a path alone that is open already.)
+    pub(super) fn relay_too(&self, key: &[u8; 32]) {
+        let Some(relay) = self.relay.locked().clone() else {
+            return;
+        };
+        if !self.listed_online(key) || !self.pool.locked().contains_key(key) {
+            return;
+        }
+        if let Ok(id) = endpoint_id(key) {
+            self.add_now(EndpointAddr::from_parts(id, [TransportAddr::Relay(relay)]));
+        }
+    }
+
+    /// Gives iroh more addresses of a device: paths of the connections already
+    /// open to it, too.
+    fn add_now(&self, addr: EndpointAddr) {
         let ep = self.ep.clone();
-        let addr = EndpointAddr::from_parts(id, added);
         self.rt.spawn(async move {
             let _ = tokio::time::timeout(CONNECT_TIMEOUT, ep.add_remote_addrs(addr)).await;
         });
@@ -181,10 +203,7 @@ impl Remote {
                 (false, false) => "no connection yet: the next one takes it",
             }
         );
-        let ep = self.ep.clone();
-        self.rt.spawn(async move {
-            let _ = tokio::time::timeout(CONNECT_TIMEOUT, ep.add_remote_addrs(addr)).await;
-        });
+        self.add_now(addr);
         Ok(())
     }
 

@@ -19,7 +19,7 @@ All changes are in `src/socket/remote_map/remote_state.rs`, `src/socket.rs`, `sr
 4. A custom transport's path is pinged every 0.5 s and abandoned after 2 s without an answer, so that its traffic moves to another path promptly, unless change 6 sets other timers for its transport.
    iroh 1.7.0 pings a quiet path every 5 s and abandons it after 15 s (relay paths later still), which remains so for the other paths.
 5. `Endpoint::add_remote_addrs` gives the endpoint more addresses of a remote endpoint without connecting.
-   A custom transport's address among them becomes a path of the connections already open to it, on the side that opened them.
+   A custom transport's or a relay's address among them becomes a path of the connections already open to it, on the side that opened them.
 6. `transports::set_custom_path_timers` sets the ping interval and idle timeout of one custom transport's paths, in place of the 0.5 s and 2 s of change 4.
 7. A change of the machine's network interfaces leaves custom transports' paths open, as it does relay paths.
    iroh 1.7.0 counted them unrecoverable, and closed every one of them on any change, even an interface coming or going that they do not use.

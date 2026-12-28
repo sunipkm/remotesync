@@ -407,19 +407,23 @@ impl RemoteStateActor {
                 self.handle_msg_add_connection(handle, tx);
             }
             RemoteStateMessage::ResolveRemote(addrs, tx) => {
-                // RemoteSync: a custom transport's address given now becomes a path of
-                // the connections already open (see `Endpoint::add_remote_addrs`).
-                let custom = addrs
+                // RemoteSync: a custom transport's or a relay's address given now
+                // becomes a path of the connections already open (see
+                // `Endpoint::add_remote_addrs`).
+                let now = addrs
                     .iter()
                     .filter_map(|a| match a {
                         TransportAddr::Custom(c) => Some(transports::FourTuple::from_remote(
                             transports::Addr::from(c.clone()),
                         )),
+                        TransportAddr::Relay(url) => Some(transports::FourTuple::from_remote(
+                            transports::Addr::from((url.clone(), self.state.endpoint_id)),
+                        )),
                         _ => None,
                     })
                     .collect::<Vec<_>>();
                 self.state.handle_msg_resolve_remote(addrs, tx);
-                for open_addr in custom {
+                for open_addr in now {
                     self.open_path_on_all_conns(&open_addr);
                 }
             }

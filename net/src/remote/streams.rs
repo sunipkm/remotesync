@@ -93,6 +93,8 @@ impl Remote {
         // The other device opens streams on it too.
         self.serve_streams(conn.clone(), peer_id.clone(), &lease);
         self.watch_path(&conn, *key, peer_id.clone(), true);
+        // The account server may have listed the device meanwhile.
+        self.relay_too(key);
         Ok(iroh_stream(conn, send, recv, peer_id, Some(lease)))
     }
 

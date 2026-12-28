@@ -438,6 +438,44 @@ async fn local_path_added_to_a_running_connection() {
     s.finish().await;
 }
 
+/// A connection formed on the local network before either device signed in
+/// gets the relay as a path once the account server lists the other device: it
+/// has something to fall back to when this device leaves the network.
+#[tokio::test]
+async fn a_local_connection_gets_the_relay_later() {
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+    let mut cfg = ServerConfig::default();
+    cfg.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+    let relay = Server::spawn(cfg).await.unwrap();
+    let url = format!("http://{}", relay.http_addr().unwrap());
+
+    let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (_, ra) = local_endpoint(dirs[0].path()).await;
+    let (b, rb) = local_endpoint(dirs[1].path()).await;
+    sink(rb.clone());
+    ra.set_lan(&b.public_key(), local_of(&rb), Vec::new())
+        .unwrap();
+    let mut s = ra.connect(&b.public_key()).await.unwrap();
+    s.write_all(b"first").await.unwrap();
+    let conn = s.iroh_connection().unwrap();
+    let relayed = || conn.paths().iter().any(|p| p.remote_addr().is_relay());
+    assert!(!relayed(), "no relay is known yet");
+
+    for r in [&ra, &rb] {
+        r.set_relay(&url, None, None).await.unwrap();
+        assert!(r.online(Duration::from_secs(5)).await);
+    }
+    ra.set_listed(&b.public_key(), true, None).unwrap();
+    let t = Instant::now();
+    while !relayed() && t.elapsed() < Duration::from_secs(5) {
+        s.write_all(&[0u8; 1024]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(relayed(), "the relay is one of its paths");
+    assert_eq!(s.kind(), Kind::Local, "which carries nothing meanwhile");
+    s.finish().await;
+}
+
 /// Two endpoints that know each other only by a punched path (each with
 /// a socket a punch would have won): the connection forms over it,
 /// scrambled, and carries data.
