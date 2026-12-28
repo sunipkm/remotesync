@@ -55,6 +55,7 @@ step "Tests (on this machine)"
   cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-server
 fi
 
+. scripts/neutral-paths.sh
 step "Building $name"
 if command -v cross >/dev/null; then
   # Its own target dir: objects built against this machine's glibc mustn't

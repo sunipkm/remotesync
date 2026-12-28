@@ -46,6 +46,7 @@ if (-not $SkipTests) {
   cargo test --locked -p remotesync-desktop --no-default-features; Check "cargo test"
 }
 
+. (Join-Path $PSScriptRoot 'neutral-paths.ps1')
 # Alone: with the app in the same build, the desktop crate's viewer would
 # come back through feature unification.
 Step "Building remotesync-host"

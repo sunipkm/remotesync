@@ -91,6 +91,7 @@ if $tests; then
 fi
 
 mkdir -p dist
+. scripts/neutral-paths.sh
 
 step "Terminal client"
 cargo build --release --locked -p remotesync-cli --target "$target"

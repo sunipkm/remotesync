@@ -39,6 +39,7 @@ if $tests; then
   cargo test --locked -p remotesync-desktop --no-default-features
 fi
 
+. scripts/neutral-paths.sh
 # Alone: with the app in the same build, the desktop crate's viewer (GTK)
 # would come back through feature unification.
 step "Building remotesync-host"

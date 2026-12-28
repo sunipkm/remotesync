@@ -15,7 +15,7 @@
 //!   (measured: real-time admitted beyond the window, by 80 % of the
 //!   bandwidth-delay product, waited up to 17 s behind bulk data through an
 //!   emulated path of 60 Mbit/s).
-//! - **Cubic, not Bbr3**: from linux-host to a Mac, the same controller on
+//! - **Cubic, not Bbr3**: from a Linux host to a Mac, the same controller on
 //!   noq's Bbr3 (experimental) kept a standing queue of about 350 ms (the
 //!   shortest acknowledgement of a remote desktop's frames took 362 ms, on
 //!   a path of 18 ms), and frames stalled for 1 to 5 s; Cubic ran the same

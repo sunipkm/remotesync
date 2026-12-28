@@ -25,7 +25,7 @@ const DECODERS: [(&str, &str); 3] = [
     ("openh264dec", ""),
 ];
 
-/// Scaled by the CPU: AMD's GPU scaler (`vapostproc`, Mesa on dragonfly)
+/// Scaled by the CPU: AMD's GPU scaler (`vapostproc`, Mesa on a Phoenix GPU)
 /// gives black pictures at some sizes, and this takes a few milliseconds.
 const SCALER: &str = "videoscale n-threads=4 ! videoconvert n-threads=4";
 

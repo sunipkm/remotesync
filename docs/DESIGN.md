@@ -101,7 +101,7 @@ The iroh library is used through `remotesync-iroh`, which opens such paths after
   Its traffic then moves to another path of the same connection, and an operation in progress continues.
   The abandoned path is opened again every second, and traffic returns to it once it answers.
   iroh keeps one IP path open beside the local path, so that a direct path remains to move to.
-- **Measured** between dragonfly and server on gigabit Ethernet: 116 MB/s, the link's limit; a local path cut during a transfer moved it to the direct path within about 2 s, and back to the local path about 0.5 s after the cut ended.
+- **Measured** between two computers on gigabit Ethernet: 116 MB/s, the link's limit; a local path cut during a transfer moved it to the direct path within about 2 s, and back to the local path about 0.5 s after the cut ended.
 - `REMOTESYNC_NO_LOCAL_PATH=1` leaves the local path out, for comparison.
 
 ### Punched Paths
@@ -159,7 +159,7 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
     The room is their peak rate over 100 ms spans of the last 2 s, for one smoothed round trip, with a quarter more and 4 packets, at most half the window, so that a latency measurement's small messages take little of a transfer's room.
   - Instrument and Bulk share the rest of the window, Instrument first.
   - Nothing goes beyond the window, because the path's bottleneck queues every packet alike: real-time data admitted beyond the window, by 80 % of the bandwidth-delay product, waited up to 17 s behind bulk data through an emulated path of 60 Mbit/s and 20 ms.
-  - The same controller on noq's Bbr3 kept a standing queue of about 350 ms on the path from linux-host to a Mac, and a remote desktop's frames stalled there for 1 to 5 s; on Cubic, the same session ran without a stall.
+  - The same controller on noq's Bbr3 kept a standing queue of about 350 ms on the path from a Linux host to a Mac, and a remote desktop's frames stalled there for 1 to 5 s; on Cubic, the same session ran without a stall.
     Bbr3 started afresh after any spell of less to send than it could (`REMOTESYNC_CC=bbr3`, the earlier default) stalled the same session for 2 to 12 s at keyframes.
   - The fork's noq-proto sends the paths of a connection in turn.
     Unpaced, a busy first path otherwise left a new path's validation no turn, and a connection that was busy from its start never moved to a local path that opened meanwhile.

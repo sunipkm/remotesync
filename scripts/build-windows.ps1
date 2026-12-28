@@ -57,6 +57,7 @@ if (-not $SkipTests) {
 New-Item -ItemType Directory -Force dist | Out-Null
 $dist = (Resolve-Path dist).Path
 
+. (Join-Path $PSScriptRoot 'neutral-paths.ps1')
 Step "Terminal client"
 cargo build --release --locked -p remotesync-cli; Check "CLI build"
 $cli = Join-Path $dist "remotesync-cli-windows-x86_64.exe"

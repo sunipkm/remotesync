@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn the_tray_offers_the_desks_available_now() {
         let state = serde_json::json!({
-            "peers": [{ "id": "mac", "name": "laptop" }, { "id": "pc", "name": "dragonfly" }],
+            "peers": [{ "id": "mac", "name": "laptop" }, { "id": "pc", "name": "desktop" }],
             "keyboardMouse": {
                 "status": { "unavailable": null },
                 "desks": [
@@ -245,7 +245,7 @@ mod tests {
                 },
                 TrayDesk {
                     id: "b".into(),
-                    label: "laptop, dragonfly".into(),
+                    label: "laptop, desktop".into(),
                     active: false
                 },
             ]

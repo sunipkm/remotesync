@@ -51,6 +51,7 @@ if $tests; then
   cargo test --locked -p remotesync-net -p remotesync-coord -p remotesync-core -p remotesync-cli
 fi
 
+. scripts/neutral-paths.sh
 if $built; then
   [ "$host" = "$arch" ] && [ "$(uname -s)" = Linux ] ||
     { echo "--built packages this machine's own build, not one for $arch" >&2; exit 2; }

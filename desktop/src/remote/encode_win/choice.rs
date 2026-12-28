@@ -19,9 +19,8 @@ use super::mft::{Mft, Params, Started};
 
 /// Where hardware encoders that started and gave nothing are recorded
 /// (when, their adapter and name, a line each), so they aren't tried again
-/// for a while: a
-/// computer may list several (windows-pc lists three AMD ones, the first
-/// of which takes one picture and stops).
+/// for a while: a computer may list several, of which the first takes one
+/// picture and stops (seen with three AMD ones).
 fn duds_file() -> std::path::PathBuf {
     std::env::temp_dir().join("remotesync-silent-encoders.txt")
 }
@@ -64,7 +63,7 @@ pub(super) fn record_dud(key: &str) {
 
 /// A hardware encoder's pairing with an adapter, in [`duds_file`] and
 /// [`good_file`]: its place in Windows' list, and the adapter's LUID.
-/// (windows-pc lists three AMD encoders of one class, naming no adapter,
+/// (A computer may list several encoders of one class, naming no adapter,
 /// each of which works only with a device on the integrated GPU.)
 fn pair_key(index: usize, luid: u64) -> String {
     format!("{index} {luid:016x}")

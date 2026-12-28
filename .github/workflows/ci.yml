@@ -114,7 +114,11 @@ jobs:
       # script requires that file even for clippy.
       - name: Build the bundled terminal client (Windows)
         if: runner.os == 'Windows'
-        run: cargo build --release --locked -p remotesync-cli
+        shell: pwsh
+        # With the flags of the build below, which then does not build it again.
+        run: |
+          . ./scripts/neutral-paths.ps1
+          cargo build --release --locked -p remotesync-cli
       # The installer carries the virtual display driver too
       # (scripts/fetch-display-driver.ps1).
       - name: Fetch the virtual display driver (Windows)
