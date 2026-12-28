@@ -434,6 +434,15 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
             assert!(e.contains("browsing"), "{e}");
             // Bob isn't accepted: he isn't even shown the nas.
             assert!(bob.config.locked().peer(&nid).is_none());
+            // So the nas, which knows Bob's device, leaves it out of its
+            // regular syncs.
+            until("the nas knows Bob's device", || {
+                nas.config.locked().peer(bob.id()).is_some()
+            })
+            .await;
+            assert!(!nas.config.locked().is_shown_to(bob.id()));
+            assert!(nas.config.locked().is_shown_to(laptop.id()));
+            assert_eq!(nas.sync_all().await.1, 1, "the laptop only");
             // The nas (a managed device) can't browse the laptop.
             let e = format!(
                 "{:#}",
@@ -463,6 +472,7 @@ fn capabilities_decide_what_reaches_a_command_line_device() {
                 bob.config.locked().peer(&nid).is_some()
             })
             .await;
+            assert!(nas.config.locked().is_shown_to(bob.id()));
             let mut t = bob.tunnel_to(&nid, echo).await.unwrap();
             t.write_all(b"yo").await.unwrap();
             let n = t.read(&mut buf).await.unwrap();

@@ -263,15 +263,18 @@ impl Node {
 
     /// Syncs with every paired device at once; returns (reachable, total).
     /// Undelivered chat messages to the ones that answered are retried.
+    /// Devices that this one isn't shown to would refuse the connection, and
+    /// are left out (see `Config::is_shown_to`).
     pub async fn sync_all(self: &Arc<Self>) -> (usize, usize) {
         self.chat_apply_retention();
-        let peers: Vec<String> = self
-            .config
-            .locked()
-            .peers
-            .iter()
-            .map(|p| p.id.clone())
-            .collect();
+        let peers: Vec<String> = {
+            let cfg = self.config.locked();
+            cfg.peers
+                .iter()
+                .filter(|p| cfg.is_shown_to(&p.id))
+                .map(|p| p.id.clone())
+                .collect()
+        };
         let mut set = tokio::task::JoinSet::new();
         for peer in peers.clone() {
             let node = self.clone();

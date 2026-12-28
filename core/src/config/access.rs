@@ -199,6 +199,18 @@ impl Config {
         )
     }
 
+    /// Whether `peer` can know this device, and so let it connect: always,
+    /// except a collaborator's device when this one has capabilities that
+    /// give the collaborator nothing (the server doesn't list it to them).
+    pub fn is_shown_to(&self, peer: &str) -> bool {
+        match (self.mine(), self.peer(peer)) {
+            (Some((caps, _)), Some(p)) => {
+                p.relation != Relation::Contact || caps.mentions(p.account)
+            }
+            _ => true,
+        }
+    }
+
     /// Whether `peer` may SSH in, if this device has capabilities: its
     /// sponsor's devices always, the collaborators SSH In names.
     pub fn ssh_allowed(&self, peer: &str) -> Option<bool> {
