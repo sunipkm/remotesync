@@ -59,7 +59,7 @@ mod imp {
     use x11rb::rust_connection::RustConnection;
 
     pub fn desktop_is_shown() -> bool {
-        !crate::lock::is_locked()
+        !crate::lock::is_locked_for_sure()
     }
 
     /// The X server's word on each new owner of the clipboard.

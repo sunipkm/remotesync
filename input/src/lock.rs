@@ -17,6 +17,14 @@ pub fn is_locked() -> bool {
     imp::is_locked()
 }
 
+/// As [`is_locked`], but the first call waits for the system's answer, for
+/// up to two seconds ([`is_locked`] says no until there is one).
+#[cfg(target_os = "linux")]
+pub(crate) fn is_locked_for_sure() -> bool {
+    imp::wait_for_answer(std::time::Duration::from_secs(2));
+    is_locked()
+}
+
 /// Locks the user's screen: through logind on Linux (as `loginctl
 /// lock-session`: the desktop's own lock screen follows it), as Windows+L on
 /// Windows, where the calling process must be on the console, as
@@ -51,6 +59,8 @@ mod imp {
     #[derive(Default)]
     struct Watch {
         hint: AtomicBool,
+        /// logind was asked, or cannot be.
+        answered: AtomicBool,
         signaled: Mutex<Option<Instant>>,
     }
 
@@ -65,9 +75,14 @@ mod imp {
                         .build()
                     {
                         Ok(rt) => rt,
-                        Err(e) => return log::info!("screen lock: not followed ({e})"),
+                        Err(e) => {
+                            watch().answered.store(true, Ordering::Relaxed);
+                            return log::info!("screen lock: not followed ({e})");
+                        }
                     };
-                    if let Err(e) = rt.block_on(run()) {
+                    let ended = rt.block_on(run());
+                    watch().answered.store(true, Ordering::Relaxed);
+                    if let Err(e) = ended {
                         log::info!("screen lock: not followed ({e:#})");
                     }
                 });
@@ -76,6 +91,13 @@ mod imp {
             }
             Watch::default()
         })
+    }
+
+    pub fn wait_for_answer(limit: Duration) {
+        let until = Instant::now() + limit;
+        while !watch().answered.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub fn is_locked() -> bool {
@@ -157,6 +179,7 @@ mod imp {
                     None
                 }
             };
+            w.answered.store(true, Ordering::Relaxed);
             let deadline = tokio::time::sleep(EVERY);
             tokio::pin!(deadline);
             loop {
