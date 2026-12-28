@@ -440,6 +440,7 @@ async fn one_shot_inner(node: &Arc<Node>, cmd: Cmd) -> Result<()> {
         | Cmd::Accept { .. }
         | Cmd::Reject { .. }
         | Cmd::Integrate { .. }
+        | Cmd::Update(_)
         | Cmd::Autostart { .. } => bail!("handled before connecting"),
     }
     Ok(())

@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use remotesync_core::Locked;
 use remotesync_core::account::Status;
+use remotesync_core::busy::Busy;
 use remotesync_core::config::Relation;
 use remotesync_core::node::Node;
 use remotesync_core::service::Flow;
@@ -285,6 +286,9 @@ async fn run() {
     let x = open_x11(HOST_DISPLAY).unwrap();
     until("the pointer moved", || x.pointer().ok() == Some((320, 400))).await;
 
+    // An automatic update waits for it.
+    assert_eq!(host.busy(), Some(Busy::Desktop));
+
     session_menu(&mut rd, &mut wr).await;
     frame_rates(&mut rd, &mut wr).await;
     clipboard_text(&mut rd, &mut wr).await;
@@ -320,6 +324,7 @@ async fn run() {
     assert!(ended.await.expect("it ends").contains("disabled"));
     let (_, _, first) = open().await;
     assert!(matches!(first, wire::ToViewer::Refused(_)), "{first:?}");
+    until("no session is open", || host.busy().is_none()).await;
 
     // What arrived decodes (where ffprobe is installed).
     let file = dv.path().join("screen.h264");

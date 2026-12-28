@@ -19,6 +19,8 @@ mod one_shot;
 mod primary;
 mod tunnels;
 
+#[cfg(feature = "update")]
+pub(crate) use args::Update;
 pub(crate) use args::{AccountCmd, KeyCmd, OrgCmd, StreamCmd};
 use args::{AutostartCmd, Cli, Cmd, IntegrateCmd};
 pub use args::{LoginScreenCmd, ServiceCmd};
@@ -175,6 +177,7 @@ fn run_main(cli: Cli, gui: Option<GuiRunner>) {
     let gui_mode = matches!(cli.cmd, None | Some(Cmd::Gui) | Some(Cmd::Send { .. }));
     // The service's parts: no terminal, and their log where SYSTEM keeps it.
     let system = matches!(cli.cmd, Some(Cmd::Service { .. }) | Some(Cmd::Agent))
+        || matches!(&cli.cmd, Some(Cmd::Update(u)) if u.scheduled)
         || matches!(
             cli.cmd,
             Some(Cmd::LoginScreen {
@@ -239,7 +242,7 @@ pub fn attach_console() {
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("remotesync-rt")
@@ -319,6 +322,12 @@ fn run(cli: Cli, gui: Option<GuiRunner>) -> Result<()> {
         }
         Some(Cmd::Accept { id, to }) => answer(&home, id, true, to),
         Some(Cmd::Reject { id }) => answer(&home, id, false, None),
+        #[cfg(feature = "update")]
+        Some(Cmd::Update(what)) => crate::update::run(what),
+        #[cfg(not(feature = "update"))]
+        Some(Cmd::Update(_)) => {
+            bail!("the app is updated in the app, under Settings → About")
+        }
         Some(Cmd::Autostart { cmd }) => autostart_command(cmd),
         Some(Cmd::Integrate { cmd }) => integrate(cmd),
         // Through the running app or daemon when there is one (its live

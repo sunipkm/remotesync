@@ -53,6 +53,7 @@ mod nodes;
 mod screen;
 mod security;
 mod supervisor;
+pub mod tasks;
 
 pub use client::{VirtualDisplay, ask_service, connect_console, enroll, leave, virtual_display};
 pub use folder::{make_data_dir, make_data_subdir};

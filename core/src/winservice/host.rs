@@ -137,7 +137,7 @@ fn access(folder: &Path, give: bool) -> Result<()> {
 }
 
 /// A program of Windows', by its full path: this runs as an administrator.
-fn system_program(name: &str) -> PathBuf {
+pub(super) fn system_program(name: &str) -> PathBuf {
     std::env::var_os("SystemRoot")
         .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
         .join("System32")
@@ -181,6 +181,7 @@ pub(super) fn create() -> Result<()> {
 /// key (see [`super::install::uninstall`]). Received files stay.
 pub(super) fn remove() {
     let _ = on_path(false);
+    super::tasks::forget();
     let folder = downloads();
     if folder.is_dir()
         && let Err(e) = access(&folder, false)

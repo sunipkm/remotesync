@@ -67,6 +67,8 @@ fn as_host() -> Option<i32> {
         Some((first, args)) if first == "downloads" => {
             as_root().and_then(|()| downloads::run(args)).map(|()| 0)
         }
+        // The program's, not the node's: root installs it.
+        Some((first, _)) if first == "update" => update(rest),
         _ => run_as_host(rest),
     };
     Some(match done {
@@ -84,6 +86,15 @@ fn as_root() -> anyhow::Result<()> {
         anyhow::bail!("this command requires root: sudo remotesync host …");
     }
     Ok(())
+}
+
+/// `remotesync host update` is `remotesync update`.
+#[cfg(target_os = "linux")]
+fn update(rest: &[std::ffi::OsString]) -> anyhow::Result<i32> {
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(rest)
+        .status()?;
+    Ok(status.code().unwrap_or(1))
 }
 
 #[cfg(target_os = "linux")]

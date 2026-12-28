@@ -6,13 +6,13 @@
 #
 # macOS (Apple silicon): the app into /Applications. Linux (x86-64): the
 # .deb with apt, or the .rpm with dnf or zypper. After that the app keeps
-# itself up to date (Settings -> Updates). With pacman (Arch Linux and its
+# itself up to date (Settings -> About). With pacman (Arch Linux and its
 # derivatives): the .deb, repackaged for pacman with makepkg; run this script
 # again to update.
 #
 # A Linux computer with no desktop: the command line only, running from
 # boot as a systemd service for the user who ran this (no package, no GUI
-# libraries). Run it again to update; --uninstall removes it:
+# libraries). `sudo remotesync update` updates it; --uninstall removes it:
 #
 #   curl -fsSL {{url}}/install | sh -s -- --cli
 #   curl -fsSL {{url}}/install | sh -s -- --cli --uninstall
@@ -80,6 +80,11 @@ disable_all() {
 
 cli_uninstall() {
   if [ -d /run/systemd/system ]; then disable_all; fi
+  # Automatic updates (remotesync update --automatic on).
+  if [ -f /etc/systemd/system/remotesync-update.timer ]; then
+    as_root systemctl disable --now remotesync-update.timer || true
+    as_root rm -f /etc/systemd/system/remotesync-update.timer /etc/systemd/system/remotesync-update.service
+  fi
   as_root rm -f "$unit_path" "$bin_path" "$rss_path" "$bash_comp" "$zsh_comp" "$fish_comp" \
     "$(dirname "$bash_comp")/rss" "$(dirname "$zsh_comp")/_rss" "$(dirname "$fish_comp")/rss.fish" \
     "$man_dir"/remotesync.1 "$man_dir"/remotesync-*.1 "$man_dir"/rss.1 "$man_dir"/rss-*.1

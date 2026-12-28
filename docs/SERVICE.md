@@ -293,6 +293,17 @@ A device without a desktop does not require these packages, and has two options:
 
   `install.sh --cli --uninstall` disables the unit and removes the files.
   The user's RemoteSync home is kept.
-  Running it again updates the installation.
+  `sudo remotesync update` updates the installation, as does running the script again.
+
+`remotesync update` (`core/src/update/`) updates both, and RemoteSync Host:
+
+- **The file** is chosen by the installation: the package that `dpkg` reports as the program's owner, the program alone, or the installer of RemoteSync Host on Windows.
+- **A package** is installed by apt in a transient unit (`remotesync-update-install`), because the package restarts RemoteSync, and the command may run over a connection through it.
+- **The program alone** is first started with `--version`, then replaced by renaming, and the units that run it are restarted.
+- **On Windows**, a scheduled task (`RemoteSync Host Installation`) runs the installer as SYSTEM, because the installer replaces the program that runs the command.
+- **Automatic updates** are a systemd timer (`remotesync-update.timer`) or a scheduled task (`RemoteSync Host Update`), which runs `remotesync update --scheduled` as root or SYSTEM.
+  The node has no part in the update: it runs without the rights to install programs.
+  The command asks each node that systemd runs, as the node's user, what a restart would interrupt.
+  Automatic updates are rejected for a program that a user other than root can change.
 
 Both sign in afterwards with an enrollment key: `remotesync login <server> --key rsk_…`.

@@ -67,10 +67,15 @@ $exe = Join-Path $source "RemoteSync-Host_${version}_x64-setup.exe"
 # Zipped: a bare .exe trips browser and mail filters.
 $zip = Join-Path $dist "RemoteSync-Host_${version}_x64-setup.zip"
 Compress-Archive -Path $exe -DestinationPath $zip -Force
-$line = "$((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower())  $(Split-Path -Leaf $zip)"
-# sha256sum's format, without a BOM.
-[IO.File]::WriteAllText("$zip.sha256", "$line`n")
-Write-Host $line
+# The bare installer too: it's the update file (`remotesync update` runs it).
+$bare = Join-Path $dist (Split-Path -Leaf $exe)
+Copy-Item $exe $bare -Force
+foreach ($f in @($zip, $bare)) {
+  $line = "$((Get-FileHash -Algorithm SHA256 $f).Hash.ToLower())  $(Split-Path -Leaf $f)"
+  # sha256sum's format, without a BOM.
+  [IO.File]::WriteAllText("$f.sha256", "$line`n")
+  Write-Host $line
+}
 
 if ($Install) {
   Step "Installing"

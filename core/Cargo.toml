@@ -21,6 +21,9 @@ tui = ["dep:ratatui", "dep:crossterm"]
 # than a plain launch agent: for builds signed with a Developer ID (see
 # enroll.rs; without one, launchd kills it after each update).
 macos-managed-agent = []
+# `remotesync update` (the command line's and the host device's programs; the
+# app has its own updater).
+update = ["dep:minisign-verify", "dep:reqwest", "dep:semver"]
 
 [dependencies]
 bytes = "1.11"
@@ -64,6 +67,9 @@ redb = "5"
 miniz_oxide = "0.8"
 flate2 = "1"
 tar = "0.4"
+minisign-verify = { version = "0.3", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"], optional = true }
+semver = { version = "1", optional = true }
 
 [target."cfg(unix)".dependencies]
 # The account name by user ID (loginscreen.rs): rustix has no NSS lookup.

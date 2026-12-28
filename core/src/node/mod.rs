@@ -314,6 +314,8 @@ pub struct Node {
     /// Keyboard and mouse sharing, from the desktop crate (see `kvm/`).
     pub(crate) sharing: std::sync::OnceLock<Arc<dyn crate::kvm::Sharing>>,
     pub(crate) tunnel: crate::tunnel::State,
+    /// The sessions other devices have open here (see `busy.rs`).
+    pub(crate) open: crate::busy::Open,
     /// A headless device (`remotesync-cli`), not the app: it says so
     /// to the account server (see `tunnel.rs` for what follows).
     pub cli: std::sync::atomic::AtomicBool,
@@ -367,6 +369,7 @@ impl Node {
             chat_swept: Mutex::new(None),
             sharing: Default::default(),
             tunnel: Default::default(),
+            open: Default::default(),
             endpoint: Default::default(),
             binding: Default::default(),
             allow: Default::default(),

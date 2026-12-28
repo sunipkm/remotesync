@@ -11,6 +11,7 @@ pub mod api;
 pub mod autostart;
 #[cfg(unix)]
 pub mod bus;
+pub mod busy;
 pub mod chat;
 pub mod cli;
 pub mod cli_tool;
@@ -56,6 +57,8 @@ pub mod term;
 #[cfg(feature = "tui")]
 pub mod tui;
 pub mod tunnel;
+#[cfg(feature = "update")]
+mod update;
 #[cfg(windows)]
 pub mod wincli;
 #[cfg(windows)]

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use remotesync_core::Locked;
+use remotesync_core::busy::Busy;
 use remotesync_core::config::Relation;
 use remotesync_core::tunnel::parse_rules;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,6 +81,13 @@ async fn run() {
     let mut buf = [0u8; 64];
     let n = t.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b"box:hello");
+    assert_eq!(box_.busy(), None);
+    // An SSH connection, where this computer has a server.
+    if let Ok(ssh) = laptop.tunnel_to(&bid, 22).await {
+        until("the connection counts", || box_.busy() == Some(Busy::Ssh)).await;
+        drop(ssh);
+        until("the connection ended", || box_.busy().is_none()).await;
+    }
 
     // A service learns who is behind a connection; one from a program here
     // is told apart.

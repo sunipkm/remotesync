@@ -75,6 +75,9 @@ pub enum IpcRequest {
     Hello,
     /// The build that runs (`remotesync --version`'s line).
     Build,
+    /// What a restart would cut off, as a word (see `busy.rs`); none: an
+    /// empty message.
+    Busy,
     /// The daemon: quit now (an installer is replacing the program; the
     /// service starts it again).
     Quit,
@@ -498,6 +501,10 @@ pub fn serve_app(listener: Listener, node: Arc<Node>) {
 
 fn handle(node: &Arc<Node>, req: IpcRequest) -> IpcResponse {
     match req {
+        IpcRequest::Busy => IpcResponse {
+            ok: true,
+            message: node.busy().map_or("", |b| b.word()).into(),
+        },
         IpcRequest::Show => {
             node.push_ui_event(UiEvent::Show);
             IpcResponse {

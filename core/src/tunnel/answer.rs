@@ -130,6 +130,7 @@ impl Node {
             };
             write_frame(&mut s, &Answer::Ok).await?;
             log::info!("tunnel: {who} to ssh here");
+            let _open = self.open.ssh.one();
             tokio::select! {
                 _ = tcp_join(s, tcp) => {}
                 _ = self.until_refused(device, port, false, true) => {}
@@ -161,6 +162,7 @@ impl Node {
             }
             write_frame(&mut s, &Answer::Ok).await?;
             log::info!("tunnel: {who} to port {port} here");
+            let _open = ssh.then(|| self.open.ssh.one());
             tokio::select! {
                 _ = tcp_join(s, tcp) => {}
                 _ = self.until_refused(device, port, false, ssh) => {}

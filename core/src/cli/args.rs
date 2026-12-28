@@ -517,11 +517,36 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: IntegrateCmd,
     },
+    /// Update RemoteSync to the latest release.
+    /// Applies to the command-line program and to RemoteSync Host.
+    /// The app is updated in its Settings.
+    Update(Update),
     /// Start RemoteSync (in the tray, without its window) when you log in.
     Autostart {
         #[command(subcommand)]
         cmd: AutostartCmd,
     },
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Update {
+    /// Only show whether an update is available, and its release notes.
+    #[arg(long)]
+    pub(crate) check: bool,
+    /// Install the update without asking for confirmation.
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Install updates automatically at night (`on` or `off`, the default), or show the setting (`status`).
+    /// An update waits until transfers, remote desktop sessions and SSH connections end.
+    /// Requires an administrator.
+    #[arg(long, value_name = "SETTING", value_parser = ["on", "off", "status"], conflicts_with_all = ["check", "yes"])]
+    pub(crate) automatic: Option<String>,
+    /// What the system's schedule runs.
+    #[arg(long, hide = true, conflicts_with_all = ["check", "yes", "automatic"])]
+    pub(crate) scheduled: bool,
+    /// What a restart would interrupt here, for `--scheduled`.
+    #[arg(long, hide = true)]
+    pub(crate) busy: bool,
 }
 
 #[derive(Subcommand)]

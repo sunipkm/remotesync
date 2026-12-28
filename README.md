@@ -40,6 +40,7 @@ Server setup is described in [docs/SERVER.md](docs/SERVER.md) for system adminis
 
 Packages are published on the [releases page](https://github.com/sunipkm/remotesync/releases).
 The desktop app supports self-update.
+The `remotesync-cli` and `remotesync-host` packages are updated with `sudo remotesync update`, or [automatically](docs/GUIDE.md#updates).
 The app, `remotesync-cli` and `remotesync-host` packages are mutually exclusive: each includes the command-line interface.
 A [host device](docs/GUIDE.md#host-devices) is a computer without the app whose screen your devices view and control.
 

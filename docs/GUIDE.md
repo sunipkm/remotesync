@@ -119,7 +119,7 @@ A headless device enrolled with an enrollment key is a managed device.
 It is installed from the `remotesync-cli` package or with the server's installation script:
 
 ```sh
-curl -fsSL https://<server>/install | sh -s -- --cli               # install or update
+curl -fsSL https://<server>/install | sh -s -- --cli               # install
 curl -fsSL https://<server>/install | sh -s -- --cli --uninstall
 ```
 
@@ -147,6 +147,32 @@ A device signed in with a device code or token requires approval on another of y
 Approve only devices you have signed in yourself, as device codes are susceptible to phishing.
 
 To start the device at boot, run `sudo systemctl enable --now remotesync@$USER` or `remotesync service on`.
+
+### Updates
+
+`remotesync update` installs the latest release of `remotesync-cli` or RemoteSync Host from the project's [releases page](https://github.com/sunipkm/remotesync/releases):
+
+| Command                                   | Function                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `remotesync update --check`               | Shows whether an update is available, and its release notes           |
+| `sudo remotesync update`                  | Installs the update after confirmation (`--yes` omits the question)   |
+| `sudo remotesync update --automatic on`   | Installs updates automatically at night (`off` disables them)         |
+| `remotesync update --automatic status`    | Shows whether automatic updates are enabled                           |
+
+- On Windows, run the commands without `sudo`, in a terminal opened as administrator.
+- The update has the format of the installation: the package, the program copied to the computer, or the installer of RemoteSync Host.
+  A file that is not signed by the project is rejected.
+- The update restarts RemoteSync, which interrupts transfers, remote desktop sessions and SSH connections through RemoteSync.
+  An installation from the package, or of RemoteSync Host, continues if the terminal's connection closes.
+- Automatic updates are disabled by default.
+  They are installed between 3:00 and 5:00, or after the next start if the computer was turned off.
+  An automatic update waits up to six hours for transfers, remote desktop sessions and SSH connections to end, and is otherwise postponed to the next night.
+  Other tunnels and streams do not delay the update, and are interrupted.
+- Automatic updates are supported on Linux with systemd, and by RemoteSync Host on Windows.
+  A program copied to a folder that users other than root can change is not updated automatically.
+- On Linux, `journalctl -u remotesync-update` shows the log of automatic updates.
+- The app is updated under *Settings → About*.
+  An installation made with pacman is updated by running the server's installation script again.
 
 ### Capabilities
 
@@ -209,6 +235,7 @@ remotesync host status
   Other callers require the Remote Desktop capability, through **Accept**.
 - The user at the screen is notified when a session starts and ends.
 - The screen locks when the last session that controlled it ends.
+- RemoteSync Host is updated with `remotesync update`, or automatically (see [Updates](#updates)).
 
 **Received Files on Linux.**
 Files sent to a host device go to `/srv/remotesync`, where every user of that computer may read them.
