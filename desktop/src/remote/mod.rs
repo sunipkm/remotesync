@@ -27,7 +27,8 @@ mod capture_kms;
 pub(crate) mod encode;
 pub(crate) mod host;
 mod lock;
-#[cfg(any(windows, test))]
+// (macOS' encoder takes the system's own pictures, which it does not make.)
+#[cfg(any(windows, all(test, target_os = "linux")))]
 mod measure;
 mod mute;
 pub(crate) mod pace;
