@@ -16,18 +16,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
     LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT,
-    RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SetCursor, SetCursorPos, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowsHookExW, ShowWindow, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSDEADCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1,
+    PostThreadMessageW, RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SetCursor, SetCursorPos,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_DEADCHAR,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, XBUTTON1,
 };
 
 use super::monitors::virtual_screen;
 use super::{EVDEV_NUMLOCK, EVDEV_PAUSE, EVDEV_SYSRQ, wide};
-use crate::{Button, Event, keymap};
+use crate::keys::KeySink;
+use crate::{Button, Capture, Event, keymap};
 
 /// What the hooks need: one capture at a time.
 pub(super) struct HookState {
@@ -187,7 +189,11 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 let scan = ((l >> 16) & 0xFF) as u16;
                 let extended = (l >> 24) & 1 != 0;
                 let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
-                captured_key(st, w as VIRTUAL_KEY, scan, extended, down);
+                if let Some(e) =
+                    key_event(&mut st.keys_down, w as VIRTUAL_KEY, scan, extended, down)
+                {
+                    (st.sink)(e);
+                }
             }
             0 // not to the window manager (Alt+F4, the menu key)
         }
@@ -196,9 +202,15 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     }
 }
 
-/// A key from the hook or the cover window, to the sink (repeats dropped:
-/// the other side repeats on its own).
-fn captured_key(st: &mut HookState, vk: VIRTUAL_KEY, scan: u16, extended: bool, down: bool) {
+/// A key from the hook or the cover window, unless it is unknown or a
+/// repeat (the other side repeats on its own).
+fn key_event(
+    keys_down: &mut HashSet<u16>,
+    vk: VIRTUAL_KEY,
+    scan: u16,
+    extended: bool,
+    down: bool,
+) -> Option<Event> {
     let usage = match vk {
         VK_PAUSE => keymap::from_evdev(EVDEV_PAUSE),
         VK_NUMLOCK => keymap::from_evdev(EVDEV_NUMLOCK),
@@ -207,16 +219,101 @@ fn captured_key(st: &mut HookState, vk: VIRTUAL_KEY, scan: u16, extended: bool, 
         VK_RSHIFT => Some(0xE5),
         _ => keymap::from_pc_scan(scan, extended),
     };
-    let Some(usage) = usage else {
-        return;
-    };
-    let repeat = down && !st.keys_down.insert(usage);
+    let usage = usage?;
+    let repeat = down && !keys_down.insert(usage);
     if !down {
-        st.keys_down.remove(&usage);
+        keys_down.remove(&usage);
     }
-    if !repeat {
-        (st.sink)(Event::Key { usage, down });
+    (!repeat).then_some(Event::Key { usage, down })
+}
+
+/// The key a low-level hook was called for.
+fn hooked_key(k: &KBDLLHOOKSTRUCT, keys_down: &mut HashSet<u16>) -> Option<Event> {
+    key_event(
+        keys_down,
+        k.vkCode as VIRTUAL_KEY,
+        k.scanCode as u16,
+        k.flags & LLKHF_EXTENDED != 0,
+        k.flags & LLKHF_UP == 0,
+    )
+}
+
+/// Where the keyboard goes while it alone is taken, and the keys held.
+static KEYS: Mutex<Option<(KeySink, HashSet<u16>)>> = Mutex::new(None);
+
+/// Takes the keyboard alone (see [`crate::take_keys`]): a low-level hook on
+/// a thread of its own. The process must not read raw input in its own
+/// window, for which Windows skips its hook.
+pub(crate) fn take_keys(sink: KeySink) -> Result<Box<dyn Capture>> {
+    {
+        let mut keys = KEYS.lock().unwrap_or_else(|p| p.into_inner());
+        if keys.is_some() {
+            return Err(anyhow!("already taking the keyboard"));
+        }
+        *keys = Some((sink, HashSet::new()));
     }
+    // Lets go of the keyboard also if the hook does not start.
+    let mut taking = WindowsKeys(None);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("windows-keys".into())
+        .spawn(move || {
+            // SAFETY: the hook runs in this thread's message loop, and is
+            // removed before the thread ends.
+            unsafe {
+                let module = GetModuleHandleW(std::ptr::null());
+                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys_proc), module, 0);
+                let started = (!hook.is_null()).then(|| GetCurrentThreadId());
+                let _ = ready_tx.send(started);
+                if started.is_none() {
+                    return;
+                }
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&msg);
+                }
+                UnhookWindowsHookEx(hook);
+            }
+        })?;
+    let Ok(Some(id)) = ready_rx.recv_timeout(std::time::Duration::from_secs(2)) else {
+        return Err(anyhow!("could not hook the keyboard"));
+    };
+    taking.0 = Some((id, thread));
+    Ok(Box::new(taking))
+}
+
+struct WindowsKeys(Option<(u32, std::thread::JoinHandle<()>)>);
+
+impl Capture for WindowsKeys {}
+
+impl Drop for WindowsKeys {
+    fn drop(&mut self) {
+        if let Some((id, thread)) = self.0.take() {
+            // SAFETY: only posts a message to the thread.
+            unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+            let _ = thread.join();
+        }
+        *KEYS.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+unsafe extern "system" fn keys_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: Windows gives a keyboard hook this structure.
+        let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        let mut keys = KEYS.lock().unwrap_or_else(|p| p.into_inner());
+        if k.flags & LLKHF_INJECTED == 0
+            && let Some((sink, down)) = keys.as_mut()
+        {
+            let taking = hooked_key(k, down).is_none_or(sink);
+            if taking {
+                return 1;
+            }
+            // Given back: this key and what follows are the system's.
+            *keys = None;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -283,13 +380,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRES
         if k.flags & LLKHF_INJECTED == 0
             && let Some(st) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).as_mut()
         {
-            captured_key(
-                st,
-                k.vkCode as VIRTUAL_KEY,
-                k.scanCode as u16,
-                k.flags & LLKHF_EXTENDED != 0,
-                k.flags & LLKHF_UP == 0,
-            );
+            if let Some(e) = hooked_key(k, &mut st.keys_down) {
+                (st.sink)(e);
+            }
             return 1;
         }
     }

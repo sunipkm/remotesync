@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
@@ -25,6 +25,7 @@ use super::{
     _CGSDefaultConnection, CAPS_LOCK, CGAssociateMouseAndMouseCursorPosition, CGCursorIsVisible,
     CGEventTapEnable, CGSSetConnectionProperty, NOTCH, modifier, source,
 };
+use crate::keys::KeySink;
 use crate::{Button, Event, keymap};
 
 /// Lets this app hide the cursor while it isn't the one in front (it
@@ -330,6 +331,82 @@ fn hold_point() -> Option<CGPoint> {
         })
 }
 
+/// An event tap on this thread's run loop, enabled; its port goes to
+/// `port`. At the HID level, before the window server: dropped there, the
+/// pointer doesn't move and nothing here sees a click or a shortcut (a
+/// session tap only keeps events from apps).
+fn open_tap(mask: u64, dispatch: RawCallback, port: &AtomicUsize) -> Result<RawTap> {
+    let tap = RawTap::new(mask, dispatch).ok_or_else(|| {
+        anyhow!(
+            "sharing this Mac's keyboard and mouse requires Input Monitoring (macOS applies it once RemoteSync restarts)"
+        )
+    })?;
+    port.store(tap.port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
+    let Ok(loop_source) = tap.port.create_runloop_source(0) else {
+        bail!("could not start watching the keyboard and mouse");
+    };
+    CFRunLoop::get_current().add_source(&loop_source, unsafe { kCFRunLoopCommonModes });
+    unsafe { CGEventTapEnable(tap.port.as_concrete_TypeRef(), true) };
+    Ok(tap)
+}
+
+/// The keyboard alone, on its own run loop, until `stop` or until `sink`
+/// has enough. The pointer stays this Mac's.
+pub(super) fn keys_loop(
+    mut sink: KeySink,
+    stop: &AtomicBool,
+    ready: &std::sync::mpsc::Sender<Result<()>>,
+) {
+    let port = Arc::new(AtomicUsize::new(0));
+    let over = Arc::new(AtomicBool::new(false));
+    let done = over.clone();
+    let taken = Taken {
+        natural: false,
+        sink: Mutex::new(Box::new(move |e| {
+            if !sink(e) {
+                done.store(true, Ordering::SeqCst);
+            }
+        })),
+        port: port.clone(),
+        warped: Arc::default(),
+    };
+    let me = std::process::id() as i64;
+    let given_back = over.clone();
+    let dispatch: RawCallback = Box::new(move |t: u32, event: &CGEvent| match known(t) {
+        Some(kind)
+            if !given_back.load(Ordering::SeqCst)
+                && event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID)
+                    != me =>
+        {
+            taken.take(kind, event)
+        }
+        _ => CallbackResult::Keep,
+    });
+    let mask = [
+        CGEventType::KeyDown,
+        CGEventType::KeyUp,
+        CGEventType::FlagsChanged,
+    ]
+    .iter()
+    .fold(0u64, |m, &k| m | (1u64 << k as u64));
+    let tap = match open_tap(mask, dispatch, &port) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let _ = ready.send(Ok(()));
+    while !stop.load(Ordering::SeqCst) && !over.load(Ordering::SeqCst) {
+        CFRunLoop::run_in_mode(
+            unsafe { kCFRunLoopDefaultMode },
+            Duration::from_millis(50),
+            false,
+        );
+    }
+    drop(tap);
+}
+
 /// The event tap, on its own run loop, until `stop`.
 pub(super) fn capture_loop(
     sink: Box<dyn FnMut(Event) + Send>,
@@ -364,27 +441,13 @@ pub(super) fn capture_loop(
         None => CallbackResult::Keep,
     });
     let hold = hold_point();
-    // At the HID level, before the window server: dropped there, the
-    // pointer doesn't move and nothing here sees a click (a session tap
-    // only keeps events from apps).
-    let tap = match RawTap::new(mask, dispatch) {
-        Some(t) => t,
-        None => {
-            let _ = ready.send(Err(anyhow!(
-                "sharing this Mac's keyboard and mouse requires Input Monitoring (macOS applies it once RemoteSync restarts)"
-            )));
+    let tap = match open_tap(mask, dispatch, &port) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = ready.send(Err(e));
             return;
         }
     };
-    port.store(tap.port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
-    let Ok(loop_source) = tap.port.create_runloop_source(0) else {
-        let _ = ready.send(Err(anyhow!(
-            "could not start watching the keyboard and mouse"
-        )));
-        return;
-    };
-    CFRunLoop::get_current().add_source(&loop_source, unsafe { kCFRunLoopCommonModes });
-    unsafe { CGEventTapEnable(tap.port.as_concrete_TypeRef(), true) };
     // The pointer stays put and out of sight while input goes elsewhere.
     // Warped first: setting the association after a warp keeps macOS from
     // ignoring the mouse for a moment.

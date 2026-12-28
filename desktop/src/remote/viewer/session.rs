@@ -67,6 +67,13 @@ pub(super) enum Incoming {
     Clipboard(String),
     /// Text copied on this computer, for the host.
     Copied(String),
+    /// A key, while the keyboard is taken ([`super::immersive`]).
+    Key {
+        usage: u16,
+        down: bool,
+    },
+    /// Both Shift keys were held.
+    LeaveImmersive,
     /// The session button was pressed (macOS: its target says so).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenMenu,

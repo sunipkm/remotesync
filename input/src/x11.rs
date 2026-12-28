@@ -15,13 +15,14 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, ConnectionExt as _, Cursor,
-    EventMask, GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
-    Pixmap, Window,
+    EventMask, GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyPressEvent,
+    MOTION_NOTIFY_EVENT, Pixmap, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
+use crate::keys::KeySink;
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, confine, keymap};
 
 /// X11 keycodes are evdev codes plus 8.
@@ -246,31 +247,10 @@ impl Desktop for X11Desktop {
     }
 
     fn capture(&self, sink: Box<dyn FnMut(Event) + Send>) -> Result<Box<dyn Capture>> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let thread = {
-            let stop = stop.clone();
-            let display = self.display.clone();
-            std::thread::Builder::new()
-                .name("x11-capture".into())
-                .spawn(move || {
-                    if let Err(e) = capture_loop(display.as_deref(), sink, &stop, &ready_tx) {
-                        log::warn!("input capture: {e:#}");
-                        let _ = ready_tx.send(Err(e));
-                    }
-                })?
-        };
-        match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Ok(Box::new(X11Capture {
-                stop,
-                thread: Some(thread),
-            })),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                stop.store(true, Ordering::SeqCst);
-                bail!("could not take the keyboard and mouse")
-            }
-        }
+        let display = self.display.clone();
+        start_capture("x11-capture", move |stop, ready| {
+            capture_loop(display.as_deref(), sink, stop, ready)
+        })
     }
 
     fn access(&self) -> Access {
@@ -281,6 +261,44 @@ impl Desktop for X11Desktop {
     }
 
     fn request_access(&self) {}
+}
+
+/// Takes the keyboard alone (see [`crate::take_keys`]), for `window`.
+pub(crate) fn take_keys(window: Option<u32>, sink: KeySink) -> Result<Box<dyn Capture>> {
+    start_capture("x11-keys", move |stop, ready| {
+        keys_loop(window, sink, stop, ready)
+    })
+}
+
+/// Runs a capture on a thread of its own, once it says that it is ready.
+fn start_capture(
+    name: &str,
+    run: impl FnOnce(&AtomicBool, &std::sync::mpsc::Sender<Result<()>>) -> Result<()> + Send + 'static,
+) -> Result<Box<dyn Capture>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let thread = {
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                if let Err(e) = run(&stop, &ready_tx) {
+                    log::warn!("input capture: {e:#}");
+                    let _ = ready_tx.send(Err(e));
+                }
+            })?
+    };
+    match ready_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(())) => Ok(Box::new(X11Capture {
+            stop,
+            thread: Some(thread),
+        })),
+        Ok(Err(e)) => Err(e),
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            bail!("could not take the keyboard and mouse")
+        }
+    }
 }
 
 struct X11Capture {
@@ -297,6 +315,78 @@ impl Drop for X11Capture {
             let _ = t.join();
         }
     }
+}
+
+/// Grabs the keyboard on its own connection, and sends its keys to `sink`
+/// until `stop`, or until that has enough. The grab is on `window`, which
+/// has the focus: on another one, it would lose it.
+fn keys_loop(
+    window: Option<u32>,
+    mut sink: KeySink,
+    stop: &AtomicBool,
+    ready: &std::sync::mpsc::Sender<Result<()>>,
+) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    let root = conn
+        .setup()
+        .roots
+        .get(screen)
+        .context("no such X screen")?
+        .root;
+    report_repeats_as_presses(&conn);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !grab_keyboard(&conn, window.unwrap_or(root))? {
+        if Instant::now() > deadline {
+            bail!("another program holds the keyboard");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = ready.send(Ok(()));
+    let mut keys_down = HashSet::new();
+    let mut taking = true;
+    while taking && !stop.load(Ordering::SeqCst) {
+        let Some(event) = conn.poll_for_event()? else {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
+        if let XEvent::KeyPress(e) | XEvent::KeyRelease(e) = event
+            && let Some(key) = on_key(&e, &mut keys_down)
+        {
+            taking = sink(key);
+        }
+    }
+    conn.ungrab_keyboard(CURRENT_TIME)?;
+    conn.flush()?;
+    Ok(())
+}
+
+/// Grabs the keyboard: false if another client holds it.
+fn grab_keyboard(conn: &RustConnection, window: Window) -> Result<bool> {
+    let k = conn
+        .grab_keyboard(
+            false,
+            window,
+            CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )?
+        .reply()?;
+    Ok(k.status == GrabStatus::SUCCESS)
+}
+
+/// The key of a press or release, unless it is a repeat or unknown.
+fn on_key(e: &KeyPressEvent, keys_down: &mut HashSet<u16>) -> Option<Event> {
+    let down = e.response_type & 0x7f == KEY_PRESS_EVENT;
+    let usage = (e.detail as u16)
+        .checked_sub(KEYCODE_OFFSET)
+        .and_then(keymap::from_evdev)?;
+    let news = if down {
+        keys_down.insert(usage)
+    } else {
+        keys_down.remove(&usage);
+        true
+    };
+    news.then_some(Event::Key { usage, down })
 }
 
 /// Grabs the pointer and keyboard on its own connection, sends what it
@@ -338,20 +428,9 @@ fn capture_loop(
                 }
                 XEvent::ButtonPress(e) | XEvent::ButtonRelease(e) => on_button(&e, &mut *sink),
                 XEvent::KeyPress(e) | XEvent::KeyRelease(e) => {
-                    let down = e.response_type & 0x7f == KEY_PRESS_EVENT;
-                    let Some(usage) = (e.detail as u16)
-                        .checked_sub(KEYCODE_OFFSET)
-                        .and_then(keymap::from_evdev)
-                    else {
-                        continue;
-                    };
-                    if down && !keys_down.insert(usage) {
-                        continue; // a repeat
+                    if let Some(key) = on_key(&e, &mut keys_down) {
+                        sink(key);
                     }
-                    if !down {
-                        keys_down.remove(&usage);
-                    }
-                    sink(Event::Key { usage, down });
                 }
                 _ => {}
             }
@@ -426,10 +505,7 @@ fn grab(conn: &RustConnection, root: Window, cursor: Cursor) -> Result<()> {
             )?
             .reply()?;
         if p.status == GrabStatus::SUCCESS {
-            let k = conn
-                .grab_keyboard(false, root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
-                .reply()?;
-            if k.status == GrabStatus::SUCCESS {
+            if grab_keyboard(conn, root)? {
                 return Ok(());
             }
             conn.ungrab_pointer(CURRENT_TIME)?;

@@ -29,8 +29,9 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
+use crate::keys::KeySink;
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, around, confine, keymap};
-use capture::capture_loop;
+use capture::{capture_loop, keys_loop};
 use session::note_secure_input;
 use settings::pref_int;
 
@@ -403,25 +404,9 @@ impl Desktop for MacDesktop {
         if !listening {
             unsafe { CGRequestListenEventAccess() };
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let thread = {
-            let stop = stop.clone();
-            std::thread::Builder::new()
-                .name("mac-capture".into())
-                .spawn(move || capture_loop(sink, &stop, &ready_tx))?
-        };
-        match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Ok(Box::new(MacCapture {
-                stop,
-                thread: Some(thread),
-            })),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                stop.store(true, Ordering::SeqCst);
-                bail!("could not take the keyboard and mouse")
-            }
-        }
+        start_capture("mac-capture", move |stop, ready| {
+            capture_loop(sink, stop, ready);
+        })
     }
 
     fn access(&self) -> Access {
@@ -485,6 +470,46 @@ fn bundle_id() -> Option<String> {
 }
 
 impl Capture for MacCapture {}
+
+/// Takes the keyboard alone (see [`crate::take_keys`]).
+pub(crate) fn take_keys(sink: KeySink) -> Result<Box<dyn Capture>> {
+    // Asked for first: macOS lists an app under Input Monitoring only once
+    // it has asked.
+    let permitted = unsafe {
+        let listening = CGPreflightListenEventAccess() || CGRequestListenEventAccess();
+        AXIsProcessTrusted() != 0 && listening
+    };
+    if !permitted {
+        bail!("macOS does not permit it (Accessibility and Input Monitoring)");
+    }
+    start_capture("mac-keys", move |stop, ready| keys_loop(sink, stop, ready))
+}
+
+/// Runs a capture on a thread of its own, once it says that it is ready.
+fn start_capture(
+    name: &str,
+    run: impl FnOnce(&AtomicBool, &std::sync::mpsc::Sender<Result<()>>) + Send + 'static,
+) -> Result<Box<dyn Capture>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let thread = {
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || run(&stop, &ready_tx))?
+    };
+    match ready_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(())) => Ok(Box::new(MacCapture {
+            stop,
+            thread: Some(thread),
+        })),
+        Ok(Err(e)) => Err(e),
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            bail!("could not take the keyboard and mouse")
+        }
+    }
+}
 
 struct MacCapture {
     stop: Arc<AtomicBool>,

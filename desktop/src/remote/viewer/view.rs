@@ -35,6 +35,8 @@ pub(super) struct View {
     /// The host shares the clipboard with this session.
     pub(super) clipboard: bool,
     pub(super) platform: String,
+    /// Immersive mode is on, or did not start: what the title says of it.
+    pub(super) immersive: Option<String>,
     /// The session button (dropped before the window).
     pub(super) button: Option<menu::Button>,
     pub(super) stats: Stats,
@@ -106,6 +108,10 @@ impl View {
             format!("{title} — Control requested")
         } else {
             title
+        };
+        let title = match &self.immersive {
+            Some(said) => format!("{title} — {said}"),
+            None => title,
         };
         let line = self.stats.line();
         let title = if self.stats.on && !line.is_empty() {
@@ -357,7 +363,7 @@ impl View {
     }
 
     fn key(&self, key: PhysicalKey, down: bool) {
-        let Some(usage) = key.to_scancode().and_then(usage) else {
+        let Some(usage) = usage_of(key) else {
             return;
         };
         self.tell(&ToHost::Input(remotesync_input::Event::Key { usage, down }));
@@ -408,6 +414,11 @@ impl View {
             _ => {}
         }
     }
+}
+
+/// The key as a USB HID usage.
+pub(super) fn usage_of(key: PhysicalKey) -> Option<u16> {
+    key.to_scancode().and_then(usage)
 }
 
 /// The key (USB HID usage) of a scan code of this system's.

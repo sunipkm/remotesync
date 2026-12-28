@@ -6837,6 +6837,8 @@ dependencies = [
  "tokio",
  "toml",
  "unsafe-libopus",
+ "wayland-client",
+ "wayland-protocols",
  "windows 0.62.2",
  "winit",
  "x11rb 0.14.0",

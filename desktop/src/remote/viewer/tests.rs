@@ -43,6 +43,177 @@ fn pointer_is_hidden() -> bool {
     image.cursor_image.iter().all(|px| px >> 24 == 0)
 }
 
+/// An Xvfb, until this is dropped.
+#[cfg(target_os = "linux")]
+struct Xvfb(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts an Xvfb as `display`, for this process: its input. (Only for a
+/// test that runs alone.)
+#[cfg(target_os = "linux")]
+fn display(display: &str) -> (Xvfb, Box<dyn remotesync_input::Desktop>) {
+    let x = Xvfb(
+        std::process::Command::new("Xvfb")
+            .args([display, "-screen", "0", "1000x800x24", "-nolisten", "tcp"])
+            .spawn()
+            .unwrap(),
+    );
+    // SAFETY: the test runs alone, before its threads start.
+    unsafe {
+        std::env::set_var("DISPLAY", display);
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::remove_var("WAYLAND_SOCKET");
+    }
+    let desk = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            remotesync_input::open_x11(display).ok()
+        })
+        .expect("Xvfb");
+    (x, desk)
+}
+
+/// A connection to a pretended host: what it writes to, and what it hears.
+#[cfg(target_os = "linux")]
+fn connection() -> (
+    Connection,
+    std::io::PipeWriter,
+    Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let heard: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+    let sent = heard.clone();
+    let conn = Connection {
+        reader: Box::new(reader),
+        send: Arc::new(move |b: &[u8]| {
+            sent.lock().unwrap().extend_from_slice(b);
+            Ok(())
+        }),
+    };
+    (conn, writer, heard)
+}
+
+/// On an Xvfb of its own: a key combination that the window manager takes
+/// goes to the host in immersive mode, both Shift keys end the mode, and
+/// the window keeps the focus throughout.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs Xvfb; run it alone (it sets DISPLAY)"]
+fn immersive_mode_passes_the_systems_shortcuts_on() {
+    use std::io::Write as _;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
+    let (_x, desk) = display(":95");
+    let (conn, mut writer, heard) = connection();
+    let first = std::sync::Mutex::new(Some(conn));
+    let connect: Connect = Arc::new(move || {
+        let conn = first.lock().unwrap().take();
+        conn.ok_or_else(|| anyhow::anyhow!("only one"))
+    });
+    let hello = Hello {
+        codecs: vec![wire::Codec::H264],
+        max_width: 0,
+        max_height: 0,
+        fps: 30,
+        kbps: 2000,
+        control: true,
+        audio: vec![],
+        display: (0, 0),
+        monitor: None,
+        audio_kbps: 0,
+        acks: false,
+        clipboard: false,
+    };
+    let host = std::thread::spawn(move || {
+        let mut write = |m: &ToViewer| writer.write_all(&wire::frame(m).unwrap()).unwrap();
+        let pause = || std::thread::sleep(Duration::from_millis(400));
+        write(&ToViewer::Granted {
+            codec: wire::Codec::H264,
+            width: 1280,
+            height: 720,
+            input: true,
+            platform: "linux".into(),
+            monitor: 0,
+            monitors: vec![],
+            live: true,
+            acks: false,
+            fps_most: 0,
+            clipboard: false,
+        });
+        // The window manager's Super+Tab (Tab's keycode is 23).
+        let (manager, screen) = x11rb::connect(None).unwrap();
+        let root = manager.setup().roots[screen].root;
+        let grab = GrabMode::ASYNC;
+        manager
+            .grab_key(false, root, ModMask::M4, 23u8, grab, grab)
+            .unwrap()
+            .check()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        desk.warp(400, 300).unwrap();
+        focus_under_pointer();
+        pause();
+        let press = |keys: &[u16]| {
+            for (down, usage) in keys
+                .iter()
+                .map(|k| (true, *k))
+                .chain(keys.iter().rev().map(|k| (false, *k)))
+            {
+                let key = remotesync_input::Event::Key { usage, down };
+                desk.inject(&key).unwrap();
+            }
+            pause();
+            // What the window manager got, and the keys pressed on the host.
+            let mut managers = 0;
+            while manager.poll_for_event().unwrap().is_some() {
+                managers += 1;
+            }
+            let bytes = std::mem::take(&mut *heard.lock().unwrap());
+            let (mut r, mut pressed, mut released) = (bytes.as_slice(), Vec::new(), false);
+            while let Ok(m) = wire::read::<ToHost>(&mut r) {
+                match m {
+                    ToHost::Input(remotesync_input::Event::Key { usage, down: true }) => {
+                        pressed.push(usage);
+                    }
+                    ToHost::ReleaseAll => released = true,
+                    _ => {}
+                }
+            }
+            (managers > 0, pressed, released)
+        };
+        let _hello = std::mem::take(&mut *heard.lock().unwrap());
+        let (managers, pressed, _) = press(&[0xE3, 0x2B]);
+        assert!(managers, "the window manager's, as ever");
+        assert!(!pressed.contains(&0x2B));
+
+        immersive::START.store(true, std::sync::atomic::Ordering::Relaxed);
+        write(&ToViewer::Pong(0)); // wakes the window
+        pause();
+        assert_eq!(press(&[0xE3, 0x2B]), (false, vec![0xE3, 0x2B], false));
+        // Twice the same one, and the menu's shortcut, are the host's too.
+        assert_eq!(press(&[0xE1]).1, [0xE1]);
+        assert_eq!(press(&[0xE1]).1, [0xE1]);
+        assert_eq!(press(&[0xE0, 0xE1, 0x10]).1, [0xE0, 0xE1, 0x10]);
+        // Both: over, and the host lets go of the first.
+        assert_eq!(press(&[0xE5, 0xE1]), (false, vec![0xE5], true));
+        let (managers, pressed, _) = press(&[0xE3, 0x2B]);
+        assert!(managers, "the window manager's again");
+        assert!(!pressed.contains(&0x2B));
+        assert_eq!(press(&[0x04]).1, [0x04], "the window has the focus");
+        write(&ToViewer::Ended("done here".into()));
+    });
+    let ended = run("RemoteSync: host@ann", hello, connect);
+    host.join().unwrap();
+    assert_eq!(format!("{:#}", ended.unwrap_err()), "done here");
+}
+
 /// On an Xvfb of its own: a host's pictures appear in the window, in
 /// their colour and shape, the window goes on with a new connection
 /// when one is lost, the pointer and keys go back, this device's pointer
@@ -55,47 +226,10 @@ fn a_session_is_shown_and_controlled() {
     use crate::remote::{capture::Capture, encode::Encoder};
     use std::sync::Mutex;
     const DISPLAY: &str = ":96";
-    struct Stop(std::process::Child);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let _x = Stop(
-        std::process::Command::new("Xvfb")
-            .args([DISPLAY, "-screen", "0", "1000x800x24", "-nolisten", "tcp"])
-            .spawn()
-            .unwrap(),
-    );
-    // SAFETY: this test runs alone, before its threads start.
-    unsafe {
-        std::env::set_var("DISPLAY", DISPLAY);
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::remove_var("WAYLAND_SOCKET");
-    }
-    let desk = (0..100)
-        .find_map(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            remotesync_input::open_x11(DISPLAY).ok()
-        })
-        .expect("Xvfb");
+    let (_x, desk) = display(DISPLAY);
 
     // Two connections: the first is lost partway (the host restarted),
     // the window goes on with the second.
-    let connection = || {
-        let (reader, writer) = std::io::pipe().unwrap();
-        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let sent = heard.clone();
-        let conn = Connection {
-            reader: Box::new(reader),
-            send: Arc::new(move |b: &[u8]| {
-                sent.lock().unwrap().extend_from_slice(b);
-                Ok(())
-            }),
-        };
-        (conn, writer, heard)
-    };
     let (conn, first_writer, first_heard) = connection();
     let (second, mut writer, heard) = connection();
     let (first, second) = (Mutex::new(Some(conn)), Mutex::new(Some(second)));

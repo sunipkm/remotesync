@@ -37,6 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::{Access, Bounds, Button, Capture, Desktop, Event, Measured, confine, keymap};
+pub(crate) use capture::take_keys;
 use capture::{HOOK, HookState, KEYS_INJECTED, KEYS_SEEN, capture_thread, foreground};
 use input_desktop::on_input_desktop;
 use monitors::{monitors, scale, size_mm, virtual_screen};

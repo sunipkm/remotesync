@@ -21,7 +21,7 @@ export const GENERAL: Item[] = [
 export const SYSTEMS: { system: System; title: string; items: Item[] }[] = [
   { system: "macos", title: "macOS", items: [
     "**Accessibility:** permits RemoteSync to click and type in any application. Required for other devices to control this Mac.",
-    "**Input Monitoring:** permits RemoteSync to receive all keyboard and mouse input. Required to forward input to another computer when the pointer crosses a screen edge.",
+    "**Input Monitoring:** permits RemoteSync to receive all keyboard and mouse input. Required to forward input to another computer when the pointer crosses a screen edge, and for *Immersive Mode* in Remote Desktop.",
     "Input from other devices reaches the lock screen, but macOS prevents RemoteSync from reading text typed into password fields.",
   ] },
   { system: "windows", title: "Windows", items: [

@@ -29,6 +29,8 @@ pub struct State {
     pub sound: Option<bool>,
     /// The clipboard is shared (None: this session cannot).
     pub clipboard: Option<bool>,
+    /// Immersive mode is on.
+    pub immersive: bool,
     pub stats: bool,
     pub fullscreen: bool,
     /// The host's monitors, as their windows are named; which is this one.
@@ -51,6 +53,7 @@ pub enum Choice {
     FrameRate(u32),
     Sound(bool),
     Clipboard(bool),
+    Immersive(bool),
     Stats(bool),
     Fullscreen(bool),
     Monitor(usize),
@@ -70,6 +73,7 @@ impl Choice {
             Choice::FrameRate(f) => format!("fps:{f}"),
             Choice::Sound(on) => format!("sound:{on}"),
             Choice::Clipboard(on) => format!("clipboard:{on}"),
+            Choice::Immersive(on) => format!("immersive:{on}"),
             Choice::Stats(on) => format!("stats:{on}"),
             Choice::Fullscreen(on) => format!("fullscreen:{on}"),
             Choice::Monitor(n) => format!("monitor:{n}"),
@@ -91,6 +95,7 @@ impl Choice {
             "fps" => Choice::FrameRate(arg.parse().ok()?),
             "sound" => Choice::Sound(on),
             "clipboard" => Choice::Clipboard(on),
+            "immersive" => Choice::Immersive(on),
             "stats" => Choice::Stats(on),
             "fullscreen" => Choice::Fullscreen(on),
             "monitor" => Choice::Monitor(arg.parse().ok()?),
@@ -165,6 +170,12 @@ fn build(s: &State) -> Result<Menu> {
         ))?;
     }
     menu.append(&check(Choice::Stats(!s.stats), "Statistics", true, s.stats))?;
+    menu.append(&check(
+        Choice::Immersive(!s.immersive),
+        "Immersive Mode (Hold Both Shift Keys to Leave)",
+        s.input,
+        s.immersive,
+    ))?;
     menu.append(&check(
         Choice::Fullscreen(!s.fullscreen),
         "Fullscreen",
@@ -273,6 +284,7 @@ mod tests {
             Choice::FrameRate(120),
             Choice::Sound(false),
             Choice::Clipboard(false),
+            Choice::Immersive(true),
             Choice::Stats(true),
             Choice::Fullscreen(true),
             Choice::Monitor(2),

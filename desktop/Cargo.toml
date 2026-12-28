@@ -53,6 +53,10 @@ glow = "0.17"
 # Its viewer's pictures, decoded by GStreamer, into the window
 # (remote/screen_linux.rs).
 softbuffer = { version = "0.4", optional = true }
+# Immersive mode on Wayland, on the window's own connection
+# (remote/viewer/shortcuts_wayland.rs).
+wayland-client = { version = "0.31", features = ["system"], optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"], optional = true }
 # The viewer's icon in the app's accent (remote/connecting.rs).
 png = { version = "0.18", optional = true }
 # The viewer's error dialog (the backend the app's dialogs use).
@@ -153,6 +157,8 @@ viewer = [
   "dep:rfd",
   "dep:gtk",
   "dep:raw-window-handle",
+  "dep:wayland-client",
+  "dep:wayland-protocols",
 ]
 
 [dev-dependencies]

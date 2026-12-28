@@ -18,6 +18,7 @@ mod clipboard;
 pub mod edid;
 pub mod idle;
 pub mod keymap;
+mod keys;
 pub mod lock;
 
 #[cfg(target_os = "linux")]
@@ -38,6 +39,7 @@ mod windows;
 mod x11;
 
 pub use clipboard::{clipboard_count, clipboard_text, desktop_is_shown, set_clipboard_text};
+pub use keys::{BothShifts, Taken, take_keys};
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

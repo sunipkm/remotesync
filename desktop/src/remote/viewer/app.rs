@@ -9,9 +9,10 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+use super::immersive::Immersive;
 use super::session::{CONNECTING, Granted, Incoming, Pending, read_frames};
 use super::stats::Stats;
-use super::view::View;
+use super::view::{View, usage_of};
 use super::window::fit_to;
 use crate::remote::clipboard::{self, Order};
 use crate::remote::pointer::LocalPointer;
@@ -40,6 +41,8 @@ pub(super) struct App {
     /// its own; and the session menu's switch.
     pub(super) clipboard: Option<std::sync::mpsc::Sender<Order>>,
     pub(super) clipboard_on: bool,
+    /// Immersive mode, while it is on.
+    pub(super) immersive: Option<Immersive>,
     /// The sound's codecs asked for (the first session's).
     pub(super) sounds: Vec<wire::AudioCodec>,
     pub(super) show_stats: bool,
@@ -115,6 +118,7 @@ impl App {
                 fps_most: g.fps_most,
                 clipboard: g.clipboard,
                 platform: g.platform,
+                immersive: None,
                 button: None,
                 stats: Stats::default(),
                 local: LocalPointer::default(),
@@ -180,10 +184,59 @@ impl App {
     /// While one of the windows has the keyboard: text copied since goes to
     /// the host.
     fn look_at_clipboard(&self) {
-        let focused = |v: &View| v.window.as_ref().is_some_and(|w| w.has_focus());
-        if self.views.iter().any(focused) {
+        if self.focused() {
             self.order(Order::Look);
         }
+    }
+
+    /// Starts immersive mode, from view `n`'s window.
+    fn start_immersive(&mut self, n: usize) {
+        self.immersive = Some(Immersive::default());
+        self.hold_keyboard(n);
+    }
+
+    /// Takes the keyboard for view `n`'s window, in immersive mode. If that
+    /// fails, the mode ends, and the title says why.
+    fn hold_keyboard(&mut self, n: usize) {
+        let Some(mode) = &mut self.immersive else {
+            return;
+        };
+        let Some(view) = self.views.get(n) else {
+            return;
+        };
+        let Some(window) = &view.window else { return };
+        let said = match mode.hold(window, n, &view.proxy) {
+            Ok(()) => "Immersive Mode: hold both Shift keys to leave".to_string(),
+            Err(e) => {
+                log::warn!("viewer: immersive mode: {e:#}");
+                self.immersive = None;
+                format!("Immersive Mode is unavailable: {e:#}")
+            }
+        };
+        for v in &mut self.views {
+            v.immersive = Some(said.clone());
+            v.retitle();
+        }
+    }
+
+    fn leave_immersive(&mut self) {
+        if self.immersive.take().is_none() {
+            return;
+        }
+        for v in &mut self.views {
+            // The Shift key that was held first, and whatever else.
+            if v.input {
+                v.tell(&ToHost::ReleaseAll);
+            }
+            v.immersive = None;
+            v.retitle();
+        }
+    }
+
+    fn focused(&self) -> bool {
+        self.views
+            .iter()
+            .any(|v| v.window.as_ref().is_some_and(|w| w.has_focus()))
     }
 
     /// Ends the viewer once no session runs.
@@ -208,6 +261,9 @@ impl App {
             return;
         };
         let state = self.menu_state(view, &window);
+        if let Some(mode) = &mut self.immersive {
+            mode.pause();
+        }
         let chosen = match menu::show(&window, at, &state) {
             Ok(c) => c,
             Err(e) => {
@@ -219,8 +275,11 @@ impl App {
         if let Some(v) = self.views.get(n) {
             v.tell(&ToHost::ReleaseAll);
         }
-        let Some(choice) = chosen else { return };
-        self.choose(event_loop, n, &window, choice);
+        if let Some(choice) = chosen {
+            self.choose(event_loop, n, &window, choice);
+        }
+        // (Unless that ended it, or the session.)
+        self.hold_keyboard(n);
     }
 
     /// What the session menu shows in `view`'s window.
@@ -242,6 +301,7 @@ impl App {
                 .first()
                 .is_some_and(|v| v.clipboard && v.open)
                 .then_some(self.clipboard_on),
+            immersive: self.immersive.is_some(),
             stats: self.show_stats,
             fullscreen: window.fullscreen().is_some(),
             monitors: if self.views.len() > 1 {
@@ -307,6 +367,8 @@ impl App {
                 }
                 self.look_at_clipboard();
             }
+            Choice::Immersive(true) => self.start_immersive(n),
+            Choice::Immersive(false) => self.leave_immersive(),
             Choice::Stats(on) => {
                 self.show_stats = on;
                 for v in &mut self.views {
@@ -433,6 +495,21 @@ impl ApplicationHandler<(usize, Incoming)> for App {
             }
             return;
         }
+        if matches!(event, Incoming::LeaveImmersive) {
+            self.leave_immersive();
+            return;
+        }
+        if let Incoming::Key { usage, down } = event {
+            // (One that was on its way as the mode ended would stay down.)
+            let focused = |v: &&View| v.window.as_ref().is_some_and(|w| w.has_focus());
+            if self.immersive.is_some()
+                && let Some(v) = self.views.iter().find(focused).or(self.views.get(n))
+                && v.input
+            {
+                v.tell(&ToHost::Input(remotesync_input::Event::Key { usage, down }));
+            }
+            return;
+        }
         let Some(view) = self.views.get_mut(n) else {
             return;
         };
@@ -502,8 +579,11 @@ impl ApplicationHandler<(usize, Incoming)> for App {
                     self.open_menu(event_loop, n, at);
                 }
             }
-            // Only ever to `CONNECTING`.
-            Incoming::Ready(_) | Incoming::Failed(_) => {}
+            // Only ever to `CONNECTING`; done above.
+            Incoming::Ready(_)
+            | Incoming::Failed(_)
+            | Incoming::Key { .. }
+            | Incoming::LeaveImmersive => {}
             Incoming::Decoded => {
                 if let Some(w) = &view.window {
                     w.request_redraw();
@@ -559,6 +639,11 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // Before the windows' connection goes.
+        self.immersive = None;
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Through the relay, the titles count down each second; with the
         // statistics shown, they change each second, and a ping goes every
@@ -566,6 +651,20 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         let mut counting = false;
         let now = Instant::now();
         let mut wake: Option<Instant> = None;
+        #[cfg(test)]
+        if super::immersive::START.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.start_immersive(0);
+        }
+        let focused = self.focused();
+        let controls = self.views.iter().any(|v| v.open && v.input);
+        if let Some(mode) = &mut self.immersive {
+            let (ends, look) = mode.unfocused(focused, now);
+            wake = look;
+            if ends || !controls {
+                wake = None;
+                self.leave_immersive();
+            }
+        }
         for view in self.views.iter_mut() {
             let look = view.update_pointer(self.pointer_shown, now);
             wake = [wake, look].into_iter().flatten().min();
@@ -650,7 +749,17 @@ impl ApplicationHandler<(usize, Incoming)> for App {
         else {
             return;
         };
+        // On Wayland, the window's keys are all there is.
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let Some(mode) = &mut self.immersive
+            && let Some(usage) = usage_of(key.physical_key)
+            && mode.key(usage, key.state == ElementState::Pressed)
+        {
+            self.leave_immersive();
+            return;
+        }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && self.immersive.is_none()
             && is_menu_shortcut(key, self.modifiers)
         {
             if let Some(w) = self.views.get(n).and_then(|v| v.window.clone()) {

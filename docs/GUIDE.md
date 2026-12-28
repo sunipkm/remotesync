@@ -583,7 +583,7 @@ If the session cannot start, the window closes and a message gives the reason.
   A lower video bitrate suits a slow connection.
   The sound bitrate applies to compressed sound: Windows computers send uncompressed sound (1.5 Mbit/s) over direct connections, and at most 192 kbit/s through the relay.
 - Keys are passed as they are, as with input sharing: the Mac's Command key is the Super (Windows) key on the other computer.
-  Shortcuts that the viewing device's own system handles, such as the Windows key or <kbd>⌘</kbd> + <kbd>Tab</kbd>, stay on the viewing device.
+  Shortcuts that the viewing device's own system handles, such as the Windows key or <kbd>⌘</kbd> + <kbd>Tab</kbd>, stay on the viewing device, except in Immersive Mode (below).
 
 **The session menu.**
 The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> on a Mac and <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> elsewhere, opens the session menu:
@@ -596,6 +596,7 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 | Sound              | Turns the computer's sound off, and its own speakers play again; on again, it returns                      |
 | Share Clipboard    | Stops sharing the clipboard in both directions; on again, text copied from then on is shared               |
 | Statistics         | Shows the frame rate, the bitrate received and the round trip's time in the window's title                 |
+| Immersive Mode     | Passes every key to the computer, until both Shift keys are held                                           |
 | Fullscreen         | Fills the screen with the window                                                                           |
 | Monitors           | Brings another monitor's window to the front                                                               |
 | Release All Keys   | Lets go of every key and button held on the computer                                                       |
@@ -605,6 +606,13 @@ The button at the top of each window's middle, or <kbd>⌘</kbd> + <kbd>Shift</k
 
 - *Send Ctrl+Alt+Del* appears for Windows and Linux computers, and requires control.
   On Windows, it requires *Keep running when logged out*: only the console agent of RemoteSync's service, which runs as SYSTEM, may send the sequence, and it allows services to do so through the `SoftwareSASGeneration` policy the first time.
+- *Immersive Mode* also passes on the shortcuts that the viewing device's own system handles otherwise, such as <kbd>⌘</kbd> + <kbd>Tab</kbd>, <kbd>⌘</kbd> + <kbd>Space</kbd>, <kbd>Alt</kbd> + <kbd>Tab</kbd> and the Windows key, and the shortcut of the session menu.
+  Holding both <kbd>Shift</kbd> keys at once ends it, as does moving to another application; the window's title says so while it is on.
+  It is off when a session starts, and requires control.
+  On macOS, it requires the Accessibility and Input Monitoring permissions, as input sharing does.
+  On Windows, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd> and <kbd>⊞ Win</kbd> + <kbd>L</kbd> stay on the viewing device.
+  On Linux under Wayland, the desktop decides which shortcuts it passes on; GNOME asks for permission first.
+  If it cannot start, the window's title gives the reason.
 - The bitrate chosen applies until the window closes; *Settings → Remote Desktop → Video Bitrate* remains the starting value.
 - The frame rate chosen also applies until the window closes; *Settings → Remote Desktop → Frame Rate* remains the starting value.
   The picture pauses briefly while the computer starts its encoder again.

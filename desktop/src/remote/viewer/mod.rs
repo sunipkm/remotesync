@@ -4,7 +4,10 @@
 //! mouse back when input is granted.
 
 mod app;
+mod immersive;
 mod session;
+#[cfg(target_os = "linux")]
+mod shortcuts_wayland;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -66,6 +69,10 @@ pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
     #[cfg(all(test, target_os = "linux"))]
     winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut event_loop, true);
     let event_loop = event_loop.build()?;
+    // Windows calls no keyboard hook of a program that reads raw input
+    // itself (immersive mode's); the windows' events are all this needs.
+    #[cfg(windows)]
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
     {
         let (hello, connect, proxy) = (hello.clone(), connect.clone(), event_loop.create_proxy());
         std::thread::Builder::new()
@@ -94,6 +101,7 @@ pub fn run(title: &str, hello: Hello, connect: Connect) -> Result<()> {
         sound_on: true,
         clipboard: None,
         clipboard_on: true,
+        immersive: None,
         sounds: hello.audio.clone(),
         show_stats: false,
         button_shown: true,
