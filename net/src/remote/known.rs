@@ -4,6 +4,7 @@
 
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
@@ -212,16 +213,19 @@ impl Remote {
             .is_some_and(|to| p.has(to))
     }
 
-    /// The connection to the device with this key fell back to the relay
-    /// (`lost`), or runs over the punched path: whether that path still
-    /// counts as working (see [`punched::Punched::lose`]).
-    pub(super) fn punched_lost(&self, key: &[u8; 32], lost: bool) {
+    /// The connection to the device with this key runs over the relay: the
+    /// punched path held no longer counts as working, if it has been silent
+    /// for `silent` (see [`punched::Punched::lose`]).
+    pub(super) fn punched_lost(&self, key: &[u8; 32], silent: Duration) {
         if let (Some(p), Some(to)) = (&self.punched, self.punched_to(key)) {
-            if lost {
-                p.lose(to);
-            } else {
-                p.regain(to);
-            }
+            p.lose(to, silent);
+        }
+    }
+
+    /// The connection to the device with this key runs over the punched path.
+    pub(super) fn punched_in_use(&self, key: &[u8; 32]) {
+        if let (Some(p), Some(to)) = (&self.punched, self.punched_to(key)) {
+            p.regain(to);
         }
     }
 

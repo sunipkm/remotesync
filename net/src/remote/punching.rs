@@ -41,6 +41,9 @@ const BACK_OFF: Duration = Duration::from_secs(300);
 const FIRST_WAIT: f64 = 5.0;
 /// How fast the wait grows with each failed attempt in a row, in seconds.
 const GROWTH: f64 = 2.0;
+/// A punched path silent for this long, on which the connection doesn't run,
+/// is lost: one that works is pinged every 2.5 s.
+const UNANSWERED: Duration = Duration::from_secs(6);
 /// How long the other side has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(4);
 
@@ -326,13 +329,16 @@ impl Remote {
     /// A connection to the device with this key fell back to the relay: its
     /// punched path is lost, and earlier failures no longer count.
     pub(super) fn fell_back(&self, key: &[u8; 32]) {
-        self.punched_lost(key, true);
+        self.punched_lost(key, Duration::ZERO);
         self.punching.failed.locked().remove(key);
     }
 
     /// A connection to the device with this key runs over the relay: a
-    /// punched path is tried, which the connection moves to if one forms.
+    /// punched path is tried, which the connection moves to if one forms. One
+    /// held that stopped answering doesn't stand in the way: the other device
+    /// may have restarted, and its new connection never ran over it.
     pub(super) fn punch_soon(&self, key: &[u8; 32]) {
+        self.punched_lost(key, UNANSWERED);
         let on_this_network = self
             .peers
             .locked()

@@ -64,7 +64,12 @@ struct Entry {
 impl Entry {
     /// Heard from lately, or added lately (waiting for its first packet).
     fn alive(&self) -> bool {
-        self.heard.unwrap_or(self.added).elapsed() < SILENT
+        self.silence() < SILENT
+    }
+
+    /// How long nothing has come from it.
+    fn silence(&self) -> Duration {
+        self.heard.unwrap_or(self.added).elapsed()
     }
 
     /// Whether it was added only now, its first packet perhaps on the way.
@@ -132,14 +137,15 @@ impl Punched {
         self.inner.entries.locked().retain(|e| e.to != to);
     }
 
-    /// The connection over the socket to `to` fell back to the relay: the
-    /// path no longer counts as working, although something came from it
-    /// within [`SILENT`], and a new punch may replace it. One added only now
+    /// The connection doesn't run over the socket to `to`, but over the
+    /// relay: the path no longer counts as working once it has been silent
+    /// for `silent`, less than [`SILENT`], and a new punch may replace it.
+    /// (A path in use is pinged every few seconds.) One added only now
     /// is spared, as its first packet may be on the way; this also keeps a
     /// path that fails as soon as it forms from being punched over and over.
-    pub fn lose(&self, to: SocketAddr) {
+    pub fn lose(&self, to: SocketAddr, silent: Duration) {
         for e in self.inner.entries.locked().iter_mut() {
-            if e.to == to && !e.just_added() {
+            if e.to == to && !e.just_added() && e.silence() >= silent {
                 e.lost = true;
             }
         }
@@ -331,18 +337,20 @@ mod tests {
             entries[0].heard = Some(Instant::now());
         };
         heard(Duration::ZERO);
-        p.lose(to);
+        p.lose(to, Duration::ZERO);
         assert!(p.has(to), "added only now");
 
         heard(FRESH);
         assert!(p.has(to) && p.fresh(to));
-        p.lose(to);
+        p.lose(to, Duration::from_secs(6));
+        assert!(p.has(to), "heard from only now: another connection's");
+        p.lose(to, Duration::ZERO);
         assert!(!p.has(to) && !p.fresh(to), "lost");
         assert!(p.socket_to(to).is_some(), "kept meanwhile");
         p.regain(to);
         assert!(p.has(to), "in use again");
 
-        p.lose(to);
+        p.lose(to, Duration::ZERO);
         p.add(sock().await, to);
         assert!(p.fresh(to), "replaced by a new punch");
     }

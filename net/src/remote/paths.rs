@@ -137,7 +137,7 @@ impl Remote {
                         Some(_) => {}
                     }
                     if p.kind == Kind::Punched {
-                        me.punched_lost(&key, false);
+                        me.punched_in_use(&key);
                     }
                     last = Some(now);
                 }
