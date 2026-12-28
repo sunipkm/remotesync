@@ -115,8 +115,9 @@ Punched paths (`remotesync_net::punch`, and when to punch in `net/src/remote/pun
 - Offers (`ClientMsg::Punch`, `ServerMsg::Punch`) carry these addresses and are forwarded under the same rules as introductions.
   Both peers then probe each other.
   An offer that does not say it carries punched paths on the iroh connection (`Offer::iroh`, from an earlier version) is declined.
-- When one router changes ports, that peer opens 64 sockets towards the other peer's address, while the other peer sends to the ports of its IP address, each once and in random order, at about 3000 per second.
+- When one router changes ports, that peer opens 64 sockets towards the other peer's address, while the other peer sends to 4500 ports of its IP address, in random order, at about 3000 per second.
   A match occurs in 99% of attempts within 1.5 s (birthday paradox).
+  Each port takes an entry in the connection table of the sending peer's router, so a device searches for one peer at a time.
   An attempt lasts up to 8 s.
 - All attempts of a device share the 64 sockets (`punch::Pool`), because each probe names its attempt.
   The socket that meets leaves the pool, and a new one replaces it.
