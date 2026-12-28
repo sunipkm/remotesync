@@ -47,6 +47,37 @@ fn store_roundtrip_and_dedupe() {
     assert!(s2.contains("peer", "a"));
 }
 
+/// Another process has the history, as the version before while it closes:
+/// nothing to show, nothing changed, and all of it there once it is free.
+#[test]
+fn history_held_by_another_process_is_read_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = |id: &str| Message {
+        id: id.into(),
+        ts: 1,
+        outgoing: false,
+        body: Body::Text("hi".into()),
+        status: Status::Read,
+        path: None,
+        receipt: true,
+    };
+    let mut before = Store::new(dir.path());
+    before.add("peer", m("a")).unwrap();
+
+    let mut s = Store::new(dir.path());
+    assert!(!s.open_again(), "not wanted yet");
+    assert!(s.messages("peer").is_empty());
+    assert!(s.add("peer", m("b")).is_err());
+    assert!(s.delete_chat("peer").is_err(), "not known to be empty");
+    assert!(!s.open_again(), "still held");
+    drop(before);
+
+    assert!(s.open_again());
+    assert!(!s.open_again(), "told once");
+    assert_eq!(s.messages("peer").len(), 1);
+    assert!(s.contains("peer", "a"));
+}
+
 #[test]
 fn delete_chat_removes_history_and_media() {
     let dir = tempfile::tempdir().unwrap();

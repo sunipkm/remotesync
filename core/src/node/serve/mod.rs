@@ -71,6 +71,19 @@ impl Node {
             }
         });
 
+        // Chat history that another RemoteSync still had as this one started
+        // (the version before, closing) is shown once it is free.
+        let node = self.clone();
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if node.chat.locked().open_again() {
+                    log::info!("chat history: open");
+                    node.notify();
+                }
+            }
+        });
+
         // Undelivered chat messages are retried when a device shows up on
         // mDNS, but a device that crashed or slept never withdrew its
         // announcement, so "showing up" isn't guaranteed: sweep regularly.

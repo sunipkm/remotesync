@@ -53,6 +53,11 @@ pub struct Store {
     /// running app.
     db: Option<redb::Database>,
     convos: HashMap<String, Vec<Message>>,
+    /// The database could not be opened when it was last wanted: another
+    /// RemoteSync still has it, as while one version replaces another.
+    held_elsewhere: bool,
+    /// What a conversation that could not be read shows meanwhile: nothing.
+    unread_yet: Vec<Message>,
     pub unread: HashMap<String, usize>,
 }
 
@@ -62,6 +67,8 @@ impl Store {
             dir: home.join("chat"),
             db: None,
             convos: HashMap::new(),
+            held_elsewhere: false,
+            unread_yet: Vec::new(),
             unread: HashMap::new(),
         }
     }
@@ -92,11 +99,24 @@ impl Store {
 
     fn db(&mut self) -> Result<&redb::Database> {
         if self.db.is_none() {
-            self.db = Some(open(&self.dir)?);
+            let opened = open(&self.dir);
+            if let Err(e) = &opened
+                && !self.held_elsewhere
+            {
+                log::warn!("chat history: {e:#}");
+            }
+            self.held_elsewhere = opened.is_err();
+            self.db = Some(opened?);
         }
         self.db
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("chat history is not open"))
+    }
+
+    /// Tries again to open a database that could not be opened. Returns
+    /// whether it is open now, so that the conversations can be shown.
+    pub fn open_again(&mut self) -> bool {
+        self.held_elsewhere && self.db().is_ok()
     }
 
     /// One conversation, oldest first, from the database.
@@ -117,14 +137,23 @@ impl Store {
         Ok(msgs)
     }
 
+    /// One conversation, oldest first. Empty while it cannot be read, which
+    /// is not kept: the next call reads it again.
     pub fn messages(&mut self, peer: &str) -> &mut Vec<Message> {
-        let loaded = if self.convos.contains_key(peer) {
-            None
-        } else {
-            let mut msgs = self.load(peer).unwrap_or_else(|e| {
-                log::warn!("chat history: {e:#}");
-                Vec::new()
-            });
+        match self.conversation(peer) {
+            Ok(()) => self.convos.entry(peer.to_string()).or_default(),
+            Err(e) => {
+                log::debug!("chat history: {e:#}");
+                self.unread_yet.clear();
+                &mut self.unread_yet
+            }
+        }
+    }
+
+    /// Has the conversation with `peer` in memory, read if it is not yet.
+    fn conversation(&mut self, peer: &str) -> Result<()> {
+        if !self.convos.contains_key(peer) {
+            let mut msgs = self.load(peer)?;
             // A message still "Sending" when the app last exited never
             // finished: it goes again when the device is next seen.
             for m in &mut msgs {
@@ -135,11 +164,9 @@ impl Store {
                     _ => {}
                 }
             }
-            Some(msgs)
-        };
-        self.convos
-            .entry(peer.to_string())
-            .or_insert_with(|| loaded.unwrap_or_default())
+            self.convos.insert(peer.to_string(), msgs);
+        }
+        Ok(())
     }
 
     /// Saves one message (its row only).
@@ -181,7 +208,7 @@ impl Store {
 
     pub fn add(&mut self, peer: &str, msg: Message) -> Result<()> {
         // Loaded before the new row exists, so it isn't read back twice.
-        let _ = self.messages(peer);
+        self.conversation(peer)?;
         self.put(peer, &msg)?;
         let msgs = self.messages(peer);
         match msgs.iter_mut().find(|m| m.id == msg.id) {
@@ -282,6 +309,8 @@ impl Store {
     /// devices) and keeps it. Returns whether any message went.
     pub fn apply(&mut self, d: &Deletion, shared: bool) -> Result<bool> {
         let peer = d.peer().to_string();
+        // Not known to be empty when it cannot be read.
+        self.conversation(&peer)?;
         let doomed: Vec<Message> = self
             .messages(&peer)
             .iter()
