@@ -248,7 +248,8 @@ impl Kvm {
             }
             let used = desk.used;
             self.layout_edited(desk);
-            if in_use {
+            // Arranged, but not used while a session keeps it from being.
+            if in_use && !self.in_session(desk) {
                 // Arranged to be used: no longer disconnected, here or on
                 // the desk's other devices (a choice newer than their
                 // disconnection connects them again).
@@ -264,6 +265,7 @@ impl Kvm {
             }
         }
         self.node.save_config()?;
+        self.leave_session_desk();
         self.forget_unarranged();
         self.node.notify();
         Ok(())

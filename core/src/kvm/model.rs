@@ -196,9 +196,12 @@ pub struct DeskInfo {
     pub devices: Vec<String>,
     /// The desk in use.
     pub active: bool,
-    /// It has devices, all reachable directly now: the desk can be chosen
-    /// for use.
+    /// It has devices, all reachable directly now, and no `session`: the
+    /// desk can be chosen for use.
     pub available: bool,
+    /// Its device that this computer has a remote desktop session with: the
+    /// desk cannot be used until the session ends.
+    pub session: Option<String>,
     /// Its arrangement (this computer's desktop box at 0, 0).
     pub screens: Vec<Screen>,
 }

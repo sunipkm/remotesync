@@ -191,6 +191,20 @@ impl Kvm {
     /// Chooses the desk `id`: in use here now, and, as the latest choice,
     /// on its other devices once they have it.
     pub fn use_desk(&self, id: &str) -> Result<()> {
+        let session = {
+            let cfg = self.node.config.locked();
+            cfg.keyboard_mouse
+                .desks
+                .iter()
+                .filter(|d| d.id == id)
+                .flat_map(|d| &d.screens)
+                .find(|s| self.node.has_desktop_session(&s.device))
+                .map(|s| s.device.clone())
+        };
+        if let Some(device) = session {
+            let name = self.node.device_name(&device).unwrap_or(device);
+            bail!("Not available while a remote desktop session with {name} is open");
+        }
         self.edit_desk(id, |desk, _| {
             desk.chosen = now_ms();
             Ok(())

@@ -270,7 +270,8 @@ impl Node {
             return Ok(());
         };
         write_msg(&mut stream, &Msg::Accepted).await?;
-        let _open = (name == DESKTOP).then(|| self.open.desktops.one());
+        let _open =
+            (name == DESKTOP).then(|| (self.open.desktops.one(), self.desktop_session(&peer_id)));
         (service.handler)(ServiceConn {
             service: name,
             peer_id,

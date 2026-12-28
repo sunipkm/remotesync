@@ -60,6 +60,7 @@ pub fn serve(node: Arc<Node>, conn: Arc<dyn Conn>, device: String, service: Stri
                 p.opened.insert(p.next, (service.clone(), id.clone()));
                 p.next
             });
+            let _session = (service == super::DESKTOP).then(|| node.desktop_session(&id));
             // Its program hears whether it goes through the relay.
             let ended = pipe_with(&waits, conn, stream, datagrams, true);
             parked(|p| p.opened.remove(&opened));

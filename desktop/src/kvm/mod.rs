@@ -124,6 +124,9 @@ impl Sharing for Kvm {
     fn disconnect_desks(&self) -> Result<()> {
         Kvm::disconnect_desks(self)
     }
+    fn remote_desktop_began(&self) {
+        self.leave_session_desk();
+    }
     fn delete_desk(&self, id: &str) -> Result<()> {
         Kvm::delete_desk(self, id)
     }

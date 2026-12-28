@@ -26,6 +26,7 @@ use remotesync_core::Locked;
 use remotesync_core::config::Relation;
 use remotesync_core::kvm::LinkStatus;
 use remotesync_core::node::Node;
+use remotesync_core::service::{DESKTOP, Flow, Who};
 use remotesync_desktop::kvm::Kvm;
 use remotesync_input::{Bounds, Event, open_x11};
 
@@ -122,6 +123,7 @@ async fn run() {
     two.shared().await;
     two.profiles().await;
     two.disconnected().await;
+    two.in_a_session().await;
     two.put_back().await;
     two.pointer().await;
 }
@@ -362,6 +364,60 @@ impl Two {
             [&receiver, &sharer].iter().all(|n| {
                 !n.desks_disconnected() && n.desks().iter().any(|d| d.id == first && d.active)
             })
+        })
+        .await;
+    }
+
+    /// While the sharer views the receiver's screen, no desk with both is used,
+    /// chosen on either; after, not by itself.
+    async fn in_a_session(&self) {
+        let (sharer, receiver, rid, _) = self.parts();
+        let first = self.first();
+        let used = |n: &Arc<Node>| n.desks().iter().any(|d| d.active);
+        // The screen's service, as a session holds it open.
+        receiver.register_service(DESKTOP, Flow::Any, Who::Own, |mut conn| async move {
+            use tokio::io::AsyncReadExt;
+            let _ = conn.stream.read(&mut [0u8; 1]).await;
+        });
+        // One that is refused at once leaves the desk alone.
+        drop(sharer.open_service(&rid, DESKTOP, Flow::Any).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(used(&sharer) && used(&receiver));
+
+        let session = sharer.open_service(&rid, DESKTOP, Flow::Any).await.unwrap();
+        until("both disconnect", || {
+            sharer.desks_disconnected() && receiver.desks_disconnected()
+        })
+        .await;
+        assert!(
+            receiver.desks().iter().any(|d| d.id == first
+                && !d.available
+                && d.session.as_deref() == Some(sharer.id()))
+        );
+        let refused = receiver.use_desk(&first).unwrap_err().to_string();
+        assert!(refused.contains("remote desktop session"), "{refused}");
+        // Chosen on a device that does not know of the session (the sharer
+        // here, whose viewer is not a real one): told to disconnect again.
+        sharer.use_desk(&first).unwrap();
+        assert!(used(&sharer));
+        until("the choice is undone", || {
+            sharer.desks_disconnected() && receiver.desks_disconnected()
+        })
+        .await;
+
+        drop(session);
+        until("the desk can be chosen", || {
+            receiver
+                .desks()
+                .iter()
+                .any(|d| d.id == first && d.available)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(6)).await; // a round of links
+        assert!(!used(&sharer) && !used(&receiver));
+        receiver.use_desk(&first).unwrap();
+        until("both are back at the desk", || {
+            used(&sharer) && used(&receiver)
         })
         .await;
     }

@@ -43,8 +43,11 @@ export interface Desk {
   devices: string[];
   /** The desk in use. */
   active: boolean;
-  /** One of its devices is reachable directly now. */
+  /** Its devices are all reachable directly now, and `session` is not set. */
   available: boolean;
+  /** Its device that this computer has a remote desktop session with: the
+   *  desk cannot be used until the session ends (absent from an older daemon). */
+  session?: string | null;
   /** Its arrangement (this computer's desktop box at 0, 0). */
   screens: Screen[];
 }

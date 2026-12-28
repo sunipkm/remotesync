@@ -544,6 +544,9 @@ Moving the pointer past a screen edge transfers control to the adjacent screen.
   *Use* connects to a desk again, also when it is chosen on another of the desk's devices.
   The other devices of the desk disconnect in the same way, and *Use* on any of them connects all of them again.
   A device with a version of RemoteSync from before this behavior remains connected.
+- While one device views or controls another through [remote desktop](#remote-desktop), the desks that contain both devices are not available.
+  A desk in use is disconnected on all its devices when the session starts.
+  It remains disconnected when the session ends, until *Use* connects to it.
 - The arrangement shows each display at its physical size, independent of its resolution and scaling.
   If a display of a computer does not report its size, that computer's displays are sized by their scaling.
 - Displays on a desk remain on while any of its computers is in use (*Keep screens on while this desk is in use*).

@@ -138,7 +138,9 @@ function snapshot(): Snapshot {
       desks: km.screens.length || km.desks.length > 1
         ? km.desks.map((d) => {
           const screens = d.active ? km.screens : d.screens;
-          return { id: d.id, name: d.name, active: d.active, available: d.available, devices: screens.map((s) => s.device), screens };
+          // `?session`: a remote desktop session with each desk's first device.
+          const session = params.has("session") ? screens[0]?.device ?? null : null;
+          return { id: d.id, name: d.name, active: d.active, available: d.available && !session, session, devices: screens.map((s) => s.device), screens };
         })
         : [],
       desksDisconnected: km.disconnected,

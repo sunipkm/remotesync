@@ -27,6 +27,11 @@
 //! a desk is chosen. The links stay, as they tell
 //! when that happens; input from the devices it left goes back to them.
 //!
+//! While two devices have a remote desktop session, no desk with both is
+//! used: input would reach the one twice. The desk in use is disconnected as
+//! by the user, and stays so when the session ends. A device that is not
+//! part of the session and chooses such a desk is told to disconnect.
+//!
 //! Devices with `remotesync.layout/2` (before names) still swap
 //! arrangements; what they send leaves names and choices as they are.
 
@@ -125,20 +130,38 @@ impl Kvm {
         let here = self.devices_here();
         let reachable = |d: &str| here.iter().any(|r| r == d);
         let now = now_ms();
+        self.leave_session_desk();
+        let mut held = None;
         {
             // Picked and put in use under one lock: disconnecting in between
             // would be undone.
             let mut cfg = self.node.config.locked();
             let mut active = self.kvm.active.locked();
             let km = &mut cfg.keyboard_mouse;
-            let picked = match &km.disconnected {
-                None => pick_desk(&km.desks, reachable, active.as_deref(), now),
+            let current = active.clone();
+            let current = current.as_deref();
+            let pick = |desks: &[Desk]| match &km.disconnected {
+                None => pick_desk(desks, reachable, current, now),
                 Some(left) => {
-                    let current = active.as_deref();
-                    let desks = desks_elsewhere(&km.desks, &left.devices, reachable, current);
+                    let desks = desks_elsewhere(desks, &left.devices, reachable, current);
                     pick_desk(&desks, reachable, current, now)
                 }
             };
+            let free: Vec<Desk> = km
+                .desks
+                .iter()
+                .filter(|d| !self.in_session(d))
+                .cloned()
+                .collect();
+            let picked = pick(&free);
+            if picked.is_none() && free.len() < km.desks.len() {
+                let id = pick(&km.desks);
+                held = km
+                    .desks
+                    .iter()
+                    .find(|d| Some(&d.id) == id.as_ref())
+                    .cloned();
+            }
             // At another desk: a device left behind that's out of reach
             // brings its desk back when it returns.
             let mut changed = false;
@@ -153,7 +176,7 @@ impl Kvm {
                     changed = true;
                 }
             }
-            if picked == *active && !changed {
+            if held.is_none() && picked == *active && !changed {
                 return;
             }
             if picked != *active {
@@ -167,8 +190,53 @@ impl Kvm {
                 *active = picked;
             }
         }
+        // A desk that a session keeps from being used isn't used by itself
+        // when the session ends, either.
+        if let Some(desk) = held {
+            self.disconnect_from(&desk);
+            return;
+        }
         let _ = self.node.save_config();
         self.node.notify();
+    }
+
+    /// Whether this computer has a remote desktop session with a device of
+    /// `desk`.
+    pub(crate) fn in_session(&self, desk: &Desk) -> bool {
+        desk.screens
+            .iter()
+            .any(|s| self.node.has_desktop_session(&s.device))
+    }
+
+    /// Disconnects from the desk in use if a remote desktop session with one
+    /// of its devices is open.
+    pub(crate) fn leave_session_desk(&self) {
+        let desk = {
+            let cfg = self.node.config.locked();
+            let active = self.kvm.active.locked();
+            cfg.keyboard_mouse
+                .desks
+                .iter()
+                .find(|d| Some(&d.id) == active.as_ref())
+                .filter(|d| self.in_session(d))
+                .cloned()
+        };
+        if let Some(desk) = desk {
+            self.disconnect_from(&desk);
+        }
+    }
+
+    /// Disconnects this computer from all desks for a remote desktop
+    /// session, and the devices of `desk` with it.
+    fn disconnect_from(&self, desk: &Desk) {
+        log::info!(
+            "keyboard and mouse: a remote desktop session with a device of desk {} is open",
+            desk.id
+        );
+        if let Err(e) = self.disconnect_here() {
+            log::warn!("keyboard and mouse: disconnecting: {e:#}");
+        }
+        self.tell_disconnected(desk.screens.iter().map(|s| s.device.clone()).collect());
     }
 
     /// Disconnects this computer from all desks, and the devices of the
@@ -177,6 +245,12 @@ impl Kvm {
     /// chosen.
     pub fn disconnect_desks(&self) -> Result<()> {
         let devices = self.disconnect_here()?;
+        self.tell_disconnected(devices);
+        Ok(())
+    }
+
+    /// Tells `devices` that this computer disconnected: they do as well.
+    fn tell_disconnected(&self, devices: Vec<String>) {
         let me = self.node.id().to_string();
         for device in devices.into_iter().filter(|d| *d != me) {
             let node = self.node.clone();
@@ -190,7 +264,6 @@ impl Kvm {
                 }
             });
         }
-        Ok(())
     }
 
     /// `peer`, a device of a desk here, disconnected from all desks: so

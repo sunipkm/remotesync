@@ -1,6 +1,6 @@
 // The Keyboard and Mouse page.
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { DotsThreeIcon } from "@phosphor-icons/react";
 import { api, isMac } from "../../api";
 import type { Shell } from "../../App";
@@ -35,6 +35,10 @@ function Desks({ shell }: { shell: Shell }) {
   const desks = shell.snap.keyboardMouse.desks ?? [];
   const [dialog, setDialog] = useState<{ kind: "rename"; desk: Desk } | null>(null);
   const label = (d: Desk) => deskLabel(d, shell.snap.peers);
+  /** Why the desk cannot be used during a remote desktop session. */
+  const inSession = (d: Desk) => d.session
+    ? `Not available while a remote desktop session with ${shell.snap.peers.find((p) => p.id === d.session)?.name ?? "one of its devices"} is open.`
+    : null;
   const taken = (name: string, except?: string) =>
     desks.some((d) => d.id !== except && d.name.toLowerCase() === name.toLowerCase()) ? "A desk with this name exists" : null;
   if (!desks.length) return null;
@@ -50,7 +54,8 @@ function Desks({ shell }: { shell: Shell }) {
         <div className="hint">Disconnected until a device of another desk connects or the network changes.</div>
       )}
       {desks.map((d) => (
-        <div key={d.id} className="set">
+        <Fragment key={d.id}>
+        <div className="set">
           <div className="lbl truncate">{label(d)}</div>
           <div className="desk-actions">
             {d.active
@@ -58,7 +63,7 @@ function Desks({ shell }: { shell: Shell }) {
                   <span className="desk-tag">In Use</span>
                   <button className="btn small" onClick={() => api.disconnectDesks().catch(shell.fail)}>Disconnect</button>
                 </>
-              : <button className="btn small" disabled={!d.available} title={d.available ? undefined : "Not all of its devices are reachable"}
+              : <button className="btn small" disabled={!d.available} title={d.available ? undefined : inSession(d) ?? "Not all of its devices are reachable"}
                   onClick={() => api.useDesk(d.id).catch(shell.fail)}>Use</button>}
             <Menu label={`More for ${label(d)}`} button={<DotsThreeIcon size={18} />} items={[
               { label: "Arrange…", onClick: () => api.openArrangeWindow(d.id).catch(shell.fail) },
@@ -67,6 +72,8 @@ function Desks({ shell }: { shell: Shell }) {
             ]} />
           </div>
         </div>
+        {inSession(d) && <div className="hint">{inSession(d)}</div>}
+        </Fragment>
       ))}
       {dialog?.kind === "rename" && (
         <TextDialog title="Rename Desk" label="Name" initial={dialog.desk.name} okLabel="Rename"

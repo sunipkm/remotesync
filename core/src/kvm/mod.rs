@@ -49,6 +49,10 @@ pub trait Sharing: Send + Sync + 'static {
     /// Disconnects this computer from all desks, until a device of another
     /// desk connects or a desk is chosen.
     fn disconnect_desks(&self) -> Result<()>;
+    /// A remote desktop session with a device began (see
+    /// [`Node::has_desktop_session`]): the desks with both are not used
+    /// until it ends.
+    fn remote_desktop_began(&self);
     /// Deletes the desk `id`, on all its devices.
     fn delete_desk(&self, id: &str) -> Result<()>;
     fn set_keep_screens_on(&self, on: bool) -> Result<()>;
@@ -144,13 +148,23 @@ impl Node {
             .desks
             .iter()
             .filter(|d| d.is_listed())
-            .map(|d| DeskInfo {
-                id: d.id.clone(),
-                name: d.name.clone(),
-                devices: d.screens.iter().map(|s| s.device.clone()).collect(),
-                active: active.as_deref() == Some(d.id.as_str()),
-                available: !d.screens.is_empty() && d.screens.iter().all(|s| here(&s.device)),
-                screens: d.screens.clone(),
+            .map(|d| {
+                let session = d
+                    .screens
+                    .iter()
+                    .find(|s| self.has_desktop_session(&s.device))
+                    .map(|s| s.device.clone());
+                DeskInfo {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    devices: d.screens.iter().map(|s| s.device.clone()).collect(),
+                    active: active.as_deref() == Some(d.id.as_str()),
+                    available: session.is_none()
+                        && !d.screens.is_empty()
+                        && d.screens.iter().all(|s| here(&s.device)),
+                    session,
+                    screens: d.screens.clone(),
+                }
             })
             .collect();
         out.sort_by(|a, b| {
